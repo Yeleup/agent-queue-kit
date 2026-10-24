@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# bin/activate — switch the version of agent-queue-kit that every project uses, from a working copy of the kit.
+#
+#   bin/activate [<sha>]     activate the commit (default HEAD) — a commit on origin, from a clean working copy
+#   bin/activate --rollback  switch back to the previous version
+#   bin/activate --status    the active and the previous version, the prepared ones
+#
+# Versions live in ~/.local/share/agent-queue-kit/<sha>/ (git archive of the commit, its tests/run.sh green there);
+# `current` and `previous` are links to them, and ~/.local/bin/agent-queue and ~/.claude/skills/agent-queue point
+# through `current` (agent-queue install). The whole command runs under flock on ~/.local/share/agent-queue-kit/.activate.lock.
+#
+# The switch itself sits inside a barrier of at most 30 seconds over every project of ~/.config/agent-queue-kit/projects
+# (the ones still on their own copy of the queue too): the claim lock agent-queue.lock and the merge mutex
+# agent-merge.mutex of its clone are taken — a new claim and a new merge lock wait, in an old copy of queue.sh and in the
+# kit alike — no issue of it is agent:in-progress, and its merge lock is free. The budget is checked before every step
+# and right before the switch; otherwise the answer is a refusal and nothing switches. A coordinator that already holds
+# a task keeps the commands it started with: commands stay backward compatible between versions (an incompatible change
+# is a project switch with the automations off). Preparing the copy and its tests happens before the barrier.
+#
+# Prints one JSON line {outcome, active, previous, sha, check, reason}; outcome activated | rolled-back | unchanged |
+# status | refused | error. Exit 0: switched, unchanged or status; 4: refused, nothing changed (check names what); 1: an
+# error — also a switch whose install afterwards failed (outcome activated, check install).
+#
+# Environment for tests: AGENT_QUEUE_KIT_HOME (instead of ~/.local/share/agent-queue-kit), AGENT_QUEUE_PROJECTS (the
+# projects file), AGENT_QUEUE_BARRIER_SECONDS (30), AGENT_QUEUE_ACTIVATE_TEST_CMD (the check of a prepared copy,
+# default `bash tests/run.sh`), AGENT_QUEUE_ACTIVATE_PAUSE (seconds to wait inside the barrier, with the file
+# <kit home>/.barrier-held written: lets a test start a claim while the barrier holds).
+set -euo pipefail
+shopt -s inherit_errexit
+
+KIT_HOME="${AGENT_QUEUE_KIT_HOME:-$HOME/.local/share/agent-queue-kit}"
+PROJECTS="${AGENT_QUEUE_PROJECTS:-$HOME/.config/agent-queue-kit/projects}"
+BARRIER_SECONDS="${AGENT_QUEUE_BARRIER_SECONDS:-30}"
+TEST_CMD="${AGENT_QUEUE_ACTIVATE_TEST_CMD:-bash tests/run.sh}"
+MERGE_LOCK_STALE_MINUTES="${AGENT_QUEUE_MERGE_LOCK_STALE_MINUTES:-60}"
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac
+# shellcheck source=lib/config.sh
+. "$REPO_DIR/lib/config.sh"
+aq_clear_git_env
+
+log() { printf '[activate] %s\n' "$*" >&2 || :; }
+
+# version <link>: the commit a version link points at, nothing when there is none.
+version() {
+    local target
+    target="$(readlink "$1" 2>/dev/null || true)"
+    printf '%s' "${target##*/}"
+}
+
+# answer <outcome> <exit> [<sha> <check> <reason>]: the one JSON line, then the exit code. A JSON line that cannot be
+# made (jq failed) is replaced by a fixed error line and exit 1: there is always exactly one answer.
+ANSWERED=no
+FALLBACK='{"outcome":"error","active":null,"previous":null,"sha":null,"check":null,"reason":"bin/activate could not write its answer (jq failed)"}'
+answer() {
+    local line
+    if line="$(jq -nc --arg outcome "$1" --arg active "$(version "$KIT_HOME/current")" --arg previous "$(version "$KIT_HOME/previous")" \
+        --arg sha "${3:-}" --arg check "${4:-}" --arg reason "${5:-}" \
+        'def text: if . == "" then null else . end;
+         {outcome: $outcome, active: ($active | text), previous: ($previous | text), sha: ($sha | text), check: ($check | text),
+          reason: ($reason | text)}' 2>/dev/null)"; then
+        ANSWERED=yes
+        printf '%s\n' "$line" || :
+        exit "$2"
+    fi
+    ANSWERED=yes
+    printf '%s\n' "$FALLBACK" || :
+    exit 1
+}
+refuse() { answer refused 4 "$1" "$2" "$3"; }
+die() {
+    log "ERROR: $*"
+    answer error 1 "" "" "$*"
+}
+# Whatever else fails is an error with its JSON line, never a bare exit code.
+on_exit() {
+    local status=$?
+    [ "$ANSWERED" = no ] && [ "$status" -ne 0 ] || return 0
+    ANSWERED=yes
+    printf '{"outcome":"error","active":null,"previous":null,"sha":null,"check":null,"reason":"bin/activate failed (exit %s)"}\n' "$status" || :
+    exit 1
+}
+trap on_exit EXIT
+
+# relink <name> <sha>: the link <name> in KIT_HOME points at <sha>, replaced atomically (a temporary link, then mv -T).
+relink() {
+    ln -sfn "$2" "$KIT_HOME/.$1.tmp"
+    mv -T "$KIT_HOME/.$1.tmp" "$KIT_HOME/$1"
+}
+
+# prepare <sha>: KIT_HOME/<sha> holds git archive of the commit and its tests are green there; a copy already in place
+# was checked when it was put there. A failed check leaves its log next to it and refuses.
+prepare() {
+    local sha="$1" tmp log status=0
+    [ ! -d "$KIT_HOME/$sha" ] || return 0
+    tmp="$(mktemp -d "$KIT_HOME/.prepare-$sha.XXXXXXXX")"
+    log="$KIT_HOME/$sha.tests.log"
+    git -C "$REPO_DIR" archive "$sha" | tar -x -C "$tmp"
+    log "Checking $sha in $tmp: $TEST_CMD (log: $log)"
+    (cd "$tmp" && eval "$TEST_CMD") >"$log" 2>&1 || status=$?
+    if [ "$status" -ne 0 ]; then
+        rm -rf "$tmp"
+        refuse "$sha" tests "the tests of $sha failed in its copy (exit $status), see $log"
+    fi
+    mv -T "$tmp" "$KIT_HOME/$sha"
+}
+
+# preflight: what install writes after the switch must be writable now, so that a switch never ends half installed.
+preflight() {
+    local path
+    for path in "$HOME/.local/bin/agent-queue" "$HOME/.claude/skills/agent-queue"; do
+        [ ! -e "$path" ] || [ -L "$path" ] || refuse "$1" install "$path exists and is not a link: agent-queue install would refuse it"
+    done
+    mkdir -p "$HOME/.local/bin" "$HOME/.claude/skills" "$HOME/.config/systemd/user" 2>/dev/null \
+        || refuse "$1" install "cannot create the directories agent-queue install writes into"
+}
+
+DEADLINE=0
+BUDGET=0
+# budget <sha> <where>: the seconds left of the barrier into BUDGET; a spent budget refuses. Called plainly, never in a
+# command substitution (a refusal there would only end the substitution).
+budget() {
+    local now
+    now="$(date +%s)"
+    BUDGET=$((DEADLINE - now))
+    [ "$BUDGET" -gt 0 ] || refuse "$1" barrier "the barrier took longer than $BARRIER_SECONDS s ($2): nothing switched"
+}
+
+# The repository of a project for gh: its config's repo, or — for a project still on its own copy — gh's answer.
+project_repo() {
+    local main="$1" repo
+    if [ -f "$main/.agent-queue/config.json" ]; then
+        repo="$(jq -r '.repo // empty' "$main/.agent-queue/config.json")" || return 1
+    else
+        repo="$(cd "$main" && timeout -k 2 "$2" gh repo view --json nameWithOwner --jq .nameWithOwner)" || return 1
+    fi
+    [ -n "$repo" ] || return 1
+    printf '%s\n' "$repo"
+}
+
+# barrier <sha>: takes the claim lock and the merge mutex of every project and checks it is idle, within the budget;
+# the descriptors stay open (the locks held) until release_barrier. A project that is not idle, or a budget spent,
+# refuses before anything switches.
+LOCK_FDS=()
+barrier() {
+    local sha="$1" main common commons=$'\n' fd repo busy holder lock name projects
+    DEADLINE=$(($(date +%s) + BARRIER_SECONDS))
+    projects="$(aq_projects "$PROJECTS")"
+    while IFS= read -r main; do
+        [ -n "$main" ] || continue
+        name="$(basename "$main")"
+        common="$(git -C "$main" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+            || refuse "$sha" projects "$main from $PROJECTS is not a git checkout"
+        [[ "$commons" != *$'\n'"$common"$'\n'* ]] || continue
+        commons+="$common"$'\n'
+        exec {fd}>>"$common/agent-queue.lock"
+        LOCK_FDS+=("$fd")
+        budget "$sha" "$name"
+        flock -w "$BUDGET" "$fd" || refuse "$sha" barrier "the claim lock of $name was not free within the barrier: nothing switched"
+        exec {fd}>>"$common/agent-merge.mutex"
+        LOCK_FDS+=("$fd")
+        budget "$sha" "$name"
+        flock -w "$BUDGET" "$fd" || refuse "$sha" barrier "the merge mutex of $name was not free within the barrier: nothing switched"
+        lock="$common/agent-merge.lock"
+        if [ -e "$lock" ]; then
+            holder="$(cat "$lock")" || refuse "$sha" projects "$name: cannot read $lock"
+            if [ -n "$holder" ] && [ -z "$(find "$lock" -maxdepth 0 -mmin +"$MERGE_LOCK_STALE_MINUTES" 2>/dev/null)" ]; then
+                refuse "$sha" projects "$name: идёт мерж ($holder держит блокировку мержа)"
+            fi
+        fi
+        budget "$sha" "$name"
+        repo="$(project_repo "$main" "$BUDGET")" || refuse "$sha" projects "$name: cannot tell its GitHub repository in time"
+        budget "$sha" "$name"
+        busy="$(timeout -k 2 "$BUDGET" gh issue list -R "$repo" --state open --label agent:in-progress --limit 100 --json number \
+            --jq 'map("#\(.number)") | join(", ")')" || refuse "$sha" projects "$name: gh could not list its issues in progress in time"
+        [ -z "$busy" ] || refuse "$sha" projects "$name: задача $busy agent:in-progress — дождитесь конца или остановите очередь"
+    done <<<"$projects"
+    if [ -n "${AGENT_QUEUE_ACTIVATE_PAUSE:-}" ]; then
+        : >"$KIT_HOME/.barrier-held"
+        sleep "$AGENT_QUEUE_ACTIVATE_PAUSE"
+    fi
+    budget "$sha" "before the switch"
+}
+release_barrier() {
+    local fd
+    for fd in "${LOCK_FDS[@]}"; do exec {fd}>&-; done
+    LOCK_FDS=()
+    rm -f "$KIT_HOME/.barrier-held"
+}
+
+# The intent of a switch {op, to, from}, written before the links change and removed only after install succeeded. The
+# next bin/activate or --rollback takes it into account in its own single switch (inside the barrier, install after
+# the barrier is released): the good version of an interrupted switch is `from` for an activation (its target never
+# finished installing) and `to` for a rollback. --rollback after an unfinished activation goes back to its `from`
+# without installing the failed version; a repeat of an interrupted rollback completes it. --status only shows it.
+INTENT="$KIT_HOME/.switch"
+INTENT_OP=""
+INTENT_TO=""
+INTENT_FROM=""
+read_intent() {
+    [ -e "$INTENT" ] || return 0
+    INTENT_OP="$(jq -r '.op // "activate"' "$INTENT")" || die "Cannot read $INTENT: look at the links current and previous by hand."
+    INTENT_TO="$(jq -r '.to // empty' "$INTENT")" || die "Cannot read $INTENT: look at the links current and previous by hand."
+    INTENT_FROM="$(jq -r '.from // empty' "$INTENT")" || die "Cannot read $INTENT: look at the links current and previous by hand."
+    [ -n "$INTENT_TO" ] && [ -d "$KIT_HOME/$INTENT_TO" ] \
+        || die "$INTENT names «$INTENT_TO», which is not a version in $KIT_HOME: look at the links by hand."
+}
+
+# switch_to <op> <sha> <from> <outcome>: behind the intent file previous ← <from> (the old current), current ← <sha>;
+# the locks released, then agent-queue install from the new version, and only then the intent removed — a failed
+# install is an error with the switch named, never a quiet success, and the next run tries it again.
+switch_to() {
+    local op="$1" sha="$2" from="$3" outcome="$4" status=0
+    jq -nc --arg op "$op" --arg to "$sha" --arg from "$from" '{op: $op, to: $to, from: $from}' >"$INTENT.tmp"
+    mv -f "$INTENT.tmp" "$INTENT"
+    if [ -n "$from" ] && [ "$from" != "$sha" ] && [ -d "$KIT_HOME/$from" ]; then relink previous "$from"; fi
+    relink current "$sha"
+    # install runs after the barrier is released: it may wait (daemon-reload), the queues must not.
+    release_barrier
+    "$KIT_HOME/current/bin/agent-queue" install >&2 || status=$?
+    [ "$status" = 0 ] || answer "$outcome" 1 "$sha" install "switched to $sha, but agent-queue install failed (exit $status): run bin/activate again"
+    rm -f "$INTENT"
+    answer "$outcome" 0 "$sha"
+}
+
+command -v jq >/dev/null 2>&1 || {
+    ANSWERED=yes
+    printf '%s\n' "$FALLBACK"
+    exit 1
+}
+mkdir -p "$KIT_HOME"
+exec 9>"$KIT_HOME/.activate.lock"
+flock -w 60 9 || die "Another bin/activate holds $KIT_HOME/.activate.lock."
+
+case "${1:-}" in
+    --status)
+        [ "$#" -eq 1 ] || die "usage: bin/activate [<sha>] | --rollback | --status"
+        versions="$(find "$KIT_HOME" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{40}' -printf '%f\n' \
+            | jq -Rsc 'split("\n") | map(select(. != ""))')" || die "Cannot list the versions in $KIT_HOME."
+        pending="null"
+        [ ! -e "$INTENT" ] || pending="$(jq -c . "$INTENT")" || die "Cannot read $INTENT."
+        line="$(jq -nc --arg active "$(version "$KIT_HOME/current")" --arg previous "$(version "$KIT_HOME/previous")" --argjson versions "$versions" \
+            --argjson pending "$pending" \
+            'def text: if . == "" then null else . end;
+             {outcome: "status", active: ($active | text), previous: ($previous | text), sha: null, check: null, reason: null,
+              versions: $versions, interrupted: $pending}')" || die "Cannot write the status."
+        ANSWERED=yes
+        printf '%s\n' "$line"
+        ;;
+    --rollback)
+        [ "$#" -eq 1 ] || die "usage: bin/activate [<sha>] | --rollback | --status"
+        read_intent
+        if [ "$INTENT_OP" = rollback ]; then
+            TARGET="$INTENT_TO" FROM="$INTENT_FROM"
+        elif [ -n "$INTENT_TO" ]; then
+            TARGET="$INTENT_FROM" FROM="$INTENT_TO"
+        else
+            TARGET="$(version "$KIT_HOME/previous")" FROM="$(version "$KIT_HOME/current")"
+        fi
+        [ -n "$TARGET" ] && [ -d "$KIT_HOME/$TARGET" ] || refuse "" previous "there is no previous version to roll back to"
+        preflight "$TARGET"
+        barrier "$TARGET"
+        switch_to rollback "$TARGET" "$FROM" rolled-back
+        ;;
+    -*) die "usage: bin/activate [<sha>] | --rollback | --status" ;;
+    *)
+        [ "$#" -le 1 ] || die "usage: bin/activate [<sha>] | --rollback | --status"
+        [ -e "$REPO_DIR/.git" ] || die "bin/activate runs from a working copy of the kit (with .git), not from $REPO_DIR."
+        SHA="$(git -C "$REPO_DIR" rev-parse --verify -q "${1:-HEAD}^{commit}")" || die "No commit ${1:-HEAD} in $REPO_DIR."
+        read_intent
+        # With an interrupted switch the same commit is not «unchanged»: its install has to be finished.
+        [ -n "$INTENT_TO" ] || [ "$SHA" != "$(version "$KIT_HOME/current")" ] || answer unchanged 0 "$SHA"
+        if [ "$INTENT_OP" = rollback ]; then FROM="$INTENT_TO"; elif [ -n "$INTENT_TO" ]; then FROM="$INTENT_FROM"; else FROM="$(version "$KIT_HOME/current")"; fi
+        [ -z "$(git -C "$REPO_DIR" status --porcelain)" ] || refuse "$SHA" tree "the working copy $REPO_DIR has uncommitted changes"
+        git -C "$REPO_DIR" fetch -q --prune origin || refuse "$SHA" origin "git fetch origin failed in $REPO_DIR"
+        # Only origin's branches, as just fetched and pruned: another remote or a stale tracking ref does not count.
+        [ -n "$(git -C "$REPO_DIR" for-each-ref --contains "$SHA" --format='%(refname)' refs/remotes/origin/)" ] \
+            || refuse "$SHA" origin "$SHA is on no branch of origin: push it first"
+        prepare "$SHA"
+        preflight "$SHA"
+        barrier "$SHA"
+        switch_to activate "$SHA" "$FROM" activated
+        ;;
+esac

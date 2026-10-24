@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# agent-queue — the agent task queue of a project (GitHub issues labelled `agent`), entry point of agent-queue-kit.
+#
+# Finds the project from the current directory (its main checkout, from any checkout of the clone), reads its
+# .agent-queue/config.json, sets PATH, checks the tools and runs the command. Commands and the config: README.md.
+#
+#   agent-queue <queue command> [args]   setup-labels, enqueue, list, has-work, claim, owner, salvage, block, release,
+#                                        merge-lock, review-check, test-result, merge, sync-main, after-merge-done,
+#                                        sync-open
+#                                        (lib/queue.sh)
+#   agent-queue watchdog <main checkout> one check of the queue watchdog of that project (watchdog/watchdog.sh); the
+#                                        systemd unit agent-queue-watchdog@.service runs it
+#   agent-queue install | init | doctor [--all]
+#                                        set up the kit and a project, check both (lib/setup.sh); no config needed
+#   agent-queue rules [--check]          the project's entry rule from templates/agent-queue.md (lib/rules.sh)
+#   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
+#                                        replaced (JSON); with a dotted key such as tests.full only that value
+#   agent-queue version                  the kit version this command runs and its directory
+#
+# Exit codes: as each command documents them. A problem before the command starts — not in a checkout, no or an invalid
+# config, a missing tool — is exit 1, and exit 2 for has-work, whose 1 means «nothing to claim»: the automation precheck
+# and the watchdog read 2 as «the queue could not be read».
+set -euo pipefail
+
+COMMAND="${1:-}"
+FAIL=1
+[ "$COMMAND" != has-work ] || FAIL=2
+
+fail() {
+    printf '[agent-queue] ERROR: %s\n' "$*" >&2
+    exit "$FAIL"
+}
+
+# Any other failure of this script before the command takes over (set -e, a missing tool) exits with FAIL as well.
+on_exit() {
+    local status=$?
+    [ "$status" -eq 0 ] || [ "$status" -eq "$FAIL" ] || exit "$FAIL"
+}
+trap on_exit EXIT
+
+# bash 4.4: inherit_errexit and mapfile -d, here and in lib/queue.sh.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+    fail "bash 4.4 or newer is needed, this is $BASH_VERSION."
+fi
+shopt -s inherit_errexit
+
+# The kit is the parent of the real bin/ of this script (installed as a link); a failed resolution must never fall back
+# to the current directory, which could hold another lib/config.sh.
+SELF="$(readlink -f "${BASH_SOURCE[0]}")" || fail "cannot resolve ${BASH_SOURCE[0]}."
+[ -n "$SELF" ] && [ -f "$SELF" ] || fail "cannot resolve ${BASH_SOURCE[0]}."
+KIT="$(cd "$(dirname "$SELF")/.." && pwd -P)" || fail "cannot find the kit's directory."
+[ "$KIT/bin/agent-queue" -ef "$SELF" ] && [ -f "$KIT/lib/config.sh" ] || fail "$KIT is not a copy of agent-queue-kit."
+# shellcheck source=lib/config.sh
+. "$KIT/lib/config.sh" || fail "cannot read $KIT/lib/config.sh."
+aq_clear_git_env
+
+# The Orca CLI shim goes first when it exists: on a systemd user manager's PATH `orca` is the GNOME screen reader.
+# gh's usual home is appended when missing.
+[ ! -d "$HOME/.config/orca/linux-orca-cli-shim" ] || PATH="$HOME/.config/orca/linux-orca-cli-shim:$PATH"
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac
+export PATH GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+
+require_tools() {
+    local tool missing=""
+    for tool in "$@"; do
+        command -v "$tool" >/dev/null 2>&1 || missing+=" $tool"
+    done
+    [ -z "$missing" ] || fail "missing tools:$missing (this command needs: $*)."
+}
+
+MAIN=""
+RESOLVED=""
+# Sets MAIN and RESOLVED from the current directory; a missing or invalid config ends the command.
+load_project() {
+    local status=0
+    MAIN="$(aq_find_main)" || status=$?
+    case "$status" in
+        0) ;;
+        2) fail "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true) is a bare repository or a git dir outside its checkout: run agent-queue in a checkout whose .git is the main checkout's." ;;
+        *) fail "not in a git checkout: run agent-queue in a checkout of the project." ;;
+    esac
+    RESOLVED="$(aq_config_resolve "$MAIN")" || exit "$FAIL"
+}
+
+# read_value <variable> <jq path>: one value of the resolved config, exactly as it is (a command substitution would drop
+# its trailing line breaks).
+read_value() {
+    local -n target="$1"
+    # shellcheck disable=SC2034 # target is a nameref: this sets the caller's variable
+    IFS= read -r -d '' target < <(jq -j "$2"' + "\u0000"' <<<"$RESOLVED") || fail "cannot read $2 of the config."
+}
+
+# The values lib/queue.sh reads; AQ_RESOLVED holds the whole resolved config for the lists.
+export_project() {
+    AQ_MAIN="$MAIN"
+    AQ_RESOLVED="$RESOLVED"
+    read_value AQ_PROJECT .project
+    read_value AQ_REPO .repo
+    read_value AQ_BASE_BRANCH .base_branch
+    read_value AQ_CACHE_DIR .cache_dir
+    read_value AQ_TESTS_FULL .tests.full
+    read_value AQ_RECORDER .tests.recorder
+    export AQ_MAIN AQ_RESOLVED AQ_PROJECT AQ_REPO AQ_BASE_BRANCH AQ_CACHE_DIR AQ_TESTS_FULL AQ_RECORDER
+}
+
+# The version this command runs: the commit an activated copy was archived from (VERSION, filled in by git archive),
+# or the HEAD of a working copy of the kit.
+kit_version() {
+    local version
+    version="$(cat "$KIT/VERSION" 2>/dev/null || true)"
+    case "$version" in
+        '' | *'$Format'*)
+            if [ -e "$KIT/.git" ] && version="$(git -C "$KIT" rev-parse HEAD 2>/dev/null)"; then
+                printf '%s (рабочая копия)\n' "$version"
+            else
+                echo unknown
+            fi
+            ;;
+        *) printf '%s\n' "$version" ;;
+    esac
+}
+
+cmd_config() {
+    local key="${1:-}"
+    require_tools git jq
+    load_project
+    if [ -z "$key" ]; then
+        printf '%s\n' "$RESOLVED"
+        return 0
+    fi
+    [[ "$key" =~ ^[a-z_]+(\.[a-z_]+)*$ ]] || fail "a dotted key such as tests.full expected, got '$key'."
+    jq -r --arg key "$key" 'getpath($key | split(".")) | if type == "string" then . else tojson end' <<<"$RESOLVED"
+}
+
+usage() {
+    cat <<'EOF'
+agent-queue — очередь агентов проекта (README.md кита)
+
+  agent-queue setup-labels | enqueue <title> [file|-] | list | has-work | claim <owner> [issue]
+              owner <issue> [wait] | salvage <issue> | block <issue> <file|-> | release <issue>
+              merge-lock acquire|release <owner> [wait] | review-check <file> <SHA> [issue]
+              test-result <SHA> | merge <owner> <issue> <SHA> <review.json> <pr-body>
+              sync-main [<owner>] | after-merge-done <owner> <SHA> [--failed <i>...] | sync-open
+  agent-queue install | init | doctor [--all]
+  agent-queue watchdog <main checkout>
+  agent-queue rules [--check]
+  agent-queue config [<key>]
+  agent-queue version
+EOF
+}
+
+case "$COMMAND" in
+    setup-labels | enqueue | list | has-work | claim | owner | salvage | block | release | merge-lock | review-check \
+        | test-result | merge | sync-main | after-merge-done | sync-open)
+        require_tools git gh jq flock tar
+        load_project
+        export_project
+        [ -f "$KIT/lib/queue.sh" ] && [ -r "$KIT/lib/queue.sh" ] \
+            || fail "$KIT/lib/queue.sh is missing or unreadable: the kit copy is incomplete."
+        # exec, so that a signal to agent-queue reaches the command itself. A successful exec drops the EXIT trap with
+        # this process; a failed one comes back here (execfail, errexit off).
+        set +e
+        shopt -s execfail
+        exec "$BASH" "$KIT/lib/queue.sh" "$@"
+        fail "could not start $KIT/lib/queue.sh."
+        ;;
+    watchdog)
+        # The project comes from the argument, not from the working directory: a systemd unit has none in it.
+        [ -n "${2:-}" ] || fail "usage: agent-queue watchdog <main checkout>"
+        require_tools git gh jq flock tar timeout notify-send
+        cd "$2" 2>/dev/null || fail "cannot enter $2."
+        load_project
+        [ "$MAIN" = "$(pwd -P)" ] || fail "$2 is not the main checkout of its repository ($MAIN is)."
+        export_project
+        [ -f "$KIT/watchdog/watchdog.sh" ] && [ -r "$KIT/watchdog/watchdog.sh" ] \
+            || fail "$KIT/watchdog/watchdog.sh is missing or unreadable: the kit copy is incomplete."
+        set +e
+        shopt -s execfail
+        exec "$BASH" "$KIT/watchdog/watchdog.sh"
+        fail "could not start $KIT/watchdog/watchdog.sh."
+        ;;
+    install | init | doctor)
+        require_tools git jq
+        [ -f "$KIT/lib/setup.sh" ] && [ -r "$KIT/lib/setup.sh" ] || fail "$KIT/lib/setup.sh is missing or unreadable."
+        AQ_KIT="$KIT"
+        export AQ_KIT
+        set +e
+        shopt -s execfail
+        exec "$BASH" "$KIT/lib/setup.sh" "$@"
+        fail "could not start $KIT/lib/setup.sh."
+        ;;
+    rules)
+        require_tools git jq
+        load_project
+        export_project
+        [ -f "$KIT/lib/rules.sh" ] && [ -r "$KIT/lib/rules.sh" ] || fail "$KIT/lib/rules.sh is missing or unreadable."
+        set +e
+        shopt -s execfail
+        exec "$BASH" "$KIT/lib/rules.sh" "${@:2}"
+        fail "could not start $KIT/lib/rules.sh."
+        ;;
+    config) cmd_config "${2:-}" ;;
+    version) printf '%s %s\n' "$(kit_version)" "$KIT" ;;
+    help | -h | --help) usage ;;
+    '')
+        usage >&2
+        exit 1
+        ;;
+    *)
+        usage >&2
+        fail "unknown command '$COMMAND'."
+        ;;
+esac

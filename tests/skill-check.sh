@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Check of the skill, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
+# them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists, the
+# entry rule renders for the three projects of the design without a placeholder or an old path to queue.sh, rules
+# --check compares, the files mode writes only its own block and a repeat changes nothing, and the run-list loop of the
+# adapter, as written there, finds the Runs of this repository only and never reads a failed page as the end.
+#
+#   bash tests/skill-check.sh
+set -euo pipefail
+shopt -s inherit_errexit
+# shellcheck source=tests/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+export HOME="$T/home"
+mkdir -p "$HOME" "$T/bin"
+SKILL="$KIT_ROOT/skill/agent-queue/SKILL.md"
+ADAPTER="$KIT_ROOT/skill/agent-queue/references/orca.md"
+
+echo "# nothing of one project in the skill, the adapter and the templates"
+for word in master make\ test-worktree satu implement-review .ai/skills sala esepteu; do
+    hits="$(grep -rnF -- "$word" "$KIT_ROOT/skill" "$KIT_ROOT/templates" || true)"
+    check "no «$word»${hits:+: $(head -n 1 <<<"$hits")}" [ -z "$hits" ]
+done
+check "the skill is called agent-queue" grep -qx 'name: agent-queue' "$SKILL"
+check "the skill stops without a config" grep -q 'No `$M/.agent-queue/config.json`: this is not a project of the queue' "$SKILL"
+
+echo "# every command the skill and the adapter name exists"
+mapfile -t named < <(grep -ohE '"\$Q" [a-z-]+' "$SKILL" "$ADAPTER" | awk '{ print $2 }' | sort -u)
+known=" $(sed -n '/^    setup-labels | enqueue/,/)$/p' "$KIT_ROOT/bin/agent-queue" | tr -d '|\\)' | tr -s ' \n' ' ') config "
+for cmd in "${named[@]}"; do
+    check "\"\$Q\" $cmd is a command of bin/agent-queue" contains "$known" " $cmd "
+done
+no_repo="$(grep -hoE '`gh (issue|pr) [a-z]+[^`]*`' "$SKILL" "$ADAPTER" "$KIT_ROOT/templates/agent-queue.md" | grep -v -- '--repo' || true)"
+check "every direct gh issue / gh pr call names the repository${no_repo:+: $(head -n 1 <<<"$no_repo")}" [ -z "$no_repo" ]
+check "the skill names after-merge-done and sync-main <owner>" eval 'grep -q "\"\$Q\" after-merge-done" "$SKILL" && grep -q "\"\$Q\" sync-main \"<owner>\"" "$SKILL"'
+
+echo "# the entry rule for the three projects of the design"
+# config <project> <repo> <base> <tests.full> <data_rule>
+config() {
+    jq -n --arg p "$1" --arg r "$2" --arg b "$3" --arg t "$4" --arg d "$5" '{version: 1, project: $p, repo: $r, base_branch: $b,
+        tests: {full: $t}, data_rule: $d, automation: {name: "\($p): очередь агентов", trigger: "*/5 * * * *"}}'
+}
+render_for() {
+    local dir="$T/$1"
+    new_project "$dir" "$(config "$1" "$2" "$3" "$4" "$5")"
+    touch "$dir/boost.json"
+    (cd "$dir" && bash "$AQ" rules)
+}
+# shellcheck disable=SC2034 # read through ${!name} below and in eval
+SATU_RULE="$(render_for satu-plus Yeleup/satu-plus master "make test-worktree" "The local database is a copy of real customer data & more.")"
+# shellcheck disable=SC2034
+SALA_RULE="$(render_for sala Yeleup/sala main "make test" "The repository is private, and the ban on real data still holds.")"
+ESEP_RULE="$(render_for esepteu Yeleup/eseply master "make test" 'The repository is public: no real data (names, phone numbers \ keys).')"
+for name in SATU_RULE SALA_RULE ESEP_RULE; do
+    rule="${!name}"
+    check "$name: no placeholder left" not contains "$rule" "{{"
+    check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v1 -->" ]
+    check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
+done
+check "satu-plus: tests.full, base and data_rule with & substituted as written" \
+    eval 'contains "$SATU_RULE" "run the full \`make test-worktree\`" && contains "$SATU_RULE" "origin/master...HEAD" && contains "$SATU_RULE" "customer data & more. Describe"'
+check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "run the full \`make test\`" && contains "$SALA_RULE" "origin/main...HEAD"'
+check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr diff <pr> --repo Yeleup/sala"'
+check "esepteu: a backslash in data_rule stays as written" contains "$ESEP_RULE" 'phone numbers \ keys).'
+
+echo "# rules --check, boost"
+P="$T/satu-plus"
+cd "$P"
+run_aq rules --check
+check "nothing written yet: exit 4, the guideline named" eval '[ "$CODE" = 4 ] && contains "$OUT" "отличается .ai/guidelines/agent-queue.md"'
+mkdir -p .ai/guidelines
+bash "$AQ" rules >.ai/guidelines/agent-queue.md
+boost_file() {
+    printf '<laravel-boost-guidelines>\n=== foundation rules ===\n\nx\n\n=== .ai/agent-queue rules ===\n\n%s\n\n=== other rules ===\n\ny\n</laravel-boost-guidelines>\n' "$1" >"$2"
+}
+boost_file "$(cat .ai/guidelines/agent-queue.md)" CLAUDE.md
+boost_file "$(sed 's/  */   /g' .ai/guidelines/agent-queue.md)" AGENTS.md
+run_aq rules --check
+check "the guideline and both renderings (one with other spaces): exit 0" eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 3 ]'
+sed -i 's/$/\r/' CLAUDE.md
+run_aq rules --check
+check "a rendering with CR LF line ends: still the same (exit $CODE)" [ "$CODE" = 0 ]
+boost_file "$(sed 's/Codex reviews/Codex reviews twice/' .ai/guidelines/agent-queue.md)" AGENTS.md
+run_aq rules --check
+check "a stale rendering in AGENTS.md: exit 4, only it named" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "отличается AGENTS.md" && [ "$(grep -c "^отличается" <<<"$OUT")" = 1 ]'
+printf '<laravel-boost-guidelines>\n=== foundation rules ===\nx\n</laravel-boost-guidelines>\n' >AGENTS.md
+run_aq rules --check
+check "no section in AGENTS.md: exit 4" eval '[ "$CODE" = 4 ] && contains "$OUT" "отличается AGENTS.md"'
+run_aq rules --write
+same 1 "$CODE" "an unknown argument: exit 1"
+
+echo "# rules, files"
+P="$T/files"
+new_project "$P" "$(config files acme/files master "make test" "No real data." | jq '.entry_rule = "files"')"
+cd "$P"
+printf '# Project rules\n\nKeep this.\n' >CLAUDE.md
+run_aq rules
+check "files: both files written" eval '[ "$CODE" = 0 ] && contains "$OUT" "записано  CLAUDE.md" && contains "$OUT" "записано  AGENTS.md"'
+check "files: the text before the block kept" eval '[ "$(head -n 3 CLAUDE.md)" = "$(printf "# Project rules\n\nKeep this.")" ]'
+printf '\nAfter the block.\n' >>CLAUDE.md
+first="$(cat CLAUDE.md)"
+run_aq rules
+same "без изменений CLAUDE.md|$first" "$(head -n 1 <<<"$OUT")|$(cat CLAUDE.md)" "files: a repeat changes nothing"
+run_aq rules --check
+check "files: --check after writing: exit 0" [ "$CODE" = 0 ]
+jq '.tests.full = "make check"' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json
+run_aq rules --check
+check "files: another tests.full: --check exits 4" [ "$CODE" = 4 ]
+run_aq rules
+check "files: rewritten, the text around kept" \
+    eval 'contains "$(cat CLAUDE.md)" "run the full \`make check\`" && contains "$(cat CLAUDE.md)" "Keep this." && contains "$(cat CLAUDE.md)" "After the block." && [ "$(grep -c "agent-queue:begin" CLAUDE.md)" = 1 ]'
+sed -i '/agent-queue:end/d' AGENTS.md
+cp AGENTS.md "$T/agents.half"
+run_aq rules
+check "files: a begin without an end is an error, the file untouched" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "out of order or more than once (b)" && cmp -s AGENTS.md "$T/agents.half"'
+
+echo "# rules: markers, CR LF, values with braces, failed reads"
+cd "$P"
+cp CLAUDE.md "$T/claude.before"
+{ printf '%s\n' '<!-- agent-queue:end -->' 'between'; printf '%s\n' '<!-- agent-queue:begin (agent-queue rules writes this block; edit templates/agent-queue.md of the kit or the config) -->'; printf 'tail\n'; } >AGENTS.md
+cp AGENTS.md "$T/agents.reversed"
+run_aq rules
+check "reversed markers: exit 1, the file byte for byte as it was" eval '[ "$CODE" = 1 ] && cmp -s AGENTS.md "$T/agents.reversed" && contains "$ERR" "out of order"'
+run_aq rules --check
+same 1 "$CODE" "reversed markers: --check is an error (1), not «different» (4)"
+rm AGENTS.md
+bash "$AQ" rules >/dev/null
+sed -i 's/$/\r/' CLAUDE.md
+run_aq rules
+check "CR LF line ends: the block is found, nothing appended" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "без изменений CLAUDE.md" && [ "$(grep -c "agent-queue:begin" CLAUDE.md)" = 1 ]'
+jq '.data_rule = "Write {{customer_name}} and {{tests.full}} as placeholders."' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json
+run_aq rules
+check "a value with braces is inserted as written, not read as a placeholder" \
+    eval '[ "$CODE" = 0 ] && contains "$(cat AGENTS.md)" "Write {{customer_name}} and {{tests.full}} as placeholders. Describe"'
+chmod 000 AGENTS.md
+run_aq rules --check
+chmod 644 AGENTS.md
+same 1 "$CODE" "an unreadable AGENTS.md: --check is an error (1)"
+P2="$T/satu-plus"
+cd "$P2"
+chmod 000 .ai/guidelines/agent-queue.md
+run_aq rules --check
+chmod 644 .ai/guidelines/agent-queue.md
+same 1 "$CODE" "boost: an unreadable guideline is an error (1), not «different»"
+
+echo "# the run-list loop of the adapter"
+LOOP="$(awk '/^c=""; while :;/ { f = 1 } f { print } f && /; done$/ { exit }' "$ADAPTER" | sed 's|<repo>|acme/shop|g; s/<N>/955/g')"
+check "run-list loop found in orca.md" [ -n "$LOOP" ]
+cat >"$T/bin/orca" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in
+    *" --cursor "*)
+        case "${PAGE2:-}" in
+            error) echo '{"ok":false,"error":{"code":"runtime_timeout"}}'; exit 1 ;;
+            empty) echo '{"ok":true,"result":{}}' ;;
+            *) echo '{"ok":true,"result":{"runs":[{"objective":"Issue #955: from a project copy","id":"run_old","coordinator_handle":"term_old","created_at":"2026-01-01T00:00:00Z"},{"objective":"Issue acme/other#955: other","id":"run_other_repo","coordinator_handle":"t","created_at":"2026-01-01T00:00:00Z"}],"nextCursor":null}}' ;;
+        esac ;;
+    *) echo '{"ok":true,"result":{"runs":[{"objective":"Issue acme/shop#955: retitled","id":"run_kit","coordinator_handle":"term_kit","created_at":"2026-01-03T00:00:00Z"},{"objective":"Issue acme/shop#9550: other","id":"run_9550","coordinator_handle":"t","created_at":"2026-01-02T00:00:00Z"}],"nextCursor":"page-2"}}' ;;
+esac
+STUB
+chmod 700 "$T/bin/orca"
+loop() { PATH="$T/bin:$PATH" PAGE2="$1" bash -c "$LOOP" >"$T/loop.out" 2>"$T/loop.err"; }
+status=0; loop ok || status=$?
+same "0 run_kit,run_old" "$status $(jq -rs 'map(.id) | join(",")' "$T/loop.out")" \
+    "the loop finds this repository's Run and the old one of a project copy, not #9550 or another repository's"
+status=0; loop error || status=$?
+check "a failing page 2 exits non-zero (not the end of the list)" [ "$status" -ne 0 ]
+status=0; loop empty || status=$?
+check "page 2 without runs exits non-zero" [ "$status" -ne 0 ]
+
+finish
