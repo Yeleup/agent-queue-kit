@@ -8,6 +8,9 @@
 #                                        merge-lock, review-check, test-result, merge, sync-main, after-merge-done,
 #                                        sync-open
 #                                        (lib/queue.sh)
+#   agent-queue enqueue --kit <title> [file|-] | list --kit
+#                                        the same in the kit's own queue, from any directory: the project of the
+#                                        projects file (~/.config/agent-queue-kit/projects) named agent-queue-kit
 #   agent-queue watchdog <main checkout> one check of the queue watchdog of that project (watchdog/watchdog.sh); the
 #                                        systemd unit agent-queue-watchdog@.service runs it
 #   agent-queue install | init | doctor [--all]
@@ -70,6 +73,7 @@ require_tools() {
 
 MAIN=""
 RESOLVED=""
+KIT_PROJECT=agent-queue-kit
 # Sets MAIN and RESOLVED from the current directory; a missing or invalid config ends the command.
 load_project() {
     local status=0
@@ -101,6 +105,24 @@ export_project() {
     read_value AQ_TESTS_FULL .tests.full
     read_value AQ_RECORDER .tests.recorder
     export AQ_MAIN AQ_RESOLVED AQ_PROJECT AQ_REPO AQ_BASE_BRANCH AQ_CACHE_DIR AQ_TESTS_FULL AQ_RECORDER
+}
+
+# The main checkout of the kit's own queue: the project of the projects file whose config names the project
+# agent-queue-kit. Only a main checkout counts: a line naming a worktree (whose files may say anything) is skipped, so
+# the config read here is the one the command then loads. AGENT_QUEUE_PROJECTS replaces the projects file (tests).
+kit_main() {
+    local projects="${AGENT_QUEUE_PROJECTS:-$HOME/.config/agent-queue-kit/projects}" list main resolved
+    list="$(aq_projects "$projects")" || fail "cannot read $projects."
+    while IFS= read -r main; do
+        [ -n "$main" ] && [ -f "$main/.agent-queue/config.json" ] || continue
+        resolved="$(cd "$main" 2>/dev/null && aq_find_main)" || continue
+        [ "$(realpath -m -- "$resolved")" = "$main" ] || continue
+        if [ "$(jq -r '.project // empty' "$main/.agent-queue/config.json" 2>/dev/null)" = "$KIT_PROJECT" ]; then
+            printf '%s\n' "$main"
+            return 0
+        fi
+    done <<<"$list"
+    fail "the kit's own queue is not connected: no project $KIT_PROJECT in $projects (agent-queue init in the kit's main checkout)."
 }
 
 # The version this command runs: the commit an activated copy was archived from (VERSION, filled in by git archive),
@@ -137,6 +159,7 @@ usage() {
 agent-queue — очередь агентов проекта (README.md кита)
 
   agent-queue setup-labels | enqueue <title> [file|-] | list | has-work | claim <owner> [issue]
+              enqueue --kit <title> [file|-] | list --kit       (очередь самого кита)
               owner <issue> [wait] | salvage <issue> | block <issue> <file|-> | release <issue>
               merge-lock acquire|release <owner> [wait] | review-check <file> <SHA> [issue]
               test-result <SHA> | merge <owner> <issue> <SHA> <review.json> <pr-body>
@@ -153,8 +176,29 @@ case "$COMMAND" in
     setup-labels | enqueue | list | has-work | claim | owner | salvage | block | release | merge-lock | review-check \
         | test-result | merge | sync-main | after-merge-done | sync-open)
         require_tools git gh jq flock tar
+        # --kit: the kit's own queue, whatever the current directory; a body file is found from where the command started.
+        kit_queue=no
+        if [ "${2:-}" = --kit ]; then
+            kit_queue=yes
+            case "$COMMAND" in
+                enqueue)
+                    body="${4:-}"
+                    if [ -n "$body" ] && [ "$body" != - ]; then
+                        body="$(realpath -e -- "$body")" || fail "cannot find the body file $4."
+                    fi
+                    set -- enqueue "${3:-}" ${body:+"$body"}
+                    ;;
+                list) set -- list ;;
+                *) fail "--kit goes only with enqueue and list." ;;
+            esac
+            main="$(kit_main)" || exit "$FAIL"
+            cd "$main" || fail "cannot enter $main."
+        fi
         load_project
         export_project
+        # The project loaded is the one chosen: never a queue of another repository.
+        [ "$kit_queue" = no ] || [ "$AQ_PROJECT" = "$KIT_PROJECT" ] \
+            || fail "$MAIN is the project $AQ_PROJECT, not $KIT_PROJECT: fix the projects file."
         [ -f "$KIT/lib/queue.sh" ] && [ -r "$KIT/lib/queue.sh" ] \
             || fail "$KIT/lib/queue.sh is missing or unreadable: the kit copy is incomplete."
         # exec, so that a signal to agent-queue reaches the command itself. A successful exec drops the EXIT trap with

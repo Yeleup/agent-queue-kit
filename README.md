@@ -47,14 +47,22 @@ bin/activate                                   # проверенная копи
 
 - название `agent-queue-kit`, команда и навык `agent-queue` (навык с другим именем, чем проектный
   `implement-review`, не перекрывает его в непереведённых проектах);
-- кит дорабатывается как server-kit, но с обязательным ревью Codex перед push; собственная очередь кита отложена;
+- кит дорабатывается как server-kit, но с обязательным ревью Codex перед push;
 - репозиторий `Yeleup/agent-queue-kit` приватный.
+
+Приняты 27.10.2026:
+
+- у кита своя очередь, как у проектов (раздел «Как дорабатывать»): Claude делает, Codex ревьюит, PR вливается сам;
+  новую версию включает `bin/activate` отдельно от влития;
+- сессия проекта (satu-plus, sala и другие) изменение самой очереди только ставит задачей в очередь кита
+  (`agent-queue enqueue --kit`), а не делает сама и не ставит в очередь проекта — так говорит правило входа (v2).
 
 ## Команды
 
 | Команда | Что |
 |---|---|
 | `agent-queue <команда очереди>` | `setup-labels`, `enqueue`, `list`, `has-work`, `claim`, `owner`, `salvage`, `block`, `release`, `merge-lock`, `review-check`, `test-result`, `merge`, `sync-main` — аргументы, коды и вывод как у `queue.sh` satu-plus (описание каждой — в начале `lib/queue.sh`) |
+| `agent-queue enqueue --kit <title> [file\|-]`, `list --kit` | то же в очереди самого кита из любого каталога: кит — проект списка `~/.config/agent-queue-kit/projects` с `project` `agent-queue-kit`; файл задачи ищется от текущего каталога |
 | `agent-queue sync-main <owner>` | под блокировкой мержа `<owner>`: fast-forward основного чекаута, запись `last-sync.json`, в ответе — шаги `after_merge` (`steps`) и заметки (`notes`); незавершённое прошлое обновление доводится первым |
 | `agent-queue after-merge-done <owner> <SHA> [--failed <i>…]` | закрыть запись обновления после шагов; номера упавших шагов остаются в записи |
 | `agent-queue sync-open` | открытое обновление основного чекаута: `{record, abandoned}` (код 0), нет такого — код 3, ошибка (в том числе битый журнал) — код 1; брошенное (`abandoned`) `has-work` считает работой |
@@ -128,7 +136,8 @@ bin/activate                                   # проверенная копи
 
 Правило входной сессии и ревьюера остаётся в проекте, а не в глобальном `~/.claude/CLAUDE.md`: его видят Claude и
 Codex, в том числе те, кто читает только репозиторий, а значения у проектов разные. Первая строка правила —
-`<!-- agent-queue rule v<N> -->`.
+`<!-- agent-queue rule v<N> -->`. С v2 правило отправляет просьбу изменить саму очередь (команду, навык, сторож, формат
+итога, шаблон правила) в очередь кита (`agent-queue enqueue --kit`): в проекте её не делают, даже «сразу» или «сделай сам».
 
 | Шаблон | Что |
 |---|---|
@@ -196,7 +205,7 @@ journalctl --user -u 'agent-queue-watchdog@*' -n 20
 | `bin/agent-queue` | вход: поиск проекта, конфиг, PATH, проверка инструментов |
 | `lib/config.sh` | чтение и проверка `config.json` через `jq` |
 | `lib/queue.sh` | команды очереди (перенесённый `queue.sh` satu-plus) |
-| `reference/test-result.sh` | эталонная запись итога тестов (формат версии 2) |
+| `reference/test-result.sh` | эталонная запись итога тестов (формат версии 3); ею же пишет итог очередь кита |
 | `<cache_dir>/last-sync.json` | последнее обновление основного чекаута: `{old, target, completed, planned, owner, started_at, steps, notes, failed, finished_at}` |
 | `<cache_dir>/last-claim` | время последнего `claim` (для сторожа) |
 | `skill/agent-queue/` | навык координатора и адаптер Orca |
@@ -205,12 +214,22 @@ journalctl --user -u 'agent-queue-watchdog@*' -n 20
 | `watchdog/` | `watchdog.sh` и шаблоны юнитов `agent-queue-watchdog@.service`, `.timer` |
 | `<cache_dir>/watchdog/` | журнал и состояние сторожа проекта |
 | `docs/test-result.md` | формат итога и как подключить запись к своей команде тестов (пример `Makefile`) |
-| `tests/` | `run.sh` — все проверки, `shellcheck.sh`, сценарии по командам |
+| `tests/` | `run.sh` — все проверки, `full.sh` — они же с записью итога (`tests.full` очереди кита), `shellcheck.sh`, сценарии по командам |
+| `.agent-queue/`, `orca.yaml`, `CLAUDE.md`, `AGENTS.md` | очередь самого кита: конфиг и правила заданий, подготовка worktree Orca, правило входа (`entry_rule: files`) |
 | `VERSION` | коммит, из которого собрана копия (`git archive` подставляет его сам) |
 
 ## Как дорабатывать
 
-Как server-kit, но с обязательным ревью Codex: ошибка в ките останавливает очереди всех проектов сразу.
+Ошибка в ките останавливает очереди всех проектов сразу, поэтому изменение без ревью Codex в `master` не попадает.
+
+Обычный путь — очередь кита: сессия в основном чекауте кита ставит задачу (`agent-queue enqueue`, правило входа в
+`CLAUDE.md`), сессия проекта — `agent-queue enqueue --kit`. Автоматизация Orca «agent-queue-kit: очередь агентов» берёт
+задачу: Claude делает в worktree, `tests/full.sh` записывает итог, Codex ревьюит, PR вливается после чистого ревью.
+Влитое ещё не работает: координаторы всех проектов запускают включённую версию. Включает её `bin/activate` в основном
+чекауте кита, потом `~/.local/share/agent-queue-kit/current/bin/agent-queue install`; это делает владелец или сессия
+после approve Codex (заметка `after_merge` напоминает в итоговом комментарии задачи).
+
+Без очереди («сделай сам» в сессии кита, или пока очередь кита не работает):
 
 1. Правка в репозитории кита.
 2. `tests/run.sh` зелёный.
@@ -225,13 +244,15 @@ journalctl --user -u 'agent-queue-watchdog@*' -n 20
    Замечания исправляются, ревью повторяется на новом SHA, пока не approve.
 4. Коммит с «ревью Codex: approve, раунд k» в сообщении, push в `master`.
 
-Просьба изменить очередь, высказанная в сессии проекта, делается здесь по этим шагам, а не задачей в очереди проекта.
+Просьба изменить очередь, высказанная в сессии проекта, ставится задачей в очередь кита (`agent-queue enqueue --kit`), а не
+делается в проекте и не ставится в очередь проекта.
 
 ## Проверка
 
 ```bash
 tests/run.sh            # shellcheck и все сценарии
 tests/run.sh config     # только сценарии, в имени которых есть слово
+tests/full.sh           # то же с записью итога в кэш очереди кита (полная команда тестов её заданий)
 AQ_COMPARE_QUEUE=~/PhpstormProjects/Projects/noticeup/satu-plus/.ai/skills/implement-review/queue.sh \
     bash tests/merge-check.sh   # вдобавок: отказы merge, review-check и test-result отвечают как старая копия
 ```

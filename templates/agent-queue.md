@@ -1,4 +1,4 @@
-<!-- agent-queue rule v1 -->
+<!-- agent-queue rule v2 -->
 # Agent Task Queue
 
 Code changes are done through a queue of GitHub issues (label `agent`) worked by coordinators that follow the `agent-queue` skill: Claude implements, Codex reviews, the PR is merged after a clean review.
@@ -16,6 +16,7 @@ When the user asks an entry session for a code change (feature, bug fix, refacto
 - If the user says «сразу» (now): enqueue it. Only in an Orca terminal (`ORCA_TERMINAL_HANDLE` is set), claim that issue yourself (`agent-queue claim "orca:$ORCA_TERMINAL_HANDLE" <number>`) and coordinate it per the `agent-queue` skill; anywhere else say that the Orca automation picks it up within a few minutes.
 - If the user says «сделай сам» or «без очереди»: do the change yourself in this session, without the queue.
 - The queue's settings (`.agent-queue/`) are changed by the owner only, never through the queue.
+- The queue itself — the `agent-queue` command and skill, the watchdog, the test result format and the kit's reference recorder, this rule's template — is the code of agent-queue-kit. Outside the kit's own repository a request to change it is only enqueued, in the kit's queue: `agent-queue list --kit`, then `agent-queue enqueue --kit "<short Russian title>" <file>` (the rules for the issue body above apply; describe this project's case in general terms). It never goes into this project's queue and is never changed from this session, «сразу» and «сделай сам» included.
 
 Questions, analysis, code review, SQL for production data fixes and other work that does not change repository files are answered directly, without the queue.
 

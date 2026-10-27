@@ -244,6 +244,18 @@ record() {
     rm -f "$R/untracked.txt"
 }
 
+# record_v2 <sha> [<php exit>]: a run file of format 2 for <sha>, as the copy of the recorder in a project writes it
+# (full, and green with <php exit> 0, the default).
+record_v2() {
+    local sha="$1" php_exit="${2:-0}"
+    mkdir -p "$RESULTS/$sha"
+    jq -n --arg sha "$sha" --arg wt "$R" --argjson e "$php_exit" '{version: 2, sha: $sha, head_after: $sha, worktree: $wt,
+        test_args: "--compact", filtered: false, clean_before: true, clean_after: true, clean: true,
+        js: {files: 2, all_files: 2, complete: true, ran: true, exit: 0, summary: "tests 2, pass 2, fail 0"},
+        php: {ran: true, exit: $e, summary: "Tests: 3 passed (5 assertions)"}, exit: $e, full: true, green: ($e == 0),
+        started_at: "2026-10-21T00:00:00Z", finished_at: "2026-10-21T00:01:00Z"}' >"$RESULTS/$sha/v2-$php_exit.json"
+}
+
 # merge <args...>: run queue.sh merge in the clone; sets OUT, ERR, CODE.
 merge() {
     CODE=0
@@ -336,8 +348,8 @@ tr_run "$B"
 check "test-result: a full green run survives later filtered and failed runs (3 files)" \
     [ "$CODE" = 0 -a "$(jq -r '.full and .green' <<<"$OUT")" = true -a "$(find "$RESULTS/$B" -name '*.json' | wc -l)" = 3 ]
 check "test-result: summaries from the writer" \
-    [ "$(jq -r '.js.summary + " | " + .php.summary' <<<"$OUT")" = "tests 2, pass 2, fail 0 | Tests: 3 passed (5 assertions)" ]
-check "test-result: the writer's format is version 2" [ "$(jq -r .version <<<"$OUT")" = 2 ]
+    [ "$(jq -r '[.steps[].summary] | join(" | ")' <<<"$OUT")" = "tests 2, pass 2, fail 0 | Tests: 3 passed (5 assertions)" ]
+check "test-result: the writer's format is version 3" [ "$(jq -r .version <<<"$OUT")" = 3 ]
 # Version 1 called a run with a narrowed JS collection full: such a file does not count.
 mkdir -p "$RESULTS/$M0"
 jq -n --arg sha "$M0" '{version: 1, sha: $sha, filtered: false, clean: true, full: true, green: true, exit: 0,
@@ -346,6 +358,10 @@ jq -n --arg sha "$M0" '{version: 1, sha: $sha, filtered: false, clean: true, ful
 tr_run "$M0"
 check "test-result: a full green file of format version 1 does not count (exit $CODE: $(tr '\n' ' ' <<<"$ERR"))" \
     [ "$CODE" = 4 -a -z "$OUT" -a "$(grep -c 'format version 1' <<<"$ERR")" = 1 ]
+# Format 2: what the project copies of the recorder made before format 3 still write.
+record_v2 "$M0"
+tr_run "$M0"
+check "test-result: a full green file of format version 2 counts (exit $CODE)" [ "$CODE" = 0 -a "$(jq -r .version <<<"$OUT")" = 2 ]
 fail_jq "$RESULTS/$B/" '*.json'
 tr_run "$B"
 rm -f "$T/bin/jq"
@@ -991,7 +1007,13 @@ if [ -n "$OLDQ" ] && [ "$BASE" = master ]; then
             bad "same answer: $name — kit exit $new_code: $(cat "$W/new.out"); old exit $old_code: $(cat "$W/old.out")"
         fi
     }
-    ready_world
+    # The old copies read format 2 only: every run of this block is a file of format 2.
+    compare_world() {
+        ready_world
+        rm -rf "${RESULTS:?}"
+        record_v2 "$B"
+    }
+    compare_world
     same_answer "review-check approve" review-check "$W/review.json" "$B" "$N"
     same_answer "review-check of another SHA" review-check "$W/review.json" "$M0" "$N"
     same_answer "review-check without a file" review-check "$W/none.json" "$B" "$N"
@@ -1003,14 +1025,16 @@ if [ -n "$OLDQ" ] && [ "$BASE" = master ]; then
     same_answer "merge of a SHA that is not the branch" merge "$OWNER_ID" "$N" "$M0" "$W/review.json" "$W/body.md"
     rm -rf "${RESULTS:?}/$B"
     same_answer "merge without a test run" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
-    record "$B" --compact 0
+    record_v2 "$B"
     review "$W/review.json" changes "$B" '[{"severity":"major","file":"app.txt","line":15,"summary":"bug"}]'
     same_answer "merge with changes" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
-    ready_world
+    compare_world
     rebase "echo more >>other.txt" \
         "sed -i 's/^line 15\$/line 15 changed differently/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
+    rm -rf "${RESULTS:?}"
+    record_v2 "$TS"
     same_answer "merge of a rebase that changed the code" merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"
-    ready_world
+    compare_world
     (cd "$W/seed" && git checkout -q "$BASE" && echo more >>other.txt && git commit -qam M1 && git push -q origin "$BASE")
     same_answer "merge on an outdated base" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
 fi

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "project": "agent-queue-kit",
+  "repo": "Yeleup/agent-queue-kit",
+  "base_branch": "master",
+  "tests": {
+    "full": "tests/full.sh",
+    "filtered": "tests/run.sh <Name>",
+    "recorder": "reference/test-result.sh"
+  },
+  "data_rule": "The issue never contains data from the projects of the queue — their databases, logs, coordinator caches, Orca terminals or production servers (names, phone numbers, message texts, ids of real customers, orders or contacts, tokens or keys).",
+  "entry_rule": "files",
+  "rebase_ignore": [],
+  "automation": { "name": "agent-queue-kit: очередь агентов", "trigger": "*/5 * * * *" },
+  "after_merge": [
+    { "note": "новая версия кита влита, но не включена: `bin/activate` в основном чекауте кита, затем `~/.local/share/agent-queue-kit/current/bin/agent-queue install` (README, «Как дорабатывать»)" },
+    { "if_changed": ["templates/agent-queue.md"],
+      "note": "шаблон правила входа изменился: после включения версии — `agent-queue rules` в каждом проекте очереди (boost: в .ai/guidelines/agent-queue.md и boost:update командой проекта), `agent-queue doctor --all`" }
+  ]
+}

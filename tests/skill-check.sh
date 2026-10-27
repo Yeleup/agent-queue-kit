@@ -2,8 +2,9 @@
 # Check of the skill, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
 # them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists, the
 # entry rule renders for the three projects of the design without a placeholder or an old path to queue.sh, rules
-# --check compares, the files mode writes only its own block and a repeat changes nothing, and the run-list loop of the
-# adapter, as written there, finds the Runs of this repository only and never reads a failed page as the end.
+# --check compares, the files mode writes only its own block and a repeat changes nothing, the setup hook of the kit's
+# own orca.yaml names a missing tool, and the run-list loop of the adapter, as written there, finds the Runs of this
+# repository only and never reads a failed page as the end.
 #
 #   bash tests/skill-check.sh
 set -euo pipefail
@@ -57,8 +58,10 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v1 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v2 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
+    check "$name: sends a change of the queue itself to the kit's queue" \
+        eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
 done
 check "satu-plus: tests.full, base and data_rule with & substituted as written" \
     eval 'contains "$SATU_RULE" "run the full \`make test-worktree\`" && contains "$SATU_RULE" "origin/master...HEAD" && contains "$SATU_RULE" "customer data & more. Describe"'
@@ -148,6 +151,23 @@ chmod 000 .ai/guidelines/agent-queue.md
 run_aq rules --check
 chmod 644 .ai/guidelines/agent-queue.md
 same 1 "$CODE" "boost: an unreadable guideline is an error (1), not «different»"
+
+echo "# the kit's own orca.yaml: setup names a missing tool"
+SETUP="$(awk '/^  setup: \|$/ { f = 1; next } f && /^  [^ ]/ { exit } f { sub(/^    /, ""); print }' "$KIT_ROOT/orca.yaml")"
+check "orca.yaml has a setup script" contains "$SETUP" "command -v"
+mkdir -p "$T/tools"
+for tool in bash git gh jq flock tar make script systemd-escape docker; do
+    printf '#!/bin/sh\n' >"$T/tools/$tool"
+    chmod +x "$T/tools/$tool"
+done
+CODE=0
+PATH="$T/tools" "$BASH" -c "$SETUP" >/dev/null 2>"$T/setup.err" || CODE=$?
+check "setup with every tool: exit 0 (exit $CODE: $(cat "$T/setup.err"))" [ "$CODE" = 0 ]
+rm "$T/tools/make" "$T/tools/docker"
+CODE=0
+PATH="$T/tools" "$BASH" -c "$SETUP" >/dev/null 2>"$T/setup.err" || CODE=$?
+check "setup without make, shellcheck and docker: exit 1, both named" \
+    eval '[ "$CODE" = 1 ] && grep -q "missing tools: make shellcheck-or-docker" "$T/setup.err"'
 
 echo "# the run-list loop of the adapter"
 LOOP="$(awk '/^c=""; while :;/ { f = 1 } f { print } f && /; done$/ { exit }' "$ADAPTER" | sed 's|<repo>|acme/shop|g; s/<N>/955/g')"

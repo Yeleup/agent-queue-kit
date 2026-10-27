@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Check of the test result record (format version 2): reference/test-result.sh, called from the example Makefile of
+# Check of the test result record (format version 3): reference/test-result.sh, called from the example Makefile of
 # docs/test-result.md exactly as the document shows it, and read back by `agent-queue test-result`. Covers a full run, a
 # narrowed or skipped JavaScript collection, a filter, a dirty tree, a HEAD that moves during the run, a project
-# without JavaScript tests, a custom TEST_RESULT_JS_GLOB, terminal output, failing steps and an unwritable directory.
+# without JavaScript tests, a custom TEST_RESULT_JS_GLOB, terminal output, failing steps and an unwritable directory;
+# then a project with steps of its own (TEST_RESULT_STEPS, TEST_RESULT_FULL_ARGS), as the kit's tests/full.sh records.
 #
 #   bash tests/test-result-check.sh
 #
@@ -100,8 +101,8 @@ mk() {
 count() { find "$RESULTS/${1:-$SHA}" -name '*.json' 2>/dev/null | wc -l; }
 # newest [SHA]: the result file written last.
 newest() { find "$RESULTS/${1:-$SHA}" -name '*.json' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-; }
-# field <jq expression>: of the newest result file.
-field() { jq -r "$1" "$(newest)"; }
+# field <jq expression>: of the newest result file; step("<name>") is that step of .steps, null when it did not run.
+field() { jq -r 'def step($n): first(.steps[]? | select(.name == $n)) // null; '"$1" "$(newest)"; }
 
 echo "# a full run"
 mk test TEST_RESULT_DIR=
@@ -111,11 +112,13 @@ mk test
 same "$plain_out|$plain_code" "$OUT|$CODE" "the same stdout and exit code with and without recording"
 same 1 "$(count)" "one file for the run"
 same true "$(field '.full and .green and .clean and (.filtered | not)')" "full, green, clean, not filtered"
-same "tests 2, pass 2, fail 0|Tests: 10 passed (25 assertions)" "$(field '.js.summary + "|" + .php.summary')" "the summaries"
+same "js tests 2, pass 2, fail 0|php Tests: 10 passed (25 assertions)" "$(field '[.steps[] | "\(.name) \(.summary)"] | join("|")')" \
+    "the steps in their order, with their summaries"
 same "2 2 true" "$(field '"\(.js.files) \(.js.all_files) \(.js.complete)"')" "node got the whole collection"
 same "$SHA $SHA $P" "$(field '"\(.sha) \(.head_after) \(.worktree)"')" "sha, head_after and the worktree"
-check "every field of format version 2" quiet jq -e '.version == 2 and has("test_args") and has("clean_before") and has("clean_after")
-    and has("exit") and has("started_at") and has("finished_at") and (.js | has("ran") and has("exit")) and (.php | has("ran") and has("exit"))' "$(newest)"
+check "every field of format version 3" quiet jq -e '.version == 3 and has("test_args") and has("clean_before") and has("clean_after")
+    and has("exit") and has("started_at") and has("finished_at") and (.js | keys) == ["all_files", "complete", "files"]
+    and .required == ["php"] and ([.steps[] | keys] | unique) == [["exit", "name", "summary"]] and (has("php") | not)' "$(newest)"
 res="$(cd "$P" && bash "$AQ" test-result "$SHA")"
 same "$(newest)" "$(jq -r .file <<<"$res")" "agent-queue test-result finds the run in <cache_dir>/test-results"
 
@@ -124,9 +127,9 @@ FAKE_PHP_EXIT=1 mk test TEST_RESULT_DIR=
 plain_code="$CODE"
 FAKE_PHP_EXIT=1 mk test
 same "$plain_code" "$CODE" "a failing PHP step keeps make's exit code"
-same "1 1 false" "$(field '"\(.exit) \(.php.exit) \(.green)"')" "a failing PHP step: exit 1, not green"
+same "1 1 false" "$(field '"\(.exit) \(step("php").exit) \(.green)"')" "a failing PHP step: exit 1, not green"
 FAKE_JS_EXIT=1 mk test
-same "1 false false" "$(field '"\(.js.exit) \(.php.ran) \(.full)"')" "a failing JS step stops the run: PHP did not run, not full"
+same "1 false false" "$(field '"\(step("js").exit) \(step("php") != null) \(.full)"')" "a failing JS step stops the run: PHP did not run, not full"
 mk test test_args="--compact --filter='a b'"
 same "true false" "$(field '"\(.filtered) \(.full)"')" "a filter: filtered, not full"
 same "--compact --filter='a b'" "$(field .test_args)" "the filter is recorded as given"
@@ -134,15 +137,15 @@ mapfile -d '' -t php_args <"$FAKE_PHP_ARGS"
 same "4|artisan|test|--compact|--filter=a b" "${#php_args[@]}|$(IFS='|'; printf '%s' "${php_args[*]}")" \
     "and reaches the PHP step with its quoting: --filter=a b is one argument"
 mk test JS_TEST_FILES=tests/JavaScript/a.test.mjs
-same "0 1 2 false false" "$(field '"\(.js.exit) \(.js.files) \(.js.all_files) \(.js.complete) \(.full)"')" \
+same "0 1 2 false false" "$(field '"\(step("js").exit) \(.js.files) \(.js.all_files) \(.js.complete) \(.full)"')" \
     "a narrowed JS collection passes but is not full"
 mk test JS_TEST_FILES=
-same "false 0 false" "$(field '"\(.js.ran) \(.js.files) \(.full)"')" "a skipped JS collection: not full"
+same "false 0 false" "$(field '"\(step("js") != null) \(.js.files) \(.full)"')" "a skipped JS collection: not full"
 FAKE_JS_NO_TOTALS=1 mk test
-same "true null false false" "$(field '"\(.js.complete) \(.js.summary) \(.full) \(.green)"')" \
+same "true null false false" "$(field '"\(.js.complete) \(step("js").summary) \(.full) \(.green)"')" \
     "the whole JS collection but no totals from node: not full"
 FAKE_PHP_NO_SUMMARY=1 mk test
-same "0 0 null true false" "$(field '"\(.exit) \(.php.exit) \(.php.summary) \(.full) \(.green)"')" \
+same "0 0 null true false" "$(field '"\(.exit) \(step("php").exit) \(step("php").summary) \(.full) \(.green)"')" \
     "a passing PHP step without Pest's summary: full but not green"
 touch "$P/untracked.txt"
 mk test
@@ -181,7 +184,7 @@ check "in a terminal node shows its spec reporter with colours, and so does the 
     eval 'contains "$rec_term" "$(printf "\033[34mℹ tests 2")" && contains "$plain_term" "$(printf "\033[34mℹ tests 2")"'
 check "in a terminal Pest's summary is coloured" contains "$rec_term" "$(printf '\033[32mTests:')"
 same "$((before + 1)) tests 2, pass 2, fail 0|Tests: 10 passed (25 assertions)|true" \
-    "$(count) $(field '.js.summary + "|" + .php.summary + "|" + (.green | tostring)')" "the terminal run is recorded, colours and CR LF parsed"
+    "$(count) $(field 'step("js").summary + "|" + step("php").summary + "|" + (.green | tostring)')" "the terminal run is recorded, colours and CR LF parsed"
 mk test TEST_RESULT_DIR=/proc/no-such-dir
 check "an unwritable result directory: exit 0, the same output, stderr is one warning line" \
     eval '[ "$CODE" = 0 ] && [ "$OUT" = "$plain_out" ] && [ "$(grep -c "" <<<"$ERR")" = 1 ] && [[ "$ERR" == test-result:* ]]'
@@ -189,7 +192,7 @@ mk test TEST_RESULT_DIR=relative/results
 check "a relative result directory: nothing in the checkout, one warning line, exit 0" \
     eval '[ "$CODE" = 0 ] && [ ! -e "$P/relative" ] && [ "$(grep -c "" <<<"$ERR")" = 1 ] && [[ "$ERR" == test-result:* ]] && [ -z "$(git -C "$P" status --porcelain)" ]'
 FAKE_JS_CRLF=1 mk test
-same "tests 2, pass 2, fail 0" "$(field .js.summary)" "CR LF line ends written into the record are parsed"
+same "tests 2, pass 2, fail 0" "$(field 'step("js").summary')" "CR LF line ends written into the record are parsed"
 AGENT_QUEUE_CACHE_DIR="$T/queue  cache" mk test
 check "a cache directory with two spaces in a row: the run lands there as written" \
     test -n "$(find "$T/queue  cache/test-results/$SHA" -name '*.json' 2>/dev/null)"
@@ -226,6 +229,155 @@ mk test
 res="$(cd "$P" && bash "$AQ" test-result "$SHA" 2>/dev/null || true)"
 same true "$(jq -r '.green' <<<"${res:-{\}}")" "without AGENT_QUEUE_CACHE_DIR the Makefile's default is the kit's default cache_dir"
 export AGENT_QUEUE_CACHE_DIR="$T/cache"
+
+echo "# a project with steps of its own (format 3)"
+P="$T/own-steps"
+new_project "$P" "$CONFIG"
+mkdir -p "$P/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$P/docker/test-result.sh"
+git -C "$P" add -A
+git -C "$P" commit -q -m recorder
+SHA="$(git -C "$P" rev-parse HEAD)"
+export TEST_RESULT_STEPS=suite TEST_RESULT_FULL_ARGS="" TEST_RESULT_ARGS=""
+# own <exit> [<output>] [<step name>]: one recorded run of a step (default suite) that prints <output> (default: a line,
+# a blank line, then «все проверки прошли» with blanks around it) and exits with <exit>; sets CODE (the run's) and ERR.
+own() {
+    local run output="${2-$'проверка 1\n\n  все   проверки прошли  '}" name="${3:-suite}"
+    run="$(mktemp -u -t check-run.XXXXXXXX)"
+    CODE=0
+    (cd "$P" && bash docker/test-result.sh start "$run" "$RESULTS" && status=0 \
+        && { bash docker/test-result.sh step "$run" "$name" sh -c 'printf "%s\n" "$1"; exit "$2"' sh "$output" "$1" >/dev/null || status=$?; } \
+        && bash docker/test-result.sh finish "$run" "$status" && exit "$status") 2>"$T/err" || CODE=$?
+    ERR="$(cat "$T/err")"
+}
+# notes <SHA>: agent-queue test-result of the commit; sets NOTES (what it says on stderr about the runs) and CODE.
+notes() {
+    CODE=0
+    (cd "$P" && bash "$AQ" test-result "$1") >/dev/null 2>"$T/err" || CODE=$?
+    NOTES="$(cat "$T/err")"
+}
+own 0
+same "3 true true false [\"suite\"] suite|0|все проверки прошли" \
+    "$(field '"\(.version) \(.full) \(.green) \(.filtered) \(.required | tojson) " + ([.steps[] | "\(.name)|\(.exit)|\(.summary)"] | join(","))')" \
+    "TEST_RESULT_STEPS=suite with full args \"\": full and green, the last non-empty line as the summary, blanks collapsed"
+res="$(cd "$P" && bash "$AQ" test-result "$SHA")"
+same "$(newest)" "$(jq -r .file <<<"$res")" "agent-queue test-result takes a full green run of format 3"
+git -C "$P" commit -q --allow-empty -m next
+SHA="$(git -C "$P" rev-parse HEAD)"
+own 1
+same "1 true false" "$CODE $(field '"\(.full) \(.green)"')" "a failing step: the run's exit code kept, full, not green"
+notes "$SHA"
+check "test-result names the failing step" contains "$NOTES" "step suite: exit 1"
+own 0 ""
+same "null false" "$(field '"\(step("suite").summary) \(.green)"')" "a step without output: no summary, not green"
+notes "$SHA"
+check "test-result says the step has no summary" contains "$NOTES" "no summary of step suite"
+TEST_RESULT_STEPS="suite lint" own 0
+same "false false" "$(field '"\(.full) \(.green)"')" "a required step that did not run: not full"
+notes "$SHA"
+check "test-result names the step that did not run" contains "$NOTES" "steps did not run: lint"
+TEST_RESULT_ARGS=merge own 0
+same "true false merge" "$(field '"\(.filtered) \(.full) \(.test_args)"')" "args other than TEST_RESULT_FULL_ARGS: filtered"
+TEST_RESULT_STEPS=$'suite\nlint' own 0
+same "[\"suite\",\"lint\"] false" "$(field '"\(.required | tojson) \(.full)"')" "required steps on two lines: both required, lint missing, not full"
+TEST_RESULT_STEPS=$' \n\t' own 0
+same "[] false false" "$(field '"\(.required | tojson) \(.full) \(.green)"')" "required steps of blanks only: no requirement met, not full"
+notes "$SHA"
+check "test-result says there are no required steps" contains "$NOTES" "no required steps (TEST_RESULT_STEPS)"
+TEST_RESULT_STEPS='' own 0
+same "[] false" "$(field '"\(.required | tojson) \(.full)"')" "TEST_RESULT_STEPS set but empty: not the default php, no requirement met, not full"
+TEST_RESULT_STEPS="suite Bad/x" own 0
+same "false" "$(field .full)" "a required name that cannot be a step: not full"
+own 0 "x" Bad/name
+check "a step name that cannot be a file name: the step runs, one warning, nothing of it recorded" \
+    eval '[ "$CODE" = 0 ] && [ "$(grep -c "" <<<"$ERR")" = 1 ] && contains "$ERR" "runs unrecorded"'
+same "[] false false" "$(field '"\(.steps | tojson) \(.full) \(.green)"')" "and a run without any recorded step is not full"
+notes "$SHA"
+check "test-result: no step ran" contains "$NOTES" "no step ran"
+# The list of steps cannot be written (other notes can), with errexit exported to the recorder: the step still runs.
+run="$(mktemp -u -t check-run.XXXXXXXX)"
+OUT="$(cd "$P" && export SHELLOPTS && set -o errexit && code=0 && bash docker/test-result.sh start "$run" "$RESULTS" \
+    && : >"$run/steps" && chmod 000 "$run/steps" \
+    && { bash docker/test-result.sh step "$run" suite sh -c 'echo "все проверки прошли"; exit 3' || code=$?; } \
+    && chmod 600 "$run/steps" && bash docker/test-result.sh finish "$run" "$code" && echo "finish ok, step exit $code")" || true
+check "errexit exported and the list of steps unwritable: the step runs, its output and exit code kept, the run not full" \
+    eval 'contains "$OUT" "все проверки прошли" && contains "$OUT" "finish ok, step exit 3" && [ "$(field "[.full, .exit, .steps] | tojson")" = "[false,3,[]]" ]'
+# The caller's exported shell options reach the test command unchanged, recorded or not: errexit stops it at `false`.
+opts_step() {
+    (cd "$P" && export SHELLOPTS && set -o errexit -o pipefail && bash docker/test-result.sh step "$1" suite bash -c 'false; echo after-false') \
+        2>/dev/null || echo "exit $?"
+}
+direct="$(cd "$P" && export SHELLOPTS && set -o errexit -o pipefail && bash -c 'false; echo after-false' || echo "exit $?")"
+run="$(mktemp -u -t check-run.XXXXXXXX)"
+(cd "$P" && bash docker/test-result.sh start "$run" "$RESULTS")
+recorded="$(opts_step "$run")"
+(cd "$P" && bash docker/test-result.sh finish "$run" 1)
+unrecorded="$(opts_step "$T/no-such-run")"
+same "exit 1|exit 1|exit 1" "$direct|$recorded|$unrecorded" \
+    "SHELLOPTS=errexit:pipefail exported: the command stops at false directly, in a recorded step and in an unrecorded one"
+run="$(mktemp -u -t check-run.XXXXXXXX)"
+(cd "$P" && bash docker/test-result.sh start "$run" "$RESULTS")
+out="$(cd "$P" && set +u && export SHELLOPTS && bash docker/test-result.sh step "$run" suite bash -c 'echo "${NO_SUCH_VARIABLE}set-u-off"' 2>&1)"
+# Finished as failed: a green run here would count for the files below.
+(cd "$P" && bash docker/test-result.sh finish "$run" 1)
+same "set-u-off" "$out" "SHELLOPTS without nounset exported: the recorder's own nounset does not reach the command"
+# A step that is a bash builtin runs as bash runs it, recorded or not.
+run="$(mktemp -u -t check-run.XXXXXXXX)"
+(cd "$P" && bash docker/test-result.sh start "$run" "$RESULTS")
+recorded="$(cd "$P" && bash docker/test-result.sh step "$run" suite eval 'printf "%s\n" "builtin ran"' 2>&1; echo "exit $?")"
+(cd "$P" && bash docker/test-result.sh finish "$run" 1)
+unrecorded="$(cd "$P" && bash docker/test-result.sh step "$T/no-such-run" suite eval 'printf "%s\n" "builtin ran"' 2>&1; echo "exit $?")"
+same "builtin ran exit 0|builtin ran exit 0" "$(tr '\n' ' ' <<<"$recorded" | sed 's/ $//')|$(tr '\n' ' ' <<<"$unrecorded" | sed 's/ $//')" \
+    "a builtin as the step (eval): it runs and exits 0, recorded and unrecorded"
+# Files the recorder never writes: agent-queue test-result reads them without failing and does not count them.
+jq -n --arg sha "$SHA" '{version: 3, sha: $sha, filtered: false, clean: true, js: {files: 0, all_files: 0, complete: true},
+    required: [], steps: [], exit: 0, full: true, green: true, finished_at: "2026-10-27T00:00:00Z"}' >"$RESULTS/$SHA/forged-1.json"
+jq -n --arg sha "$SHA" '{version: 3, sha: $sha, filtered: false, clean: true, js: {files: 0, all_files: 0, complete: true},
+    required: ["suite"], steps: "suite", exit: 0, full: true, green: true, finished_at: "2026-10-27T00:00:01Z"}' >"$RESULTS/$SHA/forged-2.json"
+jq -n --arg sha "$SHA" '{version: 3, sha: $sha, filtered: false, clean: true, js: {files: 0, all_files: 0, complete: true},
+    required: ["suite"], steps: [{name: "suite", exit: 1, summary: "x"}], exit: 0, full: true, green: true,
+    finished_at: "2026-10-27T00:00:02Z"}' >"$RESULTS/$SHA/forged-3.json"
+notes "$SHA"
+check "test-result: format 3 «full green» without required steps, with steps that are not a list or a failed step does not count (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && contains "$NOTES" "forged-1.json: no step ran, no required steps" && contains "$NOTES" "forged-2.json: no step ran, steps did not run: suite" && contains "$NOTES" "forged-3.json: step suite: exit 1"'
+unset TEST_RESULT_STEPS TEST_RESULT_FULL_ARGS TEST_RESULT_ARGS
+
+echo "# the kit's own tests/full.sh"
+# A copy of the kit with its own queue's config and a stand-in tests/run.sh (the real one would run this check again).
+P="$T/kit-copy"
+new_project "$P" '{"version": 1, "project": "agent-queue-kit", "repo": "acme/agent-queue-kit",
+    "tests": {"full": "tests/full.sh", "recorder": "reference/test-result.sh"}, "data_rule": "No real data.",
+    "automation": {"name": "agent-queue-kit: очередь агентов", "trigger": "*/5 * * * *"}}'
+mkdir -p "$P/bin" "$P/lib" "$P/tests" "$P/reference"
+cp "$KIT_ROOT/bin/agent-queue" "$P/bin/"
+cp "$KIT_ROOT"/lib/*.sh "$P/lib/"
+cp "$KIT_ROOT/reference/test-result.sh" "$P/reference/"
+cp "$KIT_ROOT/tests/full.sh" "$P/tests/"
+printf '#!/usr/bin/env bash\necho "shellcheck  ок"\necho "все проверки прошли"\nexit "${FAKE_RUN_EXIT:-0}"\n' >"$P/tests/run.sh"
+git -C "$P" add -A
+git -C "$P" commit -q -m kit
+SHA="$(git -C "$P" rev-parse HEAD)"
+full_sh() {
+    CODE=0
+    (cd "$T" && bash "$P/tests/full.sh" "$@") >/dev/null 2>"$T/err" || CODE=$?
+    ERR="$(cat "$T/err")"
+}
+full_sh
+same "0 3 true true \"\" [\"kit\"] kit|0|все проверки прошли" \
+    "$CODE $(field '"\(.version) \(.full) \(.green) \(.test_args | tojson) \(.required | tojson) " + ([.steps[] | "\(.name)|\(.exit)|\(.summary)"] | join(","))')" \
+    "tests/full.sh from another directory: a full green run of the step kit in the queue's cache"
+res="$(cd "$P" && bash "$AQ" test-result "$SHA" 2>/dev/null || true)"
+same "$(newest)" "$(jq -r '.file // empty' <<<"${res:-{\}}")" "agent-queue test-result takes it"
+full_sh merge
+same "0 true false merge" "$CODE $(field '"\(.filtered) \(.full) \(.test_args)"')" "tests/full.sh <word>: filtered"
+FAKE_RUN_EXIT=1 full_sh
+same "1 false" "$CODE $(field .green)" "failing checks: their exit code, not green"
+before="$(count)"
+TEST_RESULT_DIR='' full_sh
+same "0 $before" "$CODE $(count)" "TEST_RESULT_DIR=: the checks run, nothing recorded"
+rm "$P/.agent-queue/config.json"
+full_sh
+same "0 $before" "$CODE $(count)" "no config of the queue: the checks run, nothing recorded"
 
 echo "# a commit older than the recorder"
 P="$T/old"

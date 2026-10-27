@@ -21,7 +21,8 @@ PROJECTS="$HOME/.config/agent-queue-kit/projects"
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh. repo view: $FAKE/repo-<dir name> or acme/<dir name>; issues in progress of a repository: $FAKE/inprogress/<owner>_<name>;
-# labels: $FAKE/labels (one per line); $FAKE/labels-fail makes label create fail.
+# labels: $FAKE/labels (one per line); $FAKE/labels-fail makes label create fail; issue create: the repository and a copy of
+# the body in $FAKE/created-repo and $FAKE/created-body.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/gh.calls"
 jq_expr="" args=() repo=""
@@ -43,6 +44,10 @@ case "${args[0]} ${args[1]}" in
         f="$FAKE/inprogress/${repo/\//_}"
         if [ -f "$f" ]; then jq -R '{number: tonumber}' "$f" | jq -s . | out; else echo '[]' | out; fi ;;
     "pr list") echo '[]' | out ;;
+    "issue create")
+        for ((i = 2; i < ${#args[@]}; i++)); do [ "${args[$i]}" != --body-file ] || cp "${args[$((i + 1))]}" "$FAKE/created-body"; done
+        printf '%s\n' "$repo" >"$FAKE/created-repo"
+        echo "https://github.com/$repo/issues/1" ;;
     "label list") touch "$FAKE/labels"; jq -R '{name: .}' "$FAKE/labels" | jq -s . | out ;;
     "label create")
         [ ! -f "$FAKE/labels-fail" ] || { echo "HTTP 502" >&2; exit 1; }
@@ -324,6 +329,11 @@ cp "$KIT_ROOT/reference/test-result.sh" docker/test-result.sh
 CODE=0
 OUT="$("$AQI" doctor 2>&1)" || CODE=$?
 check "doctor on a healthy project: exit 0, no «!!» (exit $CODE)" eval '[ "$CODE" = 0 ] && ! grep -q "!!" <<<"$OUT"'
+echo '{"version": 3}' >"$HOME/.cache/agent-queue-kit/new-shop/test-results/$(git rev-parse HEAD)/run3.json"
+touch -d '+30 seconds' "$HOME/.cache/agent-queue-kit/new-shop/test-results/$(git rev-parse HEAD)/run3.json"
+CODE=0
+OUT="$("$AQI" doctor 2>&1)" || CODE=$?
+check "doctor takes a last result file of format 3 (exit $CODE)" eval '[ "$CODE" = 0 ] && contains "$OUT" "— версия 3"'
 same 9 "$(grep -c '^  ок' <<<"$OUT")" "doctor: nine checks ok (kit, gh, config, rule, orca.yaml, automation, watchdog, test results, recorder)"
 CODE=0
 OUT="$(GH_REPO=evil/other "$AQI" doctor 2>&1)" || CODE=$?
@@ -368,6 +378,46 @@ OUT="$(AGENT_QUEUE_PROJECTS="$T/only-old" "$AQI" doctor --all 2>&1)" || CODE=$?
 mv "$T/SKILL.md.away" "$KH/current/skill/agent-queue/SKILL.md"
 check "doctor --all with only a project on its own copy still checks the kit: a skill without SKILL.md is «!!» (exit $CODE)" \
     eval '[ "$CODE" = 4 ] && contains "$OUT" "!!   кит" && contains "$OUT" "ещё на своей копии"'
+
+echo "# enqueue --kit"
+KQ="$T/agent-queue-kit"
+new_project "$KQ" '{"version": 1, "project": "agent-queue-kit", "repo": "acme/agent-queue-kit", "tests": {"full": "tests/full.sh"},
+    "data_rule": "No real data.", "automation": {"name": "agent-queue-kit: очередь агентов", "trigger": "*/5 * * * *"}}'
+mkdir -p "$T/elsewhere"
+printf 'Запрос пользователя\n' >"$T/elsewhere/body.md"
+CODE=0
+(cd "$T/elsewhere" && "$AQI" enqueue --kit "Задача кита" body.md) >"$T/out" 2>"$T/err" || CODE=$?
+check "enqueue --kit while the kit is not in the projects file: exit 1, says so, nothing created" \
+    eval '[ "$CODE" = 1 ] && grep -q "the kit.s own queue is not connected" "$T/err" && [ ! -e "$FAKE/created-repo" ]'
+# A worktree of another project, on a branch whose config names agent-queue-kit: its main checkout is that other project.
+git -C "$N" worktree add -q "$T/new-shop-kit-wt" -b fake-kit
+mkdir -p "$T/new-shop-kit-wt/.agent-queue"
+jq '.project = "agent-queue-kit" | .repo = "acme/agent-queue-kit"' "$N/.agent-queue/config.json" >"$T/new-shop-kit-wt/.agent-queue/config.json.tmp"
+mv "$T/new-shop-kit-wt/.agent-queue/config.json.tmp" "$T/new-shop-kit-wt/.agent-queue/config.json"
+printf '%s\n' "$T/new-shop-kit-wt" >>"$PROJECTS"
+CODE=0
+(cd "$T/elsewhere" && "$AQI" enqueue --kit "Задача кита" body.md) >"$T/out" 2>"$T/err" || CODE=$?
+check "enqueue --kit with only a worktree of another project listed (its files say agent-queue-kit): exit 1, nothing created" \
+    eval '[ "$CODE" = 1 ] && grep -q "not connected" "$T/err" && [ ! -e "$FAKE/created-repo" ]'
+printf '%s\n' "$KQ" >>"$PROJECTS"
+CODE=0
+(cd "$T/elsewhere" && "$AQI" enqueue --kit "Задача кита" body.md) >"$T/out" 2>"$T/err" || CODE=$?
+check "enqueue --kit outside any checkout, a relative body file: the issue goes to the kit's repository (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(cat "$FAKE/created-repo")" = acme/agent-queue-kit ] && [ "$(cat "$FAKE/created-body")" = "Запрос пользователя" ]'
+rm -f "$FAKE/created-repo" "$FAKE/created-body"
+CODE=0
+(cd "$N" && printf 'Из проекта\n' | "$AQI" enqueue --kit "Задача кита" -) >"$T/out" 2>"$T/err" || CODE=$?
+check "enqueue --kit from another project, the body from stdin: the kit's repository, not the project's (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(cat "$FAKE/created-repo")" = acme/agent-queue-kit ] && [ "$(cat "$FAKE/created-body")" = "Из проекта" ]'
+rm -f "$FAKE/created-repo"
+CODE=0
+(cd "$N" && "$AQI" enqueue --kit "Задача кита" no-such-file.md) >/dev/null 2>"$T/err" || CODE=$?
+check "enqueue --kit with a body file that does not exist: exit 1, nothing created" eval '[ "$CODE" = 1 ] && [ ! -e "$FAKE/created-repo" ]'
+CODE=0
+(cd "$N" && "$AQI" claim --kit) >/dev/null 2>"$T/err" || CODE=$?
+check "--kit with another command: exit 1" eval '[ "$CODE" = 1 ] && grep -q "only with enqueue and list" "$T/err"'
+sed -i -e "\|^$KQ\$|d" -e "\|^$T/new-shop-kit-wt\$|d" "$PROJECTS"
+git -C "$N" worktree remove --force "$T/new-shop-kit-wt"
 
 echo "# install: a failed daemon-reload is tried again"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$FAKE/systemctl.calls"\n[ "$*" != "--user daemon-reload" ] || exit 1\n' >"$T/bin/systemctl"

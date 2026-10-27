@@ -111,7 +111,7 @@ fill() {
     for pair in "$@"; do
         values="$(jq -c --arg k "${pair%%=*}" --arg v "${pair#*=}" '. + {($k): $v}' <<<"$values")"
     done
-    jq -Rrs --argjson v "$values" '
+    jq -Rjs --argjson v "$values" '
         ([match("\\{\\{([a-z_.]+)\\}\\}"; "g").captures[0].string] - ($v | keys)) as $missing
         | if ($missing | length) > 0 then error("no value for {{\($missing | unique | join("}}, {{"))}}") else . end
         | gsub("\\{\\{(?<key>[a-z_.]+)\\}\\}"; $v[.key])' "$template"
@@ -261,7 +261,7 @@ orca_hooks() {
 
 # doctor_project <main>: the checks of one project; its config is read here.
 doctor_project() {
-    local main="$1" resolved repo name escaped auto label labels status latest rule_out warnings seen recorder open
+    local main="$1" resolved repo name escaped auto label labels status latest version rule_out warnings seen recorder open
     printf '%s  %s\n' "$(basename "$main")" "$main"
     if [ ! -f "$main/.agent-queue/config.json" ]; then
         if [ -f "$main/.ai/skills/implement-review/queue.sh" ]; then na "ещё на своей копии очереди"; else bad "нет .agent-queue/config.json — agent-queue init"; fi
@@ -331,10 +331,10 @@ doctor_project() {
     latest="$(find "$(jq -r .test_results_dir <<<"$resolved")" -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2- || true)"
     if [ -z "$latest" ]; then
         bad "итог тестов: в $(tilde "$(jq -r .test_results_dir <<<"$resolved")") ещё нет ни одного — запись не проверена: полный прогон $(jq -r .tests.full <<<"$resolved") на закоммиченном дереве, затем agent-queue test-result <SHA>"
-    elif [ "$(jq -r '.version // empty' "$latest" 2>/dev/null)" = 2 ]; then
-        ok "итог тестов: последний файл в $(tilde "$(jq -r .test_results_dir <<<"$resolved")") — версия 2"
+    elif version="$(jq -r '.version // empty' "$latest" 2>/dev/null)" && { [ "$version" = 2 ] || [ "$version" = 3 ]; }; then
+        ok "итог тестов: последний файл в $(tilde "$(jq -r .test_results_dir <<<"$resolved")") — версия $version"
     else
-        bad "итог тестов: последний файл $(tilde "$latest") не версии 2 — запись итога по docs/test-result.md кита"
+        bad "итог тестов: последний файл $(tilde "$latest") не версии 2 или 3 — запись итога по docs/test-result.md кита"
     fi
     status=0
     open="$(cd "$main" && "$KIT/bin/agent-queue" sync-open 2>/dev/null)" || status=$?

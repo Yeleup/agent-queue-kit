@@ -43,8 +43,8 @@
 # Unless named above, exit 0 means success and any other an error (message on stderr, nothing usable on stdout).
 # The coordinators' files live in the config's cache_dir (AGENT_QUEUE_CACHE_DIR overrides it; salvage writes there).
 # Test results: the full test command writes one file per run to <cache_dir>/test-results/<SHA>/<start>-<random>.json
-# (reference/test-result.sh: format, and when a run is full and green); a later run never replaces an earlier one. Only
-# format version 2 counts.
+# (reference/test-result.sh: format, and when a run is full and green); a later run never replaces an earlier one. Format
+# versions 2 and 3 count.
 #
 # Only open issues authored by the gh-authenticated user are queue items, and only that user's comments
 # count as activity: other collaborators' issues and comments are ignored.
@@ -1115,6 +1115,9 @@ cmd_review_check() {
     jq -r 'if .verdict == "head-mismatch" then "head-mismatch \(.head)" else .verdict end' "$file"
 }
 
+# The steps of a run of format 3 that are objects; anything else in a file never fails the reading.
+TEST_RUN_JQ='def steps: if (.steps | type) == "array" then [.steps[] | select(type == "object")] else [] end; '
+
 # Every run of the full test command for commit $1 (reference/test-result.sh) as one JSON line with `file` added; a file that is
 # not a JSON object of this commit is skipped. A failing jq or an unreadable file fails the call.
 test_runs() {
@@ -1126,23 +1129,38 @@ test_runs() {
     done
 }
 
-# The full green run of commit $1 that finished last, nothing when there is none. Only the current format counts:
-# version 1 called a run with a narrowed JavaScript collection full.
+# The full green run of commit $1 that finished last, nothing when there is none. Formats 2 (the PHP and JavaScript
+# steps; project copies of the recorder still write it) and 3 (any steps) count: version 1 called a run with a narrowed
+# JavaScript collection full. A run of format 3 counts only when it names its required steps and they all ran and
+# passed, whatever its full and green say.
 green_test_run() {
-    test_runs "$1" | jq -sc 'map(select(.version == 2 and .full == true and .green == true)) | sort_by(.finished_at) | last // empty'
+    test_runs "$1" | jq -sc "$TEST_RUN_JQ"'map(select((.version == 2 or (.version == 3 and (.required | type) == "array"
+            and (.required | length) > 0 and ((.required - [steps[].name]) | length) == 0 and all(steps[]; .exit == 0)))
+        and .full == true and .green == true)) | sort_by(.finished_at) | last // empty'
 }
 
 # One line per run of commit $1: its file name and why it is not full green.
 test_run_notes() {
-    test_runs "$1" | jq -r '(.file | split("/") | last) + ": " + ([
-        (if .version != 2 then "format version \(.version | tojson), not 2: run it again" else empty end),
+    test_runs "$1" | jq -r "$TEST_RUN_JQ"'(.file | split("/") | last) + ": " + ([
+        (if .version != 2 and .version != 3 then "format version \(.version | tojson), not 2 or 3: run it again" else empty end),
         (if .filtered != false then "filtered (test_args \(.test_args | tojson))" else empty end),
         (if .js.complete == false then "JS collection narrowed (\(.js.files) of \(.js.all_files) files)" else empty end),
         (if .clean != true then "worktree not clean or HEAD moved" else empty end),
-        (if .php.ran != true then "PHP tests did not run" else empty end),
-        (if .js.files > 0 and .js.summary == null then "no JS summary (test-js skipped or cut short)" else empty end),
-        (if .exit != 0 then "exit \(.exit)" else empty end),
-        (if .php.ran == true and .php.summary == null then "no PHP summary" else empty end)]
+        (if .version == 3 then
+            [steps[] | .name] as $ran
+            | (if ($ran | length) == 0 then "no step ran" else empty end),
+              (if (.required | type) != "array" or (.required | length) == 0 then "no required steps (TEST_RESULT_STEPS)" else empty end),
+              (if (.required | type) == "array" then ((.required - $ran) | if length > 0 then "steps did not run: \(map(tostring) | join(" "))" else empty end) else empty end),
+              (if .js.all_files > 0 and ([steps[] | select(.name == "js" and .summary != null)] | length) == 0
+                  then "no JS summary (test-js skipped or cut short)" else empty end),
+              (steps[] | select(.exit != 0) | "step \(.name): exit \(.exit)"),
+              (steps[] | select(.summary == null and .name != "js") | "no summary of step \(.name)")
+        else
+            (if .php.ran != true then "PHP tests did not run" else empty end),
+            (if .js.files > 0 and .js.summary == null then "no JS summary (test-js skipped or cut short)" else empty end),
+            (if .php.ran == true and .php.summary == null then "no PHP summary" else empty end)
+        end),
+        (if .exit != 0 then "exit \(.exit)" else empty end)]
         | if length == 0 then "full \(.full), green \(.green)" else join(", ") end)'
 }
 
