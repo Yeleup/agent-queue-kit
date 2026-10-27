@@ -18,6 +18,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 AQ="$HERE/bin/agent-queue"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+# The caller's queue, recorder and make settings never reach the checks: each one sets what it needs.
+unset "${!AGENT_QUEUE_@}" "${!TEST_RESULT_@}" MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL test_args JS_TEST_FILES
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com GIT_COMMITTER_NAME=check \
     GIT_COMMITTER_EMAIL=check@example.com
 # project <dir> <name> <automation name> [<cache_dir>]: a main checkout with the config of the queue.

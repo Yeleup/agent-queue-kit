@@ -4,9 +4,12 @@
 #   tests/run.sh               everything
 #   tests/run.sh merge sync    only the scripts whose names contain one of the words (shellcheck always runs)
 #
-# A script with the header line «# bases: master main» runs once per base branch, with CHECK_BASE set.
+# A script with the header line «# bases: master main» runs once per base branch, with CHECK_BASE set. The caller's
+# AGENT_QUEUE_*, TEST_RESULT_* and make settings are cleared first (tests/full.sh records this very run).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
+# The caller's queue, recorder and make settings never reach the checks: each one sets what it needs.
+unset "${!AGENT_QUEUE_@}" "${!TEST_RESULT_@}" MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL test_args JS_TEST_FILES
 failed=()
 run() {
     local name="$1" log status

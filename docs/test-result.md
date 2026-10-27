@@ -103,16 +103,17 @@ test:
 `<cache_dir>/test-results` из `agent-queue config test_results_dir`:
 
 ```bash
-export TEST_RESULT_STEPS=kit TEST_RESULT_FULL_ARGS="" TEST_RESULT_ARGS="$*"
 run="$(mktemp -u -t kit-test-run.XXXXXXXX)"
 status=0
 bash reference/test-result.sh start "$run" "$TEST_RESULT_DIR"
 bash reference/test-result.sh step "$run" kit bash tests/run.sh "$@" || status=$?
-bash reference/test-result.sh finish "$run" "$status"
+TEST_RESULT_STEPS=kit TEST_RESULT_FULL_ARGS="" TEST_RESULT_ARGS="$*" bash reference/test-result.sh finish "$run" "$status"
 exit "$status"
 ```
 
-Сводка такого шага — последняя непустая строка его вывода («все проверки прошли»): шаг без вывода зелёным не бывает.
+`TEST_RESULT_STEPS`, `TEST_RESULT_FULL_ARGS` и `TEST_RESULT_ARGS` читает только `finish`. Кит задаёт их одному этому вызову:
+экспортированные, они дошли бы до его сценариев, которые сами гоняют запись. Сводка такого шага — последняя непустая
+строка его вывода («все проверки прошли»): шаг без вывода зелёным не бывает.
 
 ## Ветка старше записи
 

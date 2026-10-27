@@ -51,6 +51,8 @@ run_aq() {
     rm -f "$out" "$err"
 }
 
+# The caller's queue, recorder and make settings never reach the checks: each one sets what it needs.
+unset "${!AGENT_QUEUE_@}" "${!TEST_RESULT_@}" MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL test_args JS_TEST_FILES
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com
 export GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com
 

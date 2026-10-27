@@ -26,6 +26,8 @@ fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 
 # Neutral git identity plus hostile diff settings: salvage must still write a patch `git apply` accepts.
+# The caller's queue, recorder and make settings never reach the checks: each one sets what it needs.
+unset "${!AGENT_QUEUE_@}" "${!TEST_RESULT_@}" MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL test_args JS_TEST_FILES
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CEILING_DIRECTORIES="$T"
 mkdir -p "$HOME"
 git config --global user.name 'Check Bot'

@@ -38,6 +38,8 @@ readonly T
 # Search permission first: a case that denies an objects/<xx> directory may stop before it restores it.
 trap 'chmod -R u+rwX "$T" 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/home"
+# The caller's queue, recorder and make settings never reach the checks: each one sets what it needs.
+unset "${!AGENT_QUEUE_@}" "${!TEST_RESULT_@}" MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL test_args JS_TEST_FILES
 export HOME="$T/home" AGENT_QUEUE_CACHE_DIR="$T/cache" AGENT_QUEUE_CLOSE_WAIT_SECONDS=0 GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com
 export PATH="$T/bin:$PATH"

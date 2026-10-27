@@ -353,7 +353,8 @@ cp "$KIT_ROOT/bin/agent-queue" "$P/bin/"
 cp "$KIT_ROOT"/lib/*.sh "$P/lib/"
 cp "$KIT_ROOT/reference/test-result.sh" "$P/reference/"
 cp "$KIT_ROOT/tests/full.sh" "$P/tests/"
-printf '#!/usr/bin/env bash\necho "shellcheck  ок"\necho "все проверки прошли"\nexit "${FAKE_RUN_EXIT:-0}"\n' >"$P/tests/run.sh"
+# The stand-in fails (exit 7) when the recorder's settings reach the checks: they run the recorder themselves.
+printf '#!/usr/bin/env bash\n[ -z "${TEST_RESULT_STEPS+x}${TEST_RESULT_ARGS+x}${TEST_RESULT_FULL_ARGS+x}${TEST_RESULT_JS_GLOB+x}" ] || exit 7\necho "shellcheck  ок"\necho "все проверки прошли"\nexit "${FAKE_RUN_EXIT:-0}"\n' >"$P/tests/run.sh"
 git -C "$P" add -A
 git -C "$P" commit -q -m kit
 SHA="$(git -C "$P" rev-parse HEAD)"
@@ -368,6 +369,9 @@ same "0 3 true true \"\" [\"kit\"] kit|0|все проверки прошли" \
     "tests/full.sh from another directory: a full green run of the step kit in the queue's cache"
 res="$(cd "$P" && bash "$AQ" test-result "$SHA" 2>/dev/null || true)"
 same "$(newest)" "$(jq -r '.file // empty' <<<"${res:-{\}}")" "agent-queue test-result takes it"
+TEST_RESULT_JS_GLOB='*' TEST_RESULT_STEPS=php TEST_RESULT_FULL_ARGS=--compact TEST_RESULT_ARGS=x full_sh
+same "0 true [\"kit\"] 0 \"\"" "$CODE $(field '"\(.green) \(.required | tojson) \(.js.all_files) \(.test_args | tojson)"')" \
+    "the caller's TEST_RESULT_* change neither the record of tests/full.sh nor reach its checks"
 full_sh merge
 same "0 true false merge" "$CODE $(field '"\(.filtered) \(.full) \(.test_args)"')" "tests/full.sh <word>: filtered"
 FAKE_RUN_EXIT=1 full_sh
@@ -378,6 +382,23 @@ same "0 $before" "$CODE $(count)" "TEST_RESULT_DIR=: the checks run, nothing rec
 rm "$P/.agent-queue/config.json"
 full_sh
 same "0 $before" "$CODE $(count)" "no config of the queue: the checks run, nothing recorded"
+
+echo "# tests/run.sh clears the caller's settings for the checks"
+mkdir -p "$T/run-sh/tests"
+cp "$KIT_ROOT/tests/run.sh" "$T/run-sh/tests/"
+printf '#!/usr/bin/env bash\necho "shellcheck: ок"\n' >"$T/run-sh/tests/shellcheck.sh"
+cat >"$T/run-sh/tests/env-check.sh" <<'EOF'
+#!/usr/bin/env bash
+for name in AGENT_QUEUE_CACHE_DIR AGENT_QUEUE_STALE_HOURS TEST_RESULT_STEPS TEST_RESULT_DIR TEST_RESULT_JS_GLOB MAKEFLAGS test_args JS_TEST_FILES; do
+    [ -z "${!name+x}" ] || { echo "FAIL $name reached the check"; exit 1; }
+done
+echo "1 passed, 0 failed"
+EOF
+CODE=0
+OUT="$(AGENT_QUEUE_CACHE_DIR=/elsewhere AGENT_QUEUE_STALE_HOURS=1 TEST_RESULT_STEPS=kit TEST_RESULT_DIR=/elsewhere TEST_RESULT_JS_GLOB='*' \
+    MAKEFLAGS='TEST_RESULT_DIR=/elsewhere' test_args=--filter=x JS_TEST_FILES=a.mjs bash "$T/run-sh/tests/run.sh" 2>&1)" || CODE=$?
+check "AGENT_QUEUE_*, TEST_RESULT_* and make settings of the caller do not reach a check (exit $CODE: $(tail -n 3 <<<"$OUT" | tr '\n' ' '))" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "все проверки прошли"'
 
 echo "# a commit older than the recorder"
 P="$T/old"
