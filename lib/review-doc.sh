@@ -31,13 +31,14 @@
 #
 # Exit 0: VERDICT: approve, 4: VERDICT: changes — the report on stdout (and in --output). 1: an error, the reason on
 # stderr and nothing on stdout — a usage error, an input file missing, unreadable, empty or not a text file (an image:
-# not one of the formats above), codex failing, stopped at the time limit or interrupted, no report, or a report whose
-# last non-blank line is not exactly one of the two verdict lines (blanks around it aside). -h or --help never reaches
-# this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
+# not one of the formats above), --output or TMPDIR inside a checkout of the clone (nothing written, codex not run),
+# codex failing, stopped at the time limit or interrupted, no report, or a report whose last non-blank line is not
+# exactly one of the two verdict lines (blanks around it aside). -h or --help never reaches this script: bin/agent-queue
+# prints the help (lib/help.sh) and runs nothing.
 #
 # Changes nothing but the --output file: the prompt, the image copies, the report and codex's log live in a temporary
-# directory (mktemp -d, so TMPDIR) that is removed at the end, also when the command fails or is stopped; a signal stops
-# codex first.
+# directory made in TMPDIR (/tmp when unset), which must lie outside every checkout of the clone, symlinks and `..`
+# resolved; it is removed at the end, also when the command fails or is stopped; a signal stops codex first.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -130,23 +131,46 @@ for image in "${IMAGES[@]}"; do
     EXTENSIONS+=("$ext")
 done
 
-# The report goes outside every checkout of the clone (the main one and its worktrees): the command creates nothing in the
-# repository.
+# The command creates nothing in any checkout of the clone (the main one and its worktrees), neither the --output report
+# nor its temporary files, which stay there for the whole Codex run; both are checked before a file is written. The
+# checkouts and the paths are compared canonical, so a symlink or `..` into a checkout counts as inside.
+trees="$(git -C "$AQ_MAIN" worktree list --porcelain)" || die "cannot list the checkouts of $AQ_MAIN."
+TREES=()
+while IFS= read -r line; do
+    [[ "$line" == "worktree "* ]] || continue
+    tree="$(realpath -m -- "${line#worktree }")" || die "cannot resolve the checkout ${line#worktree }."
+    TREES+=("${tree%/}")
+done < <(printf '%s\n' "$trees")
+# checkout_of <canonical path>: the checkout the path lies in (stdout), status 1 when it lies in none.
+checkout_of() {
+    local tree
+    for tree in "${TREES[@]}"; do
+        case "$1/" in
+            "$tree/"*)
+                printf '%s\n' "${tree:-/}"
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
 if [ -n "$OUTPUT" ]; then
     [ ! -d "$OUTPUT" ] || die "--output $OUTPUT is a directory."
     [ -d "$(dirname -- "$OUTPUT")" ] || die "--output: the directory of $OUTPUT does not exist."
     real_output="$(realpath -m -- "$OUTPUT")" || die "cannot resolve --output $OUTPUT."
-    trees="$(git -C "$AQ_MAIN" worktree list --porcelain)" || die "cannot list the checkouts of $AQ_MAIN."
-    while IFS= read -r line; do
-        [[ "$line" == "worktree "* ]] || continue
-        tree="$(realpath -m -- "${line#worktree }")" || die "cannot resolve the checkout ${line#worktree }."
-        case "$real_output/" in
-            "${tree%/}/"*) die "--output $OUTPUT is inside the checkout $tree: write the report to a temporary directory, not into the repository." ;;
-        esac
-    done <<<"$trees"
+    if tree="$(checkout_of "$real_output")"; then
+        die "--output $OUTPUT is inside the checkout $tree: write the report to a temporary directory, not into the repository."
+    fi
 fi
+# The temporary directory is made in the canonical TMPDIR, so codex gets absolute paths.
+base="${TMPDIR:-/tmp}"
+real_base="$(realpath -e -- "$base" 2>/dev/null)" || die "the temporary directory $base (TMPDIR) does not exist."
+if tree="$(checkout_of "$real_base")"; then
+    die "the temporary directory $base (TMPDIR) is inside the checkout $tree: set TMPDIR to a directory outside the repository."
+fi
+[[ "$real_base" != *,* ]] || die "the temporary directory $real_base has a comma, which codex reads as a list of images: set TMPDIR to another directory."
 
-TMP="$(mktemp -d)" || die "cannot create a temporary directory."
+TMP="$(mktemp -d -p "$real_base")" || die "cannot create a temporary directory in $real_base."
 trap 'rm -rf -- "$TMP"' EXIT
 # A signal stops codex first — timeout, the only background job, passes it on to codex's process group — and the
 # temporary directory goes after it.
@@ -163,7 +187,6 @@ interrupted() {
     die "interrupted: the Codex review did not finish."
 }
 trap interrupted HUP INT TERM
-[[ "$TMP" != *,* ]] || die "the temporary directory $TMP has a comma, which codex reads as a list of images: set TMPDIR to another directory."
 
 PROMPT="$TMP/prompt.md"
 COPIES=()

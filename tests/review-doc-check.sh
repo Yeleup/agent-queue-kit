@@ -7,8 +7,10 @@
 # sections, the previous report and the answers only when given. Each exit code: 0 approve, 4 changes (the report on
 # stdout and in --output), 1 — no codex, codex failing, stopped at the time limit or by a signal (codex stopped too),
 # no report, a report whose last line is not a verdict line, a missing, unreadable, empty or binary input, an image of
-# another format, a usage error, an --output inside a checkout — with the reason on stderr and nothing on stdout. No
-# project config is needed, and nothing is left in the repository, the main checkout or the temporary directory.
+# another format, a usage error, an --output or a TMPDIR inside a checkout (a symlink, `..` or a relative path into one
+# too: nothing written there, codex not run) — with the reason on stderr and nothing on stdout. No project config is
+# needed; both checkouts are clean while codex runs (a relative or symlinked TMPDIR outside them gives codex absolute
+# paths) and nothing is left in the repository, the main checkout or the temporary directory.
 #
 #   bash tests/review-doc-check.sh
 set -euo pipefail
@@ -18,16 +20,24 @@ shopt -s inherit_errexit
 
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
+# Canonical: the command makes its temporary directory in the canonical TMPDIR.
+T="$(cd "$T" && pwd -P)"
 export HOME="$T/home" FAKE="$T/fake"
 mkdir -p "$HOME" "$T/bin" "$FAKE" "$T/in" "$T/tmp" "$T/elsewhere"
 
 # --- the fake codex --------------------------------------------------------------------------------------------------
 cat >"$T/bin/codex" <<'EOF'
 #!/usr/bin/env bash
-# Fake codex: keeps its arguments (one per line), its parent's command line (timeout), its stdin and the attached images
-# (in order) in $FAKE, counts its calls in $FAKE/calls and answers as $FAKE/mode says.
+# Fake codex: keeps its arguments (one per line), its parent's command line (timeout), its stdin, the attached images
+# (in order) and the `git status` of each checkout listed in $FAKE/trees while it runs in $FAKE, counts its calls in
+# $FAKE/calls and answers as $FAKE/mode says.
 set -euo pipefail
 echo call >>"$FAKE/calls"
+status=""
+while IFS= read -r tree; do
+    status+="$(git -C "$tree" status --porcelain --untracked-files=all --ignored)"
+done <"$FAKE/trees"
+printf '%s' "$status" >"$FAKE/status"
 printf '%s\n' "$@" >"$FAKE/args"
 tr '\0' ' ' <"/proc/$PPID/cmdline" >"$FAKE/parent"
 cat >"$FAKE/stdin"
@@ -77,6 +87,8 @@ shape() {
 # The values of an option in the last codex call, one per line.
 values() { awk -v o="$1" 'p == o { print } { p = $0 }' "$FAKE/args"; }
 tmp_clean() { [ -z "$(ls -A "$T/tmp")" ]; }
+# Both checkouts were clean while the last codex call ran.
+clean_during() { [ ! -s "$FAKE/status" ]; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 
 # --- the world: a project without a queue config, its worktree, the inputs outside both ------------------------------
@@ -84,6 +96,7 @@ P="$T/main checkout"
 new_project "$P" ""
 MAIN="$(cd "$P" && pwd -P)"
 git -C "$P" worktree add -q "$T/wt" -b feature
+printf '%s\n' "$P" "$T/wt" >"$FAKE/trees"
 printf '# План\n\nШаг 1: $HOME, `команда` и \\n остаются как есть.\nШаг 2: схема ниже.\n' >"$T/in/plan.md"
 printf '> Хочу, чтобы план проверял Codex.\n\nРешения:\n1. Только чтение.\n' >"$T/in/request.md"
 printf 'PNG first diagram' >"$T/in/flow.png"
@@ -117,6 +130,7 @@ done
 for absent in "CHANGED SECTIONS AND DIAGRAMS" "THE PREVIOUS REPORT" "THE AUTHOR'S ANSWERS" "No images"; do
     check "no «$absent» in a first review with images" not contains "$PROMPT_TEXT" "$absent"
 done
+check "both checkouts are clean while codex runs" clean_during
 check "nothing left in the temporary directory" tmp_clean
 
 echo "# changes: a next round from a worktree, relative paths, options after the document"
@@ -136,6 +150,7 @@ for want in "No images of diagrams are attached." "Review only the changed secti
     "Check every previous finding" "the answer does not justify"; do
     check "the prompt says «$want»" contains "$PROMPT_TEXT" "$want"
 done
+check "from a worktree: both checkouts are clean while codex runs" clean_during
 check "nothing left in the temporary directory" tmp_clean
 
 echo "# --previous without --answers; a verdict line with CR LF and blanks"
@@ -158,6 +173,38 @@ for inside in "$P/review.md" "$T/wt/review.md" "$T/elsewhere/../wt/./review.md" 
     run_aq review-doc --request ../in/request.md --output "$inside" ../in/plan.md
     check "--output ${inside#"$T"/} (inside a checkout): exit 1, nothing written, codex not run (exit $CODE: $ERR)" \
         eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "is inside the checkout" && [ ! -e "$inside" ] && [ "$(calls)" = "$before" ]'
+done
+
+echo "# TMPDIR inside a checkout: refused before anything is written there"
+# run_tmpdir <TMPDIR> <args...>: as run_aq, with TMPDIR set for the command only (its output kept outside both).
+# shellcheck disable=SC2034 # OUT is read by the checks below (eval)
+run_tmpdir() {
+    local dir="$1"
+    shift
+    CODE=0
+    TMPDIR="$dir" bash "$AQ" "$@" >"$T/run.out" 2>"$T/run.err" || CODE=$?
+    OUT="$(cat "$T/run.out")"
+    ERR="$(cat "$T/run.err")"
+    rm -f "$T/run.out" "$T/run.err"
+}
+mkdir "$P/review-tmp" "$T/wt/review-tmp"
+ln -s "$P/review-tmp" "$T/elsewhere/tmp-alias"
+mode approve
+for inside in "$P/review-tmp" "$T/wt/review-tmp" "$T/elsewhere/tmp-alias" "$T/elsewhere/../wt/review-tmp" review-tmp; do
+    before="$(calls)"
+    run_tmpdir "$inside" review-doc --request ../in/request.md ../in/plan.md
+    left="$(find "$P/review-tmp" "$T/wt/review-tmp" -mindepth 1 | head -n 1)"
+    check "TMPDIR=${inside#"$T"/} (inside a checkout): exit 1, nothing written, codex not run (exit $CODE: $ERR${left:+; left: $left})" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "(TMPDIR) is inside the checkout" && [ -z "$left" ] && [ "$(calls)" = "$before" ]'
+done
+rm -r "$P/review-tmp" "$T/wt/review-tmp"
+ln -s "$T/tmp" "$T/elsewhere/tmp-link"
+for outside in ../tmp "$T/elsewhere/tmp-link"; do
+    run_tmpdir "$outside" review-doc --request ../in/request.md ../in/plan.md
+    check "TMPDIR=${outside#"$T"/} (outside): exit 0 (exit $CODE${ERR:+: $ERR})" [ "$CODE" = 0 ]
+    check "TMPDIR=${outside#"$T"/}: codex gets the report path in the canonical TMPDIR" \
+        eval '[ "$(values -o | grep -c "^$T/tmp/tmp\.[^/]*/report\.md$")" = 1 ]'
+    check "TMPDIR=${outside#"$T"/}: both checkouts are clean while codex runs, nothing left" eval 'clean_during && tmp_clean'
 done
 
 echo "# a report without a valid verdict line, no report, codex failing"
