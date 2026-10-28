@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # agent-queue install | init | doctor [--all] — setting up the kit and a project, and checking both. Run through
 # bin/agent-queue (it sets PATH and passes AQ_KIT, the kit this command runs from). None of them needs a project's
-# config to start; init creates one, doctor reports a missing one.
+# config to start; init creates one, doctor reports a missing one. -h or --help never reaches this script:
+# bin/agent-queue prints the command's help (lib/help.sh) and runs nothing.
 #
 #   install        links ~/.local/bin/agent-queue → current/bin/agent-queue and ~/.claude/skills/agent-queue →
 #                  current/skill/agent-queue of the activated version (bin/activate), copies the watchdog units into

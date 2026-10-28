@@ -19,10 +19,15 @@
 #   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
 #                                        replaced (JSON); with a dotted key such as tests.full only that value
 #   agent-queue version                  the kit version this command runs and its directory
+#   agent-queue <command> ... -h|--help ...
+#                                        the command's help (lib/help.sh) on stdout, exit 0, and nothing else: no
+#                                        tool check, config, git or GitHub call, in any directory. Only an argument
+#                                        equal to -h or --help counts, in any position. A help that cannot be
+#                                        printed is an error, never the command itself.
 #
 # Exit codes: as each command documents them. A problem before the command starts — not in a checkout, no or an invalid
-# config, a missing tool — is exit 1, and exit 2 for has-work, whose 1 means «nothing to claim»: the automation precheck
-# and the watchdog read 2 as «the queue could not be read».
+# config, a missing tool, a help that cannot be printed — is exit 1, and exit 2 for has-work, whose 1 means «nothing to
+# claim»: the automation precheck and the watchdog read 2 as «the queue could not be read».
 set -euo pipefail
 
 COMMAND="${1:-}"
@@ -56,6 +61,29 @@ KIT="$(cd "$(dirname "$SELF")/.." && pwd -P)" || fail "cannot find the kit's dir
 # shellcheck source=lib/config.sh
 . "$KIT/lib/config.sh" || fail "cannot read $KIT/lib/config.sh."
 aq_clear_git_env
+
+# answer_help <command line>: when an argument after the command is -h or --help, the command's help (lib/help.sh) on
+# stdout and exit 0. Each command of the dispatch below calls it first, before the tools, the project or GitHub are
+# touched, so that the help works in any directory and a command never takes either for a value (a title, an owner, an
+# issue). Any failure of the help — no lib/help.sh, no help for the command in it, a print that fails, with whatever
+# status — ends with fail, never with the command. help and an unknown command never come here: the dispatch answers
+# them as before.
+wants_help() {
+    local arg
+    for arg in "$@"; do
+        [ "$arg" != -h ] && [ "$arg" != --help ] || return 0
+    done
+    return 1
+}
+answer_help() {
+    wants_help "${@:2}" || return 0
+    [ -f "$KIT/lib/help.sh" ] && [ -r "$KIT/lib/help.sh" ] \
+        || fail "$KIT/lib/help.sh is missing or unreadable: the kit copy is incomplete."
+    # shellcheck source=lib/help.sh
+    . "$KIT/lib/help.sh" || fail "cannot read $KIT/lib/help.sh."
+    aq_help "$COMMAND" || fail "cannot print the help of $COMMAND from $KIT/lib/help.sh."
+    exit 0
+}
 
 # The Orca CLI shim goes first when it exists: on a systemd user manager's PATH `orca` is the GNOME screen reader.
 # gh's usual home is appended when missing.
@@ -169,12 +197,14 @@ agent-queue — очередь агентов проекта (README.md кита
   agent-queue rules [--check]
   agent-queue config [<key>]
   agent-queue version
+  agent-queue <команда> --help    справка команды (или -h, на любом месте); команда при этом ничего не делает
 EOF
 }
 
 case "$COMMAND" in
     setup-labels | enqueue | list | has-work | claim | owner | salvage | block | release | merge-lock | review-check \
         | test-result | merge | sync-main | after-merge-done | sync-open)
+        answer_help "$@"
         require_tools git gh jq flock tar
         # --kit: the kit's own queue, whatever the current directory; a body file is found from where the command started.
         kit_queue=no
@@ -209,6 +239,7 @@ case "$COMMAND" in
         fail "could not start $KIT/lib/queue.sh."
         ;;
     watchdog)
+        answer_help "$@"
         # The project comes from the argument, not from the working directory: a systemd unit has none in it.
         [ -n "${2:-}" ] || fail "usage: agent-queue watchdog <main checkout>"
         require_tools git gh jq flock tar timeout notify-send
@@ -224,6 +255,7 @@ case "$COMMAND" in
         fail "could not start $KIT/watchdog/watchdog.sh."
         ;;
     install | init | doctor)
+        answer_help "$@"
         require_tools git jq
         [ -f "$KIT/lib/setup.sh" ] && [ -r "$KIT/lib/setup.sh" ] || fail "$KIT/lib/setup.sh is missing or unreadable."
         AQ_KIT="$KIT"
@@ -234,6 +266,7 @@ case "$COMMAND" in
         fail "could not start $KIT/lib/setup.sh."
         ;;
     rules)
+        answer_help "$@"
         require_tools git jq
         load_project
         export_project
@@ -243,8 +276,14 @@ case "$COMMAND" in
         exec "$BASH" "$KIT/lib/rules.sh" "${@:2}"
         fail "could not start $KIT/lib/rules.sh."
         ;;
-    config) cmd_config "${2:-}" ;;
-    version) printf '%s %s\n' "$(kit_version)" "$KIT" ;;
+    config)
+        answer_help "$@"
+        cmd_config "${2:-}"
+        ;;
+    version)
+        answer_help "$@"
+        printf '%s %s\n' "$(kit_version)" "$KIT"
+        ;;
     help | -h | --help) usage ;;
     '')
         usage >&2

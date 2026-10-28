@@ -12,7 +12,8 @@
 #   created when missing, the text around the block is kept); `rules --check` compares the blocks.
 #
 # The comparison ignores whitespace. Exit 0: done or the same everywhere; 4 (--check): something differs, each place
-# named on stdout; 1: an error (message on stderr).
+# named on stdout; 1: an error (message on stderr). -h or --help never reaches this script: bin/agent-queue prints the
+# help (lib/help.sh) and runs nothing.
 set -euo pipefail
 shopt -s inherit_errexit
 
