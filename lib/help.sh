@@ -1,0 +1,297 @@
+# shellcheck shell=bash
+# The help of each command of agent-queue, `agent-queue <command> -h|--help`: what the owner or an entry session reads
+# before running a command, in Russian like usage() of bin/agent-queue. bin/agent-queue sources this file only for a
+# help request, before any tool, config, git or GitHub call, so the help works in any directory and changes nothing.
+#
+#   aq_help <command>   the command's help on stdout; exit 3, nothing printed, for a command without one
+#
+# Each help is short: the synopsis, the arguments, the exit codes that matter, what the command changes; the details
+# stay in the headers of the scripts and README.md. The help of a queue command starts with its synopsis from the header
+# of lib/queue.sh word for word (tests/help-check.sh compares them): a change of the arguments there changes it here.
+
+aq_help() {
+    case "$1" in
+        setup-labels)
+            cat <<'EOF'
+agent-queue setup-labels
+
+Создаёт метки очереди agent, agent:in-progress и agent:blocked в репозитории проекта (repo конфига) или обновляет
+их цвет и описание.
+
+Код 0 — метки готовы, 1 — ошибка.
+Меняет: метки репозитория на GitHub.
+EOF
+            ;;
+        enqueue)
+            cat <<'EOF'
+agent-queue enqueue <title> [body-file|-]
+agent-queue enqueue --kit <title> [body-file|-]
+
+Ставит задачу в очередь: создаёт issue с меткой agent (и метки очереди, если их нет) и печатает его URL.
+
+  <title>     заголовок задачи
+  body-file   файл с описанием задачи; «-» — описание из stdin; без него описание пустое
+  --kit       очередь самого кита (проект agent-queue-kit из ~/.config/agent-queue-kit/projects) из любого
+              каталога; файл описания ищется от текущего каталога
+
+Зависимость — строка описания, которая начинается со слов «Зависит от» (или «Depends on»):
+  Зависит от #12
+  Зависит от #12, #15
+  Depends on #12
+Пока открыта хоть одна из этих задач (issue или PR этого репозитория), задачу не берут в работу, а
+agent-queue list показывает её с waits:#12 (waits:#12? — такого номера в репозитории нет: задача ждёт, пока строку
+не исправят). Разметка Markdown в начале строки (список, флажок, цитата, **…**) не мешает, ссылка …/issues/12 тоже
+считается; «Не зависит от #12» — не зависимость. «Связано с #12» — только пометка, задачу не держит.
+
+Код 0 — задача создана, 1 — ошибка.
+Меняет: GitHub — новый issue, метки очереди, если их не было.
+EOF
+            ;;
+        list)
+            cat <<'EOF'
+agent-queue list
+agent-queue list --kit
+
+Открытые задачи очереди (ваши issues с метками agent, agent:in-progress, agent:blocked): номер, метки, waits:#N —
+открытые задачи, от которых она зависит (строка «Зависит от #N» в описании, agent-queue enqueue --help), время
+обновления, заголовок. --kit — очередь самого кита из любого каталога.
+
+Код 0, ошибка — 1.
+Ничего не меняет.
+EOF
+            ;;
+        has-work)
+            cat <<'EOF'
+agent-queue has-work
+
+Есть ли работа координатору: задача, которую можно взять, или брошенное незавершённое обновление основного
+чекаута (agent-queue sync-open). Так спрашивают проверка автоматизации и сторож.
+
+Код 0 — работа есть, 1 — нет, 2 — очередь не прочитана (сбой gh или jq).
+Ничего не меняет.
+EOF
+            ;;
+        claim)
+            cat <<'EOF'
+agent-queue claim <owner> [issue]
+
+Берёт в работу самую старую задачу, которую можно взять, или задачу issue: метка agent:in-progress и
+🤖-комментарий «Взял в работу (<owner>)». Печатает JSON {number, url, branch, resumed, stale}.
+
+  <owner>   кто берёт, например orca:<терминал координатора>
+  issue     номер задачи; её берут, только если она открыта, ваша, с меткой agent, не заблокирована, не в работе
+            и не ждёт открытую задачу, от которой зависит
+
+Код 0 — задача взята, 3 — брать нечего, 1 — ошибка.
+Меняет: метку и комментарий задачи на GitHub, <cache_dir>/last-claim.
+EOF
+            ;;
+        owner)
+            cat <<'EOF'
+agent-queue owner <issue> [wait-seconds]
+
+Кто ведёт задачу по её 🤖-комментариям: JSON {owner, pending, previous, blocked, in_progress, events}. Пока новый
+захват не подтверждён и не отменён (pending), ждёт до wait-seconds секунд (по умолчанию не ждёт).
+
+Код 0, ошибка — 1.
+Ничего не меняет.
+EOF
+            ;;
+        salvage)
+            cat <<'EOF'
+agent-queue salvage <issue>
+
+Сохраняет работу из worktree задачи перед перехватом — незакоммиченные изменения (changes.patch), неотслеживаемые
+файлы (untracked.tar), коммиты, которых нет на origin (commits.bundle) — в <cache_dir>/issue-<issue>/salvage-<время>/
+и печатает JSON (подробно — в начале lib/queue.sh, cmd_salvage).
+
+Код 0 — сохранено (и когда worktree нет), другой — ошибка.
+Меняет: файлы в <cache_dir> и ссылки origin/* (git fetch); worktree, ветки и GitHub не трогает.
+EOF
+            ;;
+        block)
+            cat <<'EOF'
+agent-queue block <issue> <reason-file|->
+
+Возвращает задачу человеку: комментарий из файла (из stdin при «-») и метка agent:blocked вместо
+agent:in-progress. Вернуть в очередь: ответить в issue и снять метку agent:blocked.
+
+Код 0, ошибка — 1.
+Меняет: комментарий и метки задачи на GitHub.
+EOF
+            ;;
+        release)
+            cat <<'EOF'
+agent-queue release <issue>
+
+Снимает с задачи метку agent:in-progress (после влития или когда координатор тихо отказался от задачи).
+
+Код 0, ошибка — 1.
+Меняет: метку задачи на GitHub.
+EOF
+            ;;
+        merge-lock)
+            cat <<'EOF'
+agent-queue merge-lock acquire <owner> [wait-seconds]
+agent-queue merge-lock release <owner>
+
+Блокировка мержа репозитория (файл agent-merge.lock в общем каталоге git клона).
+  acquire   взять или продлить для <owner>; занята другим — ждать до wait-seconds секунд (по умолчанию 540);
+            не продлённую 60 минут (AGENT_QUEUE_MERGE_LOCK_STALE_MINUTES) снимает
+  release   отпустить; свободна — ничего не делает, занята другим — ошибка
+
+Код 0; 2 — acquire: занята другим и после ожидания; 1 — ошибка.
+Меняет: файл блокировки мержа.
+EOF
+            ;;
+        review-check)
+            cat <<'EOF'
+agent-queue review-check <file> <expected SHA> [issue]
+
+Проверяет review.json ревьюера (формат — шаг 4 навыка agent-queue) для коммита <expected SHA> (40 hex) и задачи
+issue и печатает вердикт: approve, changes или head-mismatch <SHA HEAD>.
+
+Код 0 — вердикт напечатан, 3 — файла нет, 4 — файл не прошёл проверку (причины в stderr), 1 — ошибка.
+Ничего не меняет.
+EOF
+            ;;
+        test-result)
+            cat <<'EOF'
+agent-queue test-result <SHA>
+
+Последний полный зелёный прогон полной команды тестов (tests.full конфига) для коммита <SHA> (40 hex): JSON файла
+итога из <cache_dir>/test-results/<SHA>/ с полем file.
+
+Код 0; 4 — такого прогона нет (найденные прогоны — в stderr); 1 — ошибка.
+Ничего не меняет.
+EOF
+            ;;
+        merge)
+            cat <<'EOF'
+agent-queue merge <owner> <issue> <tested SHA> <review.json> <pr-body-file>
+
+Шаг 6.5 навыка agent-queue: проверки, влитие PR ветки agent/issue-<issue> на коммите <tested SHA> с описанием из
+<pr-body-file>, удаление ветки, закрытие задачи. <owner> должен держать блокировку мержа. Печатает JSON
+{issue, pr, outcome, …}.
+
+Код 0 — влито и закрыто; 4 — проверка отказала, ничего не влито; 5 — PR влит не так, нужен человек; другой —
+ошибка (повторить merge).
+Меняет: PR, ветку и задачу на GitHub.
+EOF
+            ;;
+        sync-main)
+            cat <<'EOF'
+agent-queue sync-main [<owner>]
+
+Перематывает основной чекаут на origin/<base> только fast-forward, когда это безопасно, и печатает JSON {action,
+branch, old, new, …, steps, notes}. С <owner> — держателем блокировки мержа — записывает обновление в
+<cache_dir>/last-sync.json и перечисляет шаги after_merge конфига; незавершённое прошлое обновление доводит первым.
+
+Код 0; 1 — ошибка, в том числе когда <owner> не держит блокировку мержа.
+Меняет: основной чекаут (git fetch, fast-forward), с <owner> — last-sync.json.
+EOF
+            ;;
+        after-merge-done)
+            cat <<'EOF'
+agent-queue after-merge-done <owner> <target SHA> [--failed <i>...]
+
+Закрывает запись обновления основного чекаута до <target SHA>, когда шаги after_merge выполнены; номера упавших
+шагов (--failed) остаются в записи. <owner> должен держать блокировку мержа.
+
+Код 0; 1 — ошибка или чужое либо позднее подтверждение (запись не меняется).
+Меняет: <cache_dir>/last-sync.json.
+EOF
+            ;;
+        sync-open)
+            cat <<'EOF'
+agent-queue sync-open
+
+Открытое (незавершённое) обновление основного чекаута: JSON {record, abandoned}; abandoned — блокировку мержа
+никто не держит, обновление брошено.
+
+Код 0 — такое есть, 3 — нет, 1 — ошибка (в том числе битый журнал).
+Ничего не меняет.
+EOF
+            ;;
+        install)
+            cat <<'EOF'
+agent-queue install
+
+Ставит включённую версию кита (bin/activate): ссылки ~/.local/bin/agent-queue и ~/.claude/skills/agent-queue на
+~/.local/share/agent-queue-kit/current, юниты сторожа в ~/.config/systemd/user (daemon-reload, если они
+изменились). Повтор ничего не меняет.
+
+Код 0, ошибка — 1.
+Меняет: эти ссылки и юниты.
+EOF
+            ;;
+        init)
+            cat <<'EOF'
+agent-queue init
+
+Подключает проект к очереди: в основном чекауте на базовой ветке создаёт недостающее — .agent-queue/config.json
+и task-rules.md из шаблонов, метки очереди, строку в ~/.config/agent-queue-kit/projects — и печатает остальные шаги
+для владельца. Файлы владельца не перезаписывает, ничего не коммитит.
+
+Код 0, ошибка — 1.
+Меняет: эти файлы и метки репозитория на GitHub.
+EOF
+            ;;
+        doctor)
+            cat <<'EOF'
+agent-queue doctor [--all]
+
+Проверяет кит и проект текущего каталога: строка на проверку — «ок», «!!» (исправить) или «--» (не относится).
+--all — все проекты из ~/.config/agent-queue-kit/projects.
+
+Код 0 — всё в порядке, 4 — есть что исправить, 1 — ошибка.
+Ничего не меняет.
+EOF
+            ;;
+        rules)
+            cat <<'EOF'
+agent-queue rules [--check]
+
+Правило входа проекта из templates/agent-queue.md кита и конфига. При entry_rule boost печатает его (владелец кладёт
+его в .ai/guidelines/agent-queue.md и пересобирает Boost), при files пишет блок agent-queue в CLAUDE.md и AGENTS.md.
+--check — только сравнивает.
+
+Код 0 — готово или везде совпадает; 4 (--check) — где-то отличается; 1 — ошибка.
+Меняет: без --check при entry_rule files — CLAUDE.md и AGENTS.md проекта.
+EOF
+            ;;
+        watchdog)
+            cat <<'EOF'
+agent-queue watchdog <main checkout>
+
+Одна проверка сторожа очереди проекта (README кита, «Сторож»): уведомление на рабочем столе, когда очередь стоит.
+Его запускает таймер systemd agent-queue-watchdog@<путь>.timer каждые 5 минут.
+
+Код 0, другой — ошибка.
+Меняет: только журнал и состояние сторожа в <cache_dir>/watchdog; GitHub и Orca только читает.
+EOF
+            ;;
+        config)
+            cat <<'EOF'
+agent-queue config [<key>]
+
+Конфиг проекта (.agent-queue/config.json) с подставленными значениями по умолчанию, раскрытой «~» и заменённым
+<main> — JSON; с ключом через точку (например tests.full) — только это значение.
+
+Код 0, ошибка — 1.
+Ничего не меняет.
+EOF
+            ;;
+        version)
+            cat <<'EOF'
+agent-queue version
+
+Версия кита (коммит), которую запускает эта команда, и её каталог.
+
+Код 0.
+Ничего не меняет.
+EOF
+            ;;
+        *) return 3 ;;
+    esac
+}

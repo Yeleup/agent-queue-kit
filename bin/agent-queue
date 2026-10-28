@@ -19,6 +19,10 @@
 #   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
 #                                        replaced (JSON); with a dotted key such as tests.full only that value
 #   agent-queue version                  the kit version this command runs and its directory
+#   agent-queue <command> ... -h|--help ...
+#                                        the command's help (lib/help.sh) on stdout, exit 0, and nothing else: no
+#                                        tool check, config, git or GitHub call, in any directory. Only an argument
+#                                        equal to -h or --help counts, in any position.
 #
 # Exit codes: as each command documents them. A problem before the command starts — not in a checkout, no or an invalid
 # config, a missing tool — is exit 1, and exit 2 for has-work, whose 1 means «nothing to claim»: the automation precheck
@@ -56,6 +60,30 @@ KIT="$(cd "$(dirname "$SELF")/.." && pwd -P)" || fail "cannot find the kit's dir
 # shellcheck source=lib/config.sh
 . "$KIT/lib/config.sh" || fail "cannot read $KIT/lib/config.sh."
 aq_clear_git_env
+
+# -h or --help among the arguments of a command: its help, answered here before the tools, the project or GitHub are
+# touched, so that it works in any directory and a command never takes either for a value (a title, an owner, an
+# issue). A command without help (help, an unknown one) goes on to the dispatch below, which answers it as before.
+wants_help() {
+    local arg
+    for arg in "$@"; do
+        [ "$arg" != -h ] && [ "$arg" != --help ] || return 0
+    done
+    return 1
+}
+if [ "$#" -gt 1 ] && wants_help "${@:2}"; then
+    [ -f "$KIT/lib/help.sh" ] && [ -r "$KIT/lib/help.sh" ] \
+        || fail "$KIT/lib/help.sh is missing or unreadable: the kit copy is incomplete."
+    # shellcheck source=lib/help.sh
+    . "$KIT/lib/help.sh" || fail "cannot read $KIT/lib/help.sh."
+    help_status=0
+    aq_help "$COMMAND" || help_status=$?
+    case "$help_status" in
+        0) exit 0 ;;
+        3) ;;
+        *) fail "cannot print the help of $COMMAND." ;;
+    esac
+fi
 
 # The Orca CLI shim goes first when it exists: on a systemd user manager's PATH `orca` is the GNOME screen reader.
 # gh's usual home is appended when missing.
@@ -169,6 +197,7 @@ agent-queue — очередь агентов проекта (README.md кита
   agent-queue rules [--check]
   agent-queue config [<key>]
   agent-queue version
+  agent-queue <команда> --help    справка команды (или -h, на любом месте); команда при этом ничего не делает
 EOF
 }
 

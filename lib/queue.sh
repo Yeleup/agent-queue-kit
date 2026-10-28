@@ -40,6 +40,10 @@
 #                                     print JSON (see cmd_merge); exit 4 when a check refuses (nothing merged), 5 when
 #                                     the PR is MERGED but not as the tested SHA into <base> (branch and issue kept)
 #
+# `agent-queue <command> -h|--help` (an argument equal to -h or --help, in any position) never reaches this script:
+# bin/agent-queue prints the command's help from lib/help.sh, which starts with the synopsis above word for word
+# (tests/help-check.sh), and runs nothing. A change of a command's arguments here changes its help there.
+#
 # Unless named above, exit 0 means success and any other an error (message on stderr, nothing usable on stdout).
 # The coordinators' files live in the config's cache_dir (AGENT_QUEUE_CACHE_DIR overrides it; salvage writes there).
 # Test results: the full test command writes one file per run to <cache_dir>/test-results/<SHA>/<start>-<random>.json
