@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Check of `agent-queue <command> -h|--help`: every command prints its own help on stdout, exits 0 and does nothing
-# else — no gh, orca, systemctl, notify-send or docker call, no lock, link, label, config or cache file — with -h or
-# --help in any position, in a project and outside any git checkout; the help of enqueue says how a dependency is given;
-# the help of each queue command names its synopsis from the header of lib/queue.sh word for word, so the two cannot
-# drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a body on stdin
-# stay what they are); a kit copy without lib/help.sh answers with an error, never with the command itself.
+# Check of `agent-queue <command> -h|--help`: every command of the dispatch prints its own help on stdout, exits 0 and
+# does nothing else — no gh, git, flock, orca, systemctl, notify-send or docker call, no lock, link, label, config or
+# cache file — with -h or --help in any position, in a project and outside any git checkout; the help of enqueue says how
+# a dependency is given; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
+# body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
+# print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
+# unknown command keep their answers.
 #
 #   bash tests/help-check.sh
 set -euo pipefail
@@ -67,17 +69,78 @@ new_project "$FRESH" ""
 printf 'Тело задачи\n' >"$T/body.md"
 printf '{}\n' >"$T/review.json"
 SHA=0123456789abcdef0123456789abcdef01234567
+# Kit copies whose help cannot be printed: one without lib/help.sh, one whose lib/help.sh knows list only (an older or
+# broken copy).
+for copy in no-help old-help; do
+    mkdir -p "$T/$copy"
+    cp -r "$KIT_ROOT/bin" "$KIT_ROOT/lib" "$T/$copy/"
+done
+rm "$T/no-help/lib/help.sh"
+cat >"$T/old-help/lib/help.sh" <<'EOF'
+# shellcheck shell=bash
+aq_help() {
+    case "$1" in
+        list) echo "agent-queue list" ;;
+        *) return 3 ;;
+    esac
+}
+EOF
 
-# Every command of bin/agent-queue: the queue commands of its dispatch (read as tests/skill-check.sh reads them), the
-# others by name.
+# Spies, first in PATH from here on: git and flock log the call to $FAKE/calls and run the real one.
+mkdir -p "$T/spy"
+for tool in git flock; do
+    printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >>"$FAKE/calls"\nexec %q "$@"\n' "$tool" "$(command -v "$tool")" >"$T/spy/$tool"
+done
+chmod +x "$T/spy"/*
+export PATH="$T/spy:$PATH"
+
+# Every command of bin/agent-queue: the patterns of its dispatch (`case "$COMMAND" in` at the top level), help aside; the
+# queue commands as tests/skill-check.sh reads them.
 mapfile -t QUEUE_COMMANDS < <(sed -n '/^    setup-labels | enqueue/,/)$/p' "$AQ" | tr -d '|\\)' | tr -s ' \n' '\n' | sed '/^$/d')
-COMMANDS=("${QUEUE_COMMANDS[@]}" watchdog install init doctor rules config version)
-check "the queue commands of bin/agent-queue are read (${#QUEUE_COMMANDS[@]})" [ "${#QUEUE_COMMANDS[@]}" -ge 16 ]
+mapfile -t COMMANDS < <(sed -n '/^case "\$COMMAND" in$/,/^esac$/p' "$AQ" | sed -z 's/\\\n */ /g' \
+    | sed -nE 's/^    ([^ ][^)]*)\).*$/\1/p' | tr '|' '\n' | tr -d " '" | sed '/^$/d' | grep -vxE 'help|-h|--help|\*')
+missing=""
+for cmd in "${QUEUE_COMMANDS[@]}" watchdog install init doctor rules config version; do
+    contains " ${COMMANDS[*]} " " $cmd " || missing+=" $cmd"
+done
+check "the commands of bin/agent-queue are read (${#QUEUE_COMMANDS[@]} of the queue, ${#COMMANDS[@]} in all)${missing:+, missing:$missing}" \
+    eval '[ "${#QUEUE_COMMANDS[@]}" -ge 16 ] && [ -z "$missing" ]'
 
 # The state of the whole world: paths, types, sizes and times of every file under $T (the clones' git dirs, the cache,
-# HOME with its links and the projects file, the fake call log).
+# HOME with its links and the projects file, the kit copies, the call log).
 snapshot() { find "$T" -printf '%p %y %s %T@\n' | sort; }
 BEFORE="$(snapshot)"
+
+# untouched <what>: since the last untouched, no call of a fake or a spy, and nothing created or changed under $T.
+untouched() {
+    local changed
+    check "$1: no gh, git, flock, orca, systemctl, notify-send or docker call$( [ ! -f "$FAKE/calls" ] || printf ': %s' "$(head -n 1 "$FAKE/calls")")" \
+        [ ! -e "$FAKE/calls" ]
+    changed="$(diff <(printf '%s\n' "$BEFORE") <(snapshot) | grep '^[<>]' | head -n 3 || true)"
+    check "$1: nothing created or changed anywhere: no lock, link, label, config or cache file${changed:+: ${changed//$'\n'/; }}" [ -z "$changed" ]
+    rm -f "$FAKE/calls"
+    BEFORE="$(snapshot)"
+}
+
+# help_fails <kit> <cat> <args...>: <args> to the bin/agent-queue of <kit>, with cat replaced by the exported shell
+# function <cat> unless it is empty: a help that cannot be printed is an error naming lib/help.sh — exit 1, 2 for
+# has-work — and nothing on stdout.
+help_fails() {
+    local kit="$1" broken_cat="$2" want=1 name out err
+    shift 2
+    [ "$1" != has-work ] || want=2
+    name="${kit#"$T"/}"
+    [ "$kit" != "$KIT_ROOT" ] || name=kit
+    out="$(mktemp)"
+    err="$(mktemp)"
+    CODE=0
+    env ${broken_cat:+"BASH_FUNC_cat%%=$broken_cat"} bash "$kit/bin/agent-queue" "$@" >"$out" 2>"$err" </dev/null || CODE=$?
+    OUT="$(cat "$out")"
+    ERR="$(cat "$err")"
+    rm -f "$out" "$err"
+    check "$* ($name${broken_cat:+, cat $broken_cat}): exit $want, an error naming lib/help.sh, nothing on stdout (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+        eval '[ "$CODE" = "$want" ] && [ -z "$OUT" ] && contains "$ERR" lib/help.sh'
+}
 
 echo "# <command> --help in the project: exit 0, the help on stdout, nothing on stderr"
 cd "$S"
@@ -141,20 +204,50 @@ help_is enqueue enqueue --kit "Заголовок" -h
 help_is merge-lock merge-lock acquire someone --help
 cd "$S"
 
-check "no gh, orca, systemctl, notify-send or docker call$( [ ! -f "$FAKE/calls" ] || printf ': %s' "$(head -n 1 "$FAKE/calls")")" \
-    [ ! -e "$FAKE/calls" ]
-AFTER="$(snapshot)"
-changed="$(diff <(printf '%s\n' "$BEFORE") <(printf '%s\n' "$AFTER") | grep '^[<>]' | head -n 3 || true)"
-check "nothing created or changed anywhere: no lock, link, label, config or cache file${changed:+: ${changed//$'\n'/; }}" [ -z "$changed" ]
+echo "# help and an unknown command keep their answers"
+run_aq --help
+check "agent-queue --help: exit 0, names «agent-queue <команда> --help»" eval '[ "$CODE" = 0 ] && contains "$OUT" "agent-queue <команда> --help"'
+# shellcheck disable=SC2034 # read by the checks below (eval)
+USAGE="$OUT"
+run_aq help --help
+check "agent-queue help --help: the same help (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "$USAGE" ]'
+run_aq no-such-command --help
+check "an unknown command with --help: still an error (exit $CODE)" eval '[ "$CODE" = 1 ] && contains "$ERR" "unknown command"'
+untouched "the help of every command"
 
-echo "# a kit copy without lib/help.sh: an error, never the command itself"
-mkdir -p "$T/partial-kit"
-cp -r "$KIT_ROOT/bin" "$KIT_ROOT/lib" "$T/partial-kit/"
-rm "$T/partial-kit/lib/help.sh"
-CODE=0
-bash "$T/partial-kit/bin/agent-queue" claim someone --help >"$T/out" 2>"$T/err" || CODE=$?
-check "claim someone --help without lib/help.sh: exit 1, says so, no gh call, no claim lock (exit $CODE)" \
-    eval '[ "$CODE" = 1 ] && grep -q "lib/help.sh is missing" "$T/err" && [ ! -s "$T/out" ] && [ ! -e "$FAKE/calls" ] && [ ! -e "$S/.git/agent-queue.lock" ]'
+echo "# the help cannot be printed (cat fails, with status 3 too): an error, never the command itself"
+for cmd in "${COMMANDS[@]}"; do
+    help_fails "$KIT_ROOT" '() { return 3; }' "$cmd" --help
+done
+help_fails "$KIT_ROOT" '() { return 3; }' enqueue --kit -h
+help_fails "$KIT_ROOT" '() { return 3; }' enqueue "Заголовок" - --help
+help_fails "$KIT_ROOT" '() { return 3; }' claim someone 5 --help
+help_fails "$KIT_ROOT" '() { return 3; }' merge-lock acquire someone -h
+help_fails "$KIT_ROOT" '() { return 1; }' has-work --help
+help_fails "$KIT_ROOT" '() { return 1; }' version -h
+untouched "a help that cannot be printed"
+
+echo "# kit copies whose help cannot be printed: no lib/help.sh, or one without the command (status 3)"
+for cmd in "${COMMANDS[@]}"; do
+    help_fails "$T/no-help" '' "$cmd" --help
+    [ "$cmd" = list ] || help_fails "$T/old-help" '' "$cmd" --help
+done
+help_fails "$T/no-help" '' claim someone --help
+help_fails "$T/old-help" '' claim someone 5 -h
+help_fails "$T/old-help" '' enqueue --kit --help
+help_fails "$T/old-help" '' merge-lock acquire someone --help
+help_fails "$T/old-help" '' has-work -h
+AQ="$T/no-help/bin/agent-queue" run_aq claim someone --help
+check "no lib/help.sh: the error says so (exit $CODE)" contains "$ERR" "lib/help.sh is missing"
+AQ="$T/old-help/bin/agent-queue" run_aq list --help
+check "the copy's help of list still answers (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "agent-queue list" ]'
+for copy in no-help old-help; do
+    AQ="$T/$copy/bin/agent-queue" run_aq help --help
+    check "$copy: help --help is the usual help (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "$USAGE" ]'
+    AQ="$T/$copy/bin/agent-queue" run_aq no-such-command --help
+    check "$copy: an unknown command with --help is still that error (exit $CODE)" eval '[ "$CODE" = 1 ] && contains "$ERR" "unknown command"'
+done
+untouched "kit copies whose help cannot be printed"
 
 echo "# the help of enqueue says how a dependency is given"
 for want in "agent-queue enqueue --kit <title> [body-file|-]" "Зависит от #" "Depends on #" "waits:#" "Связано с #" "stdin"; do
@@ -173,12 +266,6 @@ for cmd in "${QUEUE_COMMANDS[@]}"; do
     for synopsis in "${SYNOPSES[@]}"; do [ "${synopsis%% *}" != "$cmd" ] || found=yes; done
     check "the header of lib/queue.sh documents $cmd" [ "$found" = yes ]
 done
-
-echo "# the top-level help points at the help of a command"
-run_aq --help
-check "agent-queue --help: exit 0, names «agent-queue <команда> --help»" eval '[ "$CODE" = 0 ] && contains "$OUT" "agent-queue <команда> --help"'
-run_aq no-such-command --help
-check "an unknown command with --help: still an error (exit $CODE)" eval '[ "$CODE" = 1 ] && contains "$ERR" "unknown command"'
 
 echo "# only an argument equal to -h or --help asks for help"
 run_aq enqueue --help-me "$T/body.md"

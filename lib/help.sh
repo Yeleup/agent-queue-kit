@@ -3,7 +3,10 @@
 # before running a command, in Russian like usage() of bin/agent-queue. bin/agent-queue sources this file only for a
 # help request, before any tool, config, git or GitHub call, so the help works in any directory and changes nothing.
 #
-#   aq_help <command>   the command's help on stdout; exit 3, nothing printed, for a command without one
+#   aq_help <command>   the command's help on stdout; status 3, nothing printed, for a command without one
+#
+# bin/agent-queue asks only for the help of a command of its dispatch and takes any status but 0 (3 included: an older or
+# broken copy of this file) for an error: a help request never runs the command.
 #
 # Each help is short: the synopsis, the arguments, the exit codes that matter, what the command changes; the details
 # stay in the headers of the scripts and README.md. The help of a queue command starts with its synopsis from the header
@@ -76,13 +79,16 @@ EOF
 agent-queue claim <owner> [issue]
 
 Берёт в работу самую старую задачу, которую можно взять, или задачу issue: метка agent:in-progress и
-🤖-комментарий «Взял в работу (<owner>)». Печатает JSON {number, url, branch, resumed, stale}.
+🤖-комментарий «Взял в работу (<owner>)». Брошенную задачу — в работе, но без ваших комментариев дольше N часов
+(AGENT_QUEUE_STALE_HOURS, по умолчанию 3) — тоже берёт, перехватом: 🤖-комментарий «Предыдущий координатор молчал
+больше N ч — задачу забрал <owner> и продолжает» и stale: true. Печатает JSON {number, url, branch, resumed,
+stale}; resumed — ветка agent/issue-<номер> уже есть на origin.
 
   <owner>   кто берёт, например orca:<терминал координатора>
   issue     номер задачи; её берут, только если она открыта, ваша, с меткой agent, не заблокирована, не в работе
-            и не ждёт открытую задачу, от которой зависит
+            (или брошена, как выше) и не ждёт открытую задачу, от которой зависит
 
-Код 0 — задача взята, 3 — брать нечего, 1 — ошибка.
+Код 0 — задача взята, 3 — брать нечего (без issue), 1 — ошибка (в том числе issue взять нельзя).
 Меняет: метку и комментарий задачи на GitHub, <cache_dir>/last-claim.
 EOF
             ;;
