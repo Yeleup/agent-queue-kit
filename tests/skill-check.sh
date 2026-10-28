@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Check of the skill, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
 # them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists, the
-# entry rule renders for the three projects of the design without a placeholder or an old path to queue.sh, rules
-# --check compares, the files mode writes only its own block and a repeat changes nothing, the setup hook of the kit's
-# own orca.yaml names a missing tool, and the run-list loop of the adapter, as written there, finds the Runs of this
-# repository only and never reads a failed page as the end.
+# entry rule (v3) renders for the three projects of the design without a placeholder or an old path to queue.sh and
+# sends documents for the owner to `agent-queue review-doc` with options its help knows, the kit's own CLAUDE.md and
+# AGENTS.md hold the rule rendered with the kit's config, rules --check compares, the files mode writes only its own
+# block and a repeat changes nothing, the setup hook of the kit's own orca.yaml names a missing tool, and the run-list
+# loop of the adapter, as written there, finds the Runs of this repository only and never reads a failed page as the
+# end.
 #
 #   bash tests/skill-check.sh
 set -euo pipefail
@@ -58,7 +60,7 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v2 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v3 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
     check "$name: sends a change of the queue itself to the kit's queue" \
         eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
@@ -68,6 +70,40 @@ check "satu-plus: tests.full, base and data_rule with & substituted as written" 
 check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "run the full \`make test\`" && contains "$SALA_RULE" "origin/main...HEAD"'
 check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr diff <pr> --repo Yeleup/sala"'
 check "esepteu: a backslash in data_rule stays as written" contains "$ESEP_RULE" 'phone numbers \ keys).'
+
+echo "# the entry rule: a Codex review of documents for the user (v3)"
+for want in "## Codex review of a document for the user" \
+    "a Claude Docs document, an artifact page, a file with a plan, specification, mock-up or diagram — Codex reviews it, synchronously in this session, not through an issue, a PR or the queue" \
+    "A short plan of a few points in the chat answer goes without review." \
+    'Run `agent-queue review-doc`' 'never assemble `codex exec` yourself' \
+    "always a separate Codex run with a clean context, also when a Codex session wrote the document" \
+    "a temporary directory, never into the repository" "exported to markdown and its diagrams to images" \
+    "quoted verbatim" "never your own assessment of the document" 'Bash `timeout: 600000`' \
+    "Codex checks only them, the rest is context" "At most 3 rounds." \
+    "in which round Codex approved and what was fixed" \
+    "Not approved after round 3: what was fixed, which findings remain and why you disagree; the user decides." \
+    "«Codex не проверял: <причина>», never silently without review"; do
+    check "the rule says «$want»" contains "$SALA_RULE" "$want"
+done
+check "the review section comes before «Reviewing a queue task»" \
+    eval '[ "$(grep -n "^## " <<<"$SALA_RULE" | cut -d: -f2- | paste -sd "|" -)" = "## Codex review of a document for the user|## Reviewing a queue task" ]'
+REVIEW_HELP="$(bash "$AQ" review-doc --help)"
+mapfile -t RULE_OPTIONS < <(awk '/^## Codex review of a document/ { f = 1; next } /^## / { f = 0 } f' <<<"$SALA_RULE" \
+    | grep -oE -- '--[a-z]+' | grep -vx -- --help | sort -u)
+check "the review section names options of review-doc (${#RULE_OPTIONS[*]}: ${RULE_OPTIONS[*]})" [ "${#RULE_OPTIONS[@]}" -ge 5 ]
+for option in "${RULE_OPTIONS[@]}"; do
+    check "the option $option of the rule is in agent-queue review-doc --help" grep -qE -- "^ +$option " <<<"$REVIEW_HELP"
+done
+
+echo "# the kit's own CLAUDE.md and AGENTS.md hold the rule rendered with the kit's config"
+K="$T/kit-copy"
+new_project "$K" "$(cat "$KIT_ROOT/.agent-queue/config.json")"
+cp "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" "$K/"
+cd "$K"
+run_aq rules --check
+check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
+    eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
+check "the kit's rule is v3" eval 'grep -qx "<!-- agent-queue rule v3 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v3 -->" "$KIT_ROOT/AGENTS.md"'
 
 echo "# rules --check, boost"
 P="$T/satu-plus"

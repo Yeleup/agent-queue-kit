@@ -1,4 +1,4 @@
-<!-- agent-queue rule v2 -->
+<!-- agent-queue rule v3 -->
 # Agent Task Queue
 
 Code changes are done through a queue of GitHub issues (label `agent`) worked by coordinators that follow the `agent-queue` skill: Claude implements, Codex reviews, the PR is merged after a clean review.
@@ -19,6 +19,16 @@ When the user asks an entry session for a code change (feature, bug fix, refacto
 - The queue itself — the `agent-queue` command and skill, the watchdog, the test result format and the kit's reference recorder, this rule's template — is the code of agent-queue-kit. Outside the kit's own repository a request to change it is only enqueued, in the kit's queue: `agent-queue list --kit`, then `agent-queue enqueue --kit "<short Russian title>" <file>` (the rules for the issue body above apply; describe this project's case in general terms). It never goes into this project's queue and is never changed from this session, «сразу» and «сделай сам» included.
 
 Questions, analysis, code review, SQL for production data fixes and other work that does not change repository files are answered directly, without the queue.
+
+## Codex review of a document for the user
+
+Before an entry session shows the user a document or page for a decision — a Claude Docs document, an artifact page, a file with a plan, specification, mock-up or diagram — Codex reviews it, synchronously in this session, not through an issue, a PR or the queue. A short plan of a few points in the chat answer goes without review.
+
+- Run `agent-queue review-doc` (`agent-queue review-doc --help`); never assemble `codex exec` yourself. The reviewer is always a separate Codex run with a clean context, also when a Codex session wrote the document.
+- Its inputs go to a temporary directory, never into the repository: a Claude Docs document exported to markdown and its diagrams to images as they render, and the `--request` file with the user's request and decisions quoted verbatim. Codex gets these, the document and the images — never your own assessment of the document.
+- Give the call a tool timeout of 10 minutes (Claude Code: Bash `timeout: 600000`); the command itself stops Codex after 9 minutes. When that is not enough, run it in the background with a larger `--timeout <seconds>` and wait for it to end.
+- Exit 4 (`VERDICT: changes`): fix the findings and review again. A review of a document already reviewed and then edited names the changed sections and diagrams (`--changed <file>`): Codex checks only them, the rest is context. The next round also passes the previous report and your answer to each finding, fixed or why you disagree (`--previous <report> --answers <file>`). At most 3 rounds.
+- With the document the user gets a short summary: in which round Codex approved and what was fixed. Not approved after round 3: what was fixed, which findings remain and why you disagree; the user decides. Codex unavailable or its run failed (exit 1, the reason on stderr): the document goes with the note «Codex не проверял: <причина>», never silently without review.
 
 ## Reviewing a queue task
 
