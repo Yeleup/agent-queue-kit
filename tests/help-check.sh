@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Check of `agent-queue <command> -h|--help`: every command of the dispatch prints its own help on stdout, exits 0 and
-# does nothing else — no gh, git, flock, orca, systemctl, notify-send or docker call, no lock, link, label, config or
-# cache file — with -h or --help in any position, in a project and outside any git checkout; the help of enqueue says how
-# a dependency is given; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# does nothing else — no gh, git, flock, orca, systemctl, notify-send, docker or codex call, no lock, link, label, config
+# or cache file — with -h or --help in any position, in a project and outside any git checkout; the help of enqueue says
+# how a dependency is given, the help of review-doc names each of its options; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
@@ -45,7 +45,7 @@ case "${args[0]:-} ${args[1]:-}" in
     *) echo "fake gh: unexpected ${args[*]}" >&2; exit 99 ;;
 esac
 EOF
-for tool in orca systemctl notify-send docker; do
+for tool in orca systemctl notify-send docker codex; do
     printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >>"$FAKE/calls"\n' "$tool" >"$T/bin/$tool"
 done
 chmod +x "$T/bin"/*
@@ -100,7 +100,7 @@ mapfile -t QUEUE_COMMANDS < <(sed -n '/^    setup-labels | enqueue/,/)$/p' "$AQ"
 mapfile -t COMMANDS < <(sed -n '/^case "\$COMMAND" in$/,/^esac$/p' "$AQ" | sed -z 's/\\\n */ /g' \
     | sed -nE 's/^    ([^ ][^)]*)\).*$/\1/p' | tr '|' '\n' | tr -d " '" | sed '/^$/d' | grep -vxE 'help|-h|--help|\*')
 missing=""
-for cmd in "${QUEUE_COMMANDS[@]}" watchdog install init doctor rules config version; do
+for cmd in "${QUEUE_COMMANDS[@]}" watchdog install init doctor rules review-doc config version; do
     contains " ${COMMANDS[*]} " " $cmd " || missing+=" $cmd"
 done
 check "the commands of bin/agent-queue are read (${#QUEUE_COMMANDS[@]} of the queue, ${#COMMANDS[@]} in all)${missing:+, missing:$missing}" \
@@ -114,7 +114,7 @@ BEFORE="$(snapshot)"
 # untouched <what>: since the last untouched, no call of a fake or a spy, and nothing created or changed under $T.
 untouched() {
     local changed
-    check "$1: no gh, git, flock, orca, systemctl, notify-send or docker call$( [ ! -f "$FAKE/calls" ] || printf ': %s' "$(head -n 1 "$FAKE/calls")")" \
+    check "$1: no gh, git, flock, orca, systemctl, notify-send, docker or codex call$( [ ! -f "$FAKE/calls" ] || printf ': %s' "$(head -n 1 "$FAKE/calls")")" \
         [ ! -e "$FAKE/calls" ]
     changed="$(diff <(printf '%s\n' "$BEFORE") <(snapshot) | grep '^[<>]' | head -n 3 || true)"
     check "$1: nothing created or changed anywhere: no lock, link, label, config or cache file${changed:+: ${changed//$'\n'/; }}" [ -z "$changed" ]
@@ -190,6 +190,9 @@ help_is after-merge-done after-merge-done someone "$SHA" --failed 1 --help
 help_is doctor doctor --all --help
 help_is rules rules --check --help
 help_is watchdog watchdog "$S" --help
+help_is review-doc review-doc --request "$T/body.md" "$T/body.md" --help
+help_is review-doc review-doc "$T/body.md" "$T/review.json" -h
+help_is review-doc review-doc --timeout 5 --help
 help_is config config tests.full --help
 
 echo "# a repository without a config (init's place) and outside any git checkout"
@@ -202,6 +205,7 @@ for cmd in "${COMMANDS[@]}"; do
 done
 help_is enqueue enqueue --kit "Заголовок" -h
 help_is merge-lock merge-lock acquire someone --help
+help_is review-doc review-doc --request "$T/body.md" "$T/body.md" -h
 cd "$S"
 
 echo "# help and an unknown command keep their answers"
@@ -252,6 +256,12 @@ untouched "kit copies whose help cannot be printed"
 echo "# the help of enqueue says how a dependency is given"
 for want in "agent-queue enqueue --kit <title> [body-file|-]" "Зависит от #" "Depends on #" "waits:#" "Связано с #" "stdin"; do
     check "the help of enqueue names «$want»" contains "${HELP[enqueue]}" "$want"
+done
+
+echo "# the help of review-doc names each of its options"
+for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \
+    "VERDICT: changes" "timeout 600000"; do
+    check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
 done
 
 echo "# the help of each queue command names its synopsis from the header of lib/queue.sh"

@@ -16,6 +16,9 @@
 #   agent-queue install | init | doctor [--all]
 #                                        set up the kit and a project, check both (lib/setup.sh); no config needed
 #   agent-queue rules [--check]          the project's entry rule from templates/agent-queue.md (lib/rules.sh)
+#   agent-queue review-doc --request <file> [options] <document> [image...]
+#                                        a Codex review of a document before the owner sees it (lib/review-doc.sh):
+#                                        codex exec, read-only, in the main checkout; needs no config
 #   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
 #                                        replaced (JSON); with a dotted key such as tests.full only that value
 #   agent-queue version                  the kit version this command runs and its directory
@@ -102,8 +105,8 @@ require_tools() {
 MAIN=""
 RESOLVED=""
 KIT_PROJECT=agent-queue-kit
-# Sets MAIN and RESOLVED from the current directory; a missing or invalid config ends the command.
-load_project() {
+# Sets MAIN from the current directory.
+find_main() {
     local status=0
     MAIN="$(aq_find_main)" || status=$?
     case "$status" in
@@ -111,6 +114,10 @@ load_project() {
         2) fail "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true) is a bare repository or a git dir outside its checkout: run agent-queue in a checkout whose .git is the main checkout's." ;;
         *) fail "not in a git checkout: run agent-queue in a checkout of the project." ;;
     esac
+}
+# Sets MAIN and RESOLVED from the current directory; a missing or invalid config ends the command.
+load_project() {
+    find_main
     RESOLVED="$(aq_config_resolve "$MAIN")" || exit "$FAIL"
 }
 
@@ -195,6 +202,8 @@ agent-queue — очередь агентов проекта (README.md кита
   agent-queue install | init | doctor [--all]
   agent-queue watchdog <main checkout>
   agent-queue rules [--check]
+  agent-queue review-doc --request <file> [--changed <file>] [--previous <file> [--answers <file>]]
+              [--output <file>] [--timeout <seconds>] <document> [image...]   ревью документа Codex до показа владельцу
   agent-queue config [<key>]
   agent-queue version
   agent-queue <команда> --help    справка команды (или -h, на любом месте); команда при этом ничего не делает
@@ -275,6 +284,20 @@ case "$COMMAND" in
         shopt -s execfail
         exec "$BASH" "$KIT/lib/rules.sh" "${@:2}"
         fail "could not start $KIT/lib/rules.sh."
+        ;;
+    review-doc)
+        answer_help "$@"
+        require_tools git codex timeout
+        # The files are found from where the command started: no cd. Codex reviews in the main checkout.
+        find_main
+        [ -f "$KIT/lib/review-doc.sh" ] && [ -r "$KIT/lib/review-doc.sh" ] \
+            || fail "$KIT/lib/review-doc.sh is missing or unreadable: the kit copy is incomplete."
+        AQ_MAIN="$MAIN"
+        export AQ_MAIN
+        set +e
+        shopt -s execfail
+        exec "$BASH" "$KIT/lib/review-doc.sh" "${@:2}"
+        fail "could not start $KIT/lib/review-doc.sh."
         ;;
     config)
         answer_help "$@"
