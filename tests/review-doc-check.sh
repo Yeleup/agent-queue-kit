@@ -22,7 +22,11 @@
 # browser_run_code_unsafe, browser_evaluate, browser_file_upload and browser_drop — and nothing else; the local server
 # tunnels only to the font and CDN hosts on 443 and refuses (403) a second local server not allowed — plainly, as a
 # WebSocket, by other names, as a redirect's next hop over http and https after an allowed host redirects there — which
-# gets no request; the prompt lists the screens of canvas.json in its order with URLs, sizes, pages, expand and the
+# gets no request; the server follows no symbolic link (to a file or a directory, out of its directory or in it, a link
+# put in place of a file or a directory after it served them: 404 by path and by the proxy's URL), serves no pipe and
+# lists no directory, and with --idle 1 drops a tunnel into a host that does not read, one from a host whose client
+# does not read and a connection that sends nothing, and goes on serving; an export that changes while it is copied is
+# refused; the prompt lists the screens of canvas.json in its order with URLs, sizes, pages, expand and the
 # notes, or index.html at 1440 and 390, the document and images when given, and the changed screens; exit 0 and 4 only
 # after a completed browser_navigate to the local copy, exit 1 with the reason when the browser was never called or
 # never opened it (a report saying VERDICT: approve too); refusals before codex runs — a missing, non-directory, empty
@@ -631,21 +635,35 @@ check "both checkouts are clean while codex runs" clean_during
 check "reviewed, and the canvas exported is unchanged" eval '[ "$CODE" = 0 ] && [ "$(fingerprint "$CANVAS")" = "$CANVAS_PRINT" ]'
 check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
 
+# serve <arguments...>: lib/review-doc-server.py alone in the background, its log in $FAKE/server-alone.log; SERVER_PID,
+# and SERVER_PORT once it listens (empty when it does not).
+serve() {
+    python3 -I -u "$KIT_ROOT/lib/review-doc-server.py" "$@" >"$FAKE/server-alone.out" 2>"$FAKE/server-alone.log" &
+    SERVER_PID=$!
+    echo "$SERVER_PID" >>"$FAKE/browser-pids"
+    SERVER_PORT=""
+    for _ in $(seq 100); do
+        SERVER_PORT="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([0-9][0-9]*\)$/\1/p' "$FAKE/server-alone.out" 2>/dev/null)"
+        [ -z "$SERVER_PORT" ] || return 0
+        sleep 0.1
+    done
+}
+# response <port> <request line>: the whole answer of the server on 127.0.0.1:<port> to the request, without CR.
+response() {
+    local answer
+    answer="$({ exec 3<>"/dev/tcp/127.0.0.1/$1" && printf '%s\r\nHost: 127.0.0.1:%s\r\n\r\n' "$2" "$1" >&3 \
+        && timeout 5 cat <&3; } 2>/dev/null)" || true
+    printf '%s\n' "${answer//$'\r'/}"
+}
+
 echo "# --pages: the local server is the browser's proxy — a redirect's next hop and a WebSocket are asked for like any request"
 # The server alone, with an allowed host of the test's own: a stand-in for a CDN (plain HTTP inside the tunnel) that
 # redirects every request to the URL its path names.
 : >"$FAKE/cdn.log"
 listener "$FAKE/cdn.log" $'HTTP/1.0 302 Found\r\nLocation: {target}\r\n\r\n'
 CDN="$(cat "$FAKE/listener-port")" CDN_PID="$LISTENER"
-python3 -I -u "$KIT_ROOT/lib/review-doc-server.py" "$PAGE" "127.0.0.1:$CDN" >"$FAKE/proxy.out" 2>"$FAKE/proxy.log" &
-PROXY_PID=$!
-echo "$PROXY_PID" >>"$FAKE/browser-pids"
-PROXY=""
-for _ in $(seq 100); do
-    PROXY="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([0-9][0-9]*\)$/\1/p' "$FAKE/proxy.out" 2>/dev/null)"
-    [ -z "$PROXY" ] || break
-    sleep 0.1
-done
+serve "$PAGE" "127.0.0.1:$CDN"
+PROXY="$SERVER_PORT" PROXY_PID="$SERVER_PID"
 # through <request line> [<request>]: the request line sent to the local server as a browser sends it, then, when it is
 # a CONNECT let through, <request> inside the tunnel; prints the status line of each answer and the Location of the
 # second.
@@ -680,9 +698,145 @@ check "the next hop over https, and a WebSocket to the forbidden target (both a 
 check "the forbidden target got no request: $(head -n 3 "$FAKE/forbidden.log" | paste -sd ',')" eval '[ ! -s "$FAKE/forbidden.log" ]'
 same "$(printf 'GET /http://127.0.0.1:%s/hop HTTP/1.0\nGET /https://127.0.0.1:%s/hop HTTP/1.0' "$FORBIDDEN" "$FORBIDDEN")" \
     "$(cat "$FAKE/cdn.log")" "the allowed host got the two requests sent through the tunnel"
-check "the refused requests are logged as blocked" eval '[ "$(grep -c "^blocked " "$FAKE/proxy.log" 2>/dev/null)" = 2 ]'
+check "the refused requests are logged as blocked" eval '[ "$(grep -c "^blocked " "$FAKE/server-alone.log" 2>/dev/null)" = 2 ]'
 kill "$PROXY_PID" "$CDN_PID" 2>/dev/null || true
 wait "$PROXY_PID" "$CDN_PID" 2>/dev/null || true
+
+echo "# --pages: the local server serves only the files of its directory and follows no symbolic link, one put there later too"
+# Outside the directory served, a file with a line of its own; inside, links to it and to its directory (absolute and
+# relative), a link inside, and a pipe.
+SERVED="$T/served" OUTSIDE="$T/outside"
+mkdir -p "$SERVED/sub" "$OUTSIDE"
+printf 'line from outside the copy\n' >"$OUTSIDE/private.txt"
+printf '<p>Запись</p>\n' >"$SERVED/index.html"
+printf 'file of the copy\n' >"$SERVED/real.txt"
+printf 'file of the copy, in sub\n' >"$SERVED/sub/real.txt"
+ln -s "$OUTSIDE/private.txt" "$SERVED/file-link"
+ln -s "$OUTSIDE" "$SERVED/dir-link"
+ln -s ../outside/private.txt "$SERVED/relative-link"
+ln -s real.txt "$SERVED/inner-link"
+mkfifo "$SERVED/pipe"
+serve "$SERVED"
+# unseen <path>: the server answers 404 for <path>, asked for as a path and as a proxy's absolute URL, with nothing from
+# outside.
+unseen() {
+    local answer
+    for answer in "$(response "$SERVER_PORT" "GET $1 HTTP/1.1")" \
+        "$(response "$SERVER_PORT" "GET http://127.0.0.1:$SERVER_PORT$1 HTTP/1.1")"; do
+        [[ "$answer" == "HTTP/1.0 404 "* ]] && not contains "$answer" "line from outside the copy" || return 1
+    done
+}
+for want in "/|<p>Запись</p>" "/real.txt|file of the copy" "/sub/real.txt|file of the copy, in sub"; do
+    check "${want%%|*} is served: 200 and its file" eval '[[ "$(response "$SERVER_PORT" "GET ${want%%|*} HTTP/1.1")" == "HTTP/1.0 200 "*"${want#*|}" ]]'
+done
+check "a directory without its slash is redirected to it" \
+    eval '[[ "$(response "$SERVER_PORT" "GET /sub HTTP/1.1")" == "HTTP/1.0 301 "*"Location: /sub/"* ]]'
+check "a directory without index.html is not listed: 404" eval '[[ "$(response "$SERVER_PORT" "GET /sub/ HTTP/1.1")" == "HTTP/1.0 404 "* ]]'
+for path in /file-link /dir-link/private.txt /relative-link /inner-link /pipe /../outside/private.txt \
+    /%2e%2e/outside/private.txt; do
+    check "$path: 404, as a path and through the proxy, nothing from outside" unseen "$path"
+done
+# Links put in place of a file and of a directory after the server started and served them.
+rm "$SERVED/real.txt"
+ln -s "$OUTSIDE/private.txt" "$SERVED/real.txt"
+rm -r "$SERVED/sub"
+ln -s "$OUTSIDE" "$SERVED/sub"
+for path in /real.txt /sub/private.txt; do
+    check "$path, made a link after the server served it: 404, as a path and through the proxy, nothing from outside" unseen "$path"
+done
+check "the server still serves" eval '[[ "$(response "$SERVER_PORT" "GET /index.html HTTP/1.1")" == "HTTP/1.0 200 "* ]]'
+kill "$SERVER_PID" 2>/dev/null || true
+wait "$SERVER_PID" 2>/dev/null || true
+
+echo "# --pages: a connection or tunnel through which nothing moves is dropped at the deadline, and the server goes on"
+# Two allowed hosts of the test's own: a sink, which takes connections and never reads, and a flood, which writes
+# without end.
+rm -f "$FAKE/ends-ports"
+python3 -I -u -c '
+import socket, threading
+def pour(client):
+    try:
+        while True:
+            client.sendall(b"x" * 65536)
+    except OSError:
+        pass
+def end(flood):
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(8)
+    def run():
+        held = []
+        while True:
+            client, _ = server.accept()
+            held.append(client)
+            if flood:
+                threading.Thread(target=pour, args=(client,), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    return server.getsockname()[1]
+print(end(False), end(True), flush=True)
+threading.Event().wait()
+' >"$FAKE/ends-ports" &
+ENDS_PID=$!
+echo "$ENDS_PID" >>"$FAKE/browser-pids"
+for _ in $(seq 100); do
+    [ ! -s "$FAKE/ends-ports" ] || break
+    sleep 0.1
+done
+read -r SINK FLOOD <"$FAKE/ends-ports" || true
+serve --idle 1 "$PAGE" "127.0.0.1:$SINK" "127.0.0.1:$FLOOD"
+# load: the threads and the sockets of the server.
+load() { printf '%s threads, %s sockets' "$(find "/proc/$SERVER_PID/task" -mindepth 1 -maxdepth 1 | wc -l)" \
+    "$(find "/proc/$SERVER_PID/fd" -lname 'socket:*' 2>/dev/null | wc -l)"; }
+IDLE_LOAD="$(load)"
+# Three connections: a tunnel into the sink, written until it takes no more and then closed; a tunnel from the flood,
+# never read; a connection that sends nothing. The last two stay open until the client is stopped.
+rm -f "$FAKE/tunnels"
+python3 -I -u -c '
+import socket, sys, time
+port, sink, flood = sys.argv[1:4]
+def tunnel(target):
+    client = socket.create_connection(("127.0.0.1", int(port)))
+    client.sendall(f"CONNECT 127.0.0.1:{target} HTTP/1.1\r\nHost: 127.0.0.1:{target}\r\n\r\n".encode())
+    reply = b""
+    while b"\r\n\r\n" not in reply:
+        reply += client.recv(1)
+    return client, reply.split(b" ")[1].decode()
+into, status = tunnel(sink)
+into.setblocking(False)
+sent, moved = 0, time.monotonic()
+while time.monotonic() - moved < 0.5:
+    try:
+        sent += into.send(b"y" * 65536)
+        moved = time.monotonic()
+    except BlockingIOError:
+        time.sleep(0.02)
+into.close()
+print("sink", status, sent)
+out, status = tunnel(flood)
+print("flood", status)
+silent = socket.create_connection(("127.0.0.1", int(port)))
+print("ready", flush=True)
+time.sleep(60)
+' "$SERVER_PORT" "$SINK" "$FLOOD" >"$FAKE/tunnels" 2>/dev/null &
+CLIENTS=$!
+echo "$CLIENTS" >>"$FAKE/browser-pids"
+for _ in $(seq 100); do
+    ! grep -q '^ready$' "$FAKE/tunnels" 2>/dev/null || break
+    sleep 0.1
+done
+BUSY_LOAD="$(load)"
+for _ in $(seq 60); do
+    [ "$(load)" != "$IDLE_LOAD" ] || break
+    sleep 0.1
+done
+check "the sink took data until it stopped, the flood answered: $(paste -sd ',' "$FAKE/tunnels" 2>/dev/null)" \
+    eval '[ "$(awk "\$1 == \"sink\" && \$2 == 200 && \$3 > 1000000" "$FAKE/tunnels" | wc -l)" = 1 ] && grep -qx "flood 200" "$FAKE/tunnels"'
+check "with the three connections the server holds more than when idle ($IDLE_LOAD; $BUSY_LOAD)" [ "$BUSY_LOAD" != "$IDLE_LOAD" ]
+check "within 6 s of --idle 1 the server is back to its idle load, the clients still connected ($(load); idle: $IDLE_LOAD)" \
+    eval '[ "$(load)" = "$IDLE_LOAD" ] && kill -0 "$CLIENTS"'
+check "the server still serves" eval '[[ "$(response "$SERVER_PORT" "GET /index.html HTTP/1.1")" == "HTTP/1.0 200 "* ]]'
+kill "$SERVER_PID" "$CLIENTS" "$ENDS_PID" 2>/dev/null || true
+wait "$SERVER_PID" "$CLIENTS" "$ENDS_PID" 2>/dev/null || true
 
 echo "# --pages: a page artifact with its document, an image and a next round, from a worktree"
 cd "$T/wt"
@@ -788,6 +942,23 @@ for inside in "$P/mock" "$T/wt/mock" "$T/elsewhere/mock-alias" "$T/elsewhere/../
     refused "is inside the checkout" --request ../in/request.md --pages "$inside"
 done
 rm -r "$P/mock" "$T/wt/mock"
+
+echo "# --pages: an export that changes while it is copied — a link in the copy — is refused, codex not run"
+# cp of this scenario: the real one, then, when it has made the copy of --pages, a link out of the copy — as if the
+# export had changed between the checks and the copy.
+mkdir -p "$T/racing-cp"
+cat >"$T/racing-cp/cp" <<EOF
+#!/usr/bin/env bash
+"$(command -v cp)" "\$@" || exit
+[[ "\${*: -1}" != */pages ]] || ln -s "$T/in/request.md" "\${*: -1}/late-link"
+EOF
+chmod +x "$T/racing-cp/cp"
+# shellcheck disable=SC2034 # read by the check below (eval)
+before="$(calls)"
+PATH="$T/racing-cp:$PATH" run_aq review-doc --request ../in/request.md --pages ../in/page
+check "exit 1, «changed while it was copied: late-link», codex not run, nothing left (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "changed while it was copied: late-link is neither a file nor a directory" && [ "$(calls)" = "$before" ] && tmp_clean'
+check "the page exported is unchanged" eval '[ "$(fingerprint "$PAGE")" = "$PAGE_PRINT" ]'
 
 echo "# --pages: a TMPDIR too long for the browser's socket; fine without --pages"
 LONG="$T/elsewhere/a-temporary-directory-too-long-for-a-socket"

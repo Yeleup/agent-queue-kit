@@ -37,13 +37,15 @@
 # unclear wording and, on the images, overlapping elements and unreadable labels; every finding with its severity; the
 # last line exactly «VERDICT: approve» or «VERDICT: changes».
 #
-# With --pages the directory is copied into the temporary directory (the author's directory is never changed). In a
-# canvas project/ and every directory of it with a .dc.html screen get the type's runtime artifact-type/dc-runtime.js as
-# support.js, the name the screens load; a support.js of the export is replaced, since the canvas serves the runtime
-# there, and the prompt says so. `python3 -I lib/review-doc-server.py` serves the copy on 127.0.0.1 only, on a free
-# port, and is the browser's proxy: it lets through only the requests for the copy and a CONNECT (https, a WebSocket) to
-# a host of ORIGINS below on port 443 — a request to another host or port of 127.0.0.1, a redirect to one and a
-# WebSocket to one get 403 —; Codex starts once it answers. Codex gets a browser of this run only, declared whole with
+# With --pages the directory is copied into the temporary directory (the author's directory is never changed) and the
+# copy is checked again: only files and directories. In a canvas project/ and every directory of it with a .dc.html
+# screen get the type's runtime artifact-type/dc-runtime.js as support.js, the name the screens load; a support.js of
+# the export is replaced, since the canvas serves the runtime there, and the prompt says so.
+# `python3 -I lib/review-doc-server.py` serves the files of the copy on 127.0.0.1 only, on a free port, never following
+# a symbolic link and listing no directory, and is the browser's proxy: it lets through only the requests for the copy
+# and a CONNECT (https, a WebSocket) to a host of ORIGINS below on port 443 — a request to another host or port of
+# 127.0.0.1, a redirect to one and a WebSocket to one get 403 —, and drops a connection or tunnel through which nothing
+# has moved for 300 s; Codex starts once it answers. Codex gets a browser of this run only, declared whole with
 # -c (nothing is written into the user's Codex config; nothing else is overridden): the MCP server agent_queue_browser,
 # `npx -y @playwright/mcp@0.0.83 --headless --isolated --allowed-origins <the local copy and the hosts of ORIGINS>
 # --proxy-server <the local server> --proxy-bypass '<-loopback>' --config <temporary>/browser/config.json --output-dir
@@ -66,7 +68,8 @@
 # exactly one of the two verdict lines (blanks around it aside). With --pages also, before codex runs: the directory
 # missing, not a directory, unreadable, empty, inside a checkout of the clone, with an entry that is neither a readable
 # file nor a directory, neither a canvas nor a page artifact, a canvas without artifact-type/dc-runtime.js, with a
-# project/canvas.json that is not a JSON object with boards or without a screen; TMPDIR too long; the local server
+# project/canvas.json that is not a JSON object with boards or without a screen; TMPDIR too long; the directory changed
+# while it was copied (the copy has an entry that is neither a file nor a directory); the local server
 # (lib/review-doc-server.py) missing or not answering; and after it: no completed browser_navigate to the local copy.
 # -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
@@ -345,6 +348,11 @@ answers() {
 }
 if [ -n "$PAGES" ]; then
     cp -R -- "$real_pages" "$COPY" || die "cannot copy --pages $PAGES."
+    # The copy is checked again before anything reads or writes through it: the export may have changed since the checks
+    # above, and cp -R copies a symbolic link as a link.
+    odd="$(find "$COPY" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" \
+        || die "cannot read the copy of --pages $PAGES."
+    [ -z "$odd" ] || die "--pages $PAGES changed while it was copied: ${odd#"$COPY"/} is neither a file nor a directory (a symbolic link?)."
     chmod -R u+rwX -- "$COPY" || die "cannot copy --pages $PAGES."
     if [ "$KIND" = canvas ]; then
         mapfile -d '' dirs < <(find "$COPY/project" -type f -name '*.dc.html' -printf '%h\0' | sort -zu) \
