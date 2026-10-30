@@ -12,14 +12,32 @@
 # needed; both checkouts are clean while codex runs (a relative or symlinked TMPDIR outside them gives codex absolute
 # paths) and nothing is left in the repository, the main checkout or the temporary directory.
 #
+# --pages, with a fake npx as the review browser (codex plays it: starts it from its -c settings, detached as Playwright
+# starts a browser, and fetches the screens): the copy of the artifact is served on 127.0.0.1 only and answers before
+# codex starts (a canvas: support.js next to the screens is the runtime, a stale support.js of the export replaced, a
+# missing board answers 404); codex gets --json and the -c settings of one MCP server of its own — npx of a pinned
+# @playwright/mcp, headless, isolated, the local copy and the font and CDN hosts as allowed origins, its output, cwd and
+# TMPDIR in the temporary directory, approval for this run, the tools without browser_run_code_unsafe, browser_evaluate,
+# browser_file_upload and browser_drop — and nothing else; the prompt lists the screens of canvas.json in its order with
+# URLs, sizes, pages, expand and the notes, or index.html at 1440 and 390, the document and images when given, and the
+# changed screens; exit 0 and 4 only after a completed browser_navigate to the local copy, exit 1 with the reason when
+# the browser was never called or never opened it (a report saying VERDICT: approve too); refusals before codex runs —
+# a missing, non-directory, empty or unrecognised --pages, a symbolic link or an unreadable file in it, a canvas without
+# dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink and `..` too) or twice, a TMPDIR too long
+# for the browser's socket, no npx, python3 or jq; the author's directory is never changed; after success, an error,
+# --timeout and a signal no server or browser process remains, the port is closed and the temporary directory is empty.
+# Without --pages nothing of this is needed: no npx, python3 or jq, and a long TMPDIR is fine.
+#
 #   bash tests/review-doc-check.sh
 set -euo pipefail
 shopt -s inherit_errexit
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/lib.sh"
 
-T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
+# In /tmp: the review browser of --pages needs a short TMPDIR, whatever the caller's is.
+T="$(mktemp -d -p /tmp)"
+# Fake browsers a failed check may leave go with the directory.
+trap '{ [ ! -f "$T/fake/browser-pids" ] || xargs -r kill -9 <"$T/fake/browser-pids" || true; } 2>/dev/null; rm -rf "$T"' EXIT
 # Canonical: the command makes its temporary directory in the canonical TMPDIR.
 T="$(cd "$T" && pwd -P)"
 export HOME="$T/home" FAKE="$T/fake"
@@ -30,9 +48,84 @@ cat >"$T/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 # Fake codex: keeps its arguments (one per line), its parent's command line (timeout), its stdin, the attached images
 # (in order) and the `git status` of each checkout listed in $FAKE/trees while it runs in $FAKE, counts its calls in
-# $FAKE/calls and answers as $FAKE/mode says.
+# $FAKE/calls and answers as $FAKE/mode says. The browse modes play the review browser of --pages: start it as codex
+# would from the -c settings (the fake npx, detached into a session of its own as Playwright starts a browser), keep
+# who listens on the port of the local copy, fetch every URL of THE SCREENS and the support.js next to each screen
+# (status and body under $FAKE/served) and print the events of the calls (--json).
 set -euo pipefail
 echo call >>"$FAKE/calls"
+ARGS=("$@")
+# conf <key>: the value of `-c mcp_servers.agent_queue_browser.<key>=<value>`.
+conf() {
+    local prev="" arg
+    for arg in "${ARGS[@]}"; do
+        if [ "$prev" = -c ] && [[ "$arg" == "mcp_servers.agent_queue_browser.$1="* ]]; then
+            printf '%s\n' "${arg#*=}"
+            return 0
+        fi
+        prev="$arg"
+    done
+    return 1
+}
+start_browser() {
+    local command cwd env args=()
+    command="$(conf command | jq -r .)"
+    mapfile -t args < <(conf args | jq -r '.[]')
+    cwd="$(conf cwd | jq -r .)"
+    env="$(conf env | sed -E 's/([{,])([A-Z_]+)=/\1"\2":/g')"
+    rm -f "$FAKE/browser-pid"
+    (
+        cd "$cwd"
+        AGENT_QUEUE_REVIEW_BROWSER="$(jq -r .AGENT_QUEUE_REVIEW_BROWSER <<<"$env")" TMPDIR="$(jq -r .TMPDIR <<<"$env")" \
+            exec setsid "$command" "${args[@]}" </dev/null >/dev/null 2>&1
+    ) &
+    for _ in $(seq 50); do
+        [ ! -s "$FAKE/browser-pid" ] || return 0
+        sleep 0.1
+    done
+}
+# get <url> <file>: GET over HTTP/1.0, the body to <file>, the status code on stdout.
+get() {
+    local rest="${1#http://}" host path
+    host="${rest%%/*}"
+    path="/${rest#*/}"
+    exec 3<>"/dev/tcp/${host%:*}/${host#*:}"
+    printf 'GET %s HTTP/1.0\r\nHost: %s\r\n\r\n' "$path" "$host" >&3
+    cat <&3 >"$2.raw"
+    exec 3<&-
+    sed '1,/^\r$/d' "$2.raw" >"$2"
+    head -n 1 "$2.raw" | cut -d ' ' -f 2
+    rm -f "$2.raw"
+}
+# event <server> <tool> <url> <status>: the item.completed of an MCP tool call, as codex exec --json prints it.
+event() {
+    jq -nc --arg server "$1" --arg tool "$2" --arg url "$3" --arg status "$4" '{type: "item.completed", item: {id: "item_1",
+        type: "mcp_tool_call", server: $server, tool: $tool, arguments: {url: $url}, result: null, error: null, status: $status}}'
+}
+browse() {
+    local origin port hex url path code
+    start_browser
+    origin="$(conf args | jq -r '.[index("--allowed-origins") + 1] | split(";")[0]')"
+    printf '%s\n' "$origin" >"$FAKE/origin"
+    port="${origin##*:}"
+    hex="$(printf '%04X' "$port")"
+    awk -v hex="$hex" 'FNR > 1 && $4 == "0A" && $2 ~ ":" hex "$" { sub(":.*", "", $2); print FILENAME, $2 }' \
+        /proc/net/tcp /proc/net/tcp6 >"$FAKE/listen"
+    rm -rf "$FAKE/served" "$FAKE/fetched"
+    mkdir -p "$FAKE/served"
+    echo '{"type":"thread.started","thread_id":"t1"}'
+    echo 'not an event'
+    sed -n '/^===== BEGIN THE SCREENS =====$/,/^===== END THE SCREENS =====$/p' "$FAKE/stdin" \
+        | grep -oE "$origin/[^ ]*" | while IFS= read -r url; do
+        for url in "$url" "${url%/*}/support.js"; do
+            path="${url#"$origin"/}"
+            mkdir -p "$FAKE/served/$(dirname "$path")"
+            code="$(get "$url" "$FAKE/served/$path")"
+            printf '%s %s\n' "$code" "$path" >>"$FAKE/fetched"
+        done
+        event agent_queue_browser browser_navigate "$url" completed
+    done
+}
 status=""
 while IFS= read -r tree; do
     status+="$(git -C "$tree" status --porcelain --untracked-files=all --ignored)"
@@ -56,6 +149,35 @@ for arg in "$@"; do
 done
 echo "codex: reading the repository" >&2
 case "$(cat "$FAKE/mode")" in
+    browse)
+        browse
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    browse-changes)
+        browse
+        printf '1. high: экран оплаты обрезан на 390.\n\nVERDICT: changes\n' >"$out"
+        ;;
+    no-browser) printf 'Браузера нет, смотрел исходники.\n\nVERDICT: approve\n' >"$out" ;;
+    elsewhere)
+        start_browser
+        origin="$(conf args | jq -r '.[index("--allowed-origins") + 1] | split(";")[0]')"
+        printf '%s\n' "$origin" >"$FAKE/origin"
+        event agent_queue_browser browser_navigate https://example.com/ completed
+        event agent_queue_browser browser_resize "" completed
+        event agent_queue_browser browser_navigate "$origin/index.html" failed
+        event playwright browser_navigate "$origin/index.html" completed
+        printf 'Смотрел в другом браузере.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    browse-fail)
+        browse
+        echo "codex: stream disconnected" >&2
+        exit 3
+        ;;
+    browse-hang)
+        browse
+        echo "$$" >"$FAKE/pid"
+        exec sleep 60
+        ;;
     approve) printf 'Замечаний нет.\n\nVERDICT: approve\n' >"$out" ;;
     changes) printf '1. high: шаг 2 противоречит решению 1.\n\nVERDICT: changes\n\n' >"$out" ;;
     crlf) printf 'Fine.\r\n  VERDICT: approve  \r\n\r\n' >"$out" ;;
@@ -74,11 +196,23 @@ case "$(cat "$FAKE/mode")" in
 esac
 EOF
 chmod +x "$T/bin/codex"
+# Fake npx: the review browser as codex starts it — keeps its arguments, directory and TMPDIR, and its process id (last),
+# then stays, as a browser does, until it is stopped.
+cat >"$T/bin/npx" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FAKE/npx-args"
+pwd -P >"$FAKE/npx-cwd"
+printf '%s\n' "${TMPDIR:-}" >"$FAKE/npx-tmpdir"
+echo "$$" >>"$FAKE/browser-pids"
+echo "$$" >"$FAKE/browser-pid"
+exec sleep 300
+EOF
+chmod +x "$T/bin/npx"
 export PATH="$T/bin:$PATH" TMPDIR="$T/tmp"
 mode() { printf '%s\n' "$1" >"$FAKE/mode"; }
 calls() { if [ -f "$FAKE/calls" ]; then wc -l <"$FAKE/calls"; else echo 0; fi; }
 PROMPT_TEXT=""
-prompt() { PROMPT_TEXT="$(cat "$FAKE/stdin")"; }
+prompt() { PROMPT_TEXT="$(cat "$FAKE/stdin" 2>/dev/null)" || PROMPT_TEXT=""; }
 # The arguments of the last codex call, the -o value shown as <report> and each -i value as <image>.
 shape() {
     awk 'p == "-o" { print "<report>"; p = ""; next } p == "-i" { print "<image>"; p = ""; next } { print; p = $0 }' "$FAKE/args" \
@@ -300,6 +434,273 @@ printf '# Черновик\n' >"$T/wt/--draft.md"
 run_aq review-doc --request ../in/request.md -- --draft.md
 check "-- --draft.md: the document, reviewed (exit $CODE: $ERR)" eval '[ "$CODE" = 0 ] && contains "$(cat "$FAKE/stdin")" "THE DOCUMENT (--draft.md)"'
 rm "$T/wt/--draft.md"
+
+# --- --pages: a mock-up reviewed in the browser of the run --------------------------------------------------------------
+# An invented canvas: two boards in order (one on the second page, a page that fills), a board without its file, a
+# screen the index does not list, a component of a design system (not a screen), notes, a stale support.js of its own,
+# the runtime and the reference of the type. An invented page artifact: index.html.
+CANVAS="$T/in/canvas"
+mkdir -p "$CANVAS/project/flows" "$CANVAS/project/ds/brand" "$CANVAS/artifact-type/reference"
+printf 'window.inventedRuntime = 3;\n' >"$CANVAS/artifact-type/dc-runtime.js"
+printf '# Format\n' >"$CANVAS/artifact-type/reference/format.md"
+for screen in Main flows/Pay Extra ds/brand/Button; do
+    printf '<!doctype html><script src="./support.js"></script><x-dc>%s</x-dc>\n' "$screen" >"$CANVAS/project/$screen.dc.html"
+done
+printf 'window.staleRuntime = 1;\n' >"$CANVAS/project/support.js"
+cat >"$CANVAS/project/canvas.json" <<'EOF'
+{"v": 3, "title": "Запись в кофейню", "pages": [{"id": "flow", "name": "Поток"}, {"id": "pay", "name": "Оплата"}],
+ "boards": {"Main.dc.html": {"x": 0, "y": 0, "w": 390, "h": 844, "title": "Главный"},
+            "flows/Pay.dc.html": {"x": 500, "y": 0, "w": 1440, "h": 900, "title": "Оплата", "page": "pay", "expand": "fill",
+                                  "is_interactive": true},
+            "Gone.dc.html": {"x": 0, "y": 1000, "w": 390, "h": 844, "title": "Удалённый"}},
+ "order": ["flows/Pay.dc.html", "Main.dc.html", "Gone.dc.html"],
+ "notes": {"n1": {"x": 0, "y": -300, "text": "Запись", "kind": "title1", "maxW": 1800},
+           "n2": {"x": 0, "y": 900, "text": "Оплата картой\nили наличными", "page": "pay"},
+           "n3": {"x": 5, "y": 5, "kind": "arrow"}}}
+EOF
+PAGE="$T/in/page"
+mkdir -p "$PAGE"
+printf '<!doctype html><title>Запись</title><button>10:00</button>\n' >"$PAGE/index.html"
+# fingerprint <dir>: the paths, types, sizes, modes, times and contents of everything in it.
+fingerprint() { (cd "$1" && find . -printf '%p %y %s %m %T@\n' | sort && find . -type f -exec md5sum {} + | sort); }
+# shellcheck disable=SC2034 # read by the checks below (eval)
+CANVAS_PRINT="$(fingerprint "$CANVAS")" PAGE_PRINT="$(fingerprint "$PAGE")"
+# The arguments of the last codex call, -o shown as <report>, -c as <config>, -i as <image>.
+pages_shape() {
+    awk 'p == "-o" { print "<report>"; p = ""; next } p == "-c" { print "<config>"; p = ""; next }
+        p == "-i" { print "<image>"; p = ""; next } { print; p = $0 }' "$FAKE/args" | paste -sd ' ' -
+}
+# conf <key>: the value of -c mcp_servers.agent_queue_browser.<key> in the last codex call.
+conf() { values -c | sed -n "s/^mcp_servers\.agent_queue_browser\.$1=//p"; }
+run_dir() { dirname "$(values -o)"; }
+served() { grep -qxF "$1 $2" "$FAKE/fetched"; }
+# closed <origin>: nothing answers there any more.
+closed() { ! (exec 3<>"/dev/tcp/127.0.0.1/${1##*:}") 2>/dev/null; }
+# stopped: the fake browser of the last run, the local server (its command line names the copy) and the port are gone,
+# nothing left.
+stopped() {
+    [ -s "$FAKE/browser-pid" ] && [ -s "$FAKE/origin" ] && gone "$(cat "$FAKE/browser-pid")" \
+        && ! pgrep -f -- "$T/tmp/tmp" >/dev/null && closed "$(cat "$FAKE/origin")" && tmp_clean
+}
+# fresh: no trace of an earlier run of the fakes.
+fresh() { rm -f "$FAKE/browser-pid" "$FAKE/origin" "$FAKE/pid" "$FAKE/fetched" "$FAKE/stdin"; }
+
+echo "# --pages: a Design canvas, from the main checkout, no document"
+cd "$P"
+mode browse
+fresh
+run_aq review-doc --request "$T/in/request.md" --pages "$CANVAS"
+check "exit 0, the report on stdout, nothing on stderr (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 0 ] && [ -z "$ERR" ] && [ "$OUT" = "$(printf "Экраны просмотрены.\n\nVERDICT: approve")" ]'
+same "exec --json -s read-only --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5 6 7)-- -" "$(pages_shape)" \
+    "codex exec --json, read-only, ephemeral, in the main checkout, seven -c, no -i without images, no other override"
+same "args command cwd default_tools_approval_mode enabled_tools env startup_timeout_sec" \
+    "$(values -c | sed -n 's/^mcp_servers\.agent_queue_browser\.\([a-z_]*\)=.*/\1/p' | sort | paste -sd ' ' -)" \
+    "every -c is a key of the one MCP server agent_queue_browser: nothing else of the user's config is overridden"
+ORIGIN="$(cat "$FAKE/origin" 2>/dev/null)" || ORIGIN=""
+RUN="$(run_dir)"
+check "the local copy is served on 127.0.0.1: $ORIGIN" eval '[[ "$ORIGIN" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]'
+check "only 127.0.0.1 listens on its port: $(tr '\n' ' ' <"$FAKE/listen")" eval '[ "$(cat "$FAKE/listen")" = "/proc/net/tcp 0100007F" ]'
+same "\"$T/bin/npx\"" "$(conf command)" "the server is npx, the one PATH finds"
+mapfile -t BARGS < <(conf args | jq -r '.[]')
+check "npx -y of a pinned @playwright/mcp, not latest: ${BARGS[*]:0:2}" \
+    eval '[ "${BARGS[0]:-}" = -y ] && [[ "${BARGS[1]:-}" =~ ^@playwright/mcp@[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+same "--headless --isolated --allowed-origins $ORIGIN;https://fonts.googleapis.com;https://fonts.gstatic.com;https://cdnjs.cloudflare.com;https://cdn.jsdelivr.net;https://unpkg.com;https://cdn.tailwindcss.com;https://code.jquery.com --output-dir $RUN/browser/output" \
+    "${BARGS[*]:2}" "headless, isolated, the local copy and the font and CDN hosts only, output in the temporary directory"
+same "\"$RUN/browser\"" "$(conf cwd)" "the server starts in the temporary directory"
+same "{AGENT_QUEUE_REVIEW_BROWSER=\"$RUN\",TMPDIR=\"$RUN/b\"}" "$(conf env)" "its env: the marker of the run, TMPDIR in the temporary directory"
+same '"approve"' "$(conf default_tools_approval_mode)" "its tool calls are approved in this run"
+same 120 "$(conf startup_timeout_sec)" "startup_timeout_sec 120"
+TOOLS="$(conf enabled_tools | jq -r '.[]')"
+for tool in browser_run_code_unsafe browser_evaluate browser_file_upload browser_drop; do
+    check "the tools of the browser exclude $tool" eval '[ -n "$TOOLS" ] && not grep -qx "$tool" <<<"$TOOLS"'
+done
+for tool in browser_navigate browser_take_screenshot browser_snapshot browser_resize browser_click browser_type; do
+    check "the tools of the browser include $tool" grep -qx "$tool" <<<"$TOOLS"
+done
+check "the browser started as configured: its arguments, directory and TMPDIR" \
+    eval '[ "$(cat "$FAKE/npx-args")" = "$(printf "%s\n" "${BARGS[@]}")" ] && [ "$(cat "$FAKE/npx-cwd")" = "$RUN/browser" ] && [ "$(cat "$FAKE/npx-tmpdir")" = "$RUN/b" ]'
+check "the screens are served as exported: $(paste -sd ',' "$FAKE/fetched")" \
+    eval 'served 200 project/Main.dc.html && cmp -s "$FAKE/served/project/Main.dc.html" "$CANVAS/project/Main.dc.html" && served 200 project/flows/Pay.dc.html && served 200 project/Extra.dc.html'
+check "a board without its file answers 404" served 404 project/Gone.dc.html
+check "support.js next to the screens is the runtime (project/ and project/flows/), the stale one replaced" \
+    eval 'served 200 project/support.js && cmp -s "$FAKE/served/project/support.js" "$CANVAS/artifact-type/dc-runtime.js" && served 200 project/flows/support.js && cmp -s "$FAKE/served/project/flows/support.js" "$CANVAS/artifact-type/dc-runtime.js"'
+prompt
+for want in "1. flows/Pay.dc.html — «Оплата», 1440×900, page «Оплата», expand: fill (a page: 1440 wide, as tall as it grows), interactive — $ORIGIN/project/flows/Pay.dc.html" \
+    "2. Main.dc.html — «Главный», 390×844, page «Поток» — $ORIGIN/project/Main.dc.html" \
+    "3. Gone.dc.html — «Удалённый», 390×844, page «Поток» — no such file in the copy: $ORIGIN/project/Gone.dc.html answers 404" \
+    "4. Extra.dc.html — not in project/canvas.json" "A Design canvas «Запись в кофейню», 4 screens in the order of project/canvas.json" \
+    "$(printf 'The notes of the canvas:\n- title, page «Поток»: Запись\n- sticky, page «Оплата»: Оплата картой\n  или наличными\n===== END THE SCREENS =====')"; do
+    check "the prompt lists «${want//$'\n'/ | }»" contains "$PROMPT_TEXT" "$want"
+done
+check "the screens come in the order of canvas.json, then the boards and files it does not order; no component of ds/, no note without text" \
+    eval '[ "$(sed -n "/BEGIN THE SCREENS/,/END THE SCREENS/p" <<<"$PROMPT_TEXT" | grep -oE "^[0-9]+\. [^ ]+" | paste -sd " " -)" = "1. flows/Pay.dc.html 2. Main.dc.html 3. Gone.dc.html 4. Extra.dc.html" ] && not contains "$PROMPT_TEXT" "Button.dc.html" && not contains "$PROMPT_TEXT" "arrow"'
+for want in "the browser of the MCP server agent_queue_browser" "$ORIGIN/" "fonts.googleapis.com, fonts.gstatic.com" \
+    "browser: not the owner's Chrome, not claude.ai, not computer use" "open it with browser_navigate at its URL" \
+    "click through its states and transitions" "also at the phone width 390" "compare it with the neighbouring screens" \
+    "could not open or view is a finding of severity high" "never approve a screen you have not viewed" \
+    "The copy of the artifact's files is in $RUN/pages" "artifact-type/reference/" \
+    "The export had its own project/support.js, which the runtime replaced" "/_blob/" \
+    "whose href starts with / is relative to the canvas root, project/" \
+    "contradictions with the owner's request and decisions" "$(cat "$T/in/request.md")" "$(printf 'VERDICT: approve\n')"; do
+    check "the prompt says «${want//$'\n'/ }»" contains "$PROMPT_TEXT" "$want"
+done
+for absent in "THE DOCUMENT" "No images" "CHANGED" "THE PREVIOUS REPORT"; do
+    check "no «$absent» without a document, --changed and --previous" \
+        eval 'contains "$PROMPT_TEXT" "BEGIN THE SCREENS" && not contains "$PROMPT_TEXT" "$absent"'
+done
+check "both checkouts are clean while codex runs" clean_during
+check "reviewed, and the canvas exported is unchanged" eval '[ "$CODE" = 0 ] && [ "$(fingerprint "$CANVAS")" = "$CANVAS_PRINT" ]'
+check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
+
+echo "# --pages: a page artifact with its document, an image and a next round, from a worktree"
+cd "$T/wt"
+mode browse-changes
+fresh
+run_aq review-doc ../in/plan.md ../in/flow.png --pages ../in/page --request ../in/request.md --changed ../in/changed.md \
+    --previous ../in/previous.md --answers ../in/answers.md --timeout 30
+check "exit 4, the report on stdout (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 4 ] && [ -z "$ERR" ] && [ "$OUT" = "$(printf "1. high: экран оплаты обрезан на 390.\n\nVERDICT: changes")" ]'
+same "exec --json -s read-only --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5 6 7)-i <image> -- -" \
+    "$(pages_shape)" "from a worktree: -C is the main checkout, the image after the -c settings"
+check "the image is attached" cmp -s "$FAKE/images/1" "$T/in/flow.png"
+check "--timeout 30 is the time limit" contains "$(cat "$FAKE/parent")" "timeout --kill-after=10 30 codex exec "
+ORIGIN="$(cat "$FAKE/origin" 2>/dev/null)" || ORIGIN=""
+check "index.html is served as exported" eval 'served 200 index.html && cmp -s "$FAKE/served/index.html" "$PAGE/index.html"'
+prompt
+for want in "A page artifact: index.html at $ORIGIN/index.html — view it at the width 1440 and at the phone width 390." \
+    "THE DOCUMENT (plan.md)" "$(cat "$T/in/plan.md")" "1. flow.png" "CHANGED SCREENS, SECTIONS AND DIAGRAMS" \
+    "Review only the changed screens, sections and diagrams" "every changed screen in the browser" \
+    "$(cat "$T/in/changed.md")" "$(cat "$T/in/previous.md")" "$(cat "$T/in/answers.md")" "Check every previous finding"; do
+    check "the prompt has «${want//$'\n'/ }»" contains "$PROMPT_TEXT" "$want"
+done
+check "no canvas words for a page artifact" \
+    eval 'contains "$PROMPT_TEXT" "A page artifact:" && not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "support.js"'
+check "from a worktree: both checkouts are clean while codex runs" clean_during
+check "reviewed, and the page exported is unchanged" eval '[ "$CODE" = 4 ] && [ "$(fingerprint "$PAGE")" = "$PAGE_PRINT" ]'
+check "after exit 4: the browser and the local server stopped, the port closed, nothing left" stopped
+
+echo "# --pages: no approve without viewing"
+for case in "no-browser|made no call of the review browser agent_queue_browser: the browser did not start" \
+    "elsewhere|opened the local copy (3 calls, none a completed browser_navigate to http://127.0.0.1:"; do
+    mode "${case%%|*}"
+    fresh
+    run_aq review-doc --request ../in/request.md --pages ../in/page --output "$T/elsewhere/unseen.md"
+    check "${case%%|*}: exit 1, the reason on stderr, though the report says approve; nothing on stdout or in --output (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen.md" ] && contains "$ERR" "${case#*|}" && contains "$ERR" "VERDICT: approve"'
+    check "${case%%|*}: refused for the reason above, nothing left in the temporary directory" \
+        eval 'contains "$ERR" "${case#*|}" && tmp_clean'
+done
+check "elsewhere: the browser and the local server stopped, the port closed" stopped
+
+echo "# --pages: codex failing, the time limit and a signal stop the browser and the server too"
+mode browse-fail
+fresh
+run_aq review-doc --request ../in/request.md --pages ../in/canvas
+check "codex failing: exit 1, its code and last output on stderr (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "codex failed (exit 3)" && contains "$ERR" "stream disconnected"'
+check "after an error: the browser and the local server stopped, the port closed, nothing left" stopped
+mode browse-hang
+fresh
+started=$SECONDS
+run_aq review-doc --request ../in/request.md --pages ../in/canvas --timeout 2
+check "--timeout 2: exit 1 within seconds, the limit named (exit $CODE after $((SECONDS - started)) s: $(head -n 1 <<<"$ERR"))" \
+    eval '[ "$CODE" = 1 ] && [ $((SECONDS - started)) -lt 30 ] && contains "$ERR" "did not finish within 2 s"'
+check "after --timeout: codex, the browser and the local server stopped, the port closed, nothing left" \
+    eval '[ -s "$FAKE/pid" ] && gone "$(cat "$FAKE/pid")" && stopped'
+fresh
+bash "$AQ" review-doc --request ../in/request.md --pages ../in/canvas >"$T/signal.out" 2>"$T/signal.err" &
+aq=$!
+for _ in $(seq 100); do
+    [ ! -s "$FAKE/pid" ] || break
+    sleep 0.1
+done
+CODE=0
+kill -TERM "$aq" 2>/dev/null || true
+wait "$aq" || CODE=$?
+check "TERM while codex runs: exit 1, «interrupted» (exit $CODE: $(cat "$T/signal.err"))" \
+    eval '[ "$CODE" = 1 ] && [ ! -s "$T/signal.out" ] && grep -q interrupted "$T/signal.err"'
+check "after a signal: codex, the browser and the local server stopped, the port closed, nothing left, the canvas unchanged" \
+    eval '[ -s "$FAKE/pid" ] && gone "$(cat "$FAKE/pid")" && stopped && [ "$(fingerprint "$CANVAS")" = "$CANVAS_PRINT" ]'
+
+echo "# --pages: a wrong directory, codex not run"
+mode browse
+mkdir -p "$T/in/empty" "$T/in/notes/project" "$T/in/no-runtime/project" "$T/in/bad-index/project" "$T/in/blank/project" \
+    "$T/in/blank/artifact-type" "$T/in/linked" "$T/in/locked"
+printf 'notes\n' >"$T/in/notes/readme.txt"
+printf '{"boards": {}}\n' >"$T/in/no-runtime/project/canvas.json"
+cp -r "$CANVAS/artifact-type" "$T/in/bad-index/"
+printf '[1, 2]\n' >"$T/in/bad-index/project/canvas.json"
+cp "$CANVAS/artifact-type/dc-runtime.js" "$T/in/blank/artifact-type/"
+printf '{"boards": {}, "order": []}\n' >"$T/in/blank/project/canvas.json"
+cp "$PAGE/index.html" "$T/in/linked/"
+ln -s "$T/in/request.md" "$T/in/linked/request.md"
+cp "$PAGE/index.html" "$T/in/locked/"
+printf 'secret' >"$T/in/locked/draft.html"
+chmod 000 "$T/in/locked/draft.html"
+refused "the --pages directory ../in/none does not exist" --request ../in/request.md --pages ../in/none
+refused "--pages ../in/plan.md is not a directory" --request ../in/request.md --pages ../in/plan.md
+refused "the --pages directory ../in/empty is empty" --request ../in/request.md --pages ../in/empty
+refused "is neither a Design canvas (project/canvas.json) nor a page artifact (index.html)" --request ../in/request.md --pages ../in/notes
+refused "without artifact-type/dc-runtime.js" --request ../in/request.md --pages ../in/no-runtime
+refused "is not a canvas index" --request ../in/request.md --pages ../in/bad-index
+refused "has no screen" --request ../in/request.md --pages ../in/blank
+refused "has request.md, which is neither a file nor a directory" --request ../in/request.md --pages ../in/linked
+[ "$(id -u)" = 0 ] || refused "has draft.html, which cannot be read" --request ../in/request.md --pages ../in/locked
+chmod 644 "$T/in/locked/draft.html"
+refused "--pages is given twice" --request ../in/request.md --pages ../in/page --pages ../in/canvas
+mkdir "$P/mock" "$T/wt/mock"
+cp "$PAGE/index.html" "$P/mock/"
+cp "$PAGE/index.html" "$T/wt/mock/"
+ln -s "$P/mock" "$T/elsewhere/mock-alias"
+for inside in "$P/mock" "$T/wt/mock" "$T/elsewhere/mock-alias" "$T/elsewhere/../wt/mock" mock; do
+    refused "is inside the checkout" --request ../in/request.md --pages "$inside"
+done
+rm -r "$P/mock" "$T/wt/mock"
+
+echo "# --pages: a TMPDIR too long for the browser's socket; fine without --pages"
+LONG="$T/elsewhere/a-temporary-directory-too-long-for-a-socket"
+mkdir "$LONG"
+before="$(calls)"
+run_tmpdir "$LONG" review-doc --request ../in/request.md --pages ../in/page
+check "TMPDIR of ${#LONG} characters with --pages: exit 1, «too long», codex not run, nothing written (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "is too long for the review browser" && [ "$(calls)" = "$before" ] && [ -z "$(ls -A "$LONG")" ]'
+mode approve
+run_tmpdir "$LONG" review-doc --request ../in/request.md ../in/plan.md
+check "the same TMPDIR without --pages: exit 0, nothing left (exit $CODE${ERR:+: $ERR})" eval '[ "$CODE" = 0 ] && [ -z "$(ls -A "$LONG")" ]'
+
+echo "# --pages needs npx, python3 and jq; a review without it needs none of them"
+# path_without <dir> <tool>...: a directory of links to every command PATH finds but the tools named, for PATH=<dir>.
+path_without() {
+    local dir="$1" d f name links
+    shift
+    mkdir "$dir"
+    IFS=: read -ra dirs <<<"$PATH"
+    for d in "${dirs[@]}"; do
+        [ -d "$d" ] || continue
+        links=()
+        for f in "$d"/*; do
+            name="${f##*/}"
+            [ -x "$f" ] && [ ! -d "$f" ] && [ ! -e "$dir/$name" ] && [ ! -L "$dir/$name" ] || continue
+            contains " $* " " $name " || links+=("$f")
+        done
+        [ "${#links[@]}" = 0 ] || ln -s -t "$dir" -- "${links[@]}" 2>/dev/null || true
+    done
+}
+for tool in npx python3 jq; do
+    path_without "$T/path-no-$tool" "$tool"
+    # shellcheck disable=SC2034 # read by the check below (eval)
+    before="$(calls)"
+    PATH="$T/path-no-$tool" run_aq review-doc --request ../in/request.md --pages ../in/page
+    check "no $tool in PATH, --pages: exit 1, «missing tools: $tool», codex not run (exit $CODE: $ERR)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "missing tools: $tool" && [ "$(calls)" = "$before" ] && tmp_clean'
+done
+path_without "$T/path-none" npx python3 jq
+mode approve
+PATH="$T/path-none" run_aq review-doc --request ../in/request.md ../in/plan.md
+check "no npx, python3 or jq in PATH, without --pages: exit 0 as before (exit $CODE${ERR:+: $ERR})" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && tmp_clean'
+same "exec -s read-only --ephemeral -C $MAIN -o <report> -- -" "$(shape)" "without --pages: the same codex call as before"
 
 echo "# nothing left in the repository"
 for tree in "$P" "$T/wt"; do

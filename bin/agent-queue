@@ -17,8 +17,11 @@
 #                                        set up the kit and a project, check both (lib/setup.sh); no config needed
 #   agent-queue rules [--check]          the project's entry rule from templates/agent-queue.md (lib/rules.sh)
 #   agent-queue review-doc --request <file> [options] <document> [image...]
+#   agent-queue review-doc --request <file> --pages <dir> [options] [<document> [image...]]
 #                                        a Codex review of a document before the owner sees it (lib/review-doc.sh):
-#                                        codex exec, read-only, in the main checkout; needs no config
+#                                        codex exec, read-only, in the main checkout; with --pages a mock-up too, in a
+#                                        headless browser of the run (npx @playwright/mcp) on a local copy served by
+#                                        python3; needs no config
 #   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
 #                                        replaced (JSON); with a dotted key such as tests.full only that value
 #   agent-queue version                  the kit version this command runs and its directory
@@ -204,6 +207,8 @@ agent-queue — очередь агентов проекта (README.md кита
   agent-queue rules [--check]
   agent-queue review-doc --request <file> [--changed <file>] [--previous <file> [--answers <file>]]
               [--output <file>] [--timeout <seconds>] <document> [image...]   ревью документа Codex до показа владельцу
+  agent-queue review-doc --request <file> --pages <dir> [те же опции] [<document> [image...]]
+                                                         макет (холст Design, страница-артефакт) — Codex в браузере
   agent-queue config [<key>]
   agent-queue version
   agent-queue <команда> --help    справка команды (или -h, на любом месте); команда при этом ничего не делает
@@ -287,7 +292,18 @@ case "$COMMAND" in
         ;;
     review-doc)
         answer_help "$@"
-        require_tools git codex timeout
+        # --pages (before a `--`) needs the review browser (npx), the local server (python3) and jq as well; without it
+        # the command needs only these three.
+        pages=no
+        for arg in "${@:2}"; do
+            [ "$arg" != -- ] || break
+            [ "$arg" != --pages ] || pages=yes
+        done
+        if [ "$pages" = yes ]; then
+            require_tools git codex timeout npx python3 jq
+        else
+            require_tools git codex timeout
+        fi
         # The files are found from where the command started: no cd. Codex reviews in the main checkout.
         find_main
         [ -f "$KIT/lib/review-doc.sh" ] && [ -r "$KIT/lib/review-doc.sh" ] \
