@@ -8,8 +8,9 @@
 # walks its path from that descriptor one name at a time without following a link (O_NOFOLLOW), so a link — to a file or
 # a directory, inside <directory> or out of it, there at the start or put there later — answers 404, and so does
 # anything that is neither a file nor a directory. A directory asked for without its slash is redirected to it, one with
-# it serves its index.html; no directory is listed. It is also the HTTP proxy of the review browser, which sends every
-# request through it, loopback ones too (--proxy-server with --proxy-bypass '<-loopback>'):
+# it serves its index.html (404 when that is missing or not a file); no directory is listed. It is also the HTTP proxy
+# of the review browser, which sends every request through it, loopback ones too (--proxy-server with --proxy-bypass
+# '<-loopback>'):
 #   - a request for its own origin http://127.0.0.1:<port>/, in a proxy's absolute form or as a path, gets the file;
 #   - a CONNECT to one of the <host>:<port> given — how a browser sends https and every WebSocket through a proxy — is
 #     tunnelled to it;
@@ -21,6 +22,7 @@
 # to it cannot go on. Every other read and write of a connection has the same limit. Every request goes to stderr, a
 # refused one as «blocked <request line>». Runs until it is stopped.
 import http.server
+import io
 import os
 import posixpath
 import select
@@ -88,6 +90,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             os.close(fd)
             raise
 
+    def open_file(self, names):
+        """The file object of the regular file at the path <names> under the root (see walk); OSError for anything else,
+        a directory too. The descriptor is closed on every error, once: by this method until the FileIO owns it, then by
+        the FileIO."""
+        fd = self.walk(names)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise IsADirectoryError("/".join(names))
+            raw = io.FileIO(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        try:
+            return io.BufferedReader(raw)
+        except BaseException:
+            raw.close()
+            raise
+
     def not_found(self):
         self.send_error(HTTPStatus.NOT_FOUND, "File not found")
 
@@ -100,33 +120,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         names = [name for name in posixpath.normpath(path).split("/") if name not in ("", ".", "..")]
         try:
             fd = self.walk(names)
-            name = names[-1] if names else ""
-            if stat.S_ISDIR(os.fstat(fd).st_mode):
+            try:
+                directory = stat.S_ISDIR(os.fstat(fd).st_mode)
+            finally:
                 os.close(fd)
-                if not path.endswith("/"):
-                    url = urllib.parse.urlsplit(self.path)
-                    self.send_response(HTTPStatus.MOVED_PERMANENTLY)
-                    self.send_header("Location", urllib.parse.urlunsplit(url._replace(path=url.path + "/")))
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return None
-                name = "index.html"
-                fd = self.walk(names + [name])
+            if directory and not path.endswith("/"):
+                url = urllib.parse.urlsplit(self.path)
+                self.send_response(HTTPStatus.MOVED_PERMANENTLY)
+                self.send_header("Location", urllib.parse.urlunsplit(url._replace(path=url.path + "/")))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return None
+            if directory:
+                names = names + ["index.html"]
             elif path.endswith("/"):
-                os.close(fd)
-                raise NotADirectoryError(name)
+                raise NotADirectoryError(path)
+            file = self.open_file(names)
         except (OSError, ValueError):
             self.not_found()
             return None
-        file = os.fdopen(fd, "rb")
         try:
-            status = os.fstat(fd)
-            if not stat.S_ISREG(status.st_mode):
-                file.close()
-                self.not_found()
-                return None
+            status = os.fstat(file.fileno())
             self.send_response(HTTPStatus.OK)
-            self.send_header("Content-type", self.guess_type(name))
+            self.send_header("Content-type", self.guess_type(names[-1]))
             self.send_header("Content-Length", str(status.st_size))
             self.send_header("Last-Modified", self.date_time_string(status.st_mtime))
             self.end_headers()

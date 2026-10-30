@@ -24,19 +24,20 @@
 # WebSocket, by other names, as a redirect's next hop over http and https after an allowed host redirects there — which
 # gets no request; the server follows no symbolic link (to a file or a directory, out of its directory or in it, a link
 # put in place of a file or a directory after it served them: 404 by path and by the proxy's URL), serves no pipe and
-# lists no directory, and with --idle 1 drops a tunnel into a host that does not read, one from a host whose client
-# does not read and a connection that sends nothing, and goes on serving; an export that changes while it is copied is
-# refused; the prompt lists the screens of canvas.json in its order with URLs, sizes, pages, expand and the
-# notes, or index.html at 1440 and 390, the document and images when given, and the changed screens; exit 0 and 4 only
-# after a completed browser_navigate to the local copy, exit 1 with the reason when the browser was never called or
-# never opened it (a report saying VERDICT: approve too); refusals before codex runs — a missing, non-directory, empty
-# or unrecognised --pages, a symbolic link or an unreadable file in it, a canvas without dc-runtime.js or with a bad
-# canvas.json, --pages inside a checkout (symlink and `..` too) or twice, a TMPDIR too long for the browser's socket, no
-# npx, python3 or jq (also with --pages after other options; a file named --pages or -- as a value, or --pages after
-# `--`, needs none of them); the author's directory is never changed; after success, an error, --timeout and a signal no
-# server or browser process remains, the port is closed and the temporary directory is empty, while processes the
-# command did not start live on (also with a TMPDIR whose line spells their variable). Without --pages nothing of this
-# is needed: no npx, python3 or jq, and a long TMPDIR is fine.
+# lists no directory, answers 404 for a directory named index.html and keeps no descriptor of it, and with --idle 1
+# drops a tunnel into a host that does not read, one from a host whose client does not read and a connection that sends
+# nothing, and goes on serving; an export that changes while it is copied is refused; the prompt lists the screens of
+# canvas.json in its order with URLs, sizes, pages, expand and the notes, or index.html at 1440 and 390, the document
+# and images when given, and the changed screens; exit 0 and 4 only after a completed browser_navigate to the local
+# copy, exit 1 with the reason when the browser was never called or never opened it (a report saying VERDICT: approve
+# too); refusals before codex runs — a missing, non-directory, empty or unrecognised --pages, a symbolic link or an
+# unreadable file in it, a canvas without dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink
+# and `..` too) or twice, a TMPDIR too long for the browser's socket, no npx, python3 or jq (also with --pages after
+# other options; a file named --pages or -- as a value, or --pages after `--`, needs none of them); the author's
+# directory is never changed; after success, an error, --timeout and a signal no server or browser process remains, the
+# port is closed and the temporary directory is empty, while processes the command did not start live on (also with a
+# TMPDIR whose line spells their variable). Without --pages nothing of this is needed: no npx, python3 or jq, and a long
+# TMPDIR is fine.
 #
 #   bash tests/review-doc-check.sh
 set -euo pipefail
@@ -716,6 +717,7 @@ ln -s "$OUTSIDE" "$SERVED/dir-link"
 ln -s ../outside/private.txt "$SERVED/relative-link"
 ln -s real.txt "$SERVED/inner-link"
 mkfifo "$SERVED/pipe"
+mkdir -p "$SERVED/bad/index.html"
 serve "$SERVED"
 # unseen <path>: the server answers 404 for <path>, asked for as a path and as a proxy's absolute URL, with nothing from
 # outside.
@@ -744,6 +746,24 @@ ln -s "$OUTSIDE" "$SERVED/sub"
 for path in /real.txt /sub/private.txt; do
     check "$path, made a link after the server served it: 404, as a path and through the proxy, nothing from outside" unseen "$path"
 done
+check "the server still serves" eval '[[ "$(response "$SERVER_PORT" "GET /index.html HTTP/1.1")" == "HTTP/1.0 200 "* ]]'
+# A directory named index.html, asked for again and again: each answer is 404 and the server keeps no descriptor.
+descriptors() { find "/proc/$SERVER_PID/fd" -mindepth 1 2>/dev/null | wc -l; }
+BEFORE_FDS="$(descriptors)"
+ANSWERS=""
+for _ in 1 2 3 4 5 6; do
+    for request in "GET /bad/" "HEAD /bad/" "GET http://127.0.0.1:$SERVER_PORT/bad/" "HEAD http://127.0.0.1:$SERVER_PORT/bad/"; do
+        ANSWERS+="$(response "$SERVER_PORT" "$request HTTP/1.1" | head -n 1)"$'\n'
+    done
+done
+for _ in $(seq 20); do
+    [ "$(descriptors)" != "$BEFORE_FDS" ] || break
+    sleep 0.1
+done
+check "/bad/ with a directory index.html: 404 to GET and HEAD, by path and through the proxy, 24 times of 24: $(sort <<<"$ANSWERS" | uniq -c | paste -sd ',')" \
+    eval '[ "$(grep -c "^HTTP/1.0 404 " <<<"$ANSWERS")" = 24 ]'
+check "after them the server holds as many descriptors as before ($BEFORE_FDS before, $(descriptors) after)" \
+    eval '[ "$(descriptors)" = "$BEFORE_FDS" ]'
 check "the server still serves" eval '[[ "$(response "$SERVER_PORT" "GET /index.html HTTP/1.1")" == "HTTP/1.0 200 "* ]]'
 kill "$SERVER_PID" 2>/dev/null || true
 wait "$SERVER_PID" 2>/dev/null || true
