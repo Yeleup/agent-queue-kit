@@ -193,6 +193,7 @@ help_is watchdog watchdog "$S" --help
 help_is review-doc review-doc --request "$T/body.md" "$T/body.md" --help
 help_is review-doc review-doc "$T/body.md" "$T/review.json" -h
 help_is review-doc review-doc --timeout 5 --help
+help_is review-doc review-doc --pages "$T/elsewhere" --request "$T/body.md" -h
 help_is config config tests.full --help
 
 echo "# a repository without a config (init's place) and outside any git checkout"
@@ -260,7 +261,9 @@ done
 
 echo "# the help of review-doc names each of its options"
 for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \
-    "VERDICT: changes" "timeout 600000"; do
+    "VERDICT: changes" "timeout 600000" "agent-queue review-doc --request <file> --pages <dir>" "  --pages <dir>  " \
+    "npx, python3 и jq" "127.0.0.1" "ширину 390" "скриншоты вручную не нужны" "запросы браузера идут через локальный сервер" \
+    "перенаправление и WebSocket туда получают отказ"; do
     check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
 done
 
