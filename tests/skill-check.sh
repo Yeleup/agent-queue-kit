@@ -3,11 +3,12 @@
 # them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists, the
 # entry rule (v4) renders for the three projects of the design without a placeholder or an old path to queue.sh and
 # sends documents for the owner to `agent-queue review-doc` with options its help knows (artifact pages and Design
-# canvases as the whole exported artifact with --pages, no screenshots by hand), the kit's own CLAUDE.md and
-# AGENTS.md hold the rule rendered with the kit's config, rules --check compares, the files mode writes only its own
-# block and a repeat changes nothing, the setup hook of the kit's own orca.yaml names a missing tool, and the run-list
-# loop of the adapter, as written there, finds the Runs of this repository only and never reads a failed page as the
-# end.
+# canvases as the whole exported artifact with --pages, no screenshots by hand; after round 3 Claude Fable 5.1 with
+# effort max is asked once and the same session runs rounds 4–6, a Codex session goes to the user), the kit's own
+# CLAUDE.md and AGENTS.md hold the rule rendered with the kit's config, rules --check compares, the files mode writes
+# only its own block and a repeat changes nothing, the setup hook of the kit's own orca.yaml names a missing tool, and
+# the run-list loop of the adapter, as written there, finds the Runs of this repository only and never reads a failed
+# page as the end.
 #
 #   bash tests/skill-check.sh
 set -euo pipefail
@@ -72,7 +73,7 @@ check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "run the ful
 check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr diff <pr> --repo Yeleup/sala"'
 check "esepteu: a backslash in data_rule stays as written" contains "$ESEP_RULE" 'phone numbers \ keys).'
 
-echo "# the entry rule: a Codex review of documents for the user (v3), mock-ups in a browser (v4)"
+echo "# the entry rule: a Codex review of documents for the user (v3), mock-ups in a browser and Fable after round 3 (v4)"
 for want in "## Codex review of a document for the user" \
     "a Claude Docs document, an artifact page, a Claude Design canvas, a file with a plan, specification, mock-up or diagram — Codex reviews it, synchronously in this session, not through an issue, a PR or the queue" \
     "A short plan of a few points in the chat answer goes without review." \
@@ -80,9 +81,19 @@ for want in "## Codex review of a document for the user" \
     "always a separate Codex run with a clean context, also when a Codex session wrote the document" \
     "a temporary directory, never into the repository" "exported to markdown and its diagrams to images" \
     "quoted verbatim" "never your own assessment of the document" 'Bash `timeout: 600000`' \
-    "Codex checks only them, the rest is context" "At most 3 rounds." \
-    "in which round Codex approved and what was fixed" \
-    "Not approved after round 3: what was fixed, which findings remain and why you disagree; the user decides." \
+    "Codex checks only them, the rest is context" \
+    "At most 3 rounds, then Fable's answer (next point) and at most 3 more; Codex reviews every round the same way." \
+    'After the third `VERDICT: changes` ask Claude Fable 5.1 with effort `max`, once, about the remaining findings' \
+    'in Claude Code a new sub-agent (Agent tool with `model: fable` and `effort: max`), never a fork of this session.' \
+    'It gets the `--request` file, the document and the other inputs Codex got (the markdown export, the images, the `--pages` directory), every Codex report and your answers to the findings — never your own assessment of the document.' \
+    "For every finding it answers «fix it — and how» or «do not fix — and why»; it changes and publishes nothing." \
+    "This session runs rounds 4–6 like rounds 1–3: first per Fable's answer, then on its own." \
+    "When Codex repeats a finding Fable answered, your answer to it (\`--answers\`) gives Fable's reasoning itself: Codex sees only the files \`agent-queue review-doc\` passes." \
+    "Fable is not asked again, not even about new findings of rounds 4–6." \
+    "A Codex session cannot ask Fable: after round 3 the user decides" \
+    "The same when Fable cannot be asked or its run fails, with the note «Fable не отвечал: <причина>» in the summary." \
+    "in which round Codex approved, what was fixed, whether Fable was asked and what it decided" \
+    "Not approved after round 6 (round 3 without Fable): what was fixed, which findings remain and why you disagree, and Fable's position on the findings it answered; the user decides." \
     "«Codex не проверял: <причина>», never silently without review" \
     "An artifact page or a Claude Design canvas Codex views and clicks through itself, in a browser of its own" \
     "save the files of the whole artifact — not only the changed ones, a screen missing from them answers 404 — to a temporary directory" \
@@ -91,6 +102,12 @@ for want in "## Codex review of a document for the user" \
     "No screenshots by hand; Claude Docs diagrams stay images." 'On a next round `--changed <file>` names the changed screens too.'; do
     check "the rule says «$want»" contains "$SALA_RULE" "$want"
 done
+for gone in "At most 3 rounds." "Not approved after round 3:"; do
+    check "the rule no longer says «$gone»: the review goes on after round 3" not contains "$SALA_RULE" "$gone"
+done
+review_section() { awk '/^## Codex review of a document/ { f = 1 } /^## Reviewing/ { f = 0 } f' <<<"$1"; }
+check "the review section is the same in the three projects" \
+    eval '[ "$(review_section "$SATU_RULE")" = "$(review_section "$SALA_RULE")" ] && [ "$(review_section "$ESEP_RULE")" = "$(review_section "$SALA_RULE")" ]'
 check "the review section comes before «Reviewing a queue task»" \
     eval '[ "$(grep -n "^## " <<<"$SALA_RULE" | cut -d: -f2- | paste -sd "|" -)" = "## Codex review of a document for the user|## Reviewing a queue task" ]'
 REVIEW_HELP="$(bash "$AQ" review-doc --help)"
@@ -110,6 +127,9 @@ run_aq rules --check
 check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
 check "the kit's rule is v4" eval 'grep -qx "<!-- agent-queue rule v4 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v4 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's CLAUDE.md and AGENTS.md ask Fable after round 3 and allow 6 rounds" \
+    eval '[ "$(grep -lF "After the third \`VERDICT: changes\` ask Claude Fable 5.1 with effort \`max\`, once" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
+        [ "$(grep -lF "Not approved after round 6" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
 
 echo "# rules --check, boost"
 P="$T/satu-plus"
