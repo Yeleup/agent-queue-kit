@@ -40,20 +40,24 @@
 # With --pages the directory is copied into the temporary directory (the author's directory is never changed). In a
 # canvas project/ and every directory of it with a .dc.html screen get the type's runtime artifact-type/dc-runtime.js as
 # support.js, the name the screens load; a support.js of the export is replaced, since the canvas serves the runtime
-# there, and the prompt says so. `python3 -I -m http.server` serves the copy on 127.0.0.1 only, on a free port; Codex
-# starts once it answers. Codex gets a browser of this run only, declared whole with -c (nothing is written into the
-# user's Codex config; nothing else is overridden): the MCP server agent_queue_browser, `npx -y @playwright/mcp@0.0.83
-# --headless --isolated --allowed-origins <the local copy and the font and CDN hosts of ORIGINS below> --output-dir
-# <temporary>` started in the temporary directory with TMPDIR there — Chrome keeps a socket in it, so TMPDIR may have
-# 46 characters at most —, its tools approved for this run only (default_tools_approval_mode approve) and only those of
-# BROWSER_TOOLS: all of the pinned version but browser_run_code_unsafe, browser_evaluate, browser_file_upload and
-# browser_drop (which drops local files as an upload does). Its processes carry AGENT_QUEUE_REVIEW_BROWSER=<temporary
-# directory> in their environment. codex runs with --json; the prompt lists the screens with their URLs — a canvas: from
-# project/canvas.json in its order (file, title, size, page, expand) and its notes; a page artifact: index.html at 1440
-# and 390 — and asks Codex to view and click through each in that browser, a screen it could not view being a high
-# finding. A run whose events (item.completed of type mcp_tool_call) hold no completed browser_navigate of
-# agent_queue_browser to the local copy is exit 1, whatever its verdict: the browser did not start or Codex did not use
-# it.
+# there, and the prompt says so. `python3 -I lib/review-doc-server.py` serves the copy on 127.0.0.1 only, on a free
+# port, and is the browser's proxy: it lets through only the requests for the copy and a CONNECT (https, a WebSocket) to
+# a host of ORIGINS below on port 443 — a request to another host or port of 127.0.0.1, a redirect to one and a
+# WebSocket to one get 403 —; Codex starts once it answers. Codex gets a browser of this run only, declared whole with
+# -c (nothing is written into the user's Codex config; nothing else is overridden): the MCP server agent_queue_browser,
+# `npx -y @playwright/mcp@0.0.83 --headless --isolated --allowed-origins <the local copy and the hosts of ORIGINS>
+# --proxy-server <the local server> --proxy-bypass '<-loopback>' --config <temporary>/browser/config.json --output-dir
+# <temporary>`, the config giving Chrome BROWSER_SWITCHES (WebRTC without UDP of its own, no QUIC, no host name resolved
+# by the browser), started in the temporary directory with TMPDIR there — Chrome keeps a socket in it, so TMPDIR may
+# have 46 characters at most —, its tools approved for this run only (default_tools_approval_mode approve) and only
+# those of BROWSER_TOOLS: all of the pinned version but browser_run_code_unsafe, browser_evaluate, browser_file_upload
+# and browser_drop (which drops local files as an upload does). Its processes carry AGENT_QUEUE_REVIEW_BROWSER=<a random
+# hex token of the run> in their environment. codex runs with --json; the prompt lists the screens with their URLs — a
+# canvas: from project/canvas.json in its order (file, title, size, page, expand) and its notes; a page artifact:
+# index.html at 1440 and 390 — and asks Codex to view and click through each in that browser, a screen it could not
+# view being a high finding. A run whose events (item.completed of type mcp_tool_call) hold no completed
+# browser_navigate of agent_queue_browser to the local copy is exit 1, whatever its verdict: the browser did not start
+# or Codex did not use it.
 #
 # Exit 0: VERDICT: approve, 4: VERDICT: changes — the report on stdout (and in --output). 1: an error, the reason on
 # stderr and nothing on stdout — a usage error, an input file missing, unreadable, empty or not a text file (an image:
@@ -62,9 +66,9 @@
 # exactly one of the two verdict lines (blanks around it aside). With --pages also, before codex runs: the directory
 # missing, not a directory, unreadable, empty, inside a checkout of the clone, with an entry that is neither a readable
 # file nor a directory, neither a canvas nor a page artifact, a canvas without artifact-type/dc-runtime.js, with a
-# project/canvas.json that is not a JSON object with boards or without a screen; TMPDIR too long; the local server not
-# answering; and after it: no completed browser_navigate to the local copy. -h or --help never reaches this script:
-# bin/agent-queue prints the help (lib/help.sh) and runs nothing.
+# project/canvas.json that is not a JSON object with boards or without a screen; TMPDIR too long; the local server
+# (lib/review-doc-server.py) missing or not answering; and after it: no completed browser_navigate to the local copy.
+# -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
 # Changes nothing but the --output file: the prompt, the image copies, the copy of --pages, the report and codex's log
 # live in a temporary directory made in TMPDIR (/tmp when unset), which must lie outside every checkout of the clone,
@@ -80,11 +84,15 @@ die() {
 [ -n "${AQ_MAIN:-}" ] || die "Run through agent-queue review-doc: it finds the main checkout."
 
 # The review browser of --pages: its MCP server name, the pinned package, the hosts a page may load besides the local
-# copy (the fonts and CDNs of the artifact contract) and the tools Codex gets.
+# copy (the fonts and CDNs of the artifact contract, https only), the switches that keep the browser on the local
+# server as its proxy (WebRTC sends no UDP of its own and goes through the proxy, no QUIC, no host name resolved by the
+# browser itself: the proxy resolves the allowed hosts), and the tools Codex gets.
 BROWSER=agent_queue_browser
 PLAYWRIGHT_MCP=@playwright/mcp@0.0.83
 ORIGINS=(https://fonts.googleapis.com https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net
     https://unpkg.com https://cdn.tailwindcss.com https://code.jquery.com)
+BROWSER_SWITCHES=(--webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic
+    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
 BROWSER_TOOLS=(browser_navigate browser_navigate_back browser_tabs browser_snapshot browser_take_screenshot
     browser_resize browser_click browser_hover browser_type browser_press_key browser_fill_form browser_select_option
     browser_drag browser_find browser_wait_for browser_handle_dialog browser_emulate_media browser_console_messages
@@ -208,7 +216,12 @@ fi
 
 # --pages: the files of an artifact, outside the checkouts, only readable files and directories; KIND is canvas or page.
 KIND=""
+SERVER_PY=""
 if [ -n "$PAGES" ]; then
+    SERVER_PY="$(readlink -f -- "${BASH_SOURCE[0]}")" || die "cannot resolve ${BASH_SOURCE[0]}."
+    SERVER_PY="${SERVER_PY%/*}/review-doc-server.py"
+    [ -f "$SERVER_PY" ] && [ -r "$SERVER_PY" ] \
+        || die "$SERVER_PY, the local server of --pages, is missing or unreadable: the kit copy is incomplete."
     [ -e "$PAGES" ] || die "the --pages directory $PAGES does not exist."
     [ -d "$PAGES" ] || die "--pages $PAGES is not a directory: pass the directory the artifact's files were saved to."
     [ -r "$PAGES" ] && [ -x "$PAGES" ] || die "the --pages directory $PAGES cannot be read."
@@ -255,7 +268,9 @@ TMP="$(mktemp -d -p "$real_base")" || die "cannot create a temporary directory i
 # The local server of --pages, and the environment entry every process of the review browser carries.
 SERVER=""
 MARK=""
-# marked: the ids of the processes whose environment has MARK.
+# marked: the ids of the processes whose environment has MARK, an entry equal to it as a whole. MARK is the name and a
+# hex token of this run, never a path: grep takes each line of a pattern for a pattern of its own, and a TMPDIR with a
+# newline would make a line of it match another process's variable.
 # shellcheck disable=SC2329 # run by cleanup, the EXIT trap below
 marked() {
     grep -lzxF -- "$MARK" /proc/[0-9]*/environ 2>/dev/null | sed -n 's|^/proc/\([0-9]*\)/environ$|\1|p' || true
@@ -341,13 +356,14 @@ if [ -n "$PAGES" ]; then
             cp -f -- "$COPY/artifact-type/dc-runtime.js" "$dir/support.js" || die "cannot put the runtime in $dir."
         done
     fi
-    python3 -I -u -m http.server --bind 127.0.0.1 --directory "$COPY" 0 \
-        </dev/null >"$TMP/server.out" 2>"$TMP/server.log" &
+    # The server is the browser's proxy too: it lets through only its own origin and a CONNECT to the hosts of ORIGINS.
+    tunnels=("${ORIGINS[@]#https://}")
+    python3 -I -u "$SERVER_PY" "$COPY" "${tunnels[@]/%/:443}" </dev/null >"$TMP/server.out" 2>"$TMP/server.log" &
     SERVER=$!
     port=""
     for _ in $(seq 100); do
         kill -0 "$SERVER" 2>/dev/null || break
-        port="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([0-9][0-9]*\) .*/\1/p' "$TMP/server.out")"
+        port="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([0-9][0-9]*\)$/\1/p' "$TMP/server.out")"
         if [ -n "$port" ] && answers "$port"; then
             ORIGIN="http://127.0.0.1:$port"
             break
@@ -355,7 +371,8 @@ if [ -n "$PAGES" ]; then
         sleep 0.1
     done
     if [ -z "$ORIGIN" ]; then
-        printf '[agent-queue] ERROR: the local server of the --pages copy (python3 -m http.server) did not answer on 127.0.0.1.\n' >&2
+        printf '[agent-queue] ERROR: the local server of the --pages copy (python3 %s) did not answer on 127.0.0.1.\n' \
+            "$SERVER_PY" >&2
         if [ -s "$TMP/server.log" ]; then
             tail -n 5 "$TMP/server.log" | sed 's/^/[agent-queue]   | /' >&2
         fi
@@ -448,11 +465,14 @@ start another review.
 EOF
         hosts="$(printf '%s, ' "${ORIGINS[@]#https://}")"
         printf '\nReview the mock-up itself in the browser of the MCP server %s: a separate headless browser of this\n' "$BROWSER"
-        printf 'run with an empty profile. It reaches only the local copy of the artifact at %s/ and the fonts\n' "$ORIGIN"
-        printf 'and CDNs pages load:\n%s.\n' "${hosts%, }"
+        printf 'run with an empty profile. It reaches only the local copy of the artifact at %s/ and, over https,\n' "$ORIGIN"
+        printf 'the fonts and CDNs pages load:\n%s.\n' "${hosts%, }"
         cat <<'EOF'
-Any other request is blocked (net::ERR_BLOCKED_BY_CLIENT), and an artifact may load only from these hosts. Use no other
-browser: not the owner's Chrome, not claude.ai, not computer use. For each screen of THE SCREENS below:
+Every request of the browser goes through the local server, which lets nothing else through: a request to another
+host or port, a redirect to one and a WebSocket to one fail (net::ERR_BLOCKED_BY_CLIENT,
+net::ERR_TUNNEL_CONNECTION_FAILED or 403 «Blocked by agent-queue review-doc»), and WebRTC sends no UDP. An artifact may
+load only from these hosts. Use no other browser: not the owner's Chrome, not claude.ai, not computer use. For each
+screen of THE SCREENS below:
 - open it with browser_navigate at its URL and look at it (browser_take_screenshot, browser_snapshot);
 - click through its states and transitions: buttons, tabs, menus, fields, links to other screens;
 - view it at its size (browser_resize), and every page — a screen with expand: fill, a page artifact, any screen whose
@@ -575,14 +595,21 @@ if [ -n "$PAGES" ]; then
     for origin in "${ORIGINS[@]}"; do
         allowed+=";$origin"
     done
-    MARK="AGENT_QUEUE_REVIEW_BROWSER=$TMP"
+    jq -n '{browser: {launchOptions: {args: $ARGS.positional}}}' --args -- "${BROWSER_SWITCHES[@]}" \
+        >"$TMP/browser/config.json" || die "cannot write the config of the review browser."
+    token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || token=""
+    [[ "$token" =~ ^[0-9a-f]{32}$ ]] || die "cannot make the marker of the review browser (od of /dev/urandom)."
+    MARK="AGENT_QUEUE_REVIEW_BROWSER=$token"
     server="mcp_servers.$BROWSER"
+    # Every request of the browser goes to the local server as its proxy, loopback ones too (<-loopback>); the switches
+    # of BROWSER_SWITCHES come with the config.
     args=(exec --json -s read-only --ephemeral -C "$AQ_MAIN" -o "$TMP/report.md"
         -c "$server.command=$(toml_string "$npx")"
         -c "$server.args=$(toml_array -y "$PLAYWRIGHT_MCP" --headless --isolated --allowed-origins "$allowed" \
+            --proxy-server "$ORIGIN" --proxy-bypass "<-loopback>" --config "$TMP/browser/config.json" \
             --output-dir "$TMP/browser/output")"
         -c "$server.cwd=$(toml_string "$TMP/browser")"
-        -c "$server.env={AGENT_QUEUE_REVIEW_BROWSER=$(toml_string "$TMP"),TMPDIR=$(toml_string "$TMP/b")}"
+        -c "$server.env={AGENT_QUEUE_REVIEW_BROWSER=$(toml_string "$token"),TMPDIR=$(toml_string "$TMP/b")}"
         -c "$server.startup_timeout_sec=120"
         -c "$server.default_tools_approval_mode=\"approve\""
         -c "$server.enabled_tools=$(toml_array "${BROWSER_TOOLS[@]}")")

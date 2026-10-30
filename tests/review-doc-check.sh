@@ -13,20 +13,26 @@
 # paths) and nothing is left in the repository, the main checkout or the temporary directory.
 #
 # --pages, with a fake npx as the review browser (codex plays it: starts it from its -c settings, detached as Playwright
-# starts a browser, and fetches the screens): the copy of the artifact is served on 127.0.0.1 only and answers before
-# codex starts (a canvas: support.js next to the screens is the runtime, a stale support.js of the export replaced, a
-# missing board answers 404); codex gets --json and the -c settings of one MCP server of its own — npx of a pinned
-# @playwright/mcp, headless, isolated, the local copy and the font and CDN hosts as allowed origins, its output, cwd and
-# TMPDIR in the temporary directory, approval for this run, the tools without browser_run_code_unsafe, browser_evaluate,
-# browser_file_upload and browser_drop — and nothing else; the prompt lists the screens of canvas.json in its order with
-# URLs, sizes, pages, expand and the notes, or index.html at 1440 and 390, the document and images when given, and the
-# changed screens; exit 0 and 4 only after a completed browser_navigate to the local copy, exit 1 with the reason when
-# the browser was never called or never opened it (a report saying VERDICT: approve too); refusals before codex runs —
-# a missing, non-directory, empty or unrecognised --pages, a symbolic link or an unreadable file in it, a canvas without
-# dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink and `..` too) or twice, a TMPDIR too long
-# for the browser's socket, no npx, python3 or jq; the author's directory is never changed; after success, an error,
-# --timeout and a signal no server or browser process remains, the port is closed and the temporary directory is empty.
-# Without --pages nothing of this is needed: no npx, python3 or jq, and a long TMPDIR is fine.
+# starts a browser, and fetches the screens through its proxy): the copy of the artifact is served on 127.0.0.1 only and
+# answers before codex starts (a canvas: support.js next to the screens is the runtime, a stale support.js of the export
+# replaced, a missing board answers 404); codex gets --json and the -c settings of one MCP server of its own — npx of a
+# pinned @playwright/mcp, headless, isolated, the local copy and the font and CDN hosts as allowed origins, the local
+# server as the proxy of every request (loopback too), a config with the switches for WebRTC, QUIC and host names, its
+# output, cwd and TMPDIR in the temporary directory, a hex marker of the run, approval for this run, the tools without
+# browser_run_code_unsafe, browser_evaluate, browser_file_upload and browser_drop — and nothing else; the local server
+# tunnels only to the font and CDN hosts on 443 and refuses (403) a second local server not allowed — plainly, as a
+# WebSocket, by other names, as a redirect's next hop over http and https after an allowed host redirects there — which
+# gets no request; the prompt lists the screens of canvas.json in its order with URLs, sizes, pages, expand and the
+# notes, or index.html at 1440 and 390, the document and images when given, and the changed screens; exit 0 and 4 only
+# after a completed browser_navigate to the local copy, exit 1 with the reason when the browser was never called or
+# never opened it (a report saying VERDICT: approve too); refusals before codex runs — a missing, non-directory, empty
+# or unrecognised --pages, a symbolic link or an unreadable file in it, a canvas without dc-runtime.js or with a bad
+# canvas.json, --pages inside a checkout (symlink and `..` too) or twice, a TMPDIR too long for the browser's socket, no
+# npx, python3 or jq (also with --pages after other options; a file named --pages or -- as a value, or --pages after
+# `--`, needs none of them); the author's directory is never changed; after success, an error, --timeout and a signal no
+# server or browser process remains, the port is closed and the temporary directory is empty, while processes the
+# command did not start live on (also with a TMPDIR whose line spells their variable). Without --pages nothing of this
+# is needed: no npx, python3 or jq, and a long TMPDIR is fine.
 #
 #   bash tests/review-doc-check.sh
 set -euo pipefail
@@ -50,8 +56,10 @@ cat >"$T/bin/codex" <<'EOF'
 # (in order) and the `git status` of each checkout listed in $FAKE/trees while it runs in $FAKE, counts its calls in
 # $FAKE/calls and answers as $FAKE/mode says. The browse modes play the review browser of --pages: start it as codex
 # would from the -c settings (the fake npx, detached into a session of its own as Playwright starts a browser), keep
-# who listens on the port of the local copy, fetch every URL of THE SCREENS and the support.js next to each screen
-# (status and body under $FAKE/served) and print the events of the calls (--json).
+# who listens on the port of the local copy, the browser's config and the local server's command line, fetch every URL
+# of THE SCREENS and the support.js next to each screen through the --proxy-server, as Chrome asks a proxy (status and
+# body under $FAKE/served), when $FAKE/forbidden-port names a forbidden target ask the proxy for it the ways a page
+# could (status and request in $FAKE/forbidden), and print the events of the calls (--json).
 set -euo pipefail
 echo call >>"$FAKE/calls"
 ARGS=("$@")
@@ -84,18 +92,22 @@ start_browser() {
         sleep 0.1
     done
 }
-# get <url> <file>: GET over HTTP/1.0, the body to <file>, the status code on stdout.
-get() {
-    local rest="${1#http://}" host path
-    host="${rest%%/*}"
-    path="/${rest#*/}"
-    exec 3<>"/dev/tcp/${host%:*}/${host#*:}"
-    printf 'GET %s HTTP/1.0\r\nHost: %s\r\n\r\n' "$path" "$host" >&3
-    cat <&3 >"$2.raw"
+# ask <proxy> <request line> <host> <file>: one request to the proxy http://<host:port>, as the browser sends it
+# (absolute URL; CONNECT for https and a WebSocket), the body to <file>, the status code on stdout.
+ask() {
+    local proxy="${1#http://}"
+    exec 3<>"/dev/tcp/${proxy%:*}/${proxy#*:}"
+    printf '%s\r\nHost: %s\r\n\r\n' "$2" "$3" >&3
+    cat <&3 >"$4.raw"
     exec 3<&-
-    sed '1,/^\r$/d' "$2.raw" >"$2"
-    head -n 1 "$2.raw" | cut -d ' ' -f 2
-    rm -f "$2.raw"
+    sed '1,/^\r$/d' "$4.raw" >"$4"
+    head -n 1 "$4.raw" | cut -d ' ' -f 2
+    rm -f "$4.raw"
+}
+# get <proxy> <url> <file>: GET <url> through the proxy.
+get() {
+    local rest="${2#http://}"
+    ask "$1" "GET $2 HTTP/1.1" "${rest%%/*}" "$3"
 }
 # event <server> <tool> <url> <status>: the item.completed of an MCP tool call, as codex exec --json prints it.
 event() {
@@ -103,15 +115,19 @@ event() {
         type: "mcp_tool_call", server: $server, tool: $tool, arguments: {url: $url}, result: null, error: null, status: $status}}'
 }
 browse() {
-    local origin port hex url path code
+    local origin proxy pid port hex url path code b request
     start_browser
     origin="$(conf args | jq -r '.[index("--allowed-origins") + 1] | split(";")[0]')"
+    proxy="$(conf args | jq -r '.[index("--proxy-server") + 1]')"
     printf '%s\n' "$origin" >"$FAKE/origin"
+    cp "$(conf args | jq -r '.[index("--config") + 1]')" "$FAKE/browser-config.json"
+    pid="$(pgrep -f -- "review-doc-server\.py $(dirname "$out")/pages" | head -n 1)" || pid=""
+    { [ -z "$pid" ] || tr '\0' '\n' <"/proc/$pid/cmdline"; } >"$FAKE/server-cmdline" 2>/dev/null || true
     port="${origin##*:}"
     hex="$(printf '%04X' "$port")"
     awk -v hex="$hex" 'FNR > 1 && $4 == "0A" && $2 ~ ":" hex "$" { sub(":.*", "", $2); print FILENAME, $2 }' \
         /proc/net/tcp /proc/net/tcp6 >"$FAKE/listen"
-    rm -rf "$FAKE/served" "$FAKE/fetched"
+    rm -rf "$FAKE/served" "$FAKE/fetched" "$FAKE/forbidden"
     mkdir -p "$FAKE/served"
     echo '{"type":"thread.started","thread_id":"t1"}'
     echo 'not an event'
@@ -120,10 +136,23 @@ browse() {
         for url in "$url" "${url%/*}/support.js"; do
             path="${url#"$origin"/}"
             mkdir -p "$FAKE/served/$(dirname "$path")"
-            code="$(get "$url" "$FAKE/served/$path")"
+            code="$(get "$proxy" "$url" "$FAKE/served/$path")"
             printf '%s %s\n' "$code" "$path" >>"$FAKE/fetched"
         done
         event agent_queue_browser browser_navigate "$url" completed
+    done
+    # What a page could ask for besides the copy: the forbidden target plainly, as a WebSocket (ws and wss are a
+    # CONNECT), under other names, another scheme; the local server's own port under another name or as a tunnel; an
+    # allowed host on another port or over plain http.
+    [ -s "$FAKE/forbidden-port" ] || return 0
+    b="$(cat "$FAKE/forbidden-port")"
+    for request in "GET http://127.0.0.1:$b/plain HTTP/1.1|127.0.0.1:$b" "CONNECT 127.0.0.1:$b HTTP/1.1|127.0.0.1:$b" \
+        "GET http://localhost:$b/plain HTTP/1.1|localhost:$b" "GET http://[::1]:$b/plain HTTP/1.1|[::1]:$b" \
+        "GET ws://127.0.0.1:$b/socket HTTP/1.1|127.0.0.1:$b" "GET http://localhost:$port/index.html HTTP/1.1|localhost:$port" \
+        "CONNECT 127.0.0.1:$port HTTP/1.1|127.0.0.1:$port" "CONNECT fonts.googleapis.com:80 HTTP/1.1|fonts.googleapis.com:80" \
+        "GET http://fonts.googleapis.com/css HTTP/1.1|fonts.googleapis.com"; do
+        code="$(ask "$proxy" "${request%|*}" "${request#*|}" "$FAKE/forbidden-body")"
+        printf '%s %s\n' "$code" "${request%|*}" >>"$FAKE/forbidden"
     done
 }
 status=""
@@ -484,6 +513,47 @@ stopped() {
 }
 # fresh: no trace of an earlier run of the fakes.
 fresh() { rm -f "$FAKE/browser-pid" "$FAKE/origin" "$FAKE/pid" "$FAKE/fetched" "$FAKE/stdin"; }
+# listener <log> <reply>: a TCP server on a free port of 127.0.0.1 in the background, its port in $FAKE/listener-port,
+# its process id in LISTENER and among the fake browsers (they go at the end); the first line of every request goes to
+# <log>, and <reply> goes back with {target} replaced by the request's path without its first slash.
+LISTENER=""
+listener() {
+    rm -f "$FAKE/listener-port"
+    python3 -I -u -c '
+import socket, sys
+log, reply = sys.argv[1], sys.argv[2]
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+server.listen(16)
+print(server.getsockname()[1], flush=True)
+while True:
+    client, _ = server.accept()
+    client.settimeout(5)
+    try:
+        request = client.recv(4096).decode(errors="replace")
+    except OSError:
+        request = ""
+    with open(log, "a") as out:
+        out.write(request.split("\r\n")[0] + "\n")
+    path = request.split(" ")[1] if request.count(" ") >= 2 else "/"
+    try:
+        client.sendall(reply.replace("{target}", path[1:]).encode())
+    except OSError:
+        pass
+    client.close()
+' "$1" "$2" >"$FAKE/listener-port" &
+    LISTENER=$!
+    echo "$LISTENER" >>"$FAKE/browser-pids"
+    for _ in $(seq 100); do
+        [ ! -s "$FAKE/listener-port" ] || return 0
+        sleep 0.1
+    done
+}
+# The forbidden target: a second local server, not allowed. Nothing may reach it.
+listener "$FAKE/forbidden.log" $'HTTP/1.0 200 OK\r\n\r\nforbidden target reached\n'
+cp "$FAKE/listener-port" "$FAKE/forbidden-port"
+: >"$FAKE/forbidden.log"
+FORBIDDEN="$(cat "$FAKE/forbidden-port")"
 
 echo "# --pages: a Design canvas, from the main checkout, no document"
 cd "$P"
@@ -505,10 +575,15 @@ same "\"$T/bin/npx\"" "$(conf command)" "the server is npx, the one PATH finds"
 mapfile -t BARGS < <(conf args | jq -r '.[]')
 check "npx -y of a pinned @playwright/mcp, not latest: ${BARGS[*]:0:2}" \
     eval '[ "${BARGS[0]:-}" = -y ] && [[ "${BARGS[1]:-}" =~ ^@playwright/mcp@[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-same "--headless --isolated --allowed-origins $ORIGIN;https://fonts.googleapis.com;https://fonts.gstatic.com;https://cdnjs.cloudflare.com;https://cdn.jsdelivr.net;https://unpkg.com;https://cdn.tailwindcss.com;https://code.jquery.com --output-dir $RUN/browser/output" \
-    "${BARGS[*]:2}" "headless, isolated, the local copy and the font and CDN hosts only, output in the temporary directory"
+same "--headless --isolated --allowed-origins $ORIGIN;https://fonts.googleapis.com;https://fonts.gstatic.com;https://cdnjs.cloudflare.com;https://cdn.jsdelivr.net;https://unpkg.com;https://cdn.tailwindcss.com;https://code.jquery.com --proxy-server $ORIGIN --proxy-bypass <-loopback> --config $RUN/browser/config.json --output-dir $RUN/browser/output" \
+    "${BARGS[*]:2}" "headless, isolated, the local copy and the font and CDN hosts only, every request through the local server (loopback too), its config and output in the temporary directory"
+same '{"browser":{"launchOptions":{"args":["--webrtc-ip-handling-policy=disable_non_proxied_udp","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"]}}}' \
+    "$(jq -c . "$FAKE/browser-config.json" 2>/dev/null)" "its config: WebRTC without UDP of its own, no QUIC, no host name resolved by the browser"
+same "python3 -I -u $KIT_ROOT/lib/review-doc-server.py $RUN/pages fonts.googleapis.com:443 fonts.gstatic.com:443 cdnjs.cloudflare.com:443 cdn.jsdelivr.net:443 unpkg.com:443 cdn.tailwindcss.com:443 code.jquery.com:443" \
+    "$(paste -sd ' ' "$FAKE/server-cmdline")" "the local server serves the copy and tunnels only to the font and CDN hosts, on port 443"
 same "\"$RUN/browser\"" "$(conf cwd)" "the server starts in the temporary directory"
-same "{AGENT_QUEUE_REVIEW_BROWSER=\"$RUN\",TMPDIR=\"$RUN/b\"}" "$(conf env)" "its env: the marker of the run, TMPDIR in the temporary directory"
+check "its env: the marker of the run, a hex token, not a path; TMPDIR in the temporary directory: $(conf env)" \
+    eval '[[ "$(conf env)" =~ ^\{AGENT_QUEUE_REVIEW_BROWSER=\"[0-9a-f]{32}\",TMPDIR=\"$RUN/b\"\}$ ]]'
 same '"approve"' "$(conf default_tools_approval_mode)" "its tool calls are approved in this run"
 same 120 "$(conf startup_timeout_sec)" "startup_timeout_sec 120"
 TOOLS="$(conf enabled_tools | jq -r '.[]')"
@@ -523,6 +598,9 @@ check "the browser started as configured: its arguments, directory and TMPDIR" \
 check "the screens are served as exported: $(paste -sd ',' "$FAKE/fetched")" \
     eval 'served 200 project/Main.dc.html && cmp -s "$FAKE/served/project/Main.dc.html" "$CANVAS/project/Main.dc.html" && served 200 project/flows/Pay.dc.html && served 200 project/Extra.dc.html'
 check "a board without its file answers 404" served 404 project/Gone.dc.html
+check "the local server lets nothing else through: the forbidden target plainly, as a WebSocket, by other names and schemes, the server's port by another name or as a tunnel, an allowed host on another port or over http — 403 each: $(paste -sd ',' "$FAKE/forbidden" 2>/dev/null)" \
+    eval '[ "$(grep -c "^403 " "$FAKE/forbidden" 2>/dev/null)" = 9 ] && [ "$(wc -l <"$FAKE/forbidden")" = 9 ]'
+check "the forbidden target got no request: $(head -n 3 "$FAKE/forbidden.log" | paste -sd ',')" eval '[ ! -s "$FAKE/forbidden.log" ]'
 check "support.js next to the screens is the runtime (project/ and project/flows/), the stale one replaced" \
     eval 'served 200 project/support.js && cmp -s "$FAKE/served/project/support.js" "$CANVAS/artifact-type/dc-runtime.js" && served 200 project/flows/support.js && cmp -s "$FAKE/served/project/flows/support.js" "$CANVAS/artifact-type/dc-runtime.js"'
 prompt
@@ -552,6 +630,59 @@ done
 check "both checkouts are clean while codex runs" clean_during
 check "reviewed, and the canvas exported is unchanged" eval '[ "$CODE" = 0 ] && [ "$(fingerprint "$CANVAS")" = "$CANVAS_PRINT" ]'
 check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
+
+echo "# --pages: the local server is the browser's proxy — a redirect's next hop and a WebSocket are asked for like any request"
+# The server alone, with an allowed host of the test's own: a stand-in for a CDN (plain HTTP inside the tunnel) that
+# redirects every request to the URL its path names.
+: >"$FAKE/cdn.log"
+listener "$FAKE/cdn.log" $'HTTP/1.0 302 Found\r\nLocation: {target}\r\n\r\n'
+CDN="$(cat "$FAKE/listener-port")" CDN_PID="$LISTENER"
+python3 -I -u "$KIT_ROOT/lib/review-doc-server.py" "$PAGE" "127.0.0.1:$CDN" >"$FAKE/proxy.out" 2>"$FAKE/proxy.log" &
+PROXY_PID=$!
+echo "$PROXY_PID" >>"$FAKE/browser-pids"
+PROXY=""
+for _ in $(seq 100); do
+    PROXY="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([0-9][0-9]*\)$/\1/p' "$FAKE/proxy.out" 2>/dev/null)"
+    [ -z "$PROXY" ] || break
+    sleep 0.1
+done
+# through <request line> [<request>]: the request line sent to the local server as a browser sends it, then, when it is
+# a CONNECT let through, <request> inside the tunnel; prints the status line of each answer and the Location of the
+# second.
+through() {
+    local line host="${1#* }"
+    host="${host%% *}"
+    host="${host#*://}"
+    host="${host%%/*}"
+    exec 3<>"/dev/tcp/127.0.0.1/$PROXY"
+    printf '%s\r\nHost: %s\r\n\r\n' "$1" "$host" >&3
+    IFS= read -r line <&3 || line=""
+    printf '%s\n' "${line%$'\r'}"
+    if [ -n "${2:-}" ] && [[ "$line" == "HTTP/1."?" 200 "* ]]; then
+        while IFS= read -r line <&3 && [ "$line" != $'\r' ]; do :; done
+        printf '%s\r\n\r\n' "$2" >&3
+        sed -n '1s/\r$//p; s/^Location: \(.*\)\r$/\1/p' <&3
+    fi
+    exec 3<&-
+}
+answer="$(through "GET http://127.0.0.1:$PROXY/index.html HTTP/1.1")" || answer=""
+check "its own origin, asked for as of a proxy: 200 ($answer)" contains "$answer" " 200 "
+for target in http https; do
+    answer="$(through "CONNECT 127.0.0.1:$CDN HTTP/1.1" "GET /$target://127.0.0.1:$FORBIDDEN/hop HTTP/1.0")" || answer=""
+    same "$(printf 'HTTP/1.0 200 Connection established\nHTTP/1.0 302 Found\n%s://127.0.0.1:%s/hop' "$target" "$FORBIDDEN")" \
+        "$answer" "a CONNECT to an allowed host:port is tunnelled; that host redirects to the forbidden target over $target"
+done
+answer="$(through "GET http://127.0.0.1:$FORBIDDEN/hop HTTP/1.1")" || answer=""
+check "the next hop over http, asked for as the browser does after the redirect: 403 ($answer)" contains "$answer" " 403 Blocked by agent-queue review-doc"
+answer="$(through "CONNECT 127.0.0.1:$FORBIDDEN HTTP/1.1" "GET /hop HTTP/1.0")" || answer=""
+check "the next hop over https, and a WebSocket to the forbidden target (both a CONNECT): 403, no tunnel ($answer)" \
+    eval '[ "$(wc -l <<<"$answer")" = 1 ] && contains "$answer" " 403 Blocked by agent-queue review-doc"'
+check "the forbidden target got no request: $(head -n 3 "$FAKE/forbidden.log" | paste -sd ',')" eval '[ ! -s "$FAKE/forbidden.log" ]'
+same "$(printf 'GET /http://127.0.0.1:%s/hop HTTP/1.0\nGET /https://127.0.0.1:%s/hop HTTP/1.0' "$FORBIDDEN" "$FORBIDDEN")" \
+    "$(cat "$FAKE/cdn.log")" "the allowed host got the two requests sent through the tunnel"
+check "the refused requests are logged as blocked" eval '[ "$(grep -c "^blocked " "$FAKE/proxy.log" 2>/dev/null)" = 2 ]'
+kill "$PROXY_PID" "$CDN_PID" 2>/dev/null || true
+wait "$PROXY_PID" "$CDN_PID" 2>/dev/null || true
 
 echo "# --pages: a page artifact with its document, an image and a next round, from a worktree"
 cd "$T/wt"
@@ -669,6 +800,28 @@ mode approve
 run_tmpdir "$LONG" review-doc --request ../in/request.md ../in/plan.md
 check "the same TMPDIR without --pages: exit 0, nothing left (exit $CODE${ERR:+: $ERR})" eval '[ "$CODE" = 0 ] && [ -z "$(ls -A "$LONG")" ]'
 
+echo "# --pages: the cleanup stops the processes of this run's browser and no other"
+# Processes the command did not start, each leading a process group of its own, which must outlive it: one with a
+# variable that a line of TMPDIR spells, one with the marker variable of another run.
+NL_TMP="$T/n"$'\n'"AQ_UNRELATED=1"$'\n'"x"
+mkdir -p "$NL_TMP"
+AQ_UNRELATED=1 setsid sleep 300 &
+UNRELATED=$!
+AGENT_QUEUE_REVIEW_BROWSER=0123456789abcdef0123456789abcdef setsid sleep 300 &
+OTHER_RUN=$!
+echo "$UNRELATED $OTHER_RUN" >>"$FAKE/browser-pids"
+mode browse
+fresh
+run_tmpdir "$NL_TMP" review-doc --request ../in/request.md --pages ../in/page
+check "a TMPDIR with the line AQ_UNRELATED=1: reviewed, exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
+check "the browser of the run stopped, the port closed, nothing left in that TMPDIR" \
+    eval '[ -s "$FAKE/browser-pid" ] && gone "$(cat "$FAKE/browser-pid")" && closed "$(cat "$FAKE/origin")" && [ -z "$(ls -A "$NL_TMP")" ]'
+check "a process with AQ_UNRELATED=1 in its environment lives on" kill -0 "$UNRELATED"
+check "a process with the marker variable of another run lives on" kill -0 "$OTHER_RUN"
+kill "$UNRELATED" "$OTHER_RUN" 2>/dev/null || true
+wait "$UNRELATED" "$OTHER_RUN" 2>/dev/null || true
+rm -r "$NL_TMP"
+
 echo "# --pages needs npx, python3 and jq; a review without it needs none of them"
 # path_without <dir> <tool>...: a directory of links to every command PATH finds but the tools named, for PATH=<dir>.
 path_without() {
@@ -701,6 +854,30 @@ PATH="$T/path-none" run_aq review-doc --request ../in/request.md ../in/plan.md
 check "no npx, python3 or jq in PATH, without --pages: exit 0 as before (exit $CODE${ERR:+: $ERR})" \
     eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && tmp_clean'
 same "exec -s read-only --ephemeral -C $MAIN -o <report> -- -" "$(shape)" "without --pages: the same codex call as before"
+
+echo "# --pages counts only as an option with its value, as the command reads the options"
+# Files named as the options, in the worktree for the run (the request and the document are read from where the command
+# starts).
+printf '> Запрос из файла с именем --pages.\n' >"$T/wt/--pages"
+printf '> Запрос из файла с именем --.\n' >"$T/wt/--"
+mode approve
+PATH="$T/path-none" run_aq review-doc --request --pages ../in/plan.md
+check "--request --pages: a request file named --pages, no npx, python3 or jq — a review of the document, exit 0 (exit $CODE${ERR:+: $ERR})" \
+    eval '[ "$CODE" = 0 ] && contains "$(cat "$FAKE/stdin")" "Запрос из файла с именем --pages." && [ "$(shape)" = "exec -s read-only --ephemeral -C $MAIN -o <report> -- -" ]'
+PATH="$T/path-none" run_aq review-doc --request ../in/request.md -- --pages
+check "-- --pages: a document named --pages after the options, no npx, python3 or jq — exit 0 (exit $CODE${ERR:+: $ERR})" \
+    eval '[ "$CODE" = 0 ] && contains "$(cat "$FAKE/stdin")" "THE DOCUMENT (--pages)" && [ "$(shape)" = "exec -s read-only --ephemeral -C $MAIN -o <report> -- -" ]'
+for options in "--request -- --pages ../in/page" "--pages ../in/page --request ../in/request.md" \
+    "../in/plan.md --timeout 30 --pages ../in/page --request ../in/request.md" \
+    "--request ../in/request.md --changed ../in/changed.md --pages ../in/page ../in/plan.md"; do
+    read -ra words <<<"$options"
+    # shellcheck disable=SC2034 # read by the check below (eval)
+    before="$(calls)"
+    PATH="$T/path-no-npx" run_aq review-doc "${words[@]}"
+    check "$options, no npx: exit 1, «missing tools: npx», codex not run (exit $CODE: $ERR)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "missing tools: npx" && [ "$(calls)" = "$before" ] && tmp_clean'
+done
+rm "$T/wt/--pages" "$T/wt/--"
 
 echo "# nothing left in the repository"
 for tree in "$P" "$T/wt"; do

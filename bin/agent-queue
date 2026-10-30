@@ -292,12 +292,23 @@ case "$COMMAND" in
         ;;
     review-doc)
         answer_help "$@"
-        # --pages (before a `--`) needs the review browser (npx), the local server (python3) and jq as well; without it
-        # the command needs only these three.
+        # --pages <dir> needs the review browser (npx), the local server (python3) and jq as well; without it the
+        # command needs only these three. The options are read as lib/review-doc.sh reads them: an option with a value
+        # takes the next argument, whatever it is (a file named --pages or --); a standalone `--` ends the options, and
+        # so do an option without its value and an unknown one, which the command refuses.
         pages=no
-        for arg in "${@:2}"; do
-            [ "$arg" != -- ] || break
-            [ "$arg" != --pages ] || pages=yes
+        args=("${@:2}")
+        i=0
+        while [ "$i" -lt "${#args[@]}" ]; do
+            case "${args[$i]}" in
+                --request | --pages | --changed | --previous | --answers | --output | --timeout)
+                    [ -n "${args[$((i + 1))]:-}" ] || break
+                    [ "${args[$i]}" != --pages ] || pages=yes
+                    i=$((i + 2))
+                    ;;
+                -?*) break ;;
+                *) i=$((i + 1)) ;;
+            esac
         done
         if [ "$pages" = yes ]; then
             require_tools git codex timeout npx python3 jq

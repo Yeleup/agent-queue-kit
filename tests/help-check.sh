@@ -262,7 +262,8 @@ done
 echo "# the help of review-doc names each of its options"
 for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \
     "VERDICT: changes" "timeout 600000" "agent-queue review-doc --request <file> --pages <dir>" "  --pages <dir>  " \
-    "npx, python3 и jq" "127.0.0.1" "ширину 390" "скриншоты вручную не нужны"; do
+    "npx, python3 и jq" "127.0.0.1" "ширину 390" "скриншоты вручную не нужны" "запросы браузера идут через локальный сервер" \
+    "перенаправление и WebSocket туда получают отказ"; do
     check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
 done
 
