@@ -22,14 +22,14 @@
 #                         (index.html). It must lie outside every checkout of the clone, like --output, and hold only
 #                         readable files and directories (no symbolic link)
 #   --dir <folder>        the documents of an MVP and its mock-up as files of the project, such as docs/mvp/ of the
-#                         worktree of the start skill (skill/agent-queue-start): every .md file of the folder outside
-#                         maket/ — the whole tree but maket/, in the order of their paths — is the document, and every
-#                         .html file under maket/ is a screen, which Codex views and clicks through in the review browser
-#                         of --pages, at the width 1440 and at the phone width 390. Unlike --pages the folder may lie
-#                         inside a checkout of the clone, the main one or a worktree: it is copied, and nothing is
-#                         written into it. It must have maket/ with at least one screen and at least one .md file, each
-#                         a non-empty text file, and hold only readable files and directories (no symbolic link); a
-#                         folder without a screen is refused, never reviewed without the browser. Not with --pages
+#                         worktree of the start skill (skill/agent-queue-start): every .md file of the folder — the whole
+#                         tree, maket/ too, in the order of their paths — is the document, and every .html file under
+#                         maket/ is a screen, which Codex views and clicks through in the review browser of --pages, at
+#                         the width 1440 and at the phone width 390. Unlike --pages the folder may lie inside a checkout
+#                         of the clone, the main one or a worktree: it is copied, and nothing is written into it. It
+#                         must have maket/ with at least one screen and at least one .md file, each a non-empty text
+#                         file, and hold only readable files and directories (no symbolic link); a folder without a
+#                         screen is refused, never reviewed without the browser. Not with --pages
 #   --changed <file>      a review of a document already reviewed and then edited: the changed sections and diagrams
 #                         (a list or a diff), with --pages the changed screens too, with --dir the changed files and
 #                         screens (such as git diff of the folder since the last review); Codex checks only them and
@@ -76,7 +76,8 @@
 # --dir works as --pages on a copy of the folder, served whole by the same local server, with the same browser and the
 # same check of the events. The prompt lists the screens — maket/index.html first, then the other .html files under
 # maket/ in the order of their paths — with their URLs, each to be viewed at 1440 and 390, and holds every .md file of
-# the folder (the copy's, checked again) as THE FOLDER'S FILE <path>; the copy is named for the other files.
+# the folder, those under maket/ too (the copy's, checked again), as THE FOLDER'S FILE <path>; the copy is named for the
+# other files.
 #
 # Exit 0: VERDICT: approve, 4: VERDICT: changes — the report on stdout (and in --output). 1: an error, the reason on
 # stderr and nothing on stdout — a usage error, an input file missing, unreadable, empty or not a text file (an image:
@@ -89,9 +90,9 @@
 # while it was copied (the copy has an entry that is neither a file nor a directory); the local server
 # (lib/review-doc-server.py) missing or not answering; and after it: no completed browser_navigate to the local copy.
 # With --dir likewise: the folder missing, not a directory, unreadable, given with --pages, with an entry that is
-# neither a readable file nor a directory, without maket/, without a .html file under it or without a .md file outside
-# it, a .md file empty or not text, TMPDIR too long, changed while it was copied, the server not answering, no completed
-# browser_navigate to the local copy.
+# neither a readable file nor a directory, without maket/, without a .html file under it or without a .md file, a .md
+# file (maket/ too) empty or not text, TMPDIR too long, changed while it was copied, the server not answering, no
+# completed browser_navigate to the local copy.
 # -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
 # Changes nothing but the --output file: the prompt, the image copies, the copy of --pages or --dir, the report and
@@ -247,7 +248,7 @@ fi
 
 # --pages: the files of an artifact, outside the checkouts, only readable files and directories; KIND is canvas or page.
 # --dir: a folder of the project, anywhere, only readable files and directories, with maket/ and its screens and a .md
-# file; KIND is folder.
+# file anywhere in it; KIND is folder.
 KIND=""
 SERVER_PY=""
 if [ -n "$BROWSE" ]; then
@@ -272,9 +273,8 @@ if [ -n "$DIR" ]; then
     screen="$(cd "$real_dir/maket" && find . -type f -name '*.html' -print -quit)" || die "the --dir folder $DIR cannot be read."
     [ -n "$screen" ] \
         || die "--dir $DIR has no screen: no .html file under maket/, and a folder whose mock-up nobody viewed is never approved."
-    doc="$(cd "$real_dir" && find . -path ./maket -prune -o -type f -name '*.md' -print -quit)" \
-        || die "the --dir folder $DIR cannot be read."
-    [ -n "$doc" ] || die "--dir $DIR has no document: no .md file outside maket/ (pass the folder that holds maket/, such as docs/mvp)."
+    doc="$(cd "$real_dir" && find . -type f -name '*.md' -print -quit)" || die "the --dir folder $DIR cannot be read."
+    [ -n "$doc" ] || die "--dir $DIR has no document: no .md file in it (pass the folder of the documents and the mock-up, such as docs/mvp)."
     KIND=folder
 fi
 if [ -n "$PAGES" ]; then
@@ -434,12 +434,12 @@ elif [ -n "$DIR" ]; then
     odd="$(find "$COPY" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" || die "cannot read the copy of --dir $DIR."
     [ -z "$odd" ] || die "--dir $DIR changed while it was copied: ${odd#"$COPY"/} is neither a file nor a directory (a symbolic link?)."
     chmod -R u+rwX -- "$COPY" || die "cannot copy --dir $DIR."
-    # The documents, in the order of their paths (bytes, as for the screens), each checked again in the copy.
-    (cd "$COPY" && find . -path ./maket -prune -o -type f -name '*.md' -printf '%P\0') >"$TMP/documents" \
-        || die "cannot read the copy of --dir $DIR."
+    # The documents — every .md file of the folder, those under maket/ too — in the order of their paths (bytes, as for
+    # the screens), each checked again in the copy.
+    (cd "$COPY" && find . -type f -name '*.md' -printf '%P\0') >"$TMP/documents" || die "cannot read the copy of --dir $DIR."
     LC_ALL=C sort -z -o "$TMP/documents" "$TMP/documents" || die "cannot read the copy of --dir $DIR."
     mapfile -d '' DOCS <"$TMP/documents" || die "cannot read the copy of --dir $DIR."
-    [ "${#DOCS[@]}" -gt 0 ] || die "--dir $DIR changed while it was copied: no .md file outside maket/ in the copy."
+    [ "${#DOCS[@]}" -gt 0 ] || die "--dir $DIR changed while it was copied: no .md file in the copy."
     for doc in "${DOCS[@]}"; do
         check_copied "$DIR/$doc" "$COPY/$doc"
     done
@@ -625,9 +625,9 @@ documents and the mock-up against them, and change nothing. The rules of the rep
 (the queue for changes, the review of documents) are not for you: do not enqueue anything and do not start another
 review.
 
-The .md files of the folder are below, in the order of their paths, each between the lines BEGIN THE FOLDER'S FILE
-<path> and END THE FOLDER'S FILE <path>; THE DOCUMENT, when there is one, goes with them (such as the plan file made
-from the folder's plan): it must agree with them.
+The .md files of the folder, those under maket/ too, are below, in the order of their paths, each between the lines
+BEGIN THE FOLDER'S FILE <path> and END THE FOLDER'S FILE <path>: together they are the document. THE DOCUMENT, when
+there is one, goes with them (such as the plan file made from the folder's plan): it must agree with them.
 EOF
         hosts="$(printf '%s, ' "${ORIGINS[@]#https://}")"
         printf '\nReview the mock-up itself in the browser of the MCP server %s: a separate headless browser of this\n' "$BROWSER"

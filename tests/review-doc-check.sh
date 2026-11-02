@@ -43,13 +43,14 @@
 # symbolic link to it) is accepted and nothing is written into it — both checkouts stay clean while codex runs and the
 # folder is unchanged —; the local server serves the copy of the folder in the temporary directory to the same browser;
 # the prompt lists the .html files under maket/ — index.html first, then by their paths, a name with a space and
-# Cyrillic as its URL — at 1440 and 390, holds every .md file outside maket/ (the whole tree, in the order of their
-# paths; a .md file under maket/ is no document) and the document given with the folder, and with --changed, --previous
-# and --answers their files and words; exit 0 and 4 only after a completed browser_navigate to the local copy, exit 1
-# otherwise; refusals before codex runs — a missing or non-directory folder, no maket/ (maket/ itself passed too), no
-# .html screen under it (.htm is none), no .md file outside it, an empty or binary .md file, a symbolic link in it (maket/
-# itself too), an unreadable file, --dir twice, --dir with --pages, no value, a folder changed while it is copied, a
-# TMPDIR too long, no npx, python3 or jq (--dir after other arguments too).
+# Cyrillic as its URL — at 1440 and 390, holds every .md file of the folder (the whole tree, those under maket/ too, in
+# the order of their paths; a folder whose only .md files are under maket/ is reviewed too) and the document given with
+# the folder, and with --changed, --previous and --answers their files and words; exit 0 and 4 only after a completed
+# browser_navigate to the local copy, exit 1 otherwise; refusals before codex runs — a missing or non-directory folder,
+# no maket/ (maket/ itself passed too), no .html screen under it (.htm is none), no .md file in it, an empty or binary
+# .md file (under maket/ too), a symbolic link in it (maket/ itself too), an unreadable file, --dir twice, --dir with
+# --pages, no value, a folder changed while it is copied, a TMPDIR too long, no npx, python3 or jq (--dir after other
+# arguments too).
 #
 #   bash tests/review-doc-check.sh
 set -euo pipefail
@@ -1083,16 +1084,17 @@ done
 rm "$T/wt/--pages" "$T/wt/--"
 
 # --- --dir: the documents and the mock-up of a folder of the project ---------------------------------------------------
-# An invented MVP folder, committed in the worktree: three .md files at the top and one deeper (the document), a .md
-# file and a stylesheet under maket/ (sources, not the document), screens at two depths, one with a space and Cyrillic
-# in its name.
+# An invented MVP folder, committed in the worktree: three .md files at the top, one deeper and two under maket/ (all of
+# them the document), a stylesheet under maket/ (a source, no document), screens at two depths, one with a space and
+# Cyrillic in its name.
 FOLDER="$T/wt/docs/mvp"
 mkdir -p "$FOLDER/maket/orders" "$FOLDER/notes"
 printf '# ТЗ MVP: Запись в кофейню\n\n### Ф1. Запись\n\n- К1.1. Тест: гость выбирает время → запись создана.\n' >"$FOLDER/tz.md"
 printf '# План MVP\n\n### mvp-docs — Утверждённые документы MVP\n' >"$FOLDER/plan.md"
 printf '# Решения по MVP\n\n> Делаем запись без оплаты.\n' >"$FOLDER/decisions.md"
 printf '# Заметки\n\nЭкраны по порядку.\n' >"$FOLDER/notes/screens.md"
-printf '# Черновик стилей\n' >"$FOLDER/maket/README.md"
+printf '# Макет\n\nЭкраны открываются из index.html.\n' >"$FOLDER/maket/README.md"
+printf '# Состояния экранов\n\n- Заказы: пусто, загрузка, ошибка.\n' >"$FOLDER/maket/states.md"
 printf 'body { margin: 0 }\n' >"$FOLDER/maket/style.css"
 printf '<!doctype html><title>Экраны</title><a href="orders/list.html">Заказы</a>\n' >"$FOLDER/maket/index.html"
 printf '<!doctype html><title>Заказы</title><p>Пусто</p>\n' >"$FOLDER/maket/orders/list.html"
@@ -1139,15 +1141,18 @@ for want in "The mock-up maket/ of the folder, 3 screens (maket/index.html first
     "contradictions with the owner's request and decisions" "$(cat "$T/in/request.md")" \
     "$(printf '===== BEGIN THE FOLDER'"'"'S FILE tz.md =====\n%s\n===== END THE FOLDER'"'"'S FILE tz.md =====' "$(cat "$FOLDER/tz.md")")" \
     "$(printf '===== BEGIN THE FOLDER'"'"'S FILE notes/screens.md =====\n%s\n===== END' "$(cat "$FOLDER/notes/screens.md")")" \
+    "$(printf '===== BEGIN THE FOLDER'"'"'S FILE maket/README.md =====\n%s\n===== END THE FOLDER'"'"'S FILE maket/README.md =====' "$(cat "$FOLDER/maket/README.md")")" \
+    "$(printf '===== BEGIN THE FOLDER'"'"'S FILE maket/states.md =====\n%s\n===== END THE FOLDER'"'"'S FILE maket/states.md =====' "$(cat "$FOLDER/maket/states.md")")" \
+    "The .md files of the folder, those under maket/ too, are below" \
     "$(printf '===== BEGIN THE DOCUMENT (plan.json) =====\n%s\n===== END' "$(cat "$T/in/plan.json")")" \
     "No images of diagrams are attached." "$(printf 'VERDICT: approve\n')"; do
     check "the prompt says «${want//$'\n'/ | }»" contains "$PROMPT_TEXT" "$want"
 done
-same "decisions.md notes/screens.md plan.md tz.md" \
+same "decisions.md maket/README.md maket/states.md notes/screens.md plan.md tz.md" \
     "$(sed -n "s/^===== BEGIN THE FOLDER'S FILE \(.*\) =====$/\1/p" <<<"$PROMPT_TEXT" | paste -sd ' ' -)" \
-    "every .md file outside maket/, the whole tree, in the order of their paths; maket/README.md is a source, not the document"
-check "no canvas or page artifact words, no CHANGED or previous report" \
-    eval 'not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "A page artifact" && not contains "$PROMPT_TEXT" "CHANGED" && not contains "$PROMPT_TEXT" "THE PREVIOUS REPORT" && not contains "$PROMPT_TEXT" "Черновик стилей"'
+    "every .md file of the folder, the whole tree, maket/ too, in the order of their paths"
+check "no canvas or page artifact words, no CHANGED or previous report; the stylesheet under maket/ is no document" \
+    eval 'not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "A page artifact" && not contains "$PROMPT_TEXT" "CHANGED" && not contains "$PROMPT_TEXT" "THE PREVIOUS REPORT" && not contains "$PROMPT_TEXT" "margin: 0" && not contains "$PROMPT_TEXT" "FILE maket/style.css"'
 check "both checkouts are clean while codex runs: nothing is written into the folder's worktree" clean_during
 check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
 check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
@@ -1211,11 +1216,15 @@ folder() {
 }
 folder no-maket tz.md
 folder no-screen tz.md maket/notes.txt maket/index.htm
-folder no-doc maket/index.html maket/README.md
+folder no-doc maket/index.html maket/notes.txt notes/readme.txt
 folder empty-doc tz.md maket/index.html
 : >"$T/in/empty-doc/tz.md"
 folder binary-doc maket/index.html
 printf 'a\0b\n' >"$T/in/binary-doc/tz.md"
+folder empty-maket-doc tz.md maket/index.html maket/states.md
+: >"$T/in/empty-maket-doc/maket/states.md"
+folder binary-maket-doc tz.md maket/index.html maket/states.md
+printf 'a\0b\n' >"$T/in/binary-maket-doc/maket/states.md"
 folder linked-file tz.md maket/index.html
 ln -s "$T/in/request.md" "$T/in/linked-file/maket/logo.png"
 folder linked-maket tz.md
@@ -1227,10 +1236,13 @@ refused "--dir ../in/plan.md is not a directory" --request ../in/request.md --di
 refused "has no maket/: the mock-up is part of the review, and a folder whose mock-up nobody viewed is never approved" \
     --request ../in/request.md --dir ../in/no-maket
 refused "has no screen: no .html file under maket/" --request ../in/request.md --dir ../in/no-screen
-refused "has no document: no .md file outside maket/" --request ../in/request.md --dir ../in/no-doc
+refused "has no document: no .md file in it" --request ../in/request.md --dir ../in/no-doc
 refused "has no maket/" --request ../in/request.md --dir docs/mvp/maket
 refused "the document ../in/empty-doc/tz.md of --dir is empty" --request ../in/request.md --dir ../in/empty-doc
 refused "the document ../in/binary-doc/tz.md of --dir is not a text file" --request ../in/request.md --dir ../in/binary-doc
+refused "the document ../in/empty-maket-doc/maket/states.md of --dir is empty" --request ../in/request.md --dir ../in/empty-maket-doc
+refused "the document ../in/binary-maket-doc/maket/states.md of --dir is not a text file" \
+    --request ../in/request.md --dir ../in/binary-maket-doc
 refused "has maket/logo.png, which is neither a file nor a directory (a symbolic link?)" --request ../in/request.md --dir ../in/linked-file
 refused "has maket, which is neither a file nor a directory (a symbolic link?)" --request ../in/request.md --dir ../in/linked-maket
 [ "$(id -u)" = 0 ] || refused "has tz.md, which cannot be read" --request ../in/request.md --dir ../in/locked-doc
@@ -1239,6 +1251,18 @@ refused "--dir is given twice" --request ../in/request.md --dir docs/mvp --dir d
 refused "--pages and --dir do not go together" --request ../in/request.md --dir docs/mvp --pages ../in/page
 refused "--dir needs a value" --request ../in/request.md --dir
 check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
+
+echo "# --dir: a folder whose only .md file is under maket/ is reviewed, that file the document"
+folder maket-doc-only maket/index.html maket/states.md maket/style.css
+fresh
+run_aq review-doc --request ../in/request.md --dir ../in/maket-doc-only
+check "exit 0 (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" eval '[ "$CODE" = 0 ] && [ -z "$ERR" ]'
+prompt
+same "maket/states.md" "$(sed -n "s/^===== BEGIN THE FOLDER'S FILE \(.*\) =====$/\1/p" <<<"$PROMPT_TEXT" | paste -sd ' ' -)" \
+    "maket/states.md is the document, maket/style.css is none"
+check "the prompt holds maket/states.md whole" contains "$PROMPT_TEXT" \
+    "$(printf '===== BEGIN THE FOLDER'"'"'S FILE maket/states.md =====\nline of maket/states.md\n===== END THE FOLDER'"'"'S FILE maket/states.md =====')"
+check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
 
 echo "# --dir: a folder that changes while it is copied, a TMPDIR too long; npx, python3 and jq needed"
 # shellcheck disable=SC2034 # read by the check below (eval)
