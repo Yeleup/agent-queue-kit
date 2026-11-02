@@ -340,12 +340,14 @@ def text_ok: type == "string" and test("\\S") and ctrl_free(true);
 def key_ok: type == "string" and test("\\A[a-z0-9]+(-[a-z0-9]+)*\\z") and length <= 40;
 def count_ok: type == "number" and . == floor and . >= 1 and . <= 100000;
 def title_ok: line_ok and length <= 251 and (contains("<!--") | not);
-# What the parsers of the queue would misread in a text of the plan.
+# What the parsers would misread in a text of the plan: a marker anywhere; in the text of a task (a queue issue) also a
+# dependency line and a line «MVP: #N».
+def marker_problem: select(test("<!--\\s*/?agent-queue:")) | "holds a marker of agent-queue («<!-- agent-queue:…»)";
 def text_problem:
-    if test("<!--\\s*/?agent-queue:") then "holds a marker of agent-queue («<!-- agent-queue:…»)"
+    if test("<!--\\s*/?agent-queue:") then marker_problem
     elif ({body: .} | deps | length) > 0 then "has a dependency line («Зависит от #N»): dependencies go into depends_on only"
     elif any(plan_lines[] | gsub("[*_`]"; "") | sub("^[\\s>#]*"; "") | sub("^([-+]|[0-9]+[.)])\\s+"; "")
-            | sub("^\\[[ xX]\\]\\s*"; ""); test("^MVP:")) then "has a line «MVP: …»: enqueue-plan writes it itself"
+            | sub("^\\[[ xX]\\]\\s*"; ""); test("^MVP:\\s*#")) then "has a line «MVP: #…»: enqueue-plan writes it itself"
     else empty end;
 # One cycle among tasks that wait for each other ($left: [{key, deps}], each with a dependency among them), as
 # «a → b → a» (a waits for b, b for a): follow the first such dependency until a key comes again.
@@ -399,7 +401,7 @@ def plan_errors($with_mvp; $mvp; $known):
             + (if (.limits | type) == "object" and (.limits.total | count_ok) and (.tasks | type) == "array" and .limits.total < (.tasks | length)
                 then ["limits.total \(.limits.total) is below the \(.tasks | length) tasks of the plan"] else [] end)
             + [(["title", .title], ["acceptance", .acceptance], (.owner_only | if type == "array" then .[] else empty end | ["owner_only", .]))
-                | select(.[1] | type == "string") | .[0] as $field | .[1] | text_problem | "\($field) \(.)"]
+                | select(.[1] | type == "string") | .[0] as $field | .[1] | marker_problem | "\($field) \(.)"]
           end)
         + (if (.tasks | type) != "array" or (.tasks | length) == 0 then ["tasks: a non-empty array expected"]
            else

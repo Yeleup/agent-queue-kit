@@ -362,8 +362,12 @@ refused "--mvp of an MVP issue whose checklist markers are gone" "#62: its check
 
 echo "# without --autopilot: no agent:autopilot anywhere"
 world
-run_aq enqueue-plan "$PLAN"
-check "exit 0, autopilot false (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.mvp, .autopilot]" <<<"$OUT")" = "[41,false]" ]'
+# The MVP's own texts may have lines that a task may not: the MVP issue is no queue issue.
+jq '.acceptance += "\nMVP: магазин принимает заказы.\nЗависит от #12 не больше, чем раньше." | .tasks[1].what += "\nMVP: сначала вход."' \
+    "$PLAN" >"$T/plans/mvp-texts.json"
+run_aq enqueue-plan "$T/plans/mvp-texts.json"
+check "exit 0, autopilot false; «MVP: …» and «Зависит от #N» lines in the MVP's criteria, «MVP: …» without a number in a task (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.mvp, .autopilot]" <<<"$OUT")" = "[41,false]" ]'
 same "agent:mvp" "$(labels_of 41)" "the MVP issue: agent:mvp only"
 check "the label agent:autopilot is not created" not grep -qx 'agent:autopilot' "$FAKE/labels"
 world
@@ -403,7 +407,9 @@ refused "no tasks" "tasks: a non-empty array expected" "$T/plans/no-tasks.json"
 plan dep-line '.tasks[2].what += "\n- Зависит от #12"'
 refused "a dependency line in the text of a task" "has a dependency line" "$T/plans/dep-line.json"
 plan mvp-line '.tasks[2].acceptance += ["MVP: #3"]'
-refused "a line «MVP: …» in the criteria" "has a line «MVP: …»" "$T/plans/mvp-line.json"
+refused "a line «MVP: #…» in the criteria of a task" "has a line «MVP: #…»" "$T/plans/mvp-line.json"
+plan mvp-marker '.acceptance += "\n<!-- /agent-queue:checklist -->"'
+refused "a marker of agent-queue in the criteria of the MVP" "acceptance holds a marker of agent-queue" "$T/plans/mvp-marker.json"
 plan marker '.tasks[2].what += "\n<!-- agent-queue:mvp-task mvp=1 key=x stage=1 -->"'
 refused "a marker of agent-queue in a text" "holds a marker of agent-queue" "$T/plans/marker.json"
 plan low-total '.limits = {total: 4}'
