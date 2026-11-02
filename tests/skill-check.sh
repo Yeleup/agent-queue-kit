@@ -2,7 +2,9 @@
 # Check of the skills, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
 # them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists; a
 # task under the autopilot of an MVP goes to references/autopilot.md before every block (Fable with effort max asked by
-# the coordinator only, as a new sub-agent; a part never split again; worktrees kept for the driver); the start skill
+# the coordinator only, as a new sub-agent; a part never split again; a task started anew twice — new attempts and
+# takeovers, the comments lib/queue.sh counts — blocked with the history of its attempts; worktrees kept for the
+# driver); the start skill
 # agent-queue-start says when to use it, runs only commands of bin/agent-queue with options their help
 # knows (review-doc --dir, enqueue-plan with and without --autopilot), names the repository in every gh call, holds the
 # rules of its issue (nothing enqueued before «да», the worktree of mvp/spec, the question blocks, the review with Fable,
@@ -242,9 +244,16 @@ for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent
     'Splitting happens once.' 'Do **not** remove the task'"'"'s worktrees' 'Never merge without the approving review file of Codex' \
     '"$Q" autopilot decide <N> <question|package|review>' '"$Q" autopilot split <N> -' '"$Q" autopilot defer <N>' \
     'Fable is not asked again, not even about new findings of rounds 4–6.' '`attempts` 0 → one new attempt of the same task' \
-    'about an item of `owner_only` → block'; do
+    'about an item of `owner_only` → block' '## Looping: a task split once or started anew twice' \
+    'when `returns` ≥ 2: block instead (SKILL step 9), with the history of attempts in the comment' \
+    '- `returns` ≥ 2 → block with the history of attempts (looping, above).' \
+    'A deferral for exhausted agent limits stays as it is: it is no failure of the task.'; do
     check "references/autopilot.md says «$want»" grep -qF -- "$want" "$AUTOPILOT"
 done
+# The takeover comment the coordinator's claim writes is the one `autopilot task` counts as a return.
+TAKEOVER='🤖 Предыдущий координатор молчал'
+check "claim writes «$TAKEOVER …» and autopilot task counts the comments that start with it" \
+    eval 'grep -qF -- "--body \"$TAKEOVER больше" "$KIT_ROOT/lib/queue.sh" && grep -qF -- "startswith(\\\"$TAKEOVER\\\")" "$KIT_ROOT/lib/queue.sh"'
 # Step 5: the normal mode keeps its extra minor/nit round 4; under the autopilot Fable comes right after round 3 and the
 # rounds after it are 4–6, one sequence in SKILL.md, the reference and docs/autopilot.md.
 STEP5="$(awk '/^### 5\. Fix loop/{on=1; next} /^### 6\./{on=0} on' "$SKILL")"

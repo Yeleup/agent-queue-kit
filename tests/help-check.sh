@@ -3,7 +3,8 @@
 # does nothing else — no gh, git, flock, orca, systemctl, notify-send, docker or codex call, no lock, link, label, config
 # or cache file — with -h or --help in any position, in a project and outside any git checkout; the help of enqueue says
 # how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
-# install both skills it links, of autopilot its subcommands and the comments they write, of review-doc each of its
+# install both skills it links, of autopilot its subcommands (limits too) and the comments they write, of list and claim
+# the holds of the limits of an MVP, of enqueue-plan the limit total, of review-doc each of its
 # options (--dir too); the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
@@ -204,6 +205,7 @@ help_is autopilot autopilot task 5 --help
 help_is autopilot autopilot decide 5 package "$T/body.md" -h
 help_is autopilot autopilot split 5 - --help
 help_is autopilot autopilot defer 5 30 -h
+help_is autopilot autopilot limits 5 --help
 
 echo "# a repository without a config (init's place) and outside any git checkout"
 cd "$FRESH"
@@ -283,9 +285,17 @@ echo "# the help of autopilot names its subcommands, the answers and the comment
 for want in "agent-queue autopilot task <issue>" "agent-queue autopilot decide <issue> <question|package|review> <body-file|->" \
     "agent-queue autopilot split <issue> <reason-file|->" "agent-queue autopilot defer <issue> [minutes]" "MVP: #E" \
     agent:autopilot agent:split "Часть #N" "🤖 Решение по #<issue>" "🤖 Отдано на деление" "🤖 Отложено до" \
-    worktree_dependencies "**Обоснование:**" "4 — decide, split, defer"; do
+    worktree_dependencies "**Обоснование:**" "4 — decide, split, defer" "agent-queue autopilot limits <mvp-issue>" \
+    takeovers "returns ≥ 2" tasks_taken last_merged "закрытие без мержа — не мерж" "held"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
 done
+for want in held:in_progress held:per_day held:limits; do
+    check "the help of list names «$want»" contains "${HELP[list]}" "$want"
+done
+for want in in_progress per_day "«Пределы автопилота»" REST; do
+    check "the help of claim names «$want»" contains "${HELP[claim]}" "$want"
+done
+check "the help of enqueue-plan names the limit total" contains "${HELP[enqueue-plan]}" "Предел total: пока на задаче «MVP» #E стоит agent:autopilot"
 for want in agent:split "🤖 Отложено до"; do
     check "the help of claim names «$want»" contains "${HELP[claim]}" "$want"
     check "the help of has-work names «$want»" contains "${HELP[has-work]}" "$want"

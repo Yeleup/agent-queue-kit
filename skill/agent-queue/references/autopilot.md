@@ -8,7 +8,7 @@ A task of an MVP plan has the line `MVP: #E` in its body; #E is the project's «
 Q="$HOME/.local/bin/agent-queue"; "$Q" autopilot task <N>
 ```
 
-It prints `{issue, mvp, autopilot, reason, part_of, attempts, packages, packages_in_task, owner_only}` and changes nothing:
+It prints `{issue, mvp, autopilot, reason, part_of, attempts, packages, packages_in_task, owner_only, takeovers, returns, history}` and changes nothing:
 
 | Field | Meaning |
 |---|---|
@@ -19,8 +19,15 @@ It prints `{issue, mvp, autopilot, reason, part_of, attempts, packages, packages
 | `packages` | the packages the task's section «Пакеты» names |
 | `packages_in_task` | a package may be installed in the task: the task is under the autopilot and the project's worktrees install their own dependencies (`worktree_dependencies: own` in the config) |
 | `owner_only` | the list «Только владелец» of #E |
+| `takeovers` | how many times a coordinator took the task over after a silent one (comments «🤖 Предыдущий координатор молчал … задачу забрал …» of the owner, written by `claim`) |
+| `returns` | `attempts` + `takeovers`: how many times the task was started anew (a deferral for agent limits and the claim after it are not returns) |
+| `history` | each new attempt and takeover, oldest first: `{kind: attempt\|takeover, at, by, text}` — `by` the coordinator, `text` the first line of the comment |
 
 Run it right before every decision below, never from an earlier answer: the owner switches the autopilot off by removing the label from #E, and that holds for tasks in progress too. `autopilot` false → SKILL.md as written (block). The command failed (exit ≠ 0) → run it once more; failed again → block as written and name the error in the comment.
+
+## Looping: a task split once or started anew twice
+
+The autopilot takes a task apart at most this far: a task that was already split (`part_of` not null) or started anew twice (`returns` ≥ 2) is not decided by the autopilot any more. Right before every decision below that replaces a block — Fable on a question, a package or the review, a new attempt, a split — when `returns` ≥ 2: block instead (SKILL step 9), with the history of attempts in the comment — for each entry of `history` its date (`at`), its coordinator (`by`) and its reason (`text`). A part where the table says split: block, as below, also with the history. A deferral for exhausted agent limits stays as it is: it is no failure of the task. `"$Q" autopilot split` refuses both (exit 4).
 
 ## What replaces a block
 
@@ -30,11 +37,11 @@ Run it right before every decision below, never from an earlier answer: the owne
 | a new or updated package (step 2, a worker's report) | `packages_in_task` true: a package in `packages` is installed in the task; another one — Fable decides (`package`). `packages_in_task` false → block |
 | review still `changes` after round 3 (step 5; under the autopilot there is no extra minor/nit round) | Fable reviews round 3's findings once, then rounds 4–6; still not approved → split |
 | 3 failed attempts of the same step of the work (an implementer that cannot make the tests pass or keeps failing the same check) | split |
-| a rebase conflict the implementer cannot resolve (steps 3 and 6) | `attempts` 0 → a new attempt from a fresh `origin/<base>`; otherwise → split |
+| a rebase conflict the implementer cannot resolve (steps 3 and 6) | `returns` ≥ 2 → block (looping); `attempts` 0 → a new attempt from a fresh `origin/<base>`; otherwise → split |
 | exhausted agent limits (a worker, or its start, stops on the agent's usage limit) | defer |
 | an update of the main checkout that stays `pending`, a change to `.agent-queue/`, `bad-merge`, `merge` refused with `config` or `pr`, a failure of the infrastructure (Orca, GitHub, Codex asking for an update, a worker that never starts for another reason) | block, as now: the owner's settings and infrastructure; splitting would not help |
 
-- Splitting happens once. A part of a split task (`part_of` not null) is never split again: where the table says split, block it instead, with «Часть разделённой задачи #<P> снова не дошла до мержа: <reason>».
+- Splitting happens once. A part of a split task (`part_of` not null) is never split again: where the table says split, block it instead, with «Часть разделённой задачи #<P> снова не дошла до мержа: <reason>» and the history of attempts (looping, above).
 - Blocking or splitting one task does not stop the MVP: the tasks that depend on it wait (their line `Зависит от`), the others go on.
 - Never merge without the approving review file of Codex: `merge` refuses anyway.
 - No data that `data_rule` forbids in a decision, the log or a comment: describe cases in general terms, invented names and numbers only.
@@ -87,6 +94,7 @@ One sequence: rounds 1–3 → Fable → rounds 4–6 → split. The extra minor
 
 The implementer cannot resolve a rebase conflict (step 3's rebase onto the recorder, step 6.3):
 
+- `returns` ≥ 2 → block with the history of attempts (looping, above).
 - `attempts` ≥ 1 → split (a part → block).
 - `attempts` 0 → one new attempt of the same task:
   1. Release the merge lock if you hold it. Save the old branch: `git -C <M> fetch -q origin <branch> && git -C <M> bundle create <S>/attempt-<k>.bundle refs/remotes/origin/<branch>`.
@@ -106,8 +114,8 @@ Like SKILL step 9, with `autopilot split` instead of `block`:
 
 1. Make sure the implementer's last work is pushed to `<branch>`; release the merge lock if you hold it.
 2. Release the workers (adapter). Do **not** remove the task's worktrees: the driver of the autopilot salvages their work.
-3. Last, after the ownership check: `"$Q" autopilot split <N> -` with the reason on stdin, in Russian: which of the three (review not approved after Fable and rounds 4–6; a rebase conflict again after the new attempt; 3 failed attempts of <step>), what is done (branch, last tested and reviewed SHA, PR), what is left (the remaining findings, the conflicted files or the failing step) and the worktree paths. The command posts «🤖 Отдано на деление …» with it and sets `agent:split` instead of `agent:in-progress`. Exit 4 — the autopilot was switched off, or the task is a part → block (step 9) instead. End: after `split` you act on the task no more.
+3. Last, after the ownership check: `"$Q" autopilot split <N> -` with the reason on stdin, in Russian: which of the three (review not approved after Fable and rounds 4–6; a rebase conflict again after the new attempt; 3 failed attempts of <step>), what is done (branch, last tested and reviewed SHA, PR), what is left (the remaining findings, the conflicted files or the failing step) and the worktree paths. The command posts «🤖 Отдано на деление …» with it and sets `agent:split` instead of `agent:in-progress`. Exit 4 — the autopilot was switched off, the task is a part, or it was started anew twice (`returns` ≥ 2) → block (step 9) instead, the last two with the history of attempts. End: after `split` you act on the task no more.
 
 ## Blocking under the autopilot
 
-A block (the cases above, and the fallbacks) is SKILL step 9 as written; its comment also says why the autopilot did not decide: «Автопилот: только владелец (<item>)», «Автопилот: Fable не отвечал: <причина>», «Автопилот: часть #<P> разделённой задачи» or the other reason.
+A block (the cases above, and the fallbacks) is SKILL step 9 as written; its comment also says why the autopilot did not decide: «Автопилот: только владелец (<item>)», «Автопилот: Fable не отвечал: <причина>», «Автопилот: часть #<P> разделённой задачи», «Автопилот: задачу дважды начинали заново» or the other reason. A part and a task started anew twice also get the history of attempts: one line per entry of `history` — «<at> — <by>: <text>».

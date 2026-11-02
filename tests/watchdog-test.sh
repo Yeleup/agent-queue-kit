@@ -2,8 +2,12 @@
 # Scenario test of the queue watchdog (agent-queue watchdog <main checkout>, satu-plus #318 carried over into the kit):
 # every signal comes once, a repeated check with the same state is silent, a recovered condition is cleared and its
 # recurrence notifies again. It also checks the exit codes of agent-queue has-work that the watchdog relies on: 0 work,
-# 1 none, 2 the queue could not be read; and, for the kit, a copy run from outside the project, two projects side by
-# side without WATCHDOG_STATE_DIR, and the project's name in notify-send --app-name.
+# 1 none, 2 the queue could not be read; the conditions of an MVP under the autopilot — autopilot-stalled-<E> (6 hours
+# without a task in progress or a merge, from the creation of #E or the last merge of the pull request of a task; a
+# task closed without a merge does not count), autopilot-limit-<E> (per_day or total reached), autopilot-done-<E> (#E
+# closed or blocked with the label on), none without the label, their state kept over a failed read — of GitHub, or of
+# the answer of `autopilot limits` by the local jq; and, for the kit, a copy run from outside the project, two projects side by side without
+# WATCHDOG_STATE_DIR, and the project's name in notify-send --app-name.
 #
 #   bash tests/watchdog-test.sh
 #
@@ -50,7 +54,9 @@ cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh: read-only commands over $FAKE_DIR/issues.json. $FAKE_DIR/gh-fail holds a regex of calls that fail
 # (without a word on stderr while $FAKE_DIR/gh-fail-silent exists), $FAKE_DIR/gh-garbage one of calls that
-# answer with something that is not JSON.
+# answer with something that is not JSON. The REST forms (an issue, the listings `issues?…` and `issues/comments?…` of
+# a repository; `since` not applied) are derived from the same records; the closed pull requests of the listing
+# `pulls?…` are $FAKE_DIR/pulls.json (none without it), the latest update first, page by page.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_DIR/gh.calls"
 if [ -f "$FAKE_DIR/gh-fail" ] && [[ "$*" =~ $(cat "$FAKE_DIR/gh-fail") ]]; then
@@ -71,11 +77,14 @@ while [ $# -gt 0 ]; do
         --jq) jq_expr="$2"; shift 2 ;;
         -R) repo="$2"; printf '%s\n' "$2" >>"$FAKE_DIR/gh.repos"; shift 2 ;;
         --author | --limit | --json | --search) shift 2 ;;
+        --paginate) shift ;;
         -*) echo "fake gh: unexpected flag $1" >&2; echo "gh $command $1" >>"$FAKE_DIR/unexpected"; exit 98 ;;
         *) number="$1"; shift ;;
     esac
 done
 emit() { if [ -n "$jq_expr" ]; then jq -r "$jq_expr"; else cat; fi; }
+REST='{number, title, body, state: (.state | ascii_downcase), user: {login: .author.login}, labels: [.labels[] | {name}],
+    created_at: .createdAt, closed_at: (.closedAt // null)}'
 # The issues of a repository: $FAKE_DIR/issues-<owner>_<name>.json when it exists, the shared issues.json otherwise.
 issues_of() { if [ -f "$FAKE_DIR/issues-${1/\//_}.json" ]; then echo "$FAKE_DIR/issues-${1/\//_}.json"; else echo "$FAKE_DIR/issues.json"; fi; }
 case "$command" in
@@ -89,10 +98,34 @@ case "$command" in
             "$(issues_of "$repo")" | emit
         ;;
     "issue view") jq --argjson n "$number" '.[] | select(.number == $n)' "$(issues_of "$repo")" | emit ;;
+    "api repos/"*/issues/comments\?*)
+        r="${command#api repos/}"
+        jq '[.[] | .number as $n | .comments[] | {issue_url: "https://api.github.com/repos/x/issues/\($n)",
+            user: {login: .author.login}, body, created_at: .createdAt}]' "$(issues_of "${r%%/issues*}")" | emit
+        ;;
+    "api repos/"*/issues\?*)
+        r="${command#api repos/}"
+        query="${command#*\?}"
+        param() { tr '&' '\n' <<<"$query" | sed -n "s/^$1=//p"; }
+        jq --arg state "$(param state)" --arg labels "$(param labels)" "[.[] | select(\$state == \"all\" or (.state | ascii_downcase) == \$state)
+            | [.labels[].name] as \$names | select(all(\$labels | split(\",\")[] | select(. != \"\"); . as \$l | \$names | index(\$l) != null))
+            | $REST]" "$(issues_of "${r%%/issues*}")" | emit
+        ;;
+    "api repos/"*/pulls\?*)
+        query="${command#*\?}"
+        param() { tr '&' '\n' <<<"$query" | sed -n "s/^$1=//p"; }
+        per="$(param per_page)" page="$(param page)"
+        { cat "$FAKE_DIR/pulls.json" 2>/dev/null || echo '[]'; } | jq --arg base "$(param base)" --argjson per "${per:-30}" \
+            --argjson page "${page:-1}" '[.[] | select(.state == "closed") | select($base == "" or .base.ref == $base)]
+            | sort_by(.updated_at) | reverse | .[($page - 1) * $per:$page * $per]' | emit
+        ;;
     "api repos/"*)
-        # An issue older than the lists: $FAKE_DIR/api-<n> holds its state, none — 404.
+        # An issue of the lists in its REST form; one older than the lists: $FAKE_DIR/api-<n> holds its state; none — 404.
         n="${command##*/}"
-        if [ -f "$FAKE_DIR/api-$n" ]; then jq -n --arg s "$(cat "$FAKE_DIR/api-$n")" '{state: $s}' | emit
+        r="${command#api repos/}"
+        issue="$(jq -c --argjson n "$n" '.[] | select(.number == $n)' "$(issues_of "${r%%/issues*}")")"
+        if [ -n "$issue" ]; then jq "$REST" <<<"$issue" | emit
+        elif [ -f "$FAKE_DIR/api-$n" ]; then jq -n --arg s "$(cat "$FAKE_DIR/api-$n")" '{state: $s}' | emit
         else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
         ;;
     *) echo "fake gh: unexpected command $command" >&2; echo "gh $command" >>"$FAKE_DIR/unexpected"; exit 99 ;;
@@ -126,7 +159,10 @@ fi
 printf '%s | %s\n' "${@: -2:1}" "${@: -1}" >>"$FAKE_DIR/notifications"
 printf '%s\n' "$1" >>"$FAKE_DIR/notify-apps"
 EOF
-chmod +x "$T/bin/gh" "$T/bin/orca" "$T/bin/notify-send"
+# jq of every run: the real one, failing (exit 5) on a program that holds the text of $FAKE_DIR/jq-fail while it exists.
+printf '#!/usr/bin/env bash\nif [ -f "$FAKE_DIR/jq-fail" ] && [[ "$*" == *"$(cat "$FAKE_DIR/jq-fail")"* ]]; then\n    echo "jq: error (fake)" >&2\n    exit 5\nfi\nexec %s "$@"\n' \
+    "$(command -v jq)" >"$T/bin/jq"
+chmod +x "$T/bin/gh" "$T/bin/orca" "$T/bin/notify-send" "$T/bin/jq"
 
 # --- fixtures ----------------------------------------------------------------------------------------------
 
@@ -556,6 +592,136 @@ rm -f "$CACHE/last-sync.json"
 check 27100
 expect 0 "" "the update finished: silent"
 marker sync-open absent "the condition is cleared"
+
+echo "# the autopilot of an MVP: stalled, a limit reached, the MVP issue closed or blocked — one notification each"
+# mvp ISSUE-LABELS CREATED [PER_DAY [TOTAL]]: the MVP issue #700 of the owner (agent:mvp and the labels given), its checklist
+# of the tasks #701–#703 and its limits (in_progress 3, per_day 2, total 4 by default).
+mvp() {
+    jq -nc --arg labels "$1" --arg created "$(iso "$2")" --arg body "<!-- agent-queue:mvp plan=0123456789abcdef -->
+## Задачи по этапам
+
+<!-- agent-queue:checklist -->
+### Этап 1
+- [ ] #701 Задача 701 <!-- agent-queue:item key=a -->
+- [ ] #702 Задача 702 <!-- agent-queue:item key=b -->
+- [ ] #703 Задача 703 <!-- agent-queue:item key=c -->
+<!-- /agent-queue:checklist -->
+
+## Пределы автопилота
+
+<!-- agent-queue:limits -->
+- \`in_progress\`: 3 — задач MVP в работе одновременно
+- \`per_day\`: ${3:-2} — задач MVP, взятых в работу за сутки
+- \`total\`: ${4:-4} — всего задач MVP
+<!-- /agent-queue:limits -->" '{number: 700, state: "OPEN", title: "MVP: Магазин", body: $body, createdAt: $created, updatedAt: $created,
+        author: {login: "owner"}, labels: [$labels | split(",")[] | {name: .}], comments: []}'
+}
+# task NUMBER LABELS CREATED [CLAIMED [CLOSED]]: a task of MVP #700, claimed (a claim comment) and closed at those offsets.
+task() {
+    issue "$1" "$2" "$3" | jq -c --arg claimed "${4:+$(iso "${4:-0}")}" --arg closed "${5:+$(iso "${5:-0}")}" '.body = "MVP: #700"
+        | .comments = [if $claimed != "" then {author: {login: "owner"}, createdAt: $claimed, body: "🤖 Взял в работу (orca:term_\(.number)). Ветка: `agent/issue-\(.number)`."} else empty end]
+        | if $closed != "" then .state = "CLOSED" | .closedAt = $closed | .labels |= map(select(.name != "agent:in-progress")) else . end'
+}
+# pull NUMBER MERGED UPDATED: the closed pull request of the task #NUMBER (agent/issue-NUMBER into master), merged at the
+# offset MERGED (empty: closed without a merge) and updated at UPDATED.
+pull() {
+    jq -nc --argjson n "$1" --arg merged "${2:+$(iso "${2:-0}")}" --arg updated "$(iso "$3")" '{number: (9000 + $n),
+        state: "closed", head: {ref: "agent/issue-\($n)"}, base: {ref: "master"},
+        merged_at: (if $merged == "" then null else $merged end), updated_at: $updated}'
+}
+pulls() { if [ $# -eq 0 ]; then echo '[]'; else printf '%s\n' "$@" | jq -s .; fi >"$FAKE/pulls.json"; }
+issues "$(mvp agent:mvp,agent:autopilot 27000)"
+check 27400
+expect 0 "" "an MVP under the autopilot created 7 minutes ago, nothing in progress: silent"
+issues "$(mvp agent:mvp,agent:autopilot 27000)" "$(task 703 agent 27000 "" $((27000 + 5 * 3600)))"
+pulls "$(pull 703 "" $((27000 + 5 * 3600)))"
+check $((27000 + 6 * 3600 - 60))
+expect 0 "" "5 h 59 min after its creation: silent"
+check $((27000 + 6 * 3600))
+expect 1 "MVP #700: автопилот стоит.*ни одного мержа задачи MVP за 6 ч 0 мин с создания задачи «MVP»" \
+    "6 hours without a task in progress or a merge since the creation of #700 — #703, closed an hour ago with its pull request not merged, does not count: one notification"
+check $((27000 + 6 * 3600 + 300))
+expect 0 "" "same state: silent"
+T1=$((27000 + 6 * 3600 + 600))
+issues "$(mvp agent:mvp,agent:autopilot 27000)" "$(task 701 agent,agent:in-progress 27000 "$T1")"
+check "$T1"
+expect 0 "" "a task of #700 in progress: silent"
+marker autopilot-stalled-700 absent "the stalled condition is cleared"
+T2=$((T1 + 3600))
+issues "$(mvp agent:mvp,agent:autopilot 27000)" "$(task 701 agent 27000 "$T1" "$T2")"
+pulls "$(pull 703 "" $((27000 + 5 * 3600)))" "$(pull 701 "$T2" "$T2")"
+check $((T2 + 6 * 3600 - 300))
+expect 0 "" "the pull request of #701 merged, nothing in progress for 5 h 55 min since: silent"
+check $((T2 + 6 * 3600))
+expect 1 "автопилот стоит.*последний мерж задачи MVP был 6 ч 0 мин назад" "6 hours after the last merge: notifies again"
+T2B=$((T2 + 6 * 3600 + 60))
+issues "$(mvp agent:mvp,agent:autopilot 27000)" "$(task 701 agent 27000 "$T1" "$T2")" "$(task 703 agent 27000 "" "$T2B")"
+check $((T2B + 60))
+expect 0 "" "#703 closed a minute ago without a merge: the countdown is not restarted, nothing new"
+marker autopilot-stalled-700 present "… and the stalled condition stays"
+printf 'def epoch:' >"$FAKE/jq-fail"
+check $((T2B + 120))
+expect 0 "" "autopilot limits answers, but the local jq fails reading its values: silent"
+marker autopilot-stalled-700 present "… the stalled condition is kept, not cleared"
+same 1 "$(grep -c 'ОШИБКА: пределы MVP #700 не прочитаны (ответ agent-queue autopilot limits 700 не разобран, jq код 5' "$STATE/watchdog.log")" \
+    "… and the failed read is logged"
+rm -f "$FAKE/jq-fail"
+check $((T2B + 180))
+expect 0 "" "jq works again and the condition still holds: no second notification"
+marker autopilot-stalled-700 present "… the condition stays"
+T3=$((T2 + 6 * 3600 + 300))
+issues "$(mvp agent:mvp,agent:autopilot 27000)" "$(task 701 agent 27000 "$T1" "$T2")" "$(task 702 agent,agent:in-progress 27000 "$T3")"
+check "$T3"
+expect 1 "MVP #700: достигнут предел автопилота.*взято за сутки 2 задач из 2" \
+    "two tasks of #700 taken within the day, per_day 2: one notification for the limit (and stalled cleared)"
+marker autopilot-stalled-700 absent "stalled cleared: #702 is in progress"
+check $((T3 + 300))
+expect 0 "" "same state: silent"
+printf 'def epoch:' >"$FAKE/jq-fail"
+check $((T3 + 400))
+marker autopilot-limit-700 present "the local jq fails reading the answer of autopilot limits: the limit condition is kept"
+rm -f "$FAKE/jq-fail"
+check $((T3 + 500))
+expect 0 "" "read again, the limit still reached: no second notification"
+issues "$(mvp agent:mvp,agent:autopilot 27000 5)" "$(task 701 agent 27000 "$T1" "$T2")" "$(task 702 agent,agent:in-progress 27000 "$T3")"
+check $((T3 + 600))
+expect 0 "" "the owner raises per_day to 5: silent"
+marker autopilot-limit-700 absent "the limit condition is cleared"
+issues "$(mvp agent:mvp,agent:autopilot 27000 5 3)" "$(task 701 agent 27000 "$T1" "$T2")" "$(task 702 agent,agent:in-progress 27000 "$T3")"
+check $((T3 + 900))
+expect 1 "всего задач MVP 3 из 3" "three tasks in the checklist, total 3: notifies"
+echo "^issue list .*agent:autopilot" >"$FAKE/gh-fail"
+issues "$(mvp agent:mvp,agent:autopilot 27000 5)" "$(task 701 agent 27000 "$T1" "$T2")" "$(task 702 agent,agent:in-progress 27000 "$T3")"
+check $((T3 + 1200))
+expect 0 "" "the MVP issues are not read: silent"
+marker autopilot-limit-700 present "a failed read keeps the condition"
+echo "^api repos/.*/issues/700$" >"$FAKE/gh-fail"
+check $((T3 + 1500))
+marker autopilot-limit-700 present "autopilot limits fails: the condition is kept"
+rm -f "$FAKE/gh-fail"
+check $((T3 + 1800))
+marker autopilot-limit-700 absent "read again — per_day 5, total 4 of the default: cleared"
+issues "$(mvp agent:mvp,agent:autopilot,agent:blocked 27000)" "$(task 702 agent,agent:in-progress 27000 "$T3")"
+check $((T3 + 2100))
+expect 1 "MVP #700: автопилот остановлен.*заблокирована" "#700 blocked with agent:autopilot on it: one notification at once"
+check $((T3 + 2400))
+expect 0 "" "same state: silent"
+issues "$(mvp agent:mvp,agent:autopilot 27000)" "$(task 702 agent,agent:in-progress 27000 "$T3")"
+check $((T3 + 2700))
+marker autopilot-done-700 absent "unblocked: cleared"
+issues "$(mvp agent:mvp,agent:autopilot 27000 | jq -c '.state = "CLOSED"')"
+check $((T3 + 3000))
+expect 1 "MVP #700: автопилот остановлен.*закрыта" "#700 closed with agent:autopilot on it: notifies"
+issues "$(mvp agent:mvp 27000 | jq -c '.state = "CLOSED"')"
+check $((T3 + 3300))
+expect 0 "" "the label removed (as the acceptance does before it closes #700): silent"
+marker autopilot-done-700 absent "an MVP issue without the label: its conditions cleared"
+issues "$(mvp agent:mvp 27000)" "$(task 701 agent 27000)"
+check $((T3 + 3600 * 12))
+expect 0 "" "an MVP without agent:autopilot, nothing in progress for hours: never stalled"
+same "автопилот=нет" "$(grep -o 'автопилот=[^ ]*' "$STATE/watchdog.log" | tail -n 1)" "the check line: no MVP under the autopilot"
+issues
+pulls
 
 echo "# the kit: a copy outside the project, two projects side by side, the project's name in notifications"
 if grep -qx -- '--app-name=satu-plus: очередь' "$FAKE/notify-apps"; then pass "notify-send --app-name names the project"; else
