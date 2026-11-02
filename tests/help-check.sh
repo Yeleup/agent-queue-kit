@@ -132,6 +132,7 @@ help_fails() {
     local kit="$1" broken_cat="$2" want=1 name out err
     shift 2
     [ "$1" != has-work ] || want=2
+    [ "$1" != autopilot ] || [ "${2:-}" != has-work ] || want=2
     name="${kit#"$T"/}"
     [ "$kit" != "$KIT_ROOT" ] || name=kit
     out="$(mktemp)"
@@ -206,6 +207,15 @@ help_is autopilot autopilot decide 5 package "$T/body.md" -h
 help_is autopilot autopilot split 5 - --help
 help_is autopilot autopilot defer 5 30 -h
 help_is autopilot autopilot limits 5 --help
+help_is autopilot autopilot has-work --help
+help_is autopilot autopilot state 5 -h
+help_is autopilot autopilot lease acquire someone 5 --help
+help_is autopilot autopilot step start someone 5 сводка -h
+help_is autopilot autopilot parts 5 - --help
+help_is autopilot autopilot divide 5 -h
+help_is autopilot autopilot summary 5 --help
+help_is autopilot autopilot block 5 - -h
+help_is autopilot autopilot automation --help
 
 echo "# a repository without a config (init's place) and outside any git checkout"
 cd "$FRESH"
@@ -240,6 +250,7 @@ help_fails "$KIT_ROOT" '() { return 3; }' enqueue "Заголовок" - --help
 help_fails "$KIT_ROOT" '() { return 3; }' claim someone 5 --help
 help_fails "$KIT_ROOT" '() { return 3; }' merge-lock acquire someone -h
 help_fails "$KIT_ROOT" '() { return 1; }' has-work --help
+help_fails "$KIT_ROOT" '() { return 1; }' autopilot has-work --help
 help_fails "$KIT_ROOT" '() { return 1; }' version -h
 untouched "a help that cannot be printed"
 
@@ -253,6 +264,7 @@ help_fails "$T/old-help" '' claim someone 5 -h
 help_fails "$T/old-help" '' enqueue --kit --help
 help_fails "$T/old-help" '' merge-lock acquire someone --help
 help_fails "$T/old-help" '' has-work -h
+help_fails "$T/old-help" '' autopilot has-work -h
 AQ="$T/no-help/bin/agent-queue" run_aq claim someone --help
 check "no lib/help.sh: the error says so (exit $CODE)" contains "$ERR" "lib/help.sh is missing"
 AQ="$T/old-help/bin/agent-queue" run_aq list --help
@@ -272,7 +284,7 @@ done
 
 echo "# the help of enqueue-plan names its options, the fields of the plan and its exit codes"
 for want in --mvp --autopilot agent:mvp agent:autopilot "MVP: #E" "Зависит от #N, #M" owner_only limits depends_on packages \
-    stage "Код 0" "4 — план или #E отклонены" data_rule docs/autopilot.md; do
+    stage "Код 0" "4 — план или #E отклонены" data_rule docs/autopilot.md part_of "Часть #N"; do
     check "the help of enqueue-plan names «$want»" contains "${HELP[enqueue-plan]}" "$want"
 done
 
@@ -287,6 +299,12 @@ for want in "agent-queue autopilot task <issue>" "agent-queue autopilot decide <
     agent:autopilot agent:split "Часть #N" "🤖 Решение по #<issue>" "🤖 Отдано на деление" "🤖 Отложено до" \
     worktree_dependencies "**Обоснование:**" "4 — decide, split, defer" "agent-queue autopilot limits <mvp-issue>" \
     takeovers "returns ≥ 2" tasks_taken last_merged "закрытие без мержа — не мерж" "held"; do
+    check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
+done
+echo "# the help of autopilot names the driver's subcommands, their codes and the comments they write"
+for want in "«<project>: автопилот»" "references/autopilot-driver.md" "🤖 Драйвер: начат шаг «<step>» (<owner>)." \
+    "«деление #<N>», «сводка» или «приёмка <n>»" "🤖 Решение по #N: деление" "split-<N>-<k>" "код 2 сразу, без ожидания" \
+    "2 — GitHub или jq не" "Код 3 — плана" "5 — задача «MVP»" "через 24 часа после прошлой"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
 done
 for want in held:in_progress held:per_day held:limits; do
@@ -312,9 +330,16 @@ for want in "agent-queue review-doc --request <file>" --changed --previous --ans
     check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
 done
 
-echo "# the help of each queue command names its synopsis from the header of lib/queue.sh"
+echo "# the help of each queue command names its synopsis from the header of lib/queue.sh (and of lib/autopilot.sh)"
 mapfile -t SYNOPSES < <(sed -n '1,/^set -euo pipefail/p' "$KIT_ROOT/lib/queue.sh" | sed -nE '/^#   [a-z]/{s/^#   //; s/ {2,}.*$//; p}')
 check "the synopses of the header are read (${#SYNOPSES[@]})" [ "${#SYNOPSES[@]}" -ge "${#QUEUE_COMMANDS[@]}" ]
+# The driver's subcommands of autopilot: the header of lib/autopilot.sh, up to its first line that is no comment.
+mapfile -t DRIVER_SYNOPSES < <(sed -n '1,/^[^#]/p' "$KIT_ROOT/lib/autopilot.sh" | sed -nE '/^#   [a-z]/{s/^#   //; s/ {2,}.*$//; p}')
+check "the driver's synopses of lib/autopilot.sh are read (${#DRIVER_SYNOPSES[@]})" [ "${#DRIVER_SYNOPSES[@]}" -ge 9 ]
+for synopsis in "${DRIVER_SYNOPSES[@]}"; do
+    check "the driver's synopsis «$synopsis» is a subcommand of autopilot" [ "${synopsis%% *}" = autopilot ]
+done
+SYNOPSES+=("${DRIVER_SYNOPSES[@]}")
 for synopsis in "${SYNOPSES[@]}"; do
     cmd="${synopsis%% *}"
     check "the help of $cmd has the line «agent-queue $synopsis»" grep -qxF -- "agent-queue $synopsis" <<<"${HELP[$cmd]:-}"

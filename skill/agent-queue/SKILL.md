@@ -7,6 +7,8 @@ description: "Coordinator procedure for the agent task queue of a project (GitHu
 
 Tasks live in the repository's GitHub issues. A coordinator takes one issue, has an **implementer** write the change and a **reviewer** check it, sends findings back to the same implementer, and merges the PR after a clean review — no human approval is needed for the merge. Humans are only asked through `agent:blocked` — and for a task under the autopilot of an MVP, only where [references/autopilot.md](references/autopilot.md) says so (step 9).
 
+The driver of the autopilot — the run of the Orca automation «<project>: автопилот» that splits the tasks handed over to splitting, posts the daily summary of an MVP and starts its acceptance — does not follow this procedure: it follows [references/autopilot-driver.md](references/autopilot-driver.md).
+
 ## Start
 
 ```bash

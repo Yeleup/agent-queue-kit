@@ -285,6 +285,44 @@ for sub in "${named[@]}"; do
     check "autopilot $sub is in agent-queue autopilot --help" grep -q "^agent-queue autopilot $sub " <<<"$AUTOPILOT_HELP"
 done
 
+echo "# the driver of the autopilot: its reference, its automation, the commands it names"
+DRIVER="$KIT_ROOT/skill/agent-queue/references/autopilot-driver.md"
+check "references/autopilot-driver.md exists" [ -f "$DRIVER" ]
+check "SKILL.md sends the driver to its reference, not to the coordinator's procedure" \
+    grep -qF 'does not follow this procedure: it follows [references/autopilot-driver.md](references/autopilot-driver.md)' "$SKILL"
+check "the coordinator's reference says what the driver does after the hand-over" grep -qF '[autopilot-driver.md](autopilot-driver.md)' "$AUTOPILOT"
+TEMPLATE="$KIT_ROOT/templates/orca-autopilot.txt"
+# shellcheck disable=SC2088 # the prompt names the path as text, for the session that reads it
+check "the automation template names the driver's reference in its prompt" grep -qF '~/.claude/skills/agent-queue/references/autopilot-driver.md' "$TEMPLATE"
+for want in '--name {{name}} --trigger {{trigger}} --provider claude' '--workspace path:{{main}} --workspace-mode existing --fresh-session --enabled' \
+    "--precheck '\"\$HOME/.local/bin/agent-queue\" autopilot has-work'"; do
+    check "the automation template has «$want»" grep -qF -- "$want" "$TEMPLATE"
+done
+mapfile -t named < <(grep -ohE '"\$Q" [a-z-]+' "$DRIVER" | awk '{ print $2 }' | sort -u)
+for cmd in "${named[@]}"; do
+    check "the driver's \"\$Q\" $cmd is a command of bin/agent-queue" contains " ${ALL_COMMANDS[*]} " " $cmd "
+done
+mapfile -t named < <(grep -ohE '"\$Q" autopilot [a-z-]+' "$DRIVER" | awk '{ print $3 }' | sort -u)
+check "the driver names its subcommands (${named[*]})" [ "${#named[@]}" -ge 7 ]
+for sub in "${named[@]}"; do
+    check "the driver's autopilot $sub is in agent-queue autopilot --help" grep -q "^agent-queue autopilot $sub\( \|$\)" <<<"$AUTOPILOT_HELP"
+done
+no_repo="$(grep -hoE '^gh (issue|pr) [a-z]+.*' "$DRIVER" | grep -v -- '--repo' || true)"
+check "every gh issue / gh pr call of the driver names the repository${no_repo:+: $(head -n 1 <<<"$no_repo")}" [ -z "$no_repo" ]
+for want in 'Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session' \
+    '"$Q" autopilot lease acquire <me> <E>' '"$Q" autopilot lease release <me> <E>' 'exit 2 means another driver holds a fresh lease — stop at once' \
+    'right before and right after every long call — Fable above all' 'Without `agent:autopilot` the driver splits and enqueues nothing' \
+    '"$Q" salvage <N>' '"$Q" autopilot divide <N>' '"$Q" autopilot parts <N>' 'Fable не отвечал: <причина>' \
+    'A malformed plan never blocks the MVP and is never retried a third time' 'orca worktree rm --worktree path:<path> --run-hooks --json' \
+    '#N is a part of the split task #P and is never split again' 'Task 7 of the autopilot fills this step' '"$Q" autopilot block <E> -' \
+    'You never write, commit, push or merge code'; do
+    check "the driver's reference says «$want»" grep -qF -- "$want" "$DRIVER"
+done
+check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks, the split and the summary" \
+    eval 'not grep -qF "Заполнит задача 6" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Аренда" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Отметки шагов" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Деление" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Сводка" "$KIT_ROOT/docs/autopilot.md"'
+check "README: six of the seven tasks of the autopilot are ready, the sixth is the driver" \
+    eval 'grep -qF "готовы первые шесть" "$KIT_ROOT/README.md" && grep -qF "Шестая — драйвер" "$KIT_ROOT/README.md"'
+
 echo "# the entry rule for the three projects of the design"
 # config <project> <repo> <base> <tests.full> <data_rule>
 config() {

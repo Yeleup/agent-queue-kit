@@ -34,13 +34,15 @@
 #                                        printed is an error, never the command itself.
 #
 # Exit codes: as each command documents them. A problem before the command starts — not in a checkout, no or an invalid
-# config, a missing tool, a help that cannot be printed — is exit 1, and exit 2 for has-work, whose 1 means «nothing to
-# claim»: the automation precheck and the watchdog read 2 as «the queue could not be read».
+# config, a missing tool, a help that cannot be printed — is exit 1, and exit 2 for has-work and autopilot has-work,
+# whose 1 means «nothing to do»: the automation precheck and the watchdog read 2 as «the queue could not be read».
 set -euo pipefail
 
 COMMAND="${1:-}"
 FAIL=1
 [ "$COMMAND" != has-work ] || FAIL=2
+# The precheck of the driver of the autopilot answers like has-work.
+[ "$COMMAND" != autopilot ] || [ "${2:-}" != has-work ] || FAIL=2
 
 fail() {
     printf '[agent-queue] ERROR: %s\n' "$*" >&2
@@ -207,6 +209,8 @@ agent-queue — очередь агентов проекта (README.md кита
               sync-main [<owner>] | after-merge-done <owner> <SHA> [--failed <i>...] | sync-open
               autopilot task <issue> | autopilot decide <issue> <question|package|review> <file|->
               autopilot split <issue> <file|-> | autopilot defer <issue> [minutes]   (координатор под автопилотом)
+              autopilot limits <E> | autopilot has-work | autopilot state [<E>] | autopilot automation
+              autopilot lease|step|parts|divide|summary|block …                      (драйвер автопилота)
   agent-queue install | init | doctor [--all]
   agent-queue watchdog <main checkout>
   agent-queue rules [--check]

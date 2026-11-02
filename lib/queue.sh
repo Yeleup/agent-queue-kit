@@ -10,11 +10,12 @@
 #                                     put an MVP plan (a JSON file, docs/autopilot.md) into the queue: the «MVP» issue
 #                                     (label agent:mvp, with --autopilot also agent:autopilot, never `agent`; with --mvp
 #                                     the open MVP issue #E instead), the plan's tasks in dependency order (queue issues
-#                                     with «MVP: #E»), every task in the MVP's checklist; print JSON {mvp, mvp_created,
-#                                     autopilot, tasks, created, existing}; exit 4 when the plan or #E is refused
-#                                     (nothing created, reasons on stderr) — also when #E has agent:autopilot and the
-#                                     plan's keys new to #E would take it over the limit total of #E; after any other
-#                                     failure (exit 1) the same command creates only what is missing
+#                                     with «MVP: #E»; with the plan's part_of <N>, --mvp only, also «Часть #<N>»: the
+#                                     parts of the split task #N of #E), every task in the MVP's checklist; print JSON
+#                                     {mvp, mvp_created, autopilot, tasks, created, existing}; exit 4 when the plan or #E
+#                                     is refused (nothing created, reasons on stderr) — also when #E has agent:autopilot
+#                                     and the plan's keys new to #E would take it over the limit total of #E; after any
+#                                     other failure (exit 1) the same command creates only what is missing
 #   list                              show open queue issues with their state and open dependencies (waits:#N), a
 #                                     deferral (deferred:<time>) and a hold by the limits of an MVP (held:<limit>)
 #   has-work                          exit 0 if an issue can be claimed or an update of the main checkout was left
@@ -71,6 +72,9 @@
 #                                     counts, tasks_in_progress, tasks_taken, last_closed, last_merged, reached, held}
 #                                     (docs/autopilot.md, «Пределы и остановка»); changes nothing
 #
+# The commands of the driver of the autopilot — autopilot has-work, state, lease, step, parts, divide, summary, block and
+# automation — are in lib/autopilot.sh, which this script sources; its header describes them.
+#
 # `agent-queue <command> -h|--help` (an argument equal to -h or --help, in any position) never reaches this script:
 # bin/agent-queue prints the command's help from lib/help.sh, which starts with the synopsis above word for word
 # (tests/help-check.sh), and runs nothing. A change of a command's arguments here changes its help there.
@@ -125,6 +129,8 @@ die() {
 }
 
 command="${1:-}"
+# `autopilot has-work` answers like has-work: 2 for any failure (driver_has_work_failed, lib/autopilot.sh).
+subcommand="${2:-}"
 # EXIT trap of has-work until it has its answer: a failure anywhere before it (reading the config below, init_github,
 # issue_states, claimable — gh, jq, the script itself) exits 2, not with the failed command's code, so the scheduler
 # precheck and the watchdog never take a GitHub error for an empty queue.
@@ -155,8 +161,8 @@ answer_or_error() {
 startup_failed() {
     local status=$?
     [ "$status" -ne 0 ] || return 0
-    if [ "$command" = has-work ]; then
-        log "ERROR: has-work could not read the queue (exit $status)." || :
+    if [ "$command" = has-work ] || { [ "$command" = autopilot ] && [ "$subcommand" = has-work ]; }; then
+        log "ERROR: $command could not read the queue (exit $status)." || :
         exit 2
     fi
     log "ERROR: lib/queue.sh could not start: reading the project's config or the GitHub user failed (exit $status)." || :
@@ -426,9 +432,9 @@ BODY_MAX=60000
 #                it is; a task not created yet: «- [ ] <title> — ещё не в очереди <!-- agent-queue:item key=<key> -->»);
 #                the limits between <!-- agent-queue:limits --> and <!-- /agent-queue:limits -->: lines
 #                «- `in_progress`: <n> …», «- `per_day`: <n> …», «- `total`: <n> …»
-#   plan task    first line <!-- agent-queue:mvp-task mvp=<E> key=<key> stage=<S> -->, then «MVP: #<E>» and, with
-#                dependencies, «Зависит от #<N>, #<M>» (real numbers, never #<E>: the MVP issue stays open until the
-#                acceptance and would hold every task)
+#   plan task    first line <!-- agent-queue:mvp-task mvp=<E> key=<key> stage=<S> -->, then «MVP: #<E>», for a part
+#                of a split task (the plan's part_of, --mvp only) «Часть #<N>» and, with dependencies, «Зависит от #<N>,
+#                #<M>» (real numbers, never #<E>: the MVP issue stays open until the acceptance and would hold every task)
 PLAN_JQ='
 def plan_lines: split("\n") | map(sub("\r$"; ""));
 def ctrl_free($multi): explode | all(.[]; (. >= 32 and . != 127) or . == 9 or ($multi and (. == 10 or . == 13)));
@@ -438,13 +444,15 @@ def key_ok: type == "string" and test("\\A[a-z0-9]+(-[a-z0-9]+)*\\z") and length
 def count_ok: type == "number" and . == floor and . >= 1 and . <= 100000;
 def title_ok: line_ok and length <= 251 and (contains("<!--") | not);
 # What the parsers would misread in a text of the plan: a marker anywhere; in the text of a task (a queue issue) also a
-# dependency line and a line «MVP: #N».
+# dependency line, a line «MVP: #N» and a line «Часть #N».
 def marker_problem: select(test("<!--\\s*/?agent-queue:")) | "holds a marker of agent-queue («<!-- agent-queue:…»)";
 def text_problem:
     if test("<!--\\s*/?agent-queue:") then marker_problem
     elif ({body: .} | deps | length) > 0 then "has a dependency line («Зависит от #N»): dependencies go into depends_on only"
     elif any(plan_lines[] | gsub("[*_`]"; "") | sub("^[\\s>#]*"; "") | sub("^([-+]|[0-9]+[.)])\\s+"; "")
             | sub("^\\[[ xX]\\]\\s*"; ""); test("^MVP:\\s*#")) then "has a line «MVP: #…»: enqueue-plan writes it itself"
+    elif any(plan_lines[] | gsub("[*_`]"; "") | sub("^[\\s>#]*"; "") | sub("^([-+]|[0-9]+[.)])\\s+"; "")
+            | sub("^\\[[ xX]\\]\\s*"; ""); test("^Часть\\s+#")) then "has a line «Часть #…»: enqueue-plan writes it itself from part_of"
     else empty end;
 # One cycle among tasks that wait for each other ($left: [{key, deps}], each with a dependency among them), as
 # «a → b → a» (a waits for b, b for a): follow the first such dependency until a key comes again.
@@ -488,8 +496,11 @@ def limits_errors:
 def plan_errors($with_mvp; $mvp; $known):
     if type != "object" then ["the plan is not a JSON object"]
     else
-        (if $with_mvp then ["tasks"] else ["title", "acceptance", "owner_only", "limits", "tasks"] end) as $fields
-        | [(keys_unsorted - $fields)[] | "unknown field \(tojson) of the plan\(if $with_mvp then " (with --mvp the plan holds tasks only: #\($mvp) keeps its own title, criteria, list and limits)" else "" end)"]
+        (if $with_mvp then ["tasks", "part_of"] else ["title", "acceptance", "owner_only", "limits", "tasks"] end) as $fields
+        | [(keys_unsorted - $fields - (if $with_mvp then [] else ["part_of"] end))[] | "unknown field \(tojson) of the plan\(if $with_mvp then " (with --mvp the plan holds tasks only, and part_of for the parts of a split task: #\($mvp) keeps its own title, criteria, list and limits)" else "" end)"]
+        + (if has("part_of") and ($with_mvp | not) then ["part_of: the parts of a split task go into an existing MVP issue only (--mvp <E>)"]
+           elif has("part_of") and (.part_of | count_ok | not) then ["part_of: the number of the split task (a positive integer) expected"]
+           else [] end)
         + (if $with_mvp then [] else
             (if .title | title_ok then [] else ["title: one non-empty line of at most 251 characters without «<!--» expected"] end)
             + (if .acceptance | text_ok then [] else ["acceptance: the acceptance criteria of the MVP as a non-empty text expected"] end)
@@ -511,9 +522,10 @@ def plan_errors($with_mvp; $mvp; $known):
                     | "task «\($k)»: dependency «\(.)» is not a task of the plan\(if $with_mvp then " nor of MVP #\($mvp)" else "" end)"])
            end)
     end;
-def task_body($mvp; $deps):
+def task_body($mvp; $deps; $part):
     "<!-- agent-queue:mvp-task mvp=\($mvp) key=\(.key) stage=\(.stage) -->\n"
     + "MVP: #\($mvp)\n"
+    + (if $part == null then "" else "Часть #\($part)\n" end)
     + (if ($deps | length) > 0 then "Зависит от \($deps | map("#\(.)") | join(", "))\n" else "" end)
     + "\n## Что сделать\n\n\(.what | sub("\\s+$"; ""))\n"
     + "\n## Критерии приёмки\n\n\(.acceptance | map("- \(.)") | join("\n"))\n"
@@ -558,7 +570,7 @@ def plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day; $docs):
     | if $errors != [] then $errors[]
       else
         (try (.tasks | topo | empty) catch .),
-        (.tasks[] | select((task_body(999999999; [(.depends_on // [])[] | 999999999]) | length) > $max)
+        (.part_of as $part | .tasks[] | select((task_body(999999999; [(.depends_on // [])[] | 999999999]; if $part == null then null else 999999999 end) | length) > $max)
             | "task «\(.key)»: its issue body would be longer than \($max) characters"),
         (if $with_mvp then empty
          else . as $plan
@@ -606,6 +618,17 @@ def mvp_update($numbers):
     .[0] as $plan | .[1] as $others | (.[2].body // "") as $b
     | ($b | checklist_update($plan | plan_entries($numbers; $others))) as $new
     | {changed: ($new != $b), body: $new, length: ($new | length)};
+# Over part_of #$n of a plan ($t: that issue as `gh api` JSON), the plan and the tasks of MVP #$mvp ($others): why
+# part_of is refused — #$n is no task of #$mvp, or a part itself (a part is never split again), or a key of the plan names
+# a task of #$mvp that is no part of #$n (it would read as created, and the part would be left out) — nothing when it is
+# not.
+def part_problem($t; $plan; $others; $n; $mvp; $owner):
+    if ($t | has("pull_request")) then "part_of: #\($n) is a pull request, not a task of MVP #\($mvp)"
+    elif $t.user.login != $owner then "part_of: #\($n) was not opened by \($owner): not a task of MVP #\($mvp)"
+    elif ($t | mvp_ref) != $mvp then "part_of: #\($n) is not a task of MVP #\($mvp): its body has no one line «MVP: #\($mvp)»"
+    elif ($t.body | part_refs) != [] then "part_of: #\($n) is itself a part of the split task #\($t.body | part_refs | first): a part is never split again"
+    else ($plan.tasks[].key as $k | $others[] | select(.key == $k and .part_of != $n)
+        | "task «\(.key)»: the key names #\(.number) of MVP #\($mvp), which is not a part of #\($n)") end;
 # Over an issue of `gh api repos/<repo>/issues/<n>`: why it is not an open MVP issue of enqueue-plan, nothing when it is.
 def mvp_problem($n; $owner; $label):
     if has("pull_request") then "#\($n) is a pull request, not an MVP issue"
@@ -622,7 +645,8 @@ def mvp_tasks($mvp; $owner):
     [.[] | select(.author.login == $owner) | . as $issue
         | ([(.body // "") | capture("<!-- agent-queue:mvp-task mvp=(?<mvp>[0-9]+) key=(?<key>[a-z0-9]+(?:-[a-z0-9]+)*) stage=(?<stage>[0-9]+) -->")] | first) as $m
         | select($m != null) | select(($m.mvp | tonumber) == $mvp)
-        | {key: $m.key, stage: ($m.stage | tonumber), number: $issue.number, state: $issue.state, title: $issue.title}]
+        | {key: $m.key, stage: ($m.stage | tonumber), number: $issue.number, state: $issue.state, title: $issue.title,
+           part_of: ($issue.body | part_refs | first)}]
     | sort_by(.number);
 '
 
@@ -641,6 +665,19 @@ refuse() {
     while IFS= read -r line; do log "REFUSED: $line"; done <<<"$1"
     log "Nothing was created: fix the plan (or the MVP issue) and run the same enqueue-plan again."
     answer 4
+}
+
+# check_part <plan> <E> <tasks of #E>: refuses (exit 4) a plan whose part_of is refused (part_problem). One read more,
+# only for a plan with part_of (the driver of the autopilot enqueues the parts of a split task with it).
+check_part() {
+    local part task problem
+    part="$(jq -r '.part_of // empty' <<<"$1")"
+    [ -n "$part" ] || return 0
+    task="$(issue_rest "$part")"
+    [ -n "$task" ] || refuse "part_of: #$part is not an issue of $REPO."
+    problem="$(printf '%s\n' "$task" "$1" "$3" | plan_jq -r -s --argjson n "$part" --argjson mvp "$2" --arg owner "$OWNER" \
+        '.[0] as $t | .[1] as $plan | .[2] as $others | part_problem($t; $plan; $others; $n; $mvp; $owner)')"
+    [ -z "$problem" ] || refuse "$problem"
 }
 
 # The docs/mvp/ folder of the project on its base branch, linked from the MVP issue.
@@ -715,7 +752,7 @@ cmd_enqueue_plan() {
     local usage="usage: agent-queue enqueue-plan [--mvp <E>] [--autopilot] <plan-file>"
     local mvp="" with_mvp=false autopilot=no file="" raw plan listing mvp_json problem id="" found others dups numbers
     local order key title body url number current updated has_autopilot mvp_created=false created='[]'
-    local existing='[]' to_create present known changed longest size
+    local existing='[]' to_create present known changed longest size part_of
     local -a labels
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -788,9 +825,11 @@ cmd_enqueue_plan() {
         others="$(jq -c 'group_by(.key) | map(.[0]) | sort_by(.number)' <<<"$others")"
         if [ "$with_mvp" = true ]; then
             check_plan "$plan" true "$mvp" "$(jq -c 'map(.key)' <<<"$others")"
+            check_part "$plan" "$mvp" "$others"
         fi
     fi
     numbers="$(jq -c 'map({key, value: .number}) | from_entries' <<<"$others")"
+    part_of="$(jq -c '.part_of // null' <<<"$plan")"
     order="$(plan_jq -r '.tasks | topo[]' <<<"$plan")"
     to_create="$(jq -r --argjson n "$numbers" '[.tasks[] | select($n[.key] == null)] | length' <<<"$plan")"
     # An existing MVP issue with the new items of its checklist, each with the longest number: an edit that GitHub would
@@ -842,8 +881,8 @@ cmd_enqueue_plan() {
             continue
         fi
         title="$(jq -r --arg k "$key" '.tasks[] | select(.key == $k) | .title' <<<"$plan")"
-        body="$(plan_jq -r --arg k "$key" --argjson mvp "$mvp" --argjson numbers "$numbers" '.tasks[] | select(.key == $k)
-            | task_body($mvp; [(.depends_on // [])[] | $numbers[.] // error("no issue for the dependency «\(.)»")] | unique)' <<<"$plan")"
+        body="$(plan_jq -r --arg k "$key" --argjson mvp "$mvp" --argjson numbers "$numbers" --argjson part "$part_of" '.tasks[] | select(.key == $k)
+            | task_body($mvp; [(.depends_on // [])[] | $numbers[.] // error("no issue for the dependency «\(.)»")] | unique; $part)' <<<"$plan")"
         url="$(printf '%s\n' "$body" | gh issue create -R "$REPO" --title "$title" --body-file - --label "$LABEL_QUEUED")"
         number="$(issue_number_of "$url")"
         numbers="$(jq -c --arg k "$key" --argjson n "$number" '. + {($k): $n}' <<<"$numbers")"
@@ -1735,10 +1774,11 @@ cmd_autopilot_task() {
 
 # autopilot decide: Fable's decision, logged in the MVP issue (the decision log) and in the task with the same text. The
 # body has the parts «**Вопрос:**», «**Решение:**» and «**Обоснование:**», each at the start of a line; the command adds
-# the first line «🤖 Решение по #<issue>: <вопрос|пакет|ревью>» (task 6 of the autopilot counts these) and the last.
+# the first line «🤖 Решение по #<issue>: <вопрос|пакет|ревью>» (the daily summary of the driver counts these) and the
+# last.
 cmd_autopilot_decide() {
     local usage="usage: agent-queue autopilot decide <issue> <question|package|review> <body-file|->"
-    local number="${1:-}" kind="${2:-}" source="${3:-}" heading body missing state mvp tmp in_log in_task
+    local number="${1:-}" kind="${2:-}" source="${3:-}" heading body missing state mvp
     [ "$#" -le 3 ] || die "$usage"
     require_issue_number "$number"
     case "$kind" in
@@ -1755,6 +1795,14 @@ cmd_autopilot_decide() {
     state="$(ap_task "$number")"
     ap_require "$state"
     mvp="$(jq -r .mvp <<<"$state")"
+    decision_post "$number" "$mvp" "$heading" "$body"
+}
+
+# decision_post <issue> <E> <kind> <body>: the comment «🤖 Решение по #<issue>: <kind>» with the body in the decision log
+# (#E) and in the issue, each once (comment_once); prints {issue, mvp, posted, present}. The driver of the autopilot logs
+# Fable's split with it too (lib/autopilot.sh, kind «деление»).
+decision_post() {
+    local number="$1" mvp="$2" heading="$3" body="$4" tmp in_log in_task
     tmp="$(mktemp)"
     # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
     trap 'rm -f "$tmp"; trap - RETURN' RETURN
@@ -2076,7 +2124,16 @@ cmd_autopilot() {
         split) cmd_autopilot_split "${@:2}" ;;
         defer) cmd_autopilot_defer "${@:2}" ;;
         limits) cmd_autopilot_limits "${@:2}" ;;
-        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package|review> <body-file|-> | split <issue> <reason-file|-> | defer <issue> [minutes] | limits <mvp-issue>" ;;
+        has-work) cmd_autopilot_has_work "${@:2}" ;;
+        state) cmd_autopilot_state "${@:2}" ;;
+        lease) cmd_autopilot_lease "${@:2}" ;;
+        step) cmd_autopilot_step "${@:2}" ;;
+        parts) cmd_autopilot_parts "${@:2}" ;;
+        divide) cmd_autopilot_divide "${@:2}" ;;
+        summary) cmd_autopilot_summary "${@:2}" ;;
+        block) cmd_autopilot_block "${@:2}" ;;
+        automation) cmd_autopilot_automation "${@:2}" ;;
+        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package|review> <body-file|-> | split <issue> <reason-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | parts <issue> <answer-file|-> | divide <issue> | summary <mvp-issue> | block <issue> <reason-file|-> | automation" ;;
     esac
 }
 
@@ -2627,13 +2684,20 @@ merge_cleanup() {
     merge_json "$outcome"
 }
 
+# The driver of the autopilot (autopilot has-work, lease, step, parts, divide, …).
+# shellcheck source=lib/autopilot.sh
+. "$(dirname "${BASH_SOURCE[0]}")/autopilot.sh"
+
 # The config and the GitHub user are read (under the startup trap): from here on each command's own trap.
 case "$command" in
-    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge | autopilot) init_github ;;
+    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge) init_github ;;
+    # The lease and the automation's command need no GitHub.
+    autopilot) case "$subcommand" in lease | automation) ;; *) init_github ;; esac ;;
 esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;
-    review-check | test-result | merge | enqueue-plan | autopilot) trap answer_or_error EXIT ;;
+    autopilot) if [ "$subcommand" = has-work ]; then trap driver_has_work_failed EXIT; else trap answer_or_error EXIT; fi ;;
+    review-check | test-result | merge | enqueue-plan) trap answer_or_error EXIT ;;
     *) trap - EXIT ;;
 esac
 case "$command" in

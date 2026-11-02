@@ -15,7 +15,9 @@
 # a re-run of the plan file) whose new keys would give the MVP more tasks than the limit total of #E — its checklist
 # items, «ещё не в очереди» ones included, plus the new keys — is refused (exit 4) before a label, an issue or an edit,
 # total read from #E every time (raised by the owner: accepted; a broken block: refused), a recovery re-run without a
-# new key is never refused, and without the label the tasks are added as before.
+# new key is never refused, and without the label the tasks are added as before; the plan's part_of (the parts of a
+# split task, --mvp only) writes «Часть #N» right after «MVP: #E», and is refused without --mvp, for an issue that is no
+# task of #E or is a part itself, for a key that names another task of #E; a line «Часть #N» in a text is refused.
 #
 #   bash tests/enqueue-plan-check.sh
 set -euo pipefail
@@ -412,6 +414,42 @@ mv "$FAKE/i.tmp" "$FAKE/issues.json"
 refused "--mvp of a closed MVP issue" "#60 is closed" --mvp 60 "$T/plans/more.json"
 refused "--mvp of a pull request" "#61 is a pull request" --mvp 61 "$T/plans/more.json"
 refused "--mvp of an MVP issue whose checklist markers are gone" "#62: its checklist markers" --mvp 62 "$T/plans/more.json"
+
+echo "# part_of: the parts of a split task of #41 get «Часть #N»; --mvp only, a task of #41, never a part"
+jq 'map(if .number == 41 then .body |= sub("- `total`: [0-9]+"; "- `total`: 20") else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
+mv "$FAKE/i.tmp" "$FAKE/issues.json"
+cat >"$T/plans/parts.json" <<'EOF'
+{"part_of": 45, "tasks": [
+  {"key": "split-45-1", "title": "Таблица заказов", "what": "Таблица заказов.", "acceptance": ["Тест: таблица"], "depends_on": ["auth"], "stage": 2},
+  {"key": "split-45-2", "title": "Колонки заказов", "what": "Колонки таблицы.", "acceptance": ["Тест: колонки"], "depends_on": ["split-45-1"], "stage": 2}]}
+EOF
+plan parts-new '. + {part_of: 45}'
+refused "part_of without --mvp" "part_of: the parts of a split task go into an existing MVP issue only (--mvp <E>)" "$T/plans/parts-new.json"
+jq '.part_of = "45"' "$T/plans/parts.json" >"$T/plans/parts-string.json"
+refused "part_of that is no number" "part_of: the number of the split task (a positive integer) expected" --mvp 41 "$T/plans/parts-string.json"
+jq '.part_of = 38' "$T/plans/parts.json" >"$T/plans/parts-38.json"
+refused "part_of of the owner's note" "part_of: #38 is not a task of MVP #41" --mvp 41 "$T/plans/parts-38.json"
+jq '.part_of = 39' "$T/plans/parts.json" >"$T/plans/parts-39.json"
+refused "part_of of someone else's issue" "part_of: #39 was not opened by owner" --mvp 41 "$T/plans/parts-39.json"
+jq '.part_of = 999' "$T/plans/parts.json" >"$T/plans/parts-999.json"
+refused "part_of of no issue" "part_of: #999 is not an issue of acme/shop" --mvp 41 "$T/plans/parts-999.json"
+jq '.tasks[0].what += "\n- Часть #45 уже сделана."' "$T/plans/parts.json" >"$T/plans/parts-line.json"
+refused "a line «Часть #…» in a text" "what has a line «Часть #…»: enqueue-plan writes it itself from part_of" --mvp 41 "$T/plans/parts-line.json"
+jq '.tasks[1].key = "catalog" | .tasks[1].depends_on = []' "$T/plans/parts.json" >"$T/plans/parts-taken.json"
+refused "a key of a part that names another task of #41" "task «catalog»: the key names #43 of MVP #41, which is not a part of #45" \
+    --mvp 41 "$T/plans/parts-taken.json"
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/parts.json"
+same '0 {"split-45-1":63,"split-45-2":64}' "$CODE $(jq -c .tasks <<<"$OUT")" "part_of: the parts created"
+same $'<!-- agent-queue:mvp-task mvp=41 key=split-45-1 stage=2 -->\nMVP: #41\nЧасть #45\nЗависит от #42' "$(body_of 63 | head -n 4)" \
+    "a part: «Часть #45» right after «MVP: #41», then its dependencies"
+same "Часть #45|Зависит от #63" "$(body_of 64 | sed -n '3,4p' | paste -sd '|')" "the second part depends on the first"
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/parts.json"
+check "part_of again: exit 0, nothing written (exit $CODE)" eval '[ "$CODE" = 0 ] && [ -z "$(writes)" ]'
+jq '.part_of = 63 | .tasks |= map(.key |= sub("45"; "63") | .depends_on = [])' "$T/plans/parts.json" >"$T/plans/parts-of-part.json"
+refused "part_of of a part (it is never split again)" "part_of: #63 is itself a part of the split task #45: a part is never split again" \
+    --mvp 41 "$T/plans/parts-of-part.json"
 
 echo "# without --autopilot: no agent:autopilot anywhere"
 world
