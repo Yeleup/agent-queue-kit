@@ -18,10 +18,12 @@
 #   agent-queue rules [--check]          the project's entry rule from templates/agent-queue.md (lib/rules.sh)
 #   agent-queue review-doc --request <file> [options] <document> [image...]
 #   agent-queue review-doc --request <file> --pages <dir> [options] [<document> [image...]]
+#   agent-queue review-doc --request <file> --dir <folder> [options] [<document> [image...]]
 #                                        a Codex review of a document before the owner sees it (lib/review-doc.sh):
-#                                        codex exec, read-only, in the main checkout; with --pages a mock-up too, in a
-#                                        headless browser of the run (npx @playwright/mcp) on a local copy served by
-#                                        python3; needs no config
+#                                        codex exec, read-only, in the main checkout; with --pages a mock-up too, with
+#                                        --dir the .md files and the mock-up of a folder of the project, in a headless
+#                                        browser of the run (npx @playwright/mcp) on a local copy served by python3;
+#                                        needs no config
 #   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
 #                                        replaced (JSON); with a dotted key such as tests.full only that value
 #   agent-queue version                  the kit version this command runs and its directory
@@ -210,6 +212,8 @@ agent-queue — очередь агентов проекта (README.md кита
               [--output <file>] [--timeout <seconds>] <document> [image...]   ревью документа Codex до показа владельцу
   agent-queue review-doc --request <file> --pages <dir> [те же опции] [<document> [image...]]
                                                          макет (холст Design, страница-артефакт) — Codex в браузере
+  agent-queue review-doc --request <file> --dir <folder> [те же опции] [<document> [image...]]
+                                                         .md папки проекта и её макет maket/ (docs/mvp) — Codex в браузере
   agent-queue config [<key>]
   agent-queue version
   agent-queue <команда> --help    справка команды (или -h, на любом месте); команда при этом ничего не делает
@@ -293,25 +297,25 @@ case "$COMMAND" in
         ;;
     review-doc)
         answer_help "$@"
-        # --pages <dir> needs the review browser (npx), the local server (python3) and jq as well; without it the
-        # command needs only these three. The options are read as lib/review-doc.sh reads them: an option with a value
+        # --pages <dir> and --dir <folder> need the review browser (npx), the local server (python3) and jq as well;
+        # without them the command needs only these three. The options are read as lib/review-doc.sh reads them: an option with a value
         # takes the next argument, whatever it is (a file named --pages or --); a standalone `--` ends the options, and
         # so do an option without its value and an unknown one, which the command refuses.
-        pages=no
+        browser=no
         args=("${@:2}")
         i=0
         while [ "$i" -lt "${#args[@]}" ]; do
             case "${args[$i]}" in
-                --request | --pages | --changed | --previous | --answers | --output | --timeout)
+                --request | --pages | --dir | --changed | --previous | --answers | --output | --timeout)
                     [ -n "${args[$((i + 1))]:-}" ] || break
-                    [ "${args[$i]}" != --pages ] || pages=yes
+                    [ "${args[$i]}" != --pages ] && [ "${args[$i]}" != --dir ] || browser=yes
                     i=$((i + 2))
                     ;;
                 -?*) break ;;
                 *) i=$((i + 1)) ;;
             esac
         done
-        if [ "$pages" = yes ]; then
+        if [ "$browser" = yes ]; then
             require_tools git codex timeout npx python3 jq
         else
             require_tools git codex timeout

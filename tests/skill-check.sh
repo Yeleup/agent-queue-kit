@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# Check of the skill, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
-# them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists, the
+# Check of the skills, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
+# them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists; the
+# start skill agent-queue-start says when to use it, runs only commands of bin/agent-queue with options their help
+# knows (review-doc --dir, enqueue-plan with and without --autopilot), names the repository in every gh call, holds the
+# rules of its issue (nothing enqueued before «да», the worktree of mvp/spec, the question blocks, the review with Fable,
+# the first and the last task, the four answers of the launch question, the task-rules line under the merge lock) and
+# pushes only mvp/spec and that line, and its templates templates/mvp/ exist with the sections it names; the Bash block
+# of its step 8, run as written with the kit's merge-lock and a git that fails where told, writes, commits and pushes
+# the line only from a main checkout it read without an error (a failing fetch, branch, status, rev-parse or ls-tree:
+# exit 1, nothing written, no commit, push or reset, the lock released), refuses a checkout off the base branch, dirty
+# or ahead (exit 2), undoes a failed commit or push and says when the undo failed too, and waits for a held lock; the
 # entry rule (v4) renders for the three projects of the design without a placeholder or an old path to queue.sh and
 # sends documents for the owner to `agent-queue review-doc` with options its help knows (artifact pages and Design
 # canvases as the whole exported artifact with --pages, no screenshots by hand; after round 3 Claude Fable 5.1 with
@@ -40,6 +49,178 @@ done
 no_repo="$(grep -hoE '`gh (issue|pr) [a-z]+[^`]*`' "$SKILL" "$ADAPTER" "$KIT_ROOT/templates/agent-queue.md" | grep -v -- '--repo' || true)"
 check "every direct gh issue / gh pr call names the repository${no_repo:+: $(head -n 1 <<<"$no_repo")}" [ -z "$no_repo" ]
 check "the skill names after-merge-done and sync-main <owner>" eval 'grep -q "\"\$Q\" after-merge-done" "$SKILL" && grep -q "\"\$Q\" sync-main \"<owner>\"" "$SKILL"'
+
+echo "# the start skill agent-queue-start and its templates"
+START="$KIT_ROOT/skill/agent-queue-start/SKILL.md"
+check "the start skill is called agent-queue-start" grep -qx 'name: agent-queue-start' "$START"
+START_DESCRIPTION="$(sed -n 's/^description: //p' "$START")"
+check "its description fits the 1024 characters of a skill's frontmatter (${#START_DESCRIPTION})" \
+    eval '[ "${#START_DESCRIPTION}" -gt 100 ] && [ "${#START_DESCRIPTION}" -le 1024 ]'
+for want in "/agent-queue-start" "main checkout" ".agent-queue/config.json" "docs/mvp/" "mvp/spec" "enqueue-plan" "Not for coordinators"; do
+    check "its description says when to use it: «$want»" contains "$START_DESCRIPTION" "$want"
+done
+# Every command of bin/agent-queue: its dispatch, as tests/help-check.sh reads it.
+mapfile -t ALL_COMMANDS < <(sed -n '/^case "\$COMMAND" in$/,/^esac$/p' "$AQ" | sed -z 's/\\\n */ /g' \
+    | sed -nE 's/^    ([^ ][^)]*)\).*$/\1/p' | tr '|' '\n' | tr -d " '" | sed '/^$/d' | grep -vxE 'help|-h|--help|\*')
+mapfile -t named < <(grep -ohE '"\$Q" [a-z-]+' "$START" | awk '{ print $2 }' | sort -u)
+check "the start skill names the commands it runs (${named[*]})" \
+    eval '[ "$(printf "%s\n" "${named[@]}" | grep -cxE "doctor|config|version|review-doc|enqueue-plan|merge-lock")" = 6 ]'
+for cmd in "${named[@]}"; do
+    check "\"\$Q\" $cmd is a command of bin/agent-queue" contains " ${ALL_COMMANDS[*]} " " $cmd "
+done
+START_REVIEW_HELP="$(bash "$AQ" review-doc --help)"
+mapfile -t START_OPTIONS < <(grep -oE '"\$Q" review-doc [^`]*' "$START" | grep -oE -- '--[a-z]+' | sort -u)
+check "the start skill runs review-doc with --dir (${START_OPTIONS[*]})" contains " ${START_OPTIONS[*]} " " --dir "
+for option in "${START_OPTIONS[@]}"; do
+    check "the option $option of the start skill's review-doc is in its help" grep -qE -- "^ +$option " <<<"$START_REVIEW_HELP"
+done
+# shellcheck disable=SC2034 # read by the check below (eval)
+PLAN_HELP="$(bash "$AQ" enqueue-plan --help)"
+check "the start skill launches with enqueue-plan --autopilot and without it, both in the help" \
+    eval 'grep -qF "\"\$Q\" enqueue-plan --autopilot \"\$R/plan.json\"" "$START" && grep -qF "\"\$Q\" enqueue-plan \"\$R/plan.json\"" "$START" && contains "$PLAN_HELP" "  --autopilot "'
+no_repo="$(grep -hoE '`gh (issue|pr) [a-z]+[^`]*`' "$START" | grep -v -- '--repo' || true)"
+check "every gh issue / gh pr call of the start skill names the repository${no_repo:+: $(head -n 1 <<<"$no_repo")}" [ -z "$no_repo" ]
+for want in "Nothing goes into the queue and no application code is written before the owner's «Да» or «В обычную очередь»" \
+    "The main checkout stays clean." "git -C \"\$M\" worktree add --no-track -b mvp/spec \"\$W\" origin/<base>" \
+    'W="<cache>/mvp-spec"' "AskUserQuestion" "цель и проблема; пользователи и роли; главные сценарии;" \
+    "данные (что хранится) и интеграции;" "что входит в MVP и что нет; сроки, платформы, языки интерфейса;" \
+    "список «только владелец»: аккаунты, ключи, оплата, домен, доступы внешних сервисов" \
+    'TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp"' 'timeout: 600000' \
+    'ask Claude Fable 5.1 with effort `max`, once' 'Agent tool with `model: fable` and `effort: max`), never a fork of this session' \
+    "«Codex не проверял: <причина>»" "«Утверждаю»" "«Утверждённые документы MVP»" "«Приёмочные тесты MVP»" \
+    'key `mvp-docs`' 'key `acceptance-tests`' "Every other task depends on \`mvp-docs\`." "«Запустить MVP без остановки?»" \
+    "«Да» — the plan with the autopilot;" "«В обычную очередь» — the same plan without it" "«Правки» — back to step 6;" \
+    "«Нет» — nothing is enqueued." 'git -C "$W" push origin mvp/spec' 'git -C "$M" worktree remove "$W"' \
+    "Only on «Да», in one Bash call, under the merge lock" "no production data" "data_rule"; do
+    check "the start skill says «$want»" grep -qiF -- "$want" "$START"
+done
+check "the start skill pushes twice: mvp/spec at the launch and the line of step 8 to the base branch" \
+    eval '[ "$(grep -oE "git -C \"[$][A-Z]\" push [^\`|;]*" "$START" | sed "s/ *$//" | paste -sd "|" -)" = "git -C \"\$W\" push origin mvp/spec|git -C \"\$M\" push -q origin \"HEAD:\$B\"" ]'
+MVP_TEMPLATES="$KIT_ROOT/templates/mvp"
+for template in tz.md plan.md decisions.md; do
+    check "templates/mvp/$template exists, the start skill names it, no {{placeholder}} (nothing fills them)" \
+        eval '[ -s "$MVP_TEMPLATES/$template" ] && grep -qF "templates/mvp/$template" "$START" "$MVP_TEMPLATES/$template" && not grep -qF "{{" "$MVP_TEMPLATES/$template"'
+done
+for want in "tz.md|## Функции и критерии приёмки" "tz.md|## Решения владельца" "tz.md|## Вне MVP" "tz.md|## Только владелец" \
+    "tz.md|Статус: черновик" "tz.md|- К1.1. Тест: " "decisions.md|## Решения владельца" "decisions.md|## Ответы на замечания ревью" \
+    "plan.md|### \`mvp-docs\` — Утверждённые документы MVP" "plan.md|### \`acceptance-tests\` — Приёмочные тесты MVP"; do
+    check "templates/mvp/${want%%|*} has «${want#*|}»" grep -qF -- "${want#*|}" "$MVP_TEMPLATES/${want%%|*}"
+done
+for section in "Функции и критерии приёмки" "Решения владельца" "Вне MVP" "Только владелец" "Ответы на замечания ревью"; do
+    check "the section «$section» the start skill names is a heading of a template" \
+        eval 'grep -qF "«$section»" "$START" && grep -qxF "## $section" "$MVP_TEMPLATES/tz.md" "$MVP_TEMPLATES/decisions.md"'
+done
+check "«Файл плана», which the start skill names, is a section of docs/autopilot.md" \
+    eval 'grep -qF "«Файл плана»" "$START" && grep -qx "### Файл плана" "$KIT_ROOT/docs/autopilot.md"'
+
+echo "# the start skill, step 8: the task-rules line only from a main checkout read without an error"
+# The Bash block of step 8 as the skill gives it, the placeholders filled; it runs as a Claude Code Bash call does (bash
+# -c, no errexit) with the kit's own merge-lock ($HOME/.local/bin/agent-queue is this copy) and a git that fails —
+# nothing on stdout, exit 128 — for the calls whose arguments match a pattern of STEP8_FAIL (one per line).
+STEP8="$(awk '/^## 8\. / { s = 1 } s && /^```bash$/ { f = 1; next } f && /^```$/ { exit } f { print }' "$START")"
+check "step 8 has its Bash block" contains "$STEP8" "merge-lock acquire agent-queue-start 60"
+S8="$T/step8"
+mkdir -p "$S8/bin" "$HOME/.local/bin"
+ln -s "$AQ" "$HOME/.local/bin/agent-queue"
+REAL_GIT="$(command -v git)"
+cat >"$S8/bin/git" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$S8/calls"
+while IFS= read -r pattern; do
+    # the pattern is a glob, unquoted
+    if [ -n "\$pattern" ] && [[ "\$*" == \$pattern ]]; then
+        echo "fatal: broken on purpose" >&2
+        exit 128
+    fi
+done <<<"\${STEP8_FAIL:-}"
+exec "$REAL_GIT" "\$@"
+STUB
+printf '#!/bin/sh\necho "gh is not for this check" >&2\nexit 1\n' >"$S8/bin/gh"
+chmod +x "$S8/bin/git" "$S8/bin/gh"
+M8="$S8/shop"
+new_project "$M8" '{"version": 1, "project": "shop", "repo": "acme/shop", "tests": {"full": "make test"},
+    "data_rule": "No real data.", "automation": {"name": "shop: очередь агентов", "trigger": "*/5 * * * *"}}'
+printf '# Правила проекта\n\n- Тесты: make test.' >"$M8/.agent-queue/task-rules.md"
+git -C "$M8" add -A
+git -C "$M8" commit -q -m "task-rules"
+git -C "$M8" push -q origin master
+RULES_BEFORE="$(cat "$M8/.agent-queue/task-rules.md"; echo .)"
+HEAD8="$(git -C "$M8" rev-parse HEAD)"
+LINE8="- MVP: ТЗ — docs/mvp/tz.md, план — docs/mvp/plan.md."
+STEP8="${STEP8//<main checkout>/$M8}"
+STEP8="${STEP8//<base>/master}"
+STEP8="${STEP8//<the line>/$LINE8}"
+STEP8="${STEP8//<по-русски: task-rules — ссылка на docs\/mvp\/ (решение владельца)>/task-rules: ссылка на docs/mvp/}"
+check "every placeholder of the block is filled" \
+    eval 'not contains "$STEP8" "<main checkout>" && not contains "$STEP8" "<base>" && not contains "$STEP8" "<the line>" && not contains "$STEP8" "<по-русски"'
+# step8 <fail patterns> [<block>]: the block from the test's own directory; OUT, ERR, CODE and the git calls in $S8/calls.
+step8() {
+    : >"$S8/calls"
+    CODE=0
+    (cd "$S8" && STEP8_FAIL="$1" PATH="$S8/bin:$PATH" bash -c "${2:-$STEP8}") >"$S8/out" 2>"$S8/err" || CODE=$?
+    OUT="$(cat "$S8/out")"
+    ERR="$(cat "$S8/err")"
+}
+# untouched: task-rules.md, HEAD, origin's base and the checkout as they were; the merge lock released.
+untouched() {
+    [ "$(cat "$M8/.agent-queue/task-rules.md"; echo .)" = "$RULES_BEFORE" ] && [ "$(git -C "$M8" rev-parse HEAD)" = "$HEAD8" ] \
+        && [ "$(git -C "$M8.origin.git" rev-parse master)" = "$HEAD8" ] && [ -z "$(git -C "$M8" status --porcelain)" ] \
+        && [ ! -e "$M8/.git/agent-merge.lock" ]
+}
+# wrote: a commit, push or reset of the main checkout among the git calls.
+wrote() { grep -qE "^-C $M8 (commit|push|reset)( |$)" "$S8/calls"; }
+for case in "fetch|-C $M8 fetch *|git fetch origin master failed" \
+    "branch|-C $M8 branch --show-current|git branch --show-current failed" \
+    "status|-C $M8 status --porcelain|git status failed" \
+    "rev-parse HEAD|-C $M8 rev-parse --verify HEAD|git rev-parse HEAD failed" \
+    "rev-parse origin|-C $M8 rev-parse --verify origin/master|git rev-parse origin/master failed" \
+    "ls-tree|-C $M8 ls-tree *|git ls-tree failed"; do
+    IFS='|' read -r name pattern want <<<"$case"
+    step8 "$pattern"
+    check "a failing $name: exit 1, «$want: nothing written», nothing written, no commit, push or reset, the lock released (exit $CODE: $ERR)" \
+        eval '[ "$CODE" = 1 ] && [ "$OUT" = status=1 ] && contains "$ERR" "$want: nothing written" && contains "$ERR" "broken on purpose" && untouched && not wrote'
+done
+step8 "-C $M8 commit *"
+check "a failing commit: exit 1, the line undone by the reset, nothing pushed, the lock released (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && [ "$OUT" = status=1 ] && contains "$ERR" "not written or not pushed: the change is undone" && grep -qx -- "-C $M8 reset -q --hard $HEAD8" "$S8/calls" && untouched'
+step8 "-C $M8 push *"
+check "a failing push: exit 1, the commit undone, origin unchanged, the lock released (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && [ "$OUT" = status=1 ] && contains "$ERR" "not written or not pushed: the change is undone" && grep -qx -- "-C $M8 reset -q --hard $HEAD8" "$S8/calls" && untouched'
+step8 "$(printf '%s\n' "-C $M8 push *" "-C $M8 reset *")"
+check "a failing push and reset: exit 1, the owner is needed, the lock released (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && [ "$OUT" = status=1 ] && contains "$ERR" "git reset --hard $HEAD8 failed: the main checkout needs the owner" && [ ! -e "$M8/.git/agent-merge.lock" ] && [ "$(git -C "$M8.origin.git" rev-parse master)" = "$HEAD8" ]'
+git -C "$M8" reset -q --hard "$HEAD8"
+# refused <what>: exit 2 and status=2, no error, no commit, push or reset, the lock released.
+refused8() {
+    check "$1: exit 2, nothing written, no commit, push or reset, the lock released (exit $CODE: $ERR)" \
+        eval '[ "$CODE" = 2 ] && [ "$OUT" = status=2 ] && not contains "$ERR" ERROR && not wrote && [ ! -e "$M8/.git/agent-merge.lock" ]'
+}
+printf 'draft\n' >"$M8/notes.txt"
+step8 ""
+refused8 "an untracked file"
+check "the untracked file is all that differs" eval '[ "$(git -C "$M8" status --porcelain)" = "?? notes.txt" ]'
+rm "$M8/notes.txt"
+git -C "$M8" checkout -q -b other
+step8 ""
+refused8 "a checkout off the base branch"
+git -C "$M8" checkout -q master
+git -C "$M8" branch -q -D other
+git -C "$M8" commit -q --allow-empty -m "local"
+step8 ""
+refused8 "a checkout ahead of origin"
+git -C "$M8" reset -q --hard "$HEAD8"
+printf 'orca:term_other\n' >"$M8/.git/agent-merge.lock"
+step8 "" "${STEP8/merge-lock acquire agent-queue-start 60/merge-lock acquire agent-queue-start 0}"
+check "the merge lock held by a coordinator: exit 2, no status line, nothing fetched or written, the lock stays (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 2 ] && [ -z "$OUT" ] && not grep -q " fetch " "$S8/calls" && not wrote && [ "$(cat "$M8/.git/agent-merge.lock")" = orca:term_other ]'
+rm "$M8/.git/agent-merge.lock"
+check "everything as it was before the successful run" untouched
+step8 ""
+check "a clean checkout at origin: exit 0, status=0 (exit $CODE: $ERR)" eval '[ "$CODE" = 0 ] && [ "$OUT" = status=0 ]'
+same "$(printf '# Правила проекта\n\n- Тесты: make test.\n%s\n.' "$LINE8")" "$(cat "$M8/.agent-queue/task-rules.md"; echo .)" \
+    "the line is appended after a line break the file lacked"
+check "one commit of task-rules.md only, pushed to origin's base; the checkout clean, the lock released" \
+    eval '[ "$(git -C "$M8" rev-parse HEAD^)" = "$HEAD8" ] && [ "$(git -C "$M8" diff --name-only HEAD^ HEAD)" = .agent-queue/task-rules.md ] && [ "$(git -C "$M8" log -1 --format=%s)" = "task-rules: ссылка на docs/mvp/" ] && [ "$(git -C "$M8.origin.git" rev-parse master)" = "$(git -C "$M8" rev-parse HEAD)" ] && [ -z "$(git -C "$M8" status --porcelain)" ] && [ ! -e "$M8/.git/agent-merge.lock" ]'
 
 echo "# the entry rule for the three projects of the design"
 # config <project> <repo> <base> <tests.full> <data_rule>

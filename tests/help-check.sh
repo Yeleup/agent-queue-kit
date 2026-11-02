@@ -3,8 +3,8 @@
 # does nothing else — no gh, git, flock, orca, systemctl, notify-send, docker or codex call, no lock, link, label, config
 # or cache file — with -h or --help in any position, in a project and outside any git checkout; the help of enqueue says
 # how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
-# review-doc names each of its options; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
-# so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
+# install both skills it links, of review-doc each of its options (--dir too); the help of each queue command names its
+# synopsis from the header of lib/queue.sh word for word, so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
 # unknown command keep their answers.
@@ -269,11 +269,18 @@ for want in --mvp --autopilot agent:mvp agent:autopilot "MVP: #E" "Зависи�
     check "the help of enqueue-plan names «$want»" contains "${HELP[enqueue-plan]}" "$want"
 done
 
+echo "# the help of install names both skills it links"
+for want in "skills/agent-queue (координатор)" "skills/agent-queue-start (старт MVP нового проекта)"; do
+    check "the help of install names «$want»" contains "${HELP[install]}" "$want"
+done
+
 echo "# the help of review-doc names each of its options"
 for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \
     "VERDICT: changes" "timeout 600000" "agent-queue review-doc --request <file> --pages <dir>" "  --pages <dir>  " \
     "npx, python3 и jq" "127.0.0.1" "ширину 390" "скриншоты вручную не нужны" "запросы браузера идут через локальный сервер" \
-    "перенаправление и WebSocket туда получают отказ"; do
+    "перенаправление и WebSocket туда получают отказ" "agent-queue review-doc --request <file> --dir <folder>" \
+    "  --dir <folder>  " "все .md" "все .html в maket/" "на 1440 и 390" "ничего туда не пишет" \
+    "без просмотра макета approve не бывает" "С --pages и --dir нужны ещё npx, python3 и jq"; do
     check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
 done
 

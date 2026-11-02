@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Check of install, bin/activate (switch, rollback, status, the barrier over the projects), init and doctor, in a fake
+# Check of install (the command, the coordinator skill and the start skill), bin/activate (switch, rollback, status,
+# the barrier over the projects, the refusal of a non-link where install puts a link), init and doctor, in a fake
 # HOME with fake gh, orca and systemctl. The kit is committed into a throw-away repository with its own `origin`, so
 # that bin/activate archives and switches real commits; the check of a prepared copy is replaced by
 # AGENT_QUEUE_ACTIVATE_TEST_CMD (the full suite would run this check inside itself).
@@ -108,15 +109,17 @@ activate
 same "0 activated $SHA1 $SHA1" "$CODE $(f .outcome) $(f .sha) $(current)" "activate HEAD: activated, current is the commit"
 check "the version is a git archive of the commit, without .git, VERSION filled in" \
     eval '[ -x "$KH/$SHA1/bin/agent-queue" ] && [ ! -e "$KH/$SHA1/.git" ] && [ "$(cat "$KH/$SHA1/VERSION")" = "$SHA1" ]'
-same "$KH/current/bin/agent-queue $KH/current/skill/agent-queue" \
-    "$(readlink "$HOME/.local/bin/agent-queue") $(readlink "$HOME/.claude/skills/agent-queue")" "the command and the skill point through current"
+same "$KH/current/bin/agent-queue $KH/current/skill/agent-queue $KH/current/skill/agent-queue-start" \
+    "$(readlink "$HOME/.local/bin/agent-queue") $(readlink "$HOME/.claude/skills/agent-queue") $(readlink "$HOME/.claude/skills/agent-queue-start")" \
+    "the command, the coordinator skill and the start skill point through current"
+check "the start skill is in place: its SKILL.md through the link" grep -qx 'name: agent-queue-start' "$HOME/.claude/skills/agent-queue-start/SKILL.md"
 check "the watchdog units are copied, daemon-reload once" \
     eval '[ -f "$HOME/.config/systemd/user/agent-queue-watchdog@.service" ] && [ "$(grep -c daemon-reload "$FAKE/systemctl.calls")" = 1 ]'
 AQI="$HOME/.local/bin/agent-queue"
 same "$SHA1 $KH/$SHA1" "$("$AQI" version)" "the installed command runs the activated copy"
 out="$("$AQI" install)"
-check "install again: everything already there, no daemon-reload" \
-    eval '[ "$(grep -c "^уже стоит" <<<"$out")" = 4 ] && [ "$(grep -c daemon-reload "$FAKE/systemctl.calls")" = 1 ]'
+check "install again: everything already there (the command, two skills, two units), no daemon-reload" \
+    eval '[ "$(grep -c "^уже стоит" <<<"$out")" = 5 ] && contains "$out" "уже стоит  ~/.claude/skills/agent-queue-start → ~/.local/share/agent-queue-kit/current/skill/agent-queue-start" && [ "$(grep -c daemon-reload "$FAKE/systemctl.calls")" = 1 ]'
 activate
 same "0 unchanged null" "$CODE $(f .outcome) $(f .previous)" "the same commit again: unchanged, previous untouched"
 
@@ -338,6 +341,41 @@ same 9 "$(grep -c '^  ок' <<<"$OUT")" "doctor: nine checks ok (kit, gh, config
 CODE=0
 OUT="$(GH_REPO=evil/other "$AQI" doctor 2>&1)" || CODE=$?
 check "doctor with GH_REPO pointing elsewhere: still healthy, the repository from origin (exit $CODE)" [ "$CODE" = 0 ]
+check "doctor: the kit line names the command and both skills" \
+    grep -q "^  ок   кит: активна версия [0-9a-f]\{12\}, команда и навыки agent-queue agent-queue-start установлены$" <<<"$OUT"
+
+echo "# the start skill: doctor names a missing or wrong link, install puts it back, a non-link is refused"
+START="$HOME/.claude/skills/agent-queue-start"
+rm "$START"
+CODE=0
+OUT="$("$AQI" doctor 2>&1)" || CODE=$?
+check "doctor without the link of agent-queue-start: exit 4, «!!» naming that skill only (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && grep -q "^  !!   кит: .* не на месте: навык agent-queue-start — agent-queue install$" <<<"$OUT"'
+ln -s "$KH/$SHA2/skill/agent-queue-start" "$START"
+CODE=0
+OUT="$("$AQI" doctor 2>&1)" || CODE=$?
+check "doctor with the link to a version past current: exit 4, «!!» naming it (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && grep -q "^  !!   кит: .* не на месте: навык agent-queue-start — agent-queue install$" <<<"$OUT"'
+out="$("$AQI" install)"
+check "install points it through current again and says so" \
+    eval '[ "$(readlink "$START")" = "$KH/current/skill/agent-queue-start" ] && contains "$out" "поставлено ~/.claude/skills/agent-queue-start → ~/.local/share/agent-queue-kit/current/skill/agent-queue-start"'
+CODE=0
+"$AQI" doctor >/dev/null 2>&1 || CODE=$?
+same 0 "$CODE" "doctor after install: healthy again"
+rm "$START"
+mkdir "$START"
+printf '# a skill of the owner\n' >"$START/SKILL.md"
+CODE=0
+"$AQI" install >/dev/null 2>"$T/err" || CODE=$?
+check "install with a directory at ~/.claude/skills/agent-queue-start: exit 1, not overwritten (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && grep -q "agent-queue-start exists and is not a link" "$T/err" && [ "$(cat "$START/SKILL.md")" = "# a skill of the owner" ]'
+before_switch="$(current)"
+activate --rollback
+same "4 refused install $before_switch" "$CODE $(f .outcome) $(f .check) $(current)" \
+    "bin/activate refuses before the switch while that directory is there: install would refuse it"
+check "the refusal names the path ($(f .reason))" contains "$(f .reason)" "agent-queue-start exists and is not a link"
+rm -r "$START"
+"$AQI" install >/dev/null
 jq '.result.automations[0].enabled = false | .result.automations[0].precheck.command = "bash .ai/skills/implement-review/queue.sh has-work"' \
     "$FAKE/automations.json" >"$FAKE/a.tmp" && mv "$FAKE/a.tmp" "$FAKE/automations.json"
 : >"$FAKE/active-units"

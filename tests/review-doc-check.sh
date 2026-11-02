@@ -39,6 +39,19 @@
 # TMPDIR whose line spells their variable). Without --pages nothing of this is needed: no npx, python3 or jq, and a long
 # TMPDIR is fine.
 #
+# --dir, with the same fakes: a folder of the project committed in the worktree (and one of the main checkout, through a
+# symbolic link to it) is accepted and nothing is written into it — both checkouts stay clean while codex runs and the
+# folder is unchanged —; the local server serves the copy of the folder in the temporary directory to the same browser;
+# the prompt lists the .html files under maket/ — index.html first, then by their paths, a name with a space and
+# Cyrillic as its URL — at 1440 and 390, holds every .md file of the folder (the whole tree, those under maket/ too, in
+# the order of their paths; a folder whose only .md files are under maket/ is reviewed too) and the document given with
+# the folder, and with --changed, --previous and --answers their files and words; exit 0 and 4 only after a completed
+# browser_navigate to the local copy, exit 1 otherwise; refusals before codex runs — a missing or non-directory folder,
+# no maket/ (maket/ itself passed too), no .html screen under it (.htm is none), no .md file in it, an empty or binary
+# .md file (under maket/ too), a symbolic link in it (maket/ itself too), an unreadable file, --dir twice, --dir with
+# --pages, no value, a folder changed while it is copied, a TMPDIR too long, no npx, python3 or jq (--dir after other
+# arguments too).
+#
 #   bash tests/review-doc-check.sh
 set -euo pipefail
 shopt -s inherit_errexit
@@ -126,7 +139,7 @@ browse() {
     proxy="$(conf args | jq -r '.[index("--proxy-server") + 1]')"
     printf '%s\n' "$origin" >"$FAKE/origin"
     cp "$(conf args | jq -r '.[index("--config") + 1]')" "$FAKE/browser-config.json"
-    pid="$(pgrep -f -- "review-doc-server\.py $(dirname "$out")/pages" | head -n 1)" || pid=""
+    pid="$(pgrep -f -- "review-doc-server\.py $(dirname "$out")/(pages|folder)" | head -n 1)" || pid=""
     { [ -z "$pid" ] || tr '\0' '\n' <"/proc/$pid/cmdline"; } >"$FAKE/server-cmdline" 2>/dev/null || true
     port="${origin##*:}"
     hex="$(printf '%04X' "$port")"
@@ -970,7 +983,7 @@ mkdir -p "$T/racing-cp"
 cat >"$T/racing-cp/cp" <<EOF
 #!/usr/bin/env bash
 "$(command -v cp)" "\$@" || exit
-[[ "\${*: -1}" != */pages ]] || ln -s "$T/in/request.md" "\${*: -1}/late-link"
+case "\${*: -1}" in */pages | */folder) ln -s "$T/in/request.md" "\${*: -1}/late-link" ;; esac
 EOF
 chmod +x "$T/racing-cp/cp"
 # shellcheck disable=SC2034 # read by the check below (eval)
@@ -1069,6 +1082,206 @@ for options in "--request -- --pages ../in/page" "--pages ../in/page --request .
         eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "missing tools: npx" && [ "$(calls)" = "$before" ] && tmp_clean'
 done
 rm "$T/wt/--pages" "$T/wt/--"
+
+# --- --dir: the documents and the mock-up of a folder of the project ---------------------------------------------------
+# An invented MVP folder, committed in the worktree: three .md files at the top, one deeper and two under maket/ (all of
+# them the document), a stylesheet under maket/ (a source, no document), screens at two depths, one with a space and
+# Cyrillic in its name.
+FOLDER="$T/wt/docs/mvp"
+mkdir -p "$FOLDER/maket/orders" "$FOLDER/notes"
+printf '# ТЗ MVP: Запись в кофейню\n\n### Ф1. Запись\n\n- К1.1. Тест: гость выбирает время → запись создана.\n' >"$FOLDER/tz.md"
+printf '# План MVP\n\n### mvp-docs — Утверждённые документы MVP\n' >"$FOLDER/plan.md"
+printf '# Решения по MVP\n\n> Делаем запись без оплаты.\n' >"$FOLDER/decisions.md"
+printf '# Заметки\n\nЭкраны по порядку.\n' >"$FOLDER/notes/screens.md"
+printf '# Макет\n\nЭкраны открываются из index.html.\n' >"$FOLDER/maket/README.md"
+printf '# Состояния экранов\n\n- Заказы: пусто, загрузка, ошибка.\n' >"$FOLDER/maket/states.md"
+printf 'body { margin: 0 }\n' >"$FOLDER/maket/style.css"
+printf '<!doctype html><title>Экраны</title><a href="orders/list.html">Заказы</a>\n' >"$FOLDER/maket/index.html"
+printf '<!doctype html><title>Заказы</title><p>Пусто</p>\n' >"$FOLDER/maket/orders/list.html"
+printf '<!doctype html><title>Ошибка оплаты</title>\n' >"$FOLDER/maket/Ошибка оплаты.html"
+git -C "$T/wt" add docs
+git -C "$T/wt" commit -q -m "docs/mvp"
+# shellcheck disable=SC2034 # read by the checks below (eval)
+FOLDER_PRINT="$(fingerprint "$FOLDER")"
+printf '{"title": "Запись в кофейню", "tasks": [{"key": "mvp-docs"}]}\n' >"$T/in/plan.json"
+# The URL path of the screen with a space and Cyrillic in its name.
+ERROR_SCREEN="maket/$(jq -rn '"Ошибка оплаты.html" | @uri')"
+
+echo "# --dir: a folder inside a worktree, from the worktree, with the plan file as its document"
+cd "$T/wt"
+mode browse
+fresh
+run_aq review-doc --request ../in/request.md --dir docs/mvp ../in/plan.json --output "$T/elsewhere/folder.md"
+check "exit 0, the report on stdout and in --output, nothing on stderr (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 0 ] && [ -z "$ERR" ] && [ "$OUT" = "$(printf "Экраны просмотрены.\n\nVERDICT: approve")" ] && [ "$(cat "$T/elsewhere/folder.md")" = "$OUT" ]'
+same "exec --json -s read-only --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5 6 7)-- -" "$(pages_shape)" \
+    "codex exec --json in the main checkout with the seven -c of the review browser, as with --pages"
+ORIGIN="$(cat "$FAKE/origin" 2>/dev/null)" || ORIGIN=""
+RUN="$(run_dir)"
+check "the local copy is served on 127.0.0.1 only: $ORIGIN" \
+    eval '[[ "$ORIGIN" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] && [ "$(cat "$FAKE/listen")" = "/proc/net/tcp 0100007F" ]'
+same "python3 -I -u $KIT_ROOT/lib/review-doc-server.py $RUN/folder fonts.googleapis.com:443 fonts.gstatic.com:443 cdnjs.cloudflare.com:443 cdn.jsdelivr.net:443 unpkg.com:443 cdn.tailwindcss.com:443 code.jquery.com:443" \
+    "$(paste -sd ' ' "$FAKE/server-cmdline")" "the local server serves the copy of the folder in the temporary directory, not the folder, and tunnels only to the font and CDN hosts"
+mapfile -t BARGS < <(conf args | jq -r '.[]')
+same "--headless --isolated --allowed-origins $ORIGIN;https://fonts.googleapis.com;https://fonts.gstatic.com;https://cdnjs.cloudflare.com;https://cdn.jsdelivr.net;https://unpkg.com;https://cdn.tailwindcss.com;https://code.jquery.com --proxy-server $ORIGIN --proxy-bypass <-loopback> --config $RUN/browser/config.json --output-dir $RUN/browser/output" \
+    "${BARGS[*]:2}" "the browser of --pages: headless, isolated, the local copy and the font and CDN hosts only, every request through the local server"
+check "its env: the marker of the run and TMPDIR in the temporary directory; the tools without browser_evaluate" \
+    eval '[[ "$(conf env)" =~ ^\{AGENT_QUEUE_REVIEW_BROWSER=\"[0-9a-f]{32}\",TMPDIR=\"$RUN/b\"\}$ ]] && [ "$(conf default_tools_approval_mode)" = "\"approve\"" ] && not grep -qx browser_evaluate <<<"$(conf enabled_tools | jq -r ".[]")"'
+check "the screens are served as they are in the folder: $(paste -sd ',' "$FAKE/fetched")" \
+    eval 'served 200 maket/index.html && cmp -s "$FAKE/served/maket/index.html" "$FOLDER/maket/index.html" && served 200 maket/orders/list.html && served 200 "$ERROR_SCREEN" && cmp -s "$FAKE/served/$ERROR_SCREEN" "$FOLDER/maket/Ошибка оплаты.html"'
+prompt
+for want in "The mock-up maket/ of the folder, 3 screens (maket/index.html first, then by their paths); view each at the width 1440 and at the phone width 390:" \
+    "1. maket/index.html — $ORIGIN/maket/index.html" "2. maket/orders/list.html — $ORIGIN/maket/orders/list.html" \
+    "3. maket/Ошибка оплаты.html — $ORIGIN/$ERROR_SCREEN" \
+    "the browser of the MCP server agent_queue_browser" "the local copy of the folder at $ORIGIN/" \
+    "browser: not the owner's Chrome, not claude.ai, not computer use" "open it with browser_navigate at its URL" \
+    "click through its states and transitions" "view it at the width 1440 and at the phone width 390 (browser_resize)" \
+    "could not open or view is a finding of severity high" "never approve a screen you have not viewed" \
+    "The copy of the folder is in $RUN/folder" "a screen, state or transition no" "acceptance criteria that no test could check" \
+    "contradictions with the owner's request and decisions" "$(cat "$T/in/request.md")" \
+    "$(printf '===== BEGIN THE FOLDER'"'"'S FILE tz.md =====\n%s\n===== END THE FOLDER'"'"'S FILE tz.md =====' "$(cat "$FOLDER/tz.md")")" \
+    "$(printf '===== BEGIN THE FOLDER'"'"'S FILE notes/screens.md =====\n%s\n===== END' "$(cat "$FOLDER/notes/screens.md")")" \
+    "$(printf '===== BEGIN THE FOLDER'"'"'S FILE maket/README.md =====\n%s\n===== END THE FOLDER'"'"'S FILE maket/README.md =====' "$(cat "$FOLDER/maket/README.md")")" \
+    "$(printf '===== BEGIN THE FOLDER'"'"'S FILE maket/states.md =====\n%s\n===== END THE FOLDER'"'"'S FILE maket/states.md =====' "$(cat "$FOLDER/maket/states.md")")" \
+    "The .md files of the folder, those under maket/ too, are below" \
+    "$(printf '===== BEGIN THE DOCUMENT (plan.json) =====\n%s\n===== END' "$(cat "$T/in/plan.json")")" \
+    "No images of diagrams are attached." "$(printf 'VERDICT: approve\n')"; do
+    check "the prompt says «${want//$'\n'/ | }»" contains "$PROMPT_TEXT" "$want"
+done
+same "decisions.md maket/README.md maket/states.md notes/screens.md plan.md tz.md" \
+    "$(sed -n "s/^===== BEGIN THE FOLDER'S FILE \(.*\) =====$/\1/p" <<<"$PROMPT_TEXT" | paste -sd ' ' -)" \
+    "every .md file of the folder, the whole tree, maket/ too, in the order of their paths"
+check "no canvas or page artifact words, no CHANGED or previous report; the stylesheet under maket/ is no document" \
+    eval 'not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "A page artifact" && not contains "$PROMPT_TEXT" "CHANGED" && not contains "$PROMPT_TEXT" "THE PREVIOUS REPORT" && not contains "$PROMPT_TEXT" "margin: 0" && not contains "$PROMPT_TEXT" "FILE maket/style.css"'
+check "both checkouts are clean while codex runs: nothing is written into the folder's worktree" clean_during
+check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
+check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
+
+echo "# --dir: a next round from the main checkout, the folder by its absolute path"
+cd "$P"
+git -C "$T/wt" diff HEAD~1 HEAD -- docs/mvp/tz.md docs/mvp/maket/index.html >"$T/in/folder.diff"
+mode browse-changes
+fresh
+run_aq review-doc --dir "$FOLDER" --request "$T/in/request.md" --changed "$T/in/folder.diff" --previous "$T/in/previous.md" \
+    --answers "$T/in/answers.md" --timeout 30
+check "exit 4, the report on stdout (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 4 ] && [ -z "$ERR" ] && [ "$OUT" = "$(printf "1. high: экран оплаты обрезан на 390.\n\nVERDICT: changes")" ]'
+check "--timeout 30 is the time limit" contains "$(cat "$FAKE/parent")" "timeout --kill-after=10 30 codex exec "
+prompt
+for want in "CHANGED FILES, SECTIONS AND SCREENS" "Review only the changed files, sections and screens" \
+    "every changed screen in the browser" "$(cat "$T/in/folder.diff")" "$(cat "$T/in/previous.md")" \
+    "$(cat "$T/in/answers.md")" "Check every previous finding" "BEGIN THE FOLDER'S FILE plan.md"; do
+    check "the prompt has «${want//$'\n'/ | }»" contains "$PROMPT_TEXT" "$want"
+done
+check "no extra document: no THE DOCUMENT section and no word on images" \
+    eval 'not contains "$PROMPT_TEXT" "BEGIN THE DOCUMENT" && not contains "$PROMPT_TEXT" "No images"'
+check "the folder's worktree and the main checkout stay clean, the folder unchanged" \
+    eval 'clean_during && [ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
+check "after exit 4: the browser and the local server stopped, the port closed, nothing left" stopped
+
+echo "# --dir: a folder of the main checkout, through a symbolic link to it, from the worktree"
+mkdir -p "$P/docs"
+cp -R "$FOLDER" "$P/docs/mvp"
+git -C "$P" add docs
+git -C "$P" commit -q -m "docs/mvp"
+ln -s "$P/docs/mvp" "$T/elsewhere/mvp-alias"
+cd "$T/wt"
+mode browse
+fresh
+run_aq review-doc --request ../in/request.md --dir "$T/elsewhere/mvp-alias"
+check "exit 0, both checkouts clean while codex runs, all stopped (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 0 ] && clean_during && served 200 maket/index.html && stopped'
+
+echo "# --dir: no approve without viewing"
+for case in "no-browser|made no call of the review browser agent_queue_browser: the browser did not start" \
+    "elsewhere|opened the local copy (3 calls, none a completed browser_navigate to http://127.0.0.1:"; do
+    mode "${case%%|*}"
+    fresh
+    run_aq review-doc --request ../in/request.md --dir docs/mvp --output "$T/elsewhere/unseen-folder.md"
+    check "${case%%|*}: exit 1, the reason on stderr, though the report says approve; nothing on stdout or in --output (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen-folder.md" ] && contains "$ERR" "${case#*|}" && contains "$ERR" "VERDICT: approve" && tmp_clean'
+done
+check "elsewhere: the browser and the local server stopped, the port closed" stopped
+
+echo "# --dir: a wrong folder, codex not run"
+mode browse
+# folder <name> <file>...: a folder under $T/in with the files named (the parent directories made), each with a line.
+folder() {
+    local dir="$T/in/$1" file
+    shift
+    for file in "$@"; do
+        mkdir -p "$(dirname "$dir/$file")"
+        printf 'line of %s\n' "$file" >"$dir/$file"
+    done
+}
+folder no-maket tz.md
+folder no-screen tz.md maket/notes.txt maket/index.htm
+folder no-doc maket/index.html maket/notes.txt notes/readme.txt
+folder empty-doc tz.md maket/index.html
+: >"$T/in/empty-doc/tz.md"
+folder binary-doc maket/index.html
+printf 'a\0b\n' >"$T/in/binary-doc/tz.md"
+folder empty-maket-doc tz.md maket/index.html maket/states.md
+: >"$T/in/empty-maket-doc/maket/states.md"
+folder binary-maket-doc tz.md maket/index.html maket/states.md
+printf 'a\0b\n' >"$T/in/binary-maket-doc/maket/states.md"
+folder linked-file tz.md maket/index.html
+ln -s "$T/in/request.md" "$T/in/linked-file/maket/logo.png"
+folder linked-maket tz.md
+ln -s "$FOLDER/maket" "$T/in/linked-maket/maket"
+folder locked-doc tz.md maket/index.html
+chmod 000 "$T/in/locked-doc/tz.md"
+refused "the --dir folder ../in/none does not exist" --request ../in/request.md --dir ../in/none
+refused "--dir ../in/plan.md is not a directory" --request ../in/request.md --dir ../in/plan.md
+refused "has no maket/: the mock-up is part of the review, and a folder whose mock-up nobody viewed is never approved" \
+    --request ../in/request.md --dir ../in/no-maket
+refused "has no screen: no .html file under maket/" --request ../in/request.md --dir ../in/no-screen
+refused "has no document: no .md file in it" --request ../in/request.md --dir ../in/no-doc
+refused "has no maket/" --request ../in/request.md --dir docs/mvp/maket
+refused "the document ../in/empty-doc/tz.md of --dir is empty" --request ../in/request.md --dir ../in/empty-doc
+refused "the document ../in/binary-doc/tz.md of --dir is not a text file" --request ../in/request.md --dir ../in/binary-doc
+refused "the document ../in/empty-maket-doc/maket/states.md of --dir is empty" --request ../in/request.md --dir ../in/empty-maket-doc
+refused "the document ../in/binary-maket-doc/maket/states.md of --dir is not a text file" \
+    --request ../in/request.md --dir ../in/binary-maket-doc
+refused "has maket/logo.png, which is neither a file nor a directory (a symbolic link?)" --request ../in/request.md --dir ../in/linked-file
+refused "has maket, which is neither a file nor a directory (a symbolic link?)" --request ../in/request.md --dir ../in/linked-maket
+[ "$(id -u)" = 0 ] || refused "has tz.md, which cannot be read" --request ../in/request.md --dir ../in/locked-doc
+chmod 644 "$T/in/locked-doc/tz.md"
+refused "--dir is given twice" --request ../in/request.md --dir docs/mvp --dir docs/mvp
+refused "--pages and --dir do not go together" --request ../in/request.md --dir docs/mvp --pages ../in/page
+refused "--dir needs a value" --request ../in/request.md --dir
+check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
+
+echo "# --dir: a folder whose only .md file is under maket/ is reviewed, that file the document"
+folder maket-doc-only maket/index.html maket/states.md maket/style.css
+fresh
+run_aq review-doc --request ../in/request.md --dir ../in/maket-doc-only
+check "exit 0 (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" eval '[ "$CODE" = 0 ] && [ -z "$ERR" ]'
+prompt
+same "maket/states.md" "$(sed -n "s/^===== BEGIN THE FOLDER'S FILE \(.*\) =====$/\1/p" <<<"$PROMPT_TEXT" | paste -sd ' ' -)" \
+    "maket/states.md is the document, maket/style.css is none"
+check "the prompt holds maket/states.md whole" contains "$PROMPT_TEXT" \
+    "$(printf '===== BEGIN THE FOLDER'"'"'S FILE maket/states.md =====\nline of maket/states.md\n===== END THE FOLDER'"'"'S FILE maket/states.md =====')"
+check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
+
+echo "# --dir: a folder that changes while it is copied, a TMPDIR too long; npx, python3 and jq needed"
+# shellcheck disable=SC2034 # read by the check below (eval)
+before="$(calls)"
+PATH="$T/racing-cp:$PATH" run_aq review-doc --request ../in/request.md --dir docs/mvp
+check "a link put into the copy: exit 1, «changed while it was copied: late-link», codex not run, nothing left (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "--dir docs/mvp changed while it was copied: late-link is neither a file nor a directory" && [ "$(calls)" = "$before" ] && tmp_clean'
+run_tmpdir "$LONG" review-doc --request ../in/request.md --dir docs/mvp
+check "TMPDIR of ${#LONG} characters with --dir: exit 1, «too long», codex not run, nothing written (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "is too long for the review browser" && [ "$(calls)" = "$before" ] && [ -z "$(ls -A "$LONG")" ]'
+for tool in npx python3 jq; do
+    PATH="$T/path-no-$tool" run_aq review-doc --request ../in/request.md --dir docs/mvp
+    check "no $tool in PATH, --dir: exit 1, «missing tools: $tool», codex not run (exit $CODE: $ERR)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "missing tools: $tool" && [ "$(calls)" = "$before" ] && tmp_clean'
+done
+PATH="$T/path-no-npx" run_aq review-doc docs/mvp/tz.md --timeout 30 --dir docs/mvp --request ../in/request.md
+check "--dir after a document and other options, no npx: exit 1, «missing tools: npx» (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "missing tools: npx" && [ "$(calls)" = "$before" ]'
+check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
 
 echo "# nothing left in the repository"
 for tree in "$P" "$T/wt"; do

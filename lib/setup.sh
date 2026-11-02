@@ -4,8 +4,9 @@
 # config to start; init creates one, doctor reports a missing one. -h or --help never reaches this script:
 # bin/agent-queue prints the command's help (lib/help.sh) and runs nothing.
 #
-#   install        links ~/.local/bin/agent-queue → current/bin/agent-queue and ~/.claude/skills/agent-queue →
-#                  current/skill/agent-queue of the activated version (bin/activate), copies the watchdog units into
+#   install        links ~/.local/bin/agent-queue → current/bin/agent-queue and each skill of SKILLS,
+#                  ~/.claude/skills/<skill> → current/skill/<skill>, of the activated version (bin/activate): the
+#                  coordinator skill agent-queue and the start skill agent-queue-start; copies the watchdog units into
 #                  ~/.config/systemd/user/ (daemon-reload when they changed). The global CLAUDE.md and AGENTS.md are not
 #                  touched. A repeat changes nothing. Exit 0 or 1.
 #   init           in the main checkout of a project, on its base branch: creates what is missing and never overwrites
@@ -27,7 +28,9 @@ KIT="${AQ_KIT:?run through agent-queue}"
 KIT_HOME="${AGENT_QUEUE_KIT_HOME:-$HOME/.local/share/agent-queue-kit}"
 PROJECTS="${AGENT_QUEUE_PROJECTS:-$HOME/.config/agent-queue-kit/projects}"
 BIN_LINK="$HOME/.local/bin/agent-queue"
-SKILL_LINK="$HOME/.claude/skills/agent-queue"
+SKILL_DIR="$HOME/.claude/skills"
+# The skills install links: the coordinator's and the start skill of a new project's MVP (docs/autopilot.md).
+SKILLS=(agent-queue agent-queue-start)
 UNIT_DIR="$HOME/.config/systemd/user"
 UNITS=(agent-queue-watchdog@.service agent-queue-watchdog@.timer)
 LABELS=(agent agent:in-progress agent:blocked)
@@ -56,11 +59,13 @@ link() {
 }
 
 cmd_install() {
-    local current="$KIT_HOME/current" unit changed=0 pending="$UNIT_DIR/.agent-queue-reload-pending"
+    local current="$KIT_HOME/current" unit skill changed=0 pending="$UNIT_DIR/.agent-queue-reload-pending"
     [ -L "$current" ] && [ -x "$current/bin/agent-queue" ] \
         || die "No activated version in $KIT_HOME: run bin/activate from the kit's working copy first."
     link "$BIN_LINK" "$current/bin/agent-queue"
-    link "$SKILL_LINK" "$current/skill/agent-queue"
+    for skill in "${SKILLS[@]}"; do
+        link "$SKILL_DIR/$skill" "$current/skill/$skill"
+    done
     mkdir -p "$UNIT_DIR"
     for unit in "${UNITS[@]}"; do
         if cmp -s "$current/watchdog/$unit" "$UNIT_DIR/$unit"; then
@@ -219,7 +224,7 @@ bad() {
 na() { printf '  --   %s\n' "$*"; }
 
 doctor_kit() {
-    local current version
+    local current version skill wrong=()
     current="$KIT_HOME/current"
     if [ ! -L "$current" ] || [ ! -x "$current/bin/agent-queue" ]; then
         bad "кит: нет активной версии в $(tilde "$KIT_HOME") — bin/activate из рабочей копии кита"
@@ -227,11 +232,18 @@ doctor_kit() {
     fi
     version="$(readlink "$current")"
     version="${version##*/}"
-    if [ "$(readlink "$BIN_LINK" 2>/dev/null)" = "$current/bin/agent-queue" ] && [ "$(readlink "$SKILL_LINK" 2>/dev/null)" = "$current/skill/agent-queue" ] \
-        && [ -x "$BIN_LINK" ] && [ -f "$SKILL_LINK/SKILL.md" ]; then
-        ok "кит: активна версия ${version:0:12}, команда и навык установлены"
+    if [ "$(readlink "$BIN_LINK" 2>/dev/null)" != "$current/bin/agent-queue" ] || [ ! -x "$BIN_LINK" ]; then
+        wrong+=("команда $(tilde "$BIN_LINK")")
+    fi
+    for skill in "${SKILLS[@]}"; do
+        if [ "$(readlink "$SKILL_DIR/$skill" 2>/dev/null)" != "$current/skill/$skill" ] || [ ! -f "$SKILL_DIR/$skill/SKILL.md" ]; then
+            wrong+=("навык $skill")
+        fi
+    done
+    if [ "${#wrong[@]}" = 0 ]; then
+        ok "кит: активна версия ${version:0:12}, команда и навыки ${SKILLS[*]} установлены"
     else
-        bad "кит: активна версия ${version:0:12}, но команда или навык не указывают на неё — agent-queue install"
+        bad "кит: активна версия ${version:0:12}, но не указывают на неё или не на месте: $(printf '%s, ' "${wrong[@]}" | sed 's/, $//') — agent-queue install"
     fi
 }
 
