@@ -15,11 +15,12 @@
 #                                     {mvp, mvp_created, autopilot, tasks, created, existing}; exit 4 when the plan or #E
 #                                     is refused (nothing created, reasons on stderr) — also when #E has agent:autopilot
 #                                     and the plan's keys new to #E would take it over the limit total of #E; with
-#                                     --driver (the driver of the autopilot, `autopilot divide`) exit 5, nothing created,
-#                                     when — read under its lock, right before anything is created — #E is not under the
-#                                     autopilot or has agent:blocked, or the part_of #N is not open with agent:split and
-#                                     without agent:blocked; after any other failure (exit 1) the same command creates
-#                                     only what is missing
+#                                     --driver (the driver of the autopilot, `autopilot divide`) exit 5 when — read under
+#                                     its lock before anything is created, and again right before each of its writes —
+#                                     #E is not under the autopilot or has agent:blocked, or the part_of #N is not open
+#                                     with agent:split and without agent:blocked: nothing more is created or changed,
+#                                     the parts created before stay; after exit 5 or any other failure (exit 1) the same
+#                                     command creates only what is missing
 #   list                              show open queue issues with their state and open dependencies (waits:#N), a
 #                                     deferral (deferred:<time>) and a hold by the limits of an MVP (held:<limit>)
 #   has-work                          exit 0 if an issue can be claimed or an update of the main checkout was left
@@ -672,27 +673,30 @@ refuse() {
 }
 
 # check_part <plan> <E> <tasks of #E>: refuses (exit 4) a plan whose part_of is refused (part_problem). One read more,
-# only for a plan with part_of (the driver of the autopilot enqueues the parts of a split task with it); PART_TASK := that
-# issue as `gh api` JSON (check_driver reads it), nothing without part_of. In the shell of the command.
-PART_TASK=""
+# only for a plan with part_of (the driver of the autopilot enqueues the parts of a split task with it); PART_NUMBER and
+# PART_TASK := its number and that issue as `gh api` JSON (check_driver reads them), nothing without part_of. In the
+# shell of the command.
+PART_NUMBER="" PART_TASK=""
 check_part() {
     local part task problem
-    PART_TASK=""
+    PART_NUMBER="" PART_TASK=""
     part="$(jq -r '.part_of // empty' <<<"$1")"
     [ -n "$part" ] || return 0
     task="$(issue_rest "$part")"
     [ -n "$task" ] || refuse "part_of: #$part is not an issue of $REPO."
-    PART_TASK="$task"
+    PART_NUMBER="$part" PART_TASK="$task"
     problem="$(printf '%s\n' "$task" "$1" "$3" | plan_jq -r -s --argjson n "$part" --argjson mvp "$2" --arg owner "$OWNER" \
         '.[0] as $t | .[1] as $plan | .[2] as $others | part_problem($t; $plan; $others; $n; $mvp; $owner)')"
     [ -z "$problem" ] || refuse "$problem"
 }
 
-# check_driver <E> <MVP issue JSON>: enqueue-plan --driver — the driver of the autopilot enqueues the parts of a split
-# task only while it may: #E open, under the autopilot (agent:autopilot) and without agent:blocked, the part_of #N
-# (PART_TASK, once check_part has read it) open with agent:split and without agent:blocked. Read under the lock of
-# enqueue-plan, before anything is created: the owner may have switched the autopilot off while the driver waited for
-# the lock. Exit 5, nothing created, the reason on stderr. In the shell of the command.
+# check_driver <E> <MVP issue JSON> [<created so far>]: enqueue-plan --driver — the driver of the autopilot enqueues the
+# parts of a split task only while it may: #E open, under the autopilot (agent:autopilot) and without agent:blocked, the
+# part_of #N (PART_TASK, once check_part has read it) open with agent:split and without agent:blocked. Under the lock of
+# enqueue-plan, before anything is created (the owner may have switched the autopilot off while the driver waited for
+# the lock) and again right before each of its writes (recheck_driver). Exit 5, the reason on stderr: nothing more is
+# created or changed; what was created before stays (<created so far> names it), and the same command later creates
+# only what is missing. In the shell of the command.
 check_driver() {
     local problem
     problem="$(printf '%s\n' "$2" "${PART_TASK:-null}" | jq -r -s --argjson n "$1" --arg autopilot "$LABEL_AUTOPILOT" \
@@ -708,8 +712,25 @@ check_driver() {
               else empty end
           end')"
     [ -n "$problem" ] || return 0
-    log "REFUSED: $problem. The driver of the autopilot enqueues nothing now (--driver): nothing was created."
+    if [ -n "${3:-}" ]; then
+        log "STOPPED: $problem. The driver of the autopilot enqueues nothing more now (--driver): created before the stop and kept — $3; the checklist of #$1 is not changed. The same enqueue-plan later creates only what is missing."
+    else
+        log "REFUSED: $problem. The driver of the autopilot enqueues nothing now (--driver): nothing was created."
+    fi
     answer 5
+}
+
+# recheck_driver <E> <created so far>: enqueue-plan --driver right before each of its writes (a label, a part, the
+# checklist) — #E and the part_of #N read again, check_driver. In the shell of the command.
+recheck_driver() {
+    local json
+    json="$(issue_rest "$1")"
+    [ -n "$json" ] || die "#$1 is not an issue of $REPO (any more): nothing more is created${2:+; created before — $2}."
+    if [ -n "$PART_NUMBER" ]; then
+        PART_TASK="$(issue_rest "$PART_NUMBER")"
+        [ -n "$PART_TASK" ] || die "#$PART_NUMBER is not an issue of $REPO (any more): nothing more is created${2:+; created before — $2}."
+    fi
+    check_driver "$1" "$json" "$2"
 }
 
 # The docs/mvp/ folder of the project on its base branch, linked from the MVP issue.
@@ -784,7 +805,7 @@ cmd_enqueue_plan() {
     local usage="usage: agent-queue enqueue-plan [--mvp <E> [--driver]] [--autopilot] <plan-file>"
     local mvp="" with_mvp=false autopilot=no driver=no file="" raw plan listing mvp_json problem id="" found others dups numbers
     local order key title body url number current updated has_autopilot mvp_created=false created='[]'
-    local existing='[]' to_create present known changed longest size part_of
+    local existing='[]' to_create present known changed longest size part_of made=""
     local -a labels
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -889,6 +910,8 @@ cmd_enqueue_plan() {
     if [ "$to_create" -gt 0 ]; then
         present="$(label_present "$LABEL_QUEUED")"
         if [ -z "$present" ]; then
+            # With --driver every write of the command comes right after #E and #N are read again (recheck_driver).
+            [ "$driver" = no ] || recheck_driver "$mvp" ""
             cmd_setup_labels
         fi
     fi
@@ -923,10 +946,12 @@ cmd_enqueue_plan() {
         title="$(jq -r --arg k "$key" '.tasks[] | select(.key == $k) | .title' <<<"$plan")"
         body="$(plan_jq -r --arg k "$key" --argjson mvp "$mvp" --argjson numbers "$numbers" --argjson part "$part_of" '.tasks[] | select(.key == $k)
             | task_body($mvp; [(.depends_on // [])[] | $numbers[.] // error("no issue for the dependency «\(.)»")] | unique; $part)' <<<"$plan")"
+        [ "$driver" = no ] || recheck_driver "$mvp" "$made"
         url="$(printf '%s\n' "$body" | gh issue create -R "$REPO" --title "$title" --body-file - --label "$LABEL_QUEUED")"
         number="$(issue_number_of "$url")"
         numbers="$(jq -c --arg k "$key" --argjson n "$number" '. + {($k): $n}' <<<"$numbers")"
         created="$(jq -c --arg k "$key" '. + [$k]' <<<"$created")"
+        made+="${made:+, }#$number «$key»"
         log "Created #$number for «$key»."
     done
 
@@ -937,6 +962,14 @@ cmd_enqueue_plan() {
         || die "Could not update the checklist of #$mvp (its markers are broken?): the tasks are created."
     changed="$(jq -r .changed <<<"$updated")"
     if [ "$changed" = true ]; then
+        if [ "$driver" = yes ]; then
+            # #E was read right above; #N is read again too.
+            if [ -n "$PART_NUMBER" ]; then
+                PART_TASK="$(issue_rest "$PART_NUMBER")"
+                [ -n "$PART_TASK" ] || die "#$PART_NUMBER is not an issue of $REPO (any more): the checklist of #$mvp is not updated${made:+; created before — $made}."
+            fi
+            check_driver "$mvp" "$current" "$made"
+        fi
         body="$(jq -r .body <<<"$updated")"
         printf '%s\n' "$body" | gh issue edit "$mvp" -R "$REPO" --body-file - >/dev/null
     fi
@@ -1838,21 +1871,31 @@ cmd_autopilot_decide() {
     decision_post "$number" "$mvp" "$heading" "$body"
 }
 
-# decision_post <issue> <E> <kind> <body>: the comment «🤖 Решение по #<issue>: <kind>» with the body in the decision log
-# (#E) and in the issue, each once (comment_once); prints {issue, mvp, posted, present}. The driver of the autopilot logs
-# Fable's split with it too (lib/autopilot.sh, kind «деление»).
+# decision_text <issue> <E> <kind> <body>: the comment «🤖 Решение по #<issue>: <kind>» with the body and the last line.
+decision_text() {
+    printf '🤖 Решение по #%s: %s\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #%s.\n' \
+        "$1" "$3" "$4" "$2"
+}
+
+# decision_json <issue> <E> <in the log: posted|present> <in the issue: posted|present>: {issue, mvp, posted, present}.
+decision_json() {
+    jq -c -n --argjson issue "$1" --argjson mvp "$2" --arg log "$3" --arg task "$4" \
+        '[[$mvp, $log], [$issue, $task]] as $r
+         | {issue: $issue, mvp: $mvp, posted: [$r[] | select(.[1] == "posted") | .[0]], present: [$r[] | select(.[1] == "present") | .[0]]}'
+}
+
+# decision_post <issue> <E> <kind> <body>: decision_text in the decision log (#E) and in the issue, each once
+# (comment_once); prints decision_json. The driver of the autopilot logs Fable's split with the same text (lib/
+# autopilot.sh, kind «деление»), each comment after its own check of the autopilot.
 decision_post() {
     local number="$1" mvp="$2" heading="$3" body="$4" tmp in_log in_task
     tmp="$(mktemp)"
     # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
     trap 'rm -f "$tmp"; trap - RETURN' RETURN
-    printf '🤖 Решение по #%s: %s\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #%s.\n' \
-        "$number" "$heading" "$body" "$mvp" >"$tmp"
+    decision_text "$number" "$mvp" "$heading" "$body" >"$tmp"
     in_log="$(comment_once "$mvp" "$tmp")"
     in_task="$(comment_once "$number" "$tmp")"
-    jq -c -n --argjson issue "$number" --argjson mvp "$mvp" --arg log "$in_log" --arg task "$in_task" \
-        '[[$mvp, $log], [$issue, $task]] as $r
-         | {issue: $issue, mvp: $mvp, posted: [$r[] | select(.[1] == "posted") | .[0]], present: [$r[] | select(.[1] == "present") | .[0]]}'
+    decision_json "$number" "$mvp" "$in_log" "$in_task"
 }
 
 # autopilot split: hand the issue over to the driver of the autopilot, which splits it — like block, with the label

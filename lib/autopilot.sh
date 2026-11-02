@@ -6,7 +6,7 @@
 # it. The driver holds the lease of the MVP issue, finishes the step a crashed driver left unfinished, splits the tasks
 # handed over to splitting (agent:split), posts the daily summary and starts the acceptance step; it writes and merges
 # no code. lib/queue.sh sources this file and dispatches `agent-queue autopilot <subcommand>` here; the helpers
-# (issue_rest, comment_once, owner_issues, plan_jq, mvp_status, decision_post, …) are its.
+# (issue_rest, comment_once, owner_issues, plan_jq, mvp_status, decision_text, …) are its.
 #
 #   autopilot has-work                exit 0 if an open MVP issue of the owner with agent:mvp and agent:autopilot —
 #                                     not blocked, its lease not held by a running driver — has work for the driver
@@ -38,10 +38,12 @@
 #                                     (enqueue-plan --mvp --driver with part_of), the decision «🤖 Решение по #N:
 #                                     деление», the lines «Зависит от» of the tasks that depended on #N, its open pull
 #                                     request closed unmerged, #N closed with links to the parts; #N and #E are read
-#                                     again before each step. JSON {issue, mvp, parts, decision, dependents, prs, closed,
+#                                     again right before each of its writes (each part, the checklist, each comment, each
+#                                     edit, each close). JSON {issue, mvp, parts, decision, dependents, prs, closed,
 #                                     already_closed}; #N closed by an earlier divide: its parts, nothing changed. Exit 4
 #                                     when #N cannot be split now (as for parts; closed by anyone but the driver too) —
-#                                     before a later step: the steps done stay, nothing more is changed —; 3 when no
+#                                     found before a later write: what was written stays, nothing more is changed, and a
+#                                     later divide does only the rest —; 3 when no
 #                                     parts plan is saved for a task that can be split now; 5 when the MVP issue refuses
 #                                     the parts (its limit total, its checklist; reasons on stderr): nothing changed by
 #                                     that run
@@ -570,6 +572,18 @@ divide_allowed() {
     driver_task_require "$info" open "$2"
 }
 
+# divide_comment <N> <issue> <text> <before what>: divide_allowed, then the text as a comment of <issue>, once
+# (comment_once); COMMENTED := posted|present. Every comment of divide gets its own check. In the shell of the command.
+COMMENTED=""
+divide_comment() {
+    local tmp
+    divide_allowed "$1" "$4"
+    tmp="$(mktemp)"
+    printf '%s\n' "$3" >"$tmp"
+    COMMENTED="$(comment_once "$2" "$tmp")"
+    rm -f "$tmp"
+}
+
 # The saved parts plan of a split task: written once, read by every later run (a resumed split never asks Fable again).
 driver_parts_file() { printf '%s/autopilot/split-%s.json\n' "$CACHE_DIR" "$1"; }
 
@@ -678,8 +692,8 @@ driver_pr_comment_once() {
 cmd_autopilot_divide() {
     local usage="usage: agent-queue autopilot divide <issue>"
     local number="${1:-}" info mvp closed others parts file saved saved_mvp plan branch mvp_json problem plan_file out
-    local status=0 part_list links body decision waiting dependent current old new dependents=() text_file prs
-    local pr closed_prs=() material task_state dependents_json prs_json
+    local status=0 part_list links body text in_log decision waiting dependent current old new dependents=() text_file
+    local prs pr closed_prs=() material task_open dependents_json prs_json
     [ "$#" -eq 1 ] || die "$usage"
     require_issue_number "$number"
     # First whether #N can be split now: a split the owner took back (agent:blocked, agent:split removed, #N closed) or
@@ -738,7 +752,7 @@ cmd_autopilot_divide() {
             answer 5
             ;;
         5)
-            log "STOPPED before the parts: #$number or MVP #$mvp may no longer be split by the driver (the lines above). The steps done so far stay; nothing more is changed."
+            log "STOPPED at the parts: #$number or MVP #$mvp may no longer be split by the driver (the lines above). The parts created so far stay; nothing more is changed. Run autopilot divide again once the task can be split: it creates only what is missing."
             answer 4
             ;;
         *) die "enqueue-plan --mvp $mvp failed (exit $status): run autopilot divide $number again, it creates only what is missing." ;;
@@ -753,8 +767,11 @@ cmd_autopilot_divide() {
         '"**Вопрос:** как разделить задачу #\($n) «\(.title)», отданную на деление (комментарий «🤖 Отдано на деление» в ней)?\n"
          + "**Решение:** разделить на \(.plan.tasks | length) части, которые вместе заново покрывают весь её объём: \($links). Задача #\($n) закрывается, зависевшие от неё задачи ждут части.\n"
          + "**Обоснование:** \(.reasoning | sub("\\s+$"; ""))"' <<<"$saved")"
-    divide_allowed "$number" "the decision «🤖 Решение по #$number: деление»"
-    decision="$(decision_post "$number" "$mvp" деление "$body")"
+    text="$(decision_text "$number" "$mvp" деление "$body")"
+    divide_comment "$number" "$mvp" "$text" "the decision «🤖 Решение по #$number: деление» in the log #$mvp"
+    in_log="$COMMENTED"
+    divide_comment "$number" "$number" "$text" "the decision «🤖 Решение по #$number: деление» in #$number"
+    decision="$(decision_json "$number" "$mvp" "$in_log" "$COMMENTED")"
 
     # 4. The tasks that depended on #N wait for its parts (while #N is open they wait anyway).
     driver_open_load
@@ -777,12 +794,13 @@ cmd_autopilot_divide() {
     # 5. The pull request of #N: closed without a merge, its branch kept as the material of the parts.
     prs="$(gh pr list -R "$REPO" --head "$branch" --state open --json number --jq '.[].number')"
     for pr in $prs; do
-        divide_allowed "$number" "closing pull request #$pr"
+        divide_allowed "$number" "the comment on pull request #$pr"
         text_file="$(mktemp)"
         printf '🤖 PR закрыт без мержа: задача #%s разделена драйвером автопилота MVP #%s на части %s. Ветка `%s` остаётся — материал частей.\n' \
             "$number" "$mvp" "$part_list" "$branch" >"$text_file"
         driver_pr_comment_once "$pr" "$text_file"
         rm -f "$text_file"
+        divide_allowed "$number" "closing pull request #$pr"
         gh pr close "$pr" -R "$REPO" >/dev/null
         closed_prs+=("$pr")
         log "PR #$pr of #$number closed without a merge; $branch kept."
@@ -790,22 +808,20 @@ cmd_autopilot_divide() {
 
     # 6. #N closed, last, with the links to its parts.
     material="$(jq -r 'if .salvage then " и сохранённая работа worktree — `issue-\(.issue)/\(.salvage)` в каталоге кэша очереди" else "" end' <<<"$saved")"
-    divide_allowed "$number" "closing #$number"
-    text_file="$(mktemp)"
-    printf '%s%s на части: %s. Задачи, которые от неё зависели, теперь ждут части. Сделанное здесь — материал частей, не основа: ветка `%s`%s.\n' \
-        "$DRIVER_CLOSED_PREFIX" "$mvp" "$links" "$branch" "$material" >"$text_file"
-    comment_once "$number" "$text_file" >/dev/null
-    rm -f "$text_file"
-    current="$(issue_rest "$number")"
-    [ -n "$current" ] || die "#$number is gone: it is not closed; run autopilot divide $number again."
-    task_state="$(jq -r .state <<<"$current")"
-    case "$task_state" in
-        open)
+    text="$(printf '%s%s на части: %s. Задачи, которые от неё зависели, теперь ждут части. Сделанное здесь — материал частей, не основа: ветка `%s`%s.' \
+        "$DRIVER_CLOSED_PREFIX" "$mvp" "$links" "$branch" "$material")"
+    divide_comment "$number" "$number" "$text" "the closing comment of #$number"
+    # #N and #E read again right before the close; a failed read is an error (driver_task), never «closed».
+    info="$(driver_task "$number")"
+    driver_task_require "$info" closed-ok "closing #$number"
+    task_open="$(jq -r .open <<<"$info")"
+    case "$task_open" in
+        true)
             gh issue close "$number" -R "$REPO" --reason "not planned" >/dev/null
             log "#$number closed: split into $part_list."
             ;;
-        closed) ;;
-        *) die "Could not read the state of #$number (got '$task_state'): run autopilot divide $number again." ;;
+        false) ;;
+        *) die "Could not read the state of #$number (got '$task_open'): run autopilot divide $number again." ;;
     esac
 
     dependents_json="$(printf '%s\n' "${dependents[@]}" | jq -sc 'map(select(. != null))')"

@@ -16,7 +16,8 @@
 # (or a part) to the owner; a split the owner took back (agent:split removed, agent:blocked, closed) is exit 4 for
 # parts and divide — never «no plan», so a resumed driver ends the step without asking Fable —, also with a saved plan;
 # the autopilot switched off or #E or #N blocked while enqueue-plan waits for its lock (enqueue-plan --driver) or
-# between the steps of divide: nothing more is written; a valid answer longer than one argument takes; a failure of
+# between any two writes of divide (after the first part, the decision in the log, the first dependent, the comment on
+# the pull request, the closing comment): no later write, and once switched on again each item exactly once; a valid answer longer than one argument takes; a failure of
 # gh or git where a command read it inside an argument before (the last read of the task in divide, its second read in
 # parts, the git common dir of the lease) is an error, never «closed», «refused» or «free»; the daily summary (merged,
 # in progress, blocked with the question, Fable's decisions, what is left per stage, the limits), posted once a day,
@@ -697,41 +698,71 @@ same "1 9" "$CODE $(count_issues)" "--driver without --mvp: exit 1"
 run_aq enqueue-plan --mvp 41 "$T/parts.json"
 same "0 10" "$CODE $(count_issues)" "without --driver the owner adds the parts as before, the autopilot off"
 
-echo "# the autopilot switched off or the MVP issue blocked between the steps of divide: nothing more is changed"
+echo "# the autopilot switched off, #E or #N blocked between two writes of divide: no later write, then each item once"
+# Where the owner acts: right after the first part was created (inside enqueue-plan --driver), after the decision
+# reached the log of #41, after the first dependent was rewritten, after the comment on the pull request, after the
+# closing comment of #44. The hook marks the moment in the log of calls.
+declare -A HOOK_AT=(
+    [first-part]='[ "$sub" = "issue create" ]'
+    [decision]='[ "$sub" = "issue comment" ] && [ "${pos[0]}" = 41 ] && [[ "$body" == "🤖 Решение по #44"* ]]'
+    [dependent]='[ "$sub" = "issue edit" ] && [ "${pos[0]}" = 45 ]'
+    [pr-comment]='[ "$sub" = "pr comment" ]'
+    [closing-comment]='[ "$sub" = "issue comment" ] && [ "${pos[0]}" = 44 ] && [[ "$body" == "🤖 Задача разделена"* ]]'
+)
+declare -A HOOK_DO=(
+    [off]='map(if .number == 41 then .labels = [{name: "agent:mvp"}] else . end)'
+    [block-E]='map(if .number == 41 then .labels += [{name: "agent:blocked"}] else . end)'
+    [block-N]='map(if .number == 44 then .labels += [{name: "agent:blocked"}] else . end)'
+)
+hook_after() { # hook_after <at> <change>
+    {
+        printf 'if %s; then\n' "${HOOK_AT[$1]}"
+        printf '    jq %q "$FAKE/issues.json" >"$FAKE/i.tmp"\n' "${HOOK_DO[$2]}"
+        printf '    mv "$FAKE/i.tmp" "$FAKE/issues.json"\n    echo "--- hook" >>"$FAKE/calls"\n    rm -f "$FAKE/after"\nfi\n'
+    } >"$FAKE/after"
+}
+writes_after_hook() { sed -n '/^--- hook$/,$p' "$FAKE/calls" | grep -E '^(issue (create|edit|comment|close)|pr (comment|close)|label create)' || true; }
+# The split of #44 done, each item once: two parts in the checklist, the decision in #41 and #44, the dependents, the
+# pull request commented and closed, #44 closed with one closing comment.
+split_once() {
+    local n41 n44
+    n41="$(jq -r '.[] | select(.number == 41) | [.comments[].body | select(startswith("🤖 Решение по #44"))] | length' "$FAKE/issues.json")"
+    n44="$(jq -r '.[] | select(.number == 44) | [.comments[].body | select(startswith("🤖 Решение по #44") or startswith("🤖 Задача разделена"))] | length' "$FAKE/issues.json")"
+    [ "$(count_issues)" = 11 ] && [ "$(jq '[.[] | select(.body | test("\nЧасть #44\n"))] | length' "$FAKE/issues.json")" = 2 ] &&
+        [ "$(body_of 41 | grep -c 'agent-queue:item key=split-44-')" = 2 ] && [ "$n41" = 1 ] && [ "$n44" = 2 ] &&
+        [ "$(body_of 45 | grep 'Зависит')" = '- [ ] **Зависит от:** #50, #51, #43' ] && [ "$(body_of 46 | grep Зависит)" = "Зависит от #50, #51" ] &&
+        [ "$(comments_of 48)" = 1 ] && [ "$(state_of 48)" = CLOSED ] && [ "$(state_of 44)" = CLOSED ]
+}
+for at in first-part decision dependent pr-comment closing-comment; do
+    for change in off block-E block-N; do
+        world
+        bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
+        hook_after "$at" "$change"
+        : >"$FAKE/calls"
+        run_aq autopilot divide 44
+        check "«$change» after the $at: divide exit 4, #44 open, no write after it (exit $CODE; $(writes_after_hook | head -n 1))" \
+            eval '[ "$CODE" = 4 ] && contains "$ERR" "STOPPED" && grep -qx -- "--- hook" "$FAKE/calls" && [ -z "$(writes_after_hook)" ] && [ "$(state_of 44)" = OPEN ]'
+        if [ "$at" = first-part ]; then
+            same "10 0" "$(count_issues) $(body_of 41 | grep -c 'key=split-44-' || true)" "… one part created, kept, the checklist not changed"
+            check "… stderr names the part created before the stop" contains "$ERR" "#50 «split-44-1»"
+        fi
+        set_labels 41 agent:mvp,agent:autopilot
+        set_labels 44 agent,agent:split
+        run_aq autopilot divide 44
+        check "… switched on again: divide finishes, each part, comment, edit and close once (exit $CODE)" eval '[ "$CODE" = 0 ] && split_once'
+    done
+done
 world
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-# The owner removes agent:autopilot right after the decision reached #44.
-cat >"$FAKE/after" <<'EOF'
-if [ "$sub" = "issue comment" ] && [ "${pos[0]}" = 44 ] && [[ "$body" == "🤖 Решение по #44"* ]]; then
-    jq 'map(if .number == 41 then .labels = [{name: "agent:mvp"}] else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
-    mv "$FAKE/i.tmp" "$FAKE/issues.json"
-    rm -f "$FAKE/after"
-fi
-EOF
-before_45="$(body_of 45)" before_47="$(body_of 47)"
-run_aq autopilot divide 44
-check "switched off after the decision: exit 4, stopped before the dependents (exit $CODE)" \
-    eval '[ "$CODE" = 4 ] && contains "$ERR" "STOPPED before the dependencies of #45"'
-same "$before_45|$before_47|OPEN|OPEN|11" "$(body_of 45)|$(body_of 47)|$(state_of 44)|$(state_of 48)|$(count_issues)" \
-    "… no dependent rewritten, #44 and its pull request open; the parts created before stay"
+printf '{"part_of": 44, "tasks": [{"key": "split-44-1", "title": "t1", "what": "w", "acceptance": ["Тест: a"], "stage": 2},
+    {"key": "split-44-2", "title": "t2", "what": "w", "acceptance": ["Тест: b"], "stage": 2}]}\n' >"$T/parts.json"
+hook_after first-part off
+run_aq enqueue-plan --mvp 41 --driver "$T/parts.json"
+check "enqueue-plan --driver, the autopilot off after the first part: exit 5, the second not created, the checklist unchanged (exit $CODE)" \
+    eval '[ "$CODE" = 5 ] && [ "$(count_issues)" = 10 ] && ! grep -q "^issue edit 41" "$FAKE/calls" && contains "$ERR" "created before the stop and kept — #50 «split-44-1»"'
 set_labels 41 agent:mvp,agent:autopilot
-run_aq autopilot divide 44
-check "switched on again: divide finishes, no second set of parts, each comment once (exit $CODE)" \
-    eval '[ "$CODE" = 0 ] && [ "$(count_issues)" = 11 ] && [ "$(state_of 44)" = CLOSED ] && [ "$(body_of 46 | grep Зависит)" = "Зависит от #50, #51" ] &&
-        [ "$(jq -r ".[] | select(.number == 41) | [.comments[].body | select(startswith(\"🤖 Решение по #44\"))] | length" "$FAKE/issues.json")" = 1 ]'
-world
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-# The owner blocks #41 while the pull request of #44 is being closed.
-cat >"$FAKE/after" <<'EOF'
-if [ "$sub" = "pr comment" ]; then
-    jq 'map(if .number == 41 then .labels += [{name: "agent:blocked"}] else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
-    mv "$FAKE/i.tmp" "$FAKE/issues.json"
-    rm -f "$FAKE/after"
-fi
-EOF
-run_aq autopilot divide 44
-check "the MVP issue blocked meanwhile: exit 4 before #44 is closed, #44 open, no closing comment (exit $CODE)" \
-    eval '[ "$CODE" = 4 ] && contains "$ERR" "STOPPED before closing #44" && [ "$(state_of 44)" = OPEN ] && not contains "$(last_comment 44)" "Задача разделена"'
+run_aq enqueue-plan --mvp 41 --driver "$T/parts.json"
+same '0 ["split-44-2"] ["split-44-1"] 11 2' "$CODE $(jq -c .created <<<"$OUT") $(jq -c .existing <<<"$OUT") $(count_issues) $(body_of 41 | grep -c 'key=split-44-')" \
+    "… on again: only the missing part created, both in the checklist"
 
 echo "# a failed read of #44 before it is closed is an error, never «closed»"
 world
