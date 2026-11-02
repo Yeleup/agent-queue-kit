@@ -50,6 +50,8 @@ echo "# the start skill agent-queue-start and its templates"
 START="$KIT_ROOT/skill/agent-queue-start/SKILL.md"
 check "the start skill is called agent-queue-start" grep -qx 'name: agent-queue-start' "$START"
 START_DESCRIPTION="$(sed -n 's/^description: //p' "$START")"
+check "its description fits the 1024 characters of a skill's frontmatter (${#START_DESCRIPTION})" \
+    eval '[ "${#START_DESCRIPTION}" -gt 100 ] && [ "${#START_DESCRIPTION}" -le 1024 ]'
 for want in "/agent-queue-start" "main checkout" ".agent-queue/config.json" "docs/mvp/" "mvp/spec" "enqueue-plan" "Not for coordinators"; do
     check "its description says when to use it: «$want»" contains "$START_DESCRIPTION" "$want"
 done

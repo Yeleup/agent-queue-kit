@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# The local server of `agent-queue review-doc --pages` (lib/review-doc.sh) and the only way out of its review browser.
+# The local server of `agent-queue review-doc --pages` and `--dir` (lib/review-doc.sh) and the only way out of its review
+# browser.
 #
 #   python3 -I lib/review-doc-server.py [--idle <seconds>] <directory> [<host>:<port>...]
 #
