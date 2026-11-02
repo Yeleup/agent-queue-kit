@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check of install (the command, the coordinator skill and the start skill), bin/activate (switch, rollback, status,
-# the barrier over the projects, the refusal of a non-link where install puts a link), init and doctor, in a fake
-# HOME with fake gh, orca and systemctl. The kit is committed into a throw-away repository with its own `origin`, so
+# the barrier over the projects, the refusal of a non-link where install puts a link), init and doctor (a project
+# without an open MVP issue: one «--» line of the autopilot), in a fake HOME with fake gh, orca and systemctl. The kit is committed into a throw-away repository with its own `origin`, so
 # that bin/activate archives and switches real commits; the check of a prepared copy is replaced by
 # AGENT_QUEUE_ACTIVATE_TEST_CMD (the full suite would run this check inside itself).
 #
@@ -338,6 +338,8 @@ CODE=0
 OUT="$("$AQI" doctor 2>&1)" || CODE=$?
 check "doctor takes a last result file of format 3 (exit $CODE)" eval '[ "$CODE" = 0 ] && contains "$OUT" "— версия 3"'
 same 9 "$(grep -c '^  ок' <<<"$OUT")" "doctor: nine checks ok (kit, gh, config, rule, orca.yaml, automation, watchdog, test results, recorder)"
+same "  --   автопилот: нет открытой задачи «MVP»" "$(grep -E 'автопилот|автоматизация драйвера' <<<"$OUT")" \
+    "doctor: a project without an open MVP issue — one «--» line of the autopilot, no «!!» of it"
 CODE=0
 OUT="$(GH_REPO=evil/other "$AQI" doctor 2>&1)" || CODE=$?
 check "doctor with GH_REPO pointing elsewhere: still healthy, the repository from origin (exit $CODE)" [ "$CODE" = 0 ]

@@ -20,11 +20,20 @@
 #   sync-open          an update of the main checkout has been open and abandoned (agent-queue sync-open: no coordinator
 #                      holds the merge lock) for CLAIMABLE_MINUTES: the coordinator that merged died in its after-merge
 #                      steps and nobody has finished them
+# and per MVP issue #E of the autopilot (an issue of the owner with agent:mvp and agent:autopilot, docs/autopilot.md,
+# «Пределы и остановка»; its counts from `agent-queue autopilot limits <E>`):
+#   autopilot-stalled-<E>  #E is open and not blocked, no task of #E is in progress and none was closed (merged) for
+#                      AUTOPILOT_STALL_HOURS — counted from #E's creation when none was
+#   autopilot-limit-<E>    #E is open and not blocked and its limit per_day or total is reached
+#   autopilot-done-<E>     #E is closed or has agent:blocked while it still has agent:autopilot (the acceptance removes
+#                      the label before it closes #E, so a normal acceptance is silent)
+# A project without an issue labelled agent:autopilot gets none of them. A marker of an #E that lost its label is cleared.
 #
 # A claim made between two checks (and finished before the next) still restarts the claimable countdown: claim writes
 # <cache_dir>/last-claim.
 # A failed GitHub read is never taken for an empty queue (agent-queue has-work: 0 work, 1 none, 2 failed): the queue
-# conditions keep their state until GitHub answers again. While Orca is unreachable it has its own signal, and the
+# conditions keep their state until GitHub answers again, and so do the autopilot conditions after a failed read of
+# theirs. While Orca is unreachable it has its own signal, and the
 # claimable countdown waits for its return.
 #
 # State, the lock and the check log (watchdog.log, one line per check) live in WATCHDOG_STATE_DIR (default
@@ -53,7 +62,11 @@ NOW="${WATCHDOG_NOW:-$(date +%s)}"
 LABEL_QUEUED=agent
 LABEL_ACTIVE=agent:in-progress
 LABEL_BLOCKED=agent:blocked
+LABEL_MVP=agent:mvp
+LABEL_AUTOPILOT=agent:autopilot
 STALE_HOURS="${AGENT_QUEUE_STALE_HOURS:-3}"
+# How long an MVP under the autopilot may go without a task in progress and without a merge.
+AUTOPILOT_STALL_HOURS=6
 STALE_WARN_SECONDS=$((STALE_HOURS * 3600 - 30 * 60))
 # One threshold for every project: it covers an automation every 5 and every 10 minutes.
 CLAIMABLE_MINUTES=20
@@ -138,8 +151,9 @@ HAS_WORK=unknown
 IN_PROGRESS=""
 ACTIVITY=""
 GITHUB_ERROR=""
+GH_OWNER=""
 check_queue() {
-    local err="$STATE_DIR/github.err" status=0 owner issues
+    local err="$STATE_DIR/github.err" status=0 issues
     timeout 90 bash "$QUEUE" has-work >/dev/null 2>"$err" || status=$?
     case "$status" in
         0) HAS_WORK=yes ;;
@@ -149,8 +163,8 @@ check_queue() {
         GITHUB_ERROR="agent-queue has-work, код $status: $(error_line "$err")"
         return 0
     fi
-    if ! owner="$(timeout 30 gh api user --jq .login 2>"$err")" \
-        || ! issues="$(timeout 30 gh issue list -R "$REPO" --state open --label "$LABEL_QUEUED" --author "$owner" \
+    if ! GH_OWNER="$(timeout 30 gh api user --jq .login 2>"$err")" \
+        || ! issues="$(timeout 30 gh issue list -R "$REPO" --state open --label "$LABEL_QUEUED" --author "$GH_OWNER" \
             --limit 1000 --json number,createdAt,author,comments,labels 2>"$err")"; then
         GITHUB_ERROR="gh: $(error_line "$err")"
         return 0
@@ -168,6 +182,26 @@ check_queue() {
     fi
     IN_PROGRESS="$(cut -f1 <<<"$ACTIVITY" | sed '/^$/d' | sort -n)"
     QUEUE_KNOWN=yes
+}
+
+# The MVP issues of the autopilot: every issue of the owner with agent:mvp and agent:autopilot, open or closed, as lines
+# "<number>\t<OPEN|CLOSED>\t<blocked: yes|no>\t<title>" in AUTOPILOT_MVPS. A failed read leaves AUTOPILOT_KNOWN no:
+# the autopilot conditions keep their state.
+AUTOPILOT_KNOWN=no
+AUTOPILOT_MVPS=""
+check_autopilot() {
+    local err="$STATE_DIR/autopilot.err" list
+    if { [ -n "$GH_OWNER" ] || GH_OWNER="$(timeout 30 gh api user --jq .login 2>"$err")"; } \
+        && list="$(timeout 30 gh issue list -R "$REPO" --state all --label "$LABEL_AUTOPILOT" --author "$GH_OWNER" \
+            --limit 100 --json number,title,state,labels 2>"$err")" \
+        && AUTOPILOT_MVPS="$(jq -r --arg mvp "$LABEL_MVP" --arg autopilot "$LABEL_AUTOPILOT" --arg blocked "$LABEL_BLOCKED" '
+            .[] | [.labels[].name] as $names | select(($names | index($mvp)) and ($names | index($autopilot)))
+            | "\(.number)\t\(.state)\t\(if $names | index($blocked) then "yes" else "no" end)\t\(.title | gsub("[\t\n\r]"; " "))"' \
+            <<<"$list" 2>"$err")"; then
+        AUTOPILOT_KNOWN=yes
+    else
+        log "ОШИБКА: задачи «MVP» автопилота не прочитаны: $(error_line "$err")"
+    fi
 }
 
 # The latest run of the automation by time, whatever the order of the page, as {number, status, problem, detail}.
@@ -344,6 +378,61 @@ evaluate_sync() {
     fi
 }
 
+# autopilot-stalled-<E>, autopilot-limit-<E>, autopilot-done-<E> for every MVP issue of the autopilot; the counts of an
+# open one from `agent-queue autopilot limits <E>` (a failure keeps the state of its two conditions).
+evaluate_autopilot() {
+    local err="$STATE_DIR/autopilot.err" line number state blocked title out status=0 held=" " marker since age reached
+    local -a mvps
+    [ "$AUTOPILOT_KNOWN" = yes ] || return 0
+    mapfile -t mvps <<<"$AUTOPILOT_MVPS"
+    for line in "${mvps[@]}"; do
+        [ -n "$line" ] || continue
+        IFS=$'\t' read -r number state blocked title <<<"$line"
+        held="$held$number "
+        if [ "$state" != OPEN ] || [ "$blocked" = yes ]; then
+            signal "autopilot-done-$number" yes "MVP #$number: автопилот остановлен" \
+                "Задача «MVP» #$number «$title» $([ "$state" != OPEN ] && echo закрыта || echo "заблокирована (agent:blocked)"), а метка agent:autopilot на ней стоит: задачи MVP больше не идут под автопилотом. Посмотрите последние комментарии #$number; продолжить — открыть задачу и снять agent:blocked, закончить — снять agent:autopilot."
+            signal "autopilot-stalled-$number" no
+            signal "autopilot-limit-$number" no
+            continue
+        fi
+        signal "autopilot-done-$number" no
+        status=0
+        out="$(timeout 90 bash "$QUEUE" autopilot limits "$number" 2>"$err" </dev/null)" || status=$?
+        if [ "$status" -ne 0 ] || ! since="$(jq -r '.last_closed // .created_at' <<<"$out" 2>>"$err")" \
+            || ! since="$(date -u -d "$since" +%s 2>>"$err")"; then
+            log "ОШИБКА: пределы MVP #$number не прочитаны (agent-queue autopilot limits $number, код $status): $(error_line "$err")"
+            signal "autopilot-stalled-$number" unknown
+            signal "autopilot-limit-$number" unknown
+            continue
+        fi
+        age=$((NOW - since))
+        if [ "$(jq -r '.counts.in_progress' <<<"$out")" = 0 ] && [ "$age" -ge $((AUTOPILOT_STALL_HOURS * 3600)) ]; then
+            signal "autopilot-stalled-$number" yes "MVP #$number: автопилот стоит" \
+                "У MVP #$number «$title» ни одной задачи в работе и ни одного мержа задачи MVP $(duration "$age") ($(jq -r 'if .last_closed then "с последнего закрытия задачи" else "с создания задачи «MVP»" end' <<<"$out")). Проверьте: agent-queue list (held:, agent:split, agent:blocked, waits:), agent-queue autopilot limits $number, автоматизации очереди и драйвера."
+        else
+            signal "autopilot-stalled-$number" no
+        fi
+        reached="$(jq -r '[.reached[] | select(. == "per_day" or . == "total")] | join(",")' <<<"$out")"
+        if [ -z "$(jq -r '.limits // empty' <<<"$out")" ]; then
+            log "пределы MVP #$number не прочитаны: $(jq -r '.problem' <<<"$out")"
+            signal "autopilot-limit-$number" unknown
+        elif [ -n "$reached" ]; then
+            signal "autopilot-limit-$number" yes "MVP #$number: достигнут предел автопилота" \
+                "$(jq -r '[(if .reached | index("per_day") then "взято за сутки \(.counts.per_day) задач из \(.limits.per_day): новые задачи MVP не берутся, пока окно 24 ч не освободит место" else empty end),
+                    (if .reached | index("total") then "всего задач MVP \(.counts.total) из \(.limits.total): новые задачи в MVP не ставятся (enqueue-plan отказывает)" else empty end)]
+                    | join("; ")' <<<"$out"). MVP #$number «$title». Поднять предел — число в блоке «Пределы автопилота» задачи #$number; подробно — agent-queue autopilot limits $number."
+        else
+            signal "autopilot-limit-$number" no
+        fi
+    done
+    for marker in "$STATE_DIR"/active/autopilot-*; do
+        [ -e "$marker" ] || continue
+        number="${marker##*-}"
+        [[ "$held" == *" $number "* ]] || signal "${marker##*/}" no
+    done
+}
+
 evaluate_github() {
     local counter="$STATE_DIR/github-failures" failures
     if [ "$QUEUE_KNOWN" = yes ]; then
@@ -376,10 +465,12 @@ main() {
     check_orca
     check_queue
     check_automation
+    check_autopilot
     log "проверка: orca=$([ "$ORCA_REACHABLE" = yes ] && echo доступна || echo недоступна)" \
         "доступная задача=$(case "$HAS_WORK$QUEUE_KNOWN" in yesyes) echo есть ;; noyes) echo нет ;; *) echo '?' ;; esac)" \
         "в работе=$([ "$QUEUE_KNOWN" = yes ] && numbers "$IN_PROGRESS" || echo '?')" \
-        "автоматизация=$AUTOMATION_SUMMARY"
+        "автоматизация=$AUTOMATION_SUMMARY" \
+        "автопилот=$([ "$AUTOPILOT_KNOWN" = yes ] && numbers "$(cut -f1 <<<"$AUTOPILOT_MVPS")" || echo '?')"
 
     evaluate_github
     evaluate_claimable
@@ -387,6 +478,7 @@ main() {
     signal automation "$AUTOMATION_HOLDS" "$AUTOMATION_TITLE" "$AUTOMATION_BODY"
     evaluate_stale
     evaluate_sync
+    evaluate_autopilot
 }
 
 main "$@"

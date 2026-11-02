@@ -11,7 +11,11 @@
 # the MVP issue and every task (the whole REST listing, page by page, pull requests left out), and a listing that fails
 # on a later page or misses #E is exit 1; a new MVP issue whose body as created (every task «not queued yet») is over
 # 60000 characters and an --mvp that would make the body of #E too long are refused before anything is created; a task
-# allows another package only by a decision of Fable in the log of the MVP.
+# allows another package only by a decision of Fable in the log of the MVP; while #E has agent:autopilot, an --mvp (or
+# a re-run of the plan file) whose new keys would give the MVP more tasks than the limit total of #E — its checklist
+# items, «ещё не в очереди» ones included, plus the new keys — is refused (exit 4) before a label, an issue or an edit,
+# total read from #E every time (raised by the owner: accepted; a broken block: refused), a recovery re-run without a
+# new key is never refused, and without the label the tasks are added as before.
 #
 #   bash tests/enqueue-plan-check.sh
 set -euo pipefail
@@ -29,8 +33,9 @@ cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh over $FAKE/issues.json (issues as `gh issue list --json` prints them, `pr: true` for a pull request) and
 # $FAKE/labels (one name per line); every call is appended to $FAKE/calls. `issue list` stops at --limit (default 30)
-# like gh; `api repos/<repo>/issues?…` is the REST listing (pull requests too, per_page per page, default 30), only its
-# first page without --paginate, every page with it.
+# like gh; `api repos/<repo>/issues?…` is the REST listing (pull requests too, per_page per page, default 30; `labels`
+# applied, `since` not: a superset), only its first page without --paginate, every page with it; `api
+# repos/<repo>/issues/comments?…` the comments of every issue.
 #   $FAKE/fail            a regex: a matching call fails (exit $FAKE/fail-code, default 1) and changes nothing
 #   $FAKE/creates-left    so many more `issue create` succeed, the next ones fail — before the issue exists, or with
 #                         $FAKE/fail-after-create after it was created (an answer lost on the way back)
@@ -70,17 +75,23 @@ read_body() { if [ "$body_file" = - ]; then cat; else cat "$body_file"; fi; }
 json_of() { printf '%s\n' "$@" | jq -R . | jq -sc 'map(select(. != ""))'; }
 case "$sub" in
     "api user") echo '{"login":"owner"}' | emit ;;
+    "api repos/acme/shop/issues/comments?"*)
+        jq -c '[.[] | .number as $n | .comments[] | {issue_url: "https://api.github.com/repos/acme/shop/issues/\($n)",
+            user: {login: .author.login}, body, created_at: .createdAt}]' "$FAKE/issues.json" | emit
+        ;;
     "api repos/acme/shop/issues?"*)
         query="${sub#*\?}"
         param() { tr '&' '\n' <<<"$query" | sed -n "s/^$1=//p"; }
         per_page="$(param per_page)"
         per_page="${per_page:-30}"
         rest="$(jq -c --arg state "$(param state)" --arg creator "$(param creator)" --arg direction "$(param direction)" \
-            --argjson hide "$(cat "$FAKE/hide" 2>/dev/null || echo 0)" '
+            --arg labels "$(param labels)" --argjson hide "$(cat "$FAKE/hide" 2>/dev/null || echo 0)" '
             [.[] | select(.number != $hide)
                 | select(($state | if . == "" then "open" else . end) as $s | $s == "all" or (.state | ascii_downcase) == $s)
                 | select($creator == "" or .author.login == $creator)
-                | {number, title, body, state: (.state | ascii_downcase), user: {login: .author.login}, labels: [.labels[] | {name}]}
+                | [.labels[].name] as $names | select(all($labels | split(",")[] | select(. != ""); . as $l | $names | index($l) != null))
+                | {number, title, body, state: (.state | ascii_downcase), user: {login: .author.login}, labels: [.labels[] | {name}],
+                   created_at: .createdAt, closed_at: (.closedAt // null)}
                   + (if .pr then {pull_request: {url: "x"}} else {} end)]
             | sort_by(.number) | if $direction == "asc" then . else reverse end' "$FAKE/issues.json")"
         total="$(jq length <<<"$rest")"
@@ -102,7 +113,8 @@ case "$sub" in
             echo "gh: Not Found (HTTP 404)" >&2
             exit 1
         fi
-        jq -c '{number, title, body, state: (.state | ascii_downcase), user: {login: .author.login}, labels: [.labels[] | {name}]}
+        jq -c '{number, title, body, state: (.state | ascii_downcase), user: {login: .author.login}, labels: [.labels[] | {name}],
+                created_at: .createdAt, closed_at: (.closedAt // null)}
             + (if .pr then {pull_request: {url: "x"}} else {} end)' <<<"$issue" | emit
         ;;
     "label list") jq -R . "$FAKE/labels" | jq -sc --arg s "$search" 'map(select(. != "" and contains($s)) | {name: .})' | emit ;;
@@ -651,5 +663,67 @@ jq '{tasks: .tasks[:2]}' "$T/plans/many.json" >"$T/plans/two.json"
 run_aq enqueue-plan --mvp 41 "$T/plans/two.json"
 check "--mvp of two of them fits: exit 0, two creates, one edit (exit $CODE)" \
     eval '[ "$CODE" = 0 ] && [ "$(creates)" = 2 ] && [ "$(grep -c "^issue edit 41" "$FAKE/calls")" = 1 ]'
+
+echo "# the limit total of an MVP under the autopilot: enqueue-plan refuses more tasks, before anything is created"
+# tasks <key>...: a plan of --mvp with one task per key, in stage 3.
+tasks() {
+    printf '%s\n' "$@" | jq -R . | jq -sc '{tasks: map({key: ., title: "Доработка \(.)", what: "Доработка.", acceptance: ["Тест: доработка"], stage: 3})}'
+}
+set_total() { # set_total <n>: the number of total in the limits block of #41, as the owner edits it
+    jq --arg t "$1" 'map(if .number == 41 then .body |= sub("`total`: [0-9]+"; "`total`: \($t)") else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
+    mv "$FAKE/i.tmp" "$FAKE/issues.json"
+}
+world
+run_aq enqueue-plan --autopilot "$PLAN"
+check "the plan with --autopilot: #41, five tasks, total 8 (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$(jq .mvp <<<"$OUT")" = 41 ]'
+tasks fix-a fix-b fix-c >"$T/plans/three.json"
+run_aq enqueue-plan --mvp 41 "$T/plans/three.json"
+same '0 ["fix-a","fix-b","fix-c"]' "$CODE $(jq -c .created <<<"$OUT")" "--mvp of three more: eight of eight, accepted"
+tasks fix-d >"$T/plans/one.json"
+LABELS_BEFORE="$(cat "$FAKE/labels")"
+BODY_BEFORE="$(body_of 41)"
+refused "--mvp of a ninth task, total 8" "MVP #41 is under the autopilot (agent:autopilot) and its limit total is 8: it has 8 tasks, the plan adds 1 (fix-d) — 9 in all" \
+    --mvp 41 "$T/plans/one.json"
+same "$LABELS_BEFORE|$BODY_BEFORE|9" "$(cat "$FAKE/labels")|$(body_of 41)|$(count_issues | jq '. - 3')" \
+    "the refusal created no label, no issue and left the checklist of #41 as it was"
+set_total 9
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/one.json"
+same '0 ["fix-d"]' "$CODE $(jq -c .created <<<"$OUT")" "the owner raises total to 9 in #41: the ninth task is accepted (total read from #41 now)"
+set_total 3
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/three.json"
+check "a recovery re-run that brings no new key is never refused, even over total (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ -z "$(writes)" ] && [ "$(jq -c .existing <<<"$OUT")" = "[\"fix-a\",\"fix-b\",\"fix-c\"]" ]'
+run_aq enqueue-plan --autopilot "$PLAN"
+same "0 []" "$CODE $(jq -c .created <<<"$OUT")" "… and so is a re-run of the plan file"
+plan more-keys '.tasks += [{key: "gifts", title: "Подарочная открытка", what: "Открытка к букету.", acceptance: ["Тест: открытка"], stage: 2}]'
+refused "a re-run of the plan file that brings a new key to #41 over total" "it has 9 tasks, the plan adds 1 (gifts) — 10 in all" \
+    "$T/plans/more-keys.json"
+set_total 10
+run_aq enqueue-plan "$T/plans/more-keys.json"
+same '0 ["gifts"]' "$CODE $(jq -c .created <<<"$OUT")" "… accepted once total is 10"
+jq 'map(if .number == 41 then .body |= sub("- `total`: 10"; "- `total`: десять") else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
+mv "$FAKE/i.tmp" "$FAKE/issues.json"
+tasks fix-e >"$T/plans/fix-e.json"
+refused "a limits block the owner broke: --mvp with a new key refused" "its limit total cannot be read: \`total\`: «десять — всего задач MVP" \
+    --mvp 41 "$T/plans/fix-e.json"
+jq 'map(if .number == 41 then .labels |= map(select(.name != "agent:autopilot")) else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
+mv "$FAKE/i.tmp" "$FAKE/issues.json"
+run_aq enqueue-plan --mvp 41 "$T/plans/fix-e.json"
+same '0 ["fix-e"]' "$CODE $(jq -c .created <<<"$OUT")" "without agent:autopilot on #41 the limits do not hold: added as before"
+echo "# total counts the items «ещё не в очереди» of the checklist: planned tasks"
+world
+plan five-of-five '.limits = {total: 5}'
+printf '2\n' >"$FAKE/creates-left"
+run_aq enqueue-plan --autopilot "$T/plans/five-of-five.json"
+rm -f "$FAKE/creates-left"
+same "1 5 1" "$CODE $(body_of 41 | grep -c 'ещё не в очереди') $(count_issues | jq '. - 4')" \
+    "an interrupted run: #41 and one task created, the checklist of #41 lists all five as not queued yet"
+tasks fix-a >"$T/plans/fix-a.json"
+refused "--mvp of a new key while four planned tasks are not created yet" "it has 5 tasks, the plan adds 1 (fix-a) — 6 in all" \
+    --mvp 41 "$T/plans/fix-a.json"
+run_aq enqueue-plan --autopilot "$T/plans/five-of-five.json"
+same "0 4" "$CODE $(jq '.created | length' <<<"$OUT")" "the recovery re-run creates the four: no new key, never refused"
 
 finish

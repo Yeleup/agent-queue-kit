@@ -10,7 +10,20 @@
 # agent:split or one whose last deferral of its author is still to come (an earlier or a stranger's does not count; the
 # last one also beyond the first 100 comments that `gh issue list` gives, read in full only for such an issue),
 # `list` shows the deferral, `owner` reports agent:split as blocked; an issue without the autopilot is claimed as
-# before; a gh failure is exit 1 (has-work 2), never «not under the autopilot», «refused» or «nothing to claim».
+# before; a gh failure is exit 1 (has-work 2), never «not under the autopilot», «refused» or «nothing to claim». The
+# limits of an MVP (docs/autopilot.md, «Пределы и остановка»): a queue without a line «MVP: #E» makes the reads of
+# before and no REST read; a queued task of an MVP is held — claim does not take it (by number: exit 1 naming the
+# limit), has-work does not count it, list shows held:<limit> — while its tasks in progress reach in_progress (blocked,
+# split and closed ones do not count; a stale one is taken over all the same), its tasks claimed within 24 hours reach
+# per_day (closed ones too, a claim after the 100th comment too; a takeover, a stranger's claim and a claim of another
+# issue do not count), or its limits block cannot be read (the rest of the queue goes on); the limits are read from #E
+# every time, #E once per command; two claims seconds apart count each other while the search index lags (REST under
+# the claim lock); without agent:autopilot nothing is held; a failed read of #E, a listing or jq is an error; `autopilot
+# limits <E>` prints the limits, counts, tasks, last close, reached and held, read only; `autopilot task` counts the new
+# attempts and the takeovers of the owner as returns with their history, and `autopilot split` refuses a task with two
+# returns; the lines of the autopilot in `doctor` (every open MVP issue, its label, limits and counts, a broken block,
+# a label agent, the driver's automation «shop: автопилот» only while one has the label, one «--» line without an open
+# MVP issue, «!!» for a failed read).
 #
 #   bash tests/autopilot-check.sh
 set -euo pipefail
@@ -28,10 +41,12 @@ cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh over $FAKE/issues.json (issues as `gh issue view --json` prints them, comments included) and $FAKE/labels (one
 # name per line); every call is appended to $FAKE/calls. The REST forms (`api repos/<repo>/issues/<n>` and its
-# `/comments`) are derived from the same records. Like gh 2.98, `issue list` gives only the first 100 comments of an
-# issue, `issue view` and the REST listing all of them. $FAKE/fail is a regex: a matching call fails (exit 1, HTTP 502)
-# and changes nothing; with $FAKE/fail-page the REST listing of more than 100 comments prints the first page, then
-# fails on the second.
+# `/comments`, the listings `issues?state=…&labels=…&creator=…` and `issues/comments?…` of the repository; `since` is
+# not applied: a superset) are derived from the same records. Like gh 2.98, `issue list` gives only the first 100
+# comments of an issue, `issue view` and the REST listing all of them. $FAKE/fail is a regex: a matching call fails
+# (exit 1, HTTP 502) and changes nothing; with $FAKE/fail-page the REST listing of more than 100 comments prints the
+# first page, then fails on the second. With $FAKE/search.json `issue list` (the search index) answers from it — an
+# index that lags behind the labels — while every other call reads issues.json.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/calls"
 if [ -f "$FAKE/fail" ] && [[ "$*" =~ $(cat "$FAKE/fail") ]]; then
@@ -62,11 +77,25 @@ done
 emit() { if [ -n "$jq_expr" ]; then jq -r "$jq_expr"; else cat; fi; }
 save() { jq -c . >"$FAKE/issues.tmp" && mv "$FAKE/issues.tmp" "$FAKE/issues.json"; }
 json_of() { printf '%s\n' "$@" | jq -R . | jq -sc 'map(select(. != ""))'; }
-rest() { jq -c '{number, title, body, state: (.state | ascii_downcase), user: {login: .author.login}, labels: [.labels[] | {name}]}
-    + (if .pr then {pull_request: {url: "x"}} else {} end)'; }
+REST='{number, title, body, state: (.state | ascii_downcase), user: {login: .author.login}, labels: [.labels[] | {name}],
+    created_at: .createdAt, closed_at: (.closedAt // null)} + (if .pr then {pull_request: {url: "x"}} else {} end)'
+rest() { jq -c "$REST"; }
 issue_of() { jq -c --argjson n "$1" '.[] | select(.number == $n)' "$FAKE/issues.json"; }
 case "$sub" in
     "api user") echo '{"login":"owner"}' | emit ;;
+    "api repos/acme/shop/issues/comments?"*)
+        jq -c '[.[] | .number as $n | .comments[] | {issue_url: "https://api.github.com/repos/acme/shop/issues/\($n)",
+            user: {login: .author.login}, body, created_at: .createdAt}]' "$FAKE/issues.json" | emit
+        ;;
+    "api repos/acme/shop/issues?"*)
+        query="${sub#*\?}"
+        param() { tr '&' '\n' <<<"$query" | sed -n "s/^$1=//p"; }
+        jq -c --arg state "$(param state)" --arg creator "$(param creator)" --arg labels "$(param labels)" "
+            [.[] | select(\$state == \"all\" or (.state | ascii_downcase) == (\$state | if . == \"\" then \"open\" else . end))
+                | select(\$creator == \"\" or .author.login == \$creator)
+                | [.labels[].name] as \$names | select(all(\$labels | split(\",\")[] | select(. != \"\"); . as \$l | \$names | index(\$l) != null))
+                | $REST] | sort_by(.number)" "$FAKE/issues.json" | emit
+        ;;
     "api repos/acme/shop/issues/"*/comments*)
         n="${sub#api repos/acme/shop/issues/}"
         n="${n%%/*}"
@@ -89,6 +118,8 @@ case "$sub" in
     "label list") jq -R . "$FAKE/labels" | jq -sc --arg s "$search" 'map(select(. != "" and contains($s)) | {name: .})' | emit ;;
     "label create") grep -qxF -- "${pos[0]}" "$FAKE/labels" || printf '%s\n' "${pos[0]}" >>"$FAKE/labels" ;;
     "issue list")
+        index="$FAKE/issues.json"
+        [ ! -f "$FAKE/search.json" ] || index="$FAKE/search.json"
         jq -c --arg state "$state" --arg author "$author" --arg search "$search" --argjson labels "$(json_of "${labels[@]}")" '
             [.[] | select(.pr | not) | select($state == "all" or (.state | ascii_downcase) == $state)
                 | select($author == "" or .author.login == $author)
@@ -96,7 +127,7 @@ case "$sub" in
                 | select(all($labels[]; . as $l | $names | index($l) != null))
                 | select(($search | startswith("label:") | not)
                     or any($search | ltrimstr("label:") | split(",")[]; . as $l | $names | index($l) != null))]
-            | sort_by(-.number) | .[:($limit | tonumber)] | map(.comments |= .[:100])' --arg limit "$limit" "$FAKE/issues.json" | emit
+            | sort_by(-.number) | .[:($limit | tonumber)] | map(.comments |= .[:100])' --arg limit "$limit" "$index" | emit
         ;;
     "issue view") issue_of "${pos[0]}" | emit ;;
     "issue edit")
@@ -145,7 +176,17 @@ MVP_BODY='<!-- agent-queue:mvp plan=0123456789abcdef -->
 ## Задачи по этапам
 
 <!-- agent-queue:checklist -->
-<!-- /agent-queue:checklist -->'
+### Этап 1
+- [ ] #42 Задача 42 <!-- agent-queue:item key=auth -->
+<!-- /agent-queue:checklist -->
+
+## Пределы автопилота
+
+<!-- agent-queue:limits -->
+- `in_progress`: 3 — задач MVP в работе одновременно
+- `per_day`: 20 — задач MVP, взятых в работу за сутки
+- `total`: 8 — всего задач MVP, с частями после деления и исправлениями после приёмки
+<!-- /agent-queue:limits -->'
 task_body() { # task_body <mvp> [extra line]
     printf '<!-- agent-queue:mvp-task mvp=%s key=auth stage=1 -->\nMVP: #%s\n%s\n## Что сделать\n\nВход владельца.\n\n## Пакеты\n\nЗадача ставит пакеты: `laravel/breeze`, `acme/forms.v2`. Другой пакет — только по решению Fable, записанному в журнал решений задачи «MVP» #%s (комментарий «🤖 Решение по #N»).\n\nЭтап 1 плана MVP #%s, ключ `auth`.\n' \
         "$1" "$1" "${2:-}" "$1" "$1"
@@ -207,8 +248,8 @@ world
 run_aq autopilot task 42
 check "task of an open MVP issue with agent:autopilot: exit 0, one JSON object (exit $CODE, $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(jq -s length <<<"$OUT")" = 1 ]'
-same '{"issue":42,"mvp":41,"autopilot":true,"reason":null,"part_of":null,"attempts":0,"packages":["laravel/breeze","acme/forms.v2"],"packages_in_task":false,"owner_only":["Аккаунт платёжной системы и его ключи","Домен и почта"]}' \
-    "$OUT" "the state: MVP #41, the packages of «Пакеты», the owner-only list of #41; packages_in_task false by default (shared)"
+same '{"issue":42,"mvp":41,"autopilot":true,"reason":null,"part_of":null,"attempts":0,"packages":["laravel/breeze","acme/forms.v2"],"packages_in_task":false,"owner_only":["Аккаунт платёжной системы и его ключи","Домен и почта"],"takeovers":0,"returns":0,"history":[]}' \
+    "$OUT" "the state: MVP #41, the packages of «Пакеты», the owner-only list of #41; packages_in_task false by default (shared); no returns"
 check "autopilot task changes nothing" [ -z "$(writes)" ]
 run_aq autopilot task 44
 same "true 40" "$(jq -r '"\(.autopilot) \(.part_of)"' <<<"$OUT")" "a part: under the autopilot, part_of the split issue"
@@ -482,5 +523,320 @@ run_aq claim orca:term_a
 check "claim: the second page fails, exit 1, nothing claimed (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$(writes)" ]'
 rm -f "$FAKE/fail-page"
 has_work 0 "the same thread read in full again: work"
+
+echo "# the limits of an MVP under the autopilot: a queue without a line «MVP: #E» reads GitHub as before"
+# limits_world: #41 the MVP under the autopilot (limits in_progress 3, per_day 20, total 8), its queued tasks #60–#64 and
+# the plain issue #43 open; every other task of world() closed.
+limits_world() {
+    world
+    jq --arg t "$(task_body 41)" '. + [range(60; 65) as $n | {number: $n, title: "Задача \($n)", body: $t, state: "OPEN",
+        labels: [{name: "agent"}], author: {login: "owner"}, comments: [], createdAt: "2026-01-02T\($n - 50):00:00Z",
+        updatedAt: "2026-01-02T00:00:00Z"}]' "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+    only_open 43 60 61 62 63 64
+}
+# set_limits <in_progress> <per_day> <total>: the numbers of the limits block of #41, as the owner edits them.
+set_limits() {
+    jq --arg ip "$1" --arg pd "$2" --arg t "$3" 'map(if .number == 41 then .body |= (sub("`in_progress`: [0-9]+"; "`in_progress`: \($ip)")
+        | sub("`per_day`: [0-9]+"; "`per_day`: \($pd)") | sub("`total`: [0-9]+"; "`total`: \($t)")) else . end)' \
+        "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+}
+set_field() { # set_field <number> <jq update of the issue>
+    jq --argjson n "$1" "map(if .number == \$n then $2 else . end)" "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+}
+add_comment_at() { # add_comment_at <number> <author> <body> <ISO time>
+    jq --argjson n "$1" --arg a "$2" --arg b "$3" --arg at "$4" \
+        'map(if .number == $n then .comments += [{author: {login: $a}, body: $b, createdAt: $at}] else . end)' \
+        "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+}
+# working <number> [hours ago]: in progress, claimed by the owner's coordinator then (now by default).
+working() {
+    set_labels "$1" agent,agent:in-progress
+    add_comment_at "$1" owner "🤖 Взял в работу (orca:term_$1). Ветка: \`agent/issue-$1\`." "$(in_hours "-${2:-0}")"
+}
+# rest_reads [pattern]: the REST reads of issues since $FAKE/calls was emptied (the listings, an issue, its comments).
+rest_reads() { grep -cE "^api repos/acme/shop/issues${1:-}" "$FAKE/calls" || true; }
+limits_world
+only_open 43
+: >"$FAKE/calls"
+has_work 0 "a plain queue issue: work"
+same "api user|issue list|pr list|issue list|issue list" "$(cut -d' ' -f1,2 "$FAKE/calls" | paste -sd '|')" \
+    "a queue without a line «MVP: #E»: the reads of before — the user, the states of issues and pull requests, the queue twice"
+same 0 "$(rest_reads)" "… and no REST read of an issue, a listing or comments"
+limits_world
+: >"$FAKE/calls"
+has_work 0 "a plain queue issue next to queued tasks of an MVP: work"
+same 0 "$(rest_reads)" "… without a read of the MVP: a plain candidate is work already"
+: >"$FAKE/calls"
+run_aq claim orca:term_a
+same "0 43 0" "$CODE $(jq -r .number <<<"$OUT") $(rest_reads)" \
+    "claim takes the oldest, the plain #43, without a read of the MVP"
+
+echo "# in_progress: no new task of the MVP while its tasks in progress reach the limit"
+limits_world
+only_open 60 61 62 63
+set_limits 2 20 8
+working 60
+working 61
+: >"$FAKE/calls"
+has_work 1 "two of two tasks of #41 in progress, the others queued: no work"
+same "1 1 1 1" "$(rest_reads '/41$') $(rest_reads '\?state=open&labels=agent:in-progress') $(rest_reads '\?state=all') $(rest_reads '/comments\?since=')" \
+    "has-work reads #41 once for its two queued tasks, and each listing once"
+check "has-work says why (in stderr)" contains "$(cat "$T/hw.err")" "held:in_progress"
+: >"$FAKE/calls"
+run_aq claim orca:term_c
+check "claim: no task taken, exit 3, nothing written (exit $CODE)" eval '[ "$CODE" = 3 ] && [ -z "$(writes)" ]'
+check "claim says the limit holds #62 (stderr)" contains "$ERR" "Issue #62 is not taken: MVP #41 is under the autopilot and holds its new tasks: the limit in_progress is reached: 2 of its tasks are in progress (#60, #61), at most 2"
+run_aq claim orca:term_c 62
+check "claim 62: exit 1, names the limit, nothing written (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "Issue #62 is not claimable: MVP #41" && contains "$ERR" "in_progress" && [ -z "$(writes)" ]'
+run_aq list
+check "list: the queued tasks of #41 held:in_progress (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" $'"'"'#62\tagent\theld:in_progress\t'"'"' && contains "$OUT" $'"'"'#63\tagent\theld:in_progress\t'"'"''
+check "list: the tasks in progress are not marked held" not grep -q $'^#60\t.*held:' <<<"$OUT"
+set_limits 3 20 8
+has_work 0 "the owner raises in_progress to 3 in #41: work again, the limit is read every time"
+run_aq claim orca:term_c
+same "0 62" "$CODE $(jq -r .number <<<"$OUT")" "claim takes #62 under the raised limit"
+set_limits 2 20 8
+set_labels 61 agent,agent:blocked
+set_labels 62 agent
+has_work 0 "a blocked task is not in progress: one of two, work"
+set_labels 61 agent,agent:split
+has_work 0 "a task handed over to splitting is not in progress either"
+set_field 61 '.state = "CLOSED"'
+has_work 0 "nor is a closed one"
+set_labels 61 agent,agent:in-progress
+set_field 61 '.state = "OPEN"'
+has_work 1 "#61 back in progress: no work again"
+echo "# in_progress: a stale task (takeover of a silent coordinator) is counted and stays claimable"
+limits_world
+only_open 60 61 62
+set_limits 2 20 8
+set_labels 60 agent,agent:in-progress
+working 61
+has_work 0 "#60 in progress without a word for 3 hours (stale) and #61: the limit is reached, the takeover is work"
+run_aq claim orca:term_d
+same "0 60 true" "$CODE $(jq -r '"\(.number) \(.stale)"' <<<"$OUT")" "claim takes over the stale #60"
+has_work 1 "then #62 is held: two in progress"
+echo "# in_progress: two claims seconds apart count each other (REST under the claim lock, not the search index)"
+limits_world
+only_open 60 62 63
+set_limits 2 20 8
+working 60
+cp "$FAKE/issues.json" "$FAKE/search.json"
+run_aq claim orca:term_a
+same "0 62" "$CODE $(jq -r .number <<<"$OUT")" "the first claim takes #62 (one of two in progress)"
+check "the search index still shows #62 queued" eval 'jq -e "any(.[]; .number == 62 and (.labels | map(.name) | index(\"agent:in-progress\") | not))" "$FAKE/search.json" >/dev/null'
+: >"$FAKE/calls"
+run_aq claim orca:term_b
+check "the second claim seconds later takes nothing: #62 is in progress, #63 held — two of two (exit $CODE)" \
+    eval '[ "$CODE" = 3 ] && [ -z "$(writes)" ] && contains "$ERR" "2 of its tasks are in progress (#60, #62)"'
+has_work 1 "has-work, with the index lagging: no work either"
+rm -f "$FAKE/search.json"
+
+echo "# per_day: tasks of the MVP taken within the last 24 hours"
+limits_world
+only_open 61 62 63
+set_limits 3 2 8
+add_comment_at 60 owner "🤖 Взял в работу (orca:term_x). Ветка: \`agent/issue-60\`." "$(in_hours -5)"
+set_field 60 '.state = "CLOSED" | .closedAt = "2026-01-03T00:00:00Z"'
+add_comment_at 61 owner "🤖 Взял в работу (orca:term_y), продолжаю с существующей ветки \`agent/issue-61\`." "$(in_hours -23)"
+has_work 1 "#60 (closed since) and #61 (released since) taken within 24 hours, at most 2: no work"
+run_aq claim orca:term_c
+check "claim: nothing taken, the limit per_day named (exit $CODE)" eval '[ "$CODE" = 3 ] && contains "$ERR" "the limit per_day is reached: 2 of its tasks were taken within the last 24 hours (#60, #61), at most 2"'
+run_aq list
+check "list: #62 and #63 held:per_day" eval 'contains "$OUT" $'"'"'#62\tagent\theld:per_day\t'"'"' && contains "$OUT" $'"'"'#63\tagent\theld:per_day\t'"'"''
+set_field 61 '.comments = []'
+add_comment_at 61 owner "🤖 Взял в работу (orca:term_y). Ветка: \`agent/issue-61\`." "$(in_hours -25)"
+has_work 0 "#61 taken 25 hours ago: out of the window, one of two, work"
+add_comment_at 61 owner "🤖 Предыдущий координатор молчал больше 3 ч — задачу забрал orca:term_z и продолжает." "$(in_hours -1)"
+add_comment_at 61 stranger "🤖 Взял в работу (orca:term_s). Ветка: \`agent/issue-61\`." "$(in_hours -1)"
+add_comment_at 62 owner "Текст. 🤖 Взял в работу не в начале." "$(in_hours -1)"
+add_comment_at 43 owner "🤖 Взял в работу (orca:term_p). Ветка: \`agent/issue-43\`." "$(in_hours -1)"
+has_work 0 "a takeover, a stranger's claim, a claim not at the start and a claim of a plain issue are no takes of #41: work"
+run_aq autopilot limits 41
+same '1 [60]' "$(jq -c '"\(.counts.per_day) \(.tasks_taken)"' -r <<<"$OUT")" "autopilot limits: only #60 taken within the day"
+jq --arg at "$(in_hours -2)" 'map(if .number == 61 then .comments += [range(120) | {author: {login: "owner"}, body: "Заметка \(. + 1).", createdAt: $at}] else . end)' \
+    "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+add_comment_at 61 owner "🤖 Взял в работу (orca:term_w), продолжаю с существующей ветки \`agent/issue-61\`." "$(in_hours -1)"
+has_work 1 "a claim after the 120th comment of #61 counts (the whole thread): two of two, no work"
+
+echo "# a limits block the owner broke: the tasks of that MVP are held, the rest of the queue goes on"
+limits_world
+only_open 43 60 61 62
+set_field 41 '.body |= sub("- `per_day`: 20"; "- `per_day`: двадцать")'
+working 60
+set_labels 61 agent,agent:in-progress
+: >"$FAKE/calls"
+run_aq claim orca:term_a 62
+check "claim 62: exit 1, «its limits cannot be read» naming per_day (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "its limits cannot be read" && contains "$ERR" "per_day" && [ -z "$(writes)" ]'
+run_aq list
+check "list: #62 held:limits" contains "$OUT" $'#62\tagent\theld:limits\t'
+run_aq claim orca:term_a
+same "0 43" "$CODE $(jq -r .number <<<"$OUT")" "claim takes the plain #43: the other tasks of the queue go on"
+run_aq claim orca:term_a
+same "0 61 true" "$CODE $(jq -r '"\(.number) \(.stale)"' <<<"$OUT")" "and takes over the stale #61 of the MVP: a takeover is no new take"
+has_work 1 "only #62 left, held by the broken block: no work"
+set_field 41 '.body |= sub("<!-- /agent-queue:limits -->"; "")'
+run_aq autopilot limits 41
+same "null true" "$(jq -r '"\(.limits) \(.problem | test("markers"))"' <<<"$OUT")" "the end marker gone: no limits, the problem named"
+set_labels 41 agent:mvp
+has_work 0 "the label agent:autopilot removed: no limits, #62 is work as before"
+run_aq claim orca:term_a
+same "0 62" "$CODE $(jq -r .number <<<"$OUT")" "and claimed as before"
+
+echo "# a failed read of the limits is an error, never «not held» or «held»"
+limits_world
+only_open 60 61
+working 60
+for fail in '^api repos/acme/shop/issues/41$' '^api repos/acme/shop/issues\?state=open' '^api repos/acme/shop/issues\?state=all' \
+    '^api repos/acme/shop/issues/comments\?'; do
+    printf '%s' "$fail" >"$FAKE/fail"
+    has_work 2 "has-work, «$fail» fails: exit 2"
+    : >"$FAKE/calls"
+    run_aq claim orca:term_a
+    check "claim, «$fail» fails: exit 1, nothing claimed (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$(writes)" ]'
+    run_aq list
+    same 1 "$CODE" "list, «$fail» fails: exit 1"
+    run_aq autopilot limits 41
+    check "autopilot limits, «$fail» fails: exit 1, nothing on stdout" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ]'
+done
+rm -f "$FAKE/fail"
+mkdir -p "$T/jqfail"
+cat >"$T/jqfail/jq" <<EOF
+#!/usr/bin/env bash
+# jq that fails on the program of the limits (mvp_state) and works otherwise.
+case "\$*" in *'mvp_state(\$n'*) echo "jq: broken" >&2; exit 5 ;; esac
+exec $(command -v jq) "\$@"
+EOF
+chmod +x "$T/jqfail/jq"
+CODE=0
+PATH="$T/jqfail:$PATH" bash "$AQ" has-work >/dev/null 2>&1 || CODE=$?
+same 2 "$CODE" "jq fails counting the tasks of the MVP: has-work exits 2"
+
+echo "# autopilot limits <E>: the limits and the counts, read only"
+limits_world
+only_open 60 61 62
+working 60 2
+working 61 30
+set_labels 61 agent
+set_field 62 '.state = "CLOSED" | .closedAt = "2026-01-05T10:00:00Z"'
+add_comment_at 62 owner "🤖 Взял в работу (orca:term_62). Ветка: \`agent/issue-62\`." "$(in_hours -3)"
+set_limits 1 2 1
+: >"$FAKE/calls"
+run_aq autopilot limits 41
+check "exit 0, one JSON object (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && [ "$(jq -s length <<<"$OUT")" = 1 ]'
+same '{"mvp":41,"autopilot":true,"reason":null,"blocked":false,"limits":{"in_progress":1,"per_day":2,"total":1},"problem":null,"counts":{"in_progress":1,"per_day":2,"total":1},"tasks_in_progress":[60],"tasks_taken":[60,62],"last_closed":"2026-01-05T10:00:00Z","reached":["in_progress","per_day","total"],"held":["in_progress","per_day"]}' \
+    "$(jq -c 'del(.title, .state, .created_at)' <<<"$OUT")" \
+    "the limits of #41, its counts (the checklist has one item), the tasks behind them, its last close; total never holds a claim"
+same "MVP: Задача 41|open|2026-01-01T00:00:01Z" "$(jq -r '"\(.title)|\(.state)|\(.created_at)"' <<<"$OUT" | sed 's/^Задача 41/MVP: Задача 41/')" \
+    "… and the title, state and creation of #41"
+check "autopilot limits changes nothing" [ -z "$(writes)" ]
+set_labels 41 agent:mvp
+run_aq autopilot limits 41
+same 'false [] ["in_progress","per_day","total"] 1' "$(jq -c '"\(.autopilot) \(.held) \(.reached) \(.counts.in_progress)"' -r <<<"$OUT")" \
+    "without agent:autopilot: not under the autopilot, nothing held; the counts are read all the same"
+run_aq autopilot limits 43
+check "a plain issue: exit 0, not an MVP issue, no limits" \
+    eval '[ "$CODE" = 0 ] && contains "$(jq -r .reason <<<"$OUT")" "has no label agent:mvp" && [ "$(jq -c .limits <<<"$OUT")" = null ]'
+run_aq autopilot limits 999
+check "no such issue: exit 1" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "#999 is not an issue"'
+run_aq autopilot limits x
+same 1 "$CODE" "not a number: exit 1"
+run_aq autopilot limits 41 42
+same 1 "$CODE" "an extra argument: exit 1"
+
+echo "# looping: new attempts and takeovers are returns; a task started anew twice is not split"
+world
+add_comment 42 owner '🤖 Новая попытка (orca:term_a): конфликт ребейза в app/Order.php исполнитель не разрешил — задача делается заново от свежего origin/master.'
+add_comment 42 owner '🤖 Отложено до 2026-01-01T00:00:00Z: кончились лимиты агентов.'
+add_comment 42 owner '🤖 Взял в работу (orca:term_b), продолжаю с существующей ветки `agent/issue-42`.'
+add_comment 42 owner '🤖 Перехват подтверждён (orca:term_b).'
+add_comment 42 stranger '🤖 Предыдущий координатор молчал больше 3 ч — задачу забрал orca:term_s и продолжает.'
+run_aq autopilot task 42
+same "1 0 1" "$(jq -r '"\(.attempts) \(.takeovers) \(.returns)"' <<<"$OUT")" \
+    "a new attempt is a return; a deferral, a claim after it, a confirmation and a stranger's takeover are not"
+: >"$FAKE/calls"
+run_aq autopilot split 42 "$T/reason.md"
+same "0 agent,agent:split" "$CODE $(labels_of 42)" "one return: split as before"
+world
+add_comment 42 owner '🤖 Новая попытка (orca:term_a): конфликт ребейза в app/Order.php исполнитель не разрешил — задача делается заново от свежего origin/master.'
+add_comment 42 owner '🤖 Предыдущий координатор молчал больше 3 ч — задачу забрал orca:term_c и продолжает с ветки `agent/issue-42`.'
+run_aq autopilot task 42
+same "1 1 2" "$(jq -r '"\(.attempts) \(.takeovers) \(.returns)"' <<<"$OUT")" "a new attempt and a takeover: two returns"
+same '[["attempt","orca:term_a"],["takeover","orca:term_c"]]' "$(jq -c '[.history[] | [.kind, .by]]' <<<"$OUT")" \
+    "history: each return with its kind and coordinator, oldest first"
+check "history: the time and the first line of each comment" \
+    eval '[ "$(jq -r ".history[1].text" <<<"$OUT")" = "🤖 Предыдущий координатор молчал больше 3 ч — задачу забрал orca:term_c и продолжает с ветки \`agent/issue-42\`." ] && [[ "$(jq -r ".history[0].at" <<<"$OUT")" =~ ^[0-9]{4}-.*Z$ ]]'
+: >"$FAKE/calls"
+run_aq autopilot split 42 "$T/reason.md"
+check "split of a task started anew twice: exit 4, nothing written, says so (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$OUT" ] && [ -z "$(writes)" ] && contains "$ERR" "was started anew 2 times (new attempts: 1, takeovers: 1)"'
+run_aq autopilot decide 42 question "$T/decision.md"
+same 0 "$CODE" "decide stays as it is for such a task"
+
+echo "# doctor: the lines of the autopilot"
+cat >"$T/bin/orca" <<'EOF'
+#!/usr/bin/env bash
+# Fake Orca CLI: automations list from $FAKE/automations.json (none by default); $FAKE/orca-fail makes it fail.
+[ ! -f "$FAKE/orca-fail" ] || exit 1
+case "$*" in
+    "automations list --json") cat "$FAKE/automations.json" 2>/dev/null || echo '{"ok":true,"result":{"automations":[]}}' ;;
+    *) echo "fake orca: unexpected $*" >&2; exit 99 ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\nexit 3\n' >"$T/bin/systemctl"
+chmod +x "$T/bin/orca" "$T/bin/systemctl"
+# doctor_autopilot: the autopilot lines of `agent-queue doctor` (the other checks fail in this throw-away project).
+doctor_autopilot() { bash "$AQ" doctor 2>&1 | grep -E 'автопилот|автоматизация драйвера' || true; }
+driver() { # driver <enabled>: the automation of the driver, «shop: автопилот»
+    jq -n --argjson on "$1" '{ok: true, result: {automations: [{id: "auto-1", name: "shop: очередь агентов", enabled: true},
+        {id: "auto-2", name: "shop: автопилот", enabled: $on}]}}' >"$FAKE/automations.json"
+}
+world
+only_open 42 44 45
+OUT="$(doctor_autopilot)"
+same "$(sort <<'EOF'
+  ок   автопилот: задача «MVP» #41 «Задача 41» — метка agent:autopilot стоит, автопилот включён
+  ок   автопилот #41: в работе 2 из 3, взято за сутки 0 из 20, всего задач 1 из 8
+  ок   автопилот: задача «MVP» #46 «Задача 46» — метки agent:autopilot нет, задачи идут обычной очередью
+  ок   автопилот #46: в работе 0 из 3, взято за сутки 0 из 20, всего задач 1 из 8
+  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит (драйвер — задача 6 плана автопилота)
+EOF
+)" "$(sort <<<"$OUT")" "doctor: every open MVP issue of the owner (not the stranger's #49), its label, limits and counts; the driver missing is «!!»"
+same "  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит (драйвер — задача 6 плана автопилота)" \
+    "$(tail -n 1 <<<"$OUT")" "doctor: the driver's line comes after the MVP issues"
+driver true
+check "doctor: the driver enabled is «ок»" contains "$(doctor_autopilot)" "  ок   автоматизация драйвера «shop: автопилот»: включена"
+driver false
+check "doctor: the driver disabled is «!!» with the command to enable it" \
+    contains "$(doctor_autopilot)" "  !!   автоматизация драйвера «shop: автопилот» выключена — orca automations edit auto-2 --enabled"
+touch "$FAKE/orca-fail"
+check "doctor: the automations not read — the driver «!!» too" contains "$(doctor_autopilot)" "  !!   автоматизация драйвера «shop: автопилот» не прочитана"
+rm -f "$FAKE/orca-fail"
+set_field 41 '.body |= sub("- `total`: 8"; "- `total`: восемь")'
+set_field 46 '.body |= sub("<!-- agent-queue:limits -->"; "")'
+OUT="$(doctor_autopilot)"
+check "doctor: a broken limits block under the autopilot is «!!» naming the problem" \
+    contains "$OUT" "  !!   автопилот #41: блок «Пределы автопилота» не прочитан (\`total\`: «восемь"
+check "doctor: without the label it is «--»: the limits do not hold" \
+    contains "$OUT" "  --   автопилот #46: блок «Пределы автопилота» не прочитан (its limits markers"
+set_labels 41 agent:mvp,agent:autopilot,agent
+check "doctor: an MVP issue with the label agent is «!!»" contains "$(doctor_autopilot)" "  !!   автопилот: задача «MVP» #41 «Задача 41» с меткой agent"
+set_labels 41 agent:mvp
+set_field 46 '.state = "CLOSED"'
+OUT="$(doctor_autopilot)"
+same "  --   автоматизация драйвера «shop: автопилот»: ни у одной открытой задачи «MVP» нет agent:autopilot" "$(tail -n 1 <<<"$OUT")" \
+    "doctor: no open MVP issue with agent:autopilot — the driver is «--»"
+set_field 41 '.state = "CLOSED"'
+same "  --   автопилот: нет открытой задачи «MVP»" "$(doctor_autopilot)" "doctor: no open MVP issue — one «--» line, no «!!»"
+printf '^issue list .*agent:mvp' >"$FAKE/fail"
+same "  !!   автопилот: открытые задачи «MVP» не прочитаны (gh api user, gh issue list --label agent:mvp: gh auth status)" \
+    "$(doctor_autopilot)" "doctor: the MVP issues not read — «!!», never «no MVP issue»"
+world
+printf '^api repos/acme/shop/issues/41$' >"$FAKE/fail"
+check "doctor: autopilot limits fails — «!!» naming it" contains "$(doctor_autopilot)" "  !!   автопилот #41: пределы не прочитаны (agent-queue autopilot limits 41, код 1)"
+rm -f "$FAKE/fail"
 
 finish

@@ -15,8 +15,10 @@
 #                  the commands for the owner. It commits nothing and creates nothing in Orca or systemd; a repeat
 #                  finishes an interrupted run. Exit 0 or 1.
 #   doctor [--all] changes nothing; one line per check: «ок», «!!» (to fix) or «--» (not applicable). --all: every project
-#                  of the projects file, one line «ещё на своей копии» for a project without a config. Exit 0: all is
-#                  well, 4: something to fix, 1: an error.
+#                  of the projects file, one line «ещё на своей копии» for a project without a config. The autopilot of
+#                  an MVP (doctor_autopilot): every open MVP issue, its label agent:autopilot, its limits and counts
+#                  (`agent-queue autopilot limits`) and, while one has the label, the driver's automation; a project
+#                  without an open MVP issue gets one «--» line. Exit 0: all is well, 4: something to fix, 1: an error.
 #
 # Environment for tests: AGENT_QUEUE_KIT_HOME (~/.local/share/agent-queue-kit), AGENT_QUEUE_PROJECTS (the projects file).
 set -euo pipefail
@@ -274,7 +276,7 @@ orca_hooks() {
 
 # doctor_project <main>: the checks of one project; its config is read here.
 doctor_project() {
-    local main="$1" resolved repo name escaped auto label labels status latest version rule_out warnings seen recorder open
+    local main="$1" resolved repo name escaped auto automations label labels status latest version rule_out warnings seen recorder open
     printf '%s  %s\n' "$(basename "$main")" "$main"
     if [ ! -f "$main/.agent-queue/config.json" ]; then
         if [ -f "$main/.ai/skills/implement-review/queue.sh" ]; then na "ещё на своей копии очереди"; else bad "нет .agent-queue/config.json — agent-queue init"; fi
@@ -314,7 +316,9 @@ doctor_project() {
         bad "orca.yaml: нет scripts.setup или scripts.archive (подготовка и удаление worktree)"
     fi
     name="$(jq -r .automation.name <<<"$resolved")"
-    if auto="$(timeout 20 orca automations list --json 2>/dev/null | jq -c --arg n "$name" '[.result.automations[]? | select(.name == $n)] | first // empty')"; then
+    automations=""
+    if automations="$(timeout 20 orca automations list --json 2>/dev/null)" \
+        && auto="$(jq -c --arg n "$name" '[.result.automations[]? | select(.name == $n)] | first // empty' <<<"$automations")"; then
         if [ -z "$auto" ]; then
             bad "автоматизация «$name» не найдена — команду печатает agent-queue init"
         else
@@ -333,8 +337,10 @@ doctor_project() {
             fi
         fi
     else
+        automations=""
         bad "автоматизации Orca не прочитаны (orca automations list)"
     fi
+    doctor_autopilot "$main" "$repo" "$(jq -r .project <<<"$resolved")" "$automations"
     escaped="$(systemd-escape --path "$main" 2>/dev/null || true)"
     if [ -n "$escaped" ] && systemctl --user is-active --quiet "agent-queue-watchdog@$escaped.timer" 2>/dev/null; then
         ok "сторож: таймер agent-queue-watchdog@… активен"
@@ -368,6 +374,73 @@ doctor_project() {
         else
             bad "полная копия старой очереди в .ai/skills/implement-review рядом с конфигом кита: удалить при переходе"
         fi
+    fi
+}
+
+# doctor_autopilot <main> <repo> <project> <orca automations list JSON, empty when it was not read>: the lines of the
+# autopilot of an MVP (docs/autopilot.md, «Пределы и остановка»). Every open MVP issue of the owner (label agent:mvp):
+# its number and title, the label agent:autopilot, a label agent or a missing marker of enqueue-plan («!!»); its limits
+# and counts from `agent-queue autopilot limits` («!!» for a limits block that cannot be read while the label is on);
+# then, while an open MVP issue has the label, the driver's automation «<project>: автопилот» (task 6 of the plan) —
+# «!!» when it is missing or disabled. Without an open MVP issue one «--» line and nothing else; a failed read is «!!»
+# naming it, never «no MVP issue».
+doctor_autopilot() {
+    local main="$1" repo="$2" project="$3" automations="$4" owner list rows line number title on agent marker status out
+    local driver="$3: автопилот" any=no auto
+    local -a mvps
+    if ! owner="$(timeout 30 gh api user --jq .login 2>/dev/null)" \
+        || ! list="$(timeout 30 gh issue list -R "$repo" --state open --label agent:mvp --author "$owner" --limit 100 \
+            --json number,title,labels,body 2>/dev/null)" \
+        || ! rows="$(jq -r '.[] | [.labels[]?.name] as $l | select($l | index("agent:mvp"))
+            | [.number, (.title | gsub("[\t\n\r]"; " ")), ($l | index("agent:autopilot") != null), ($l | index("agent") != null),
+               ((.body // "") | test("<!-- agent-queue:mvp plan=[0-9a-f]{16} -->") and test("<!-- agent-queue:checklist -->"))]
+            | map(tostring) | join("\t")' <<<"$list" 2>/dev/null)"; then
+        bad "автопилот: открытые задачи «MVP» не прочитаны (gh api user, gh issue list --label agent:mvp: gh auth status)"
+        return 0
+    fi
+    if [ -z "$rows" ]; then
+        na "автопилот: нет открытой задачи «MVP»"
+        return 0
+    fi
+    mapfile -t mvps <<<"$rows"
+    for line in "${mvps[@]}"; do
+        IFS=$'\t' read -r number title on agent marker <<<"$line"
+        [ "$on" = false ] || any=yes
+        if [ "$agent" = true ]; then
+            bad "автопилот: задача «MVP» #$number «$title» с меткой agent — координаторы возьмут её как задачу: снять метку agent"
+        elif [ "$marker" = false ]; then
+            bad "автопилот: задача «MVP» #$number «$title» без маркеров enqueue-plan (<!-- agent-queue:mvp plan=… --> и чек-листа)"
+        else
+            ok "автопилот: задача «MVP» #$number «$title» — $([ "$on" = true ] && echo "метка agent:autopilot стоит, автопилот включён" || echo "метки agent:autopilot нет, задачи идут обычной очередью")"
+        fi
+        status=0
+        out="$(cd "$main" && timeout 90 "$KIT/bin/agent-queue" autopilot limits "$number" 2>/dev/null)" || status=$?
+        if [ "$status" -ne 0 ]; then
+            bad "автопилот #$number: пределы не прочитаны (agent-queue autopilot limits $number, код $status)"
+        elif [ "$(jq -r '.limits == null' <<<"$out")" = true ]; then
+            if [ "$on" = true ]; then
+                bad "автопилот #$number: блок «Пределы автопилота» не прочитан ($(jq -r .problem <<<"$out")) — новые задачи MVP не берутся, пока владелец не исправит его в задаче #$number"
+            else
+                na "автопилот #$number: блок «Пределы автопилота» не прочитан ($(jq -r .problem <<<"$out")); без метки agent:autopilot пределы не действуют"
+            fi
+        else
+            ok "автопилот #$number: $(jq -r 'def n: if . == null then "?" else tostring end;
+                "в работе \(.counts.in_progress | n) из \(.limits.in_progress), взято за сутки \(.counts.per_day | n) из \(.limits.per_day), всего задач \(.counts.total | n) из \(.limits.total)"
+                + (if .reached == [] then "" else "; достигнуто: \(.reached | join(", "))" end)' <<<"$out")"
+        fi
+    done
+    if [ "$any" = no ]; then
+        na "автоматизация драйвера «$driver»: ни у одной открытой задачи «MVP» нет agent:autopilot"
+    elif [ -z "$automations" ]; then
+        bad "автоматизация драйвера «$driver» не прочитана (orca automations list)"
+    elif ! auto="$(jq -c --arg n "$driver" '[.result.automations[]? | select(.name == $n)] | first // empty' <<<"$automations" 2>/dev/null)"; then
+        bad "автоматизация драйвера «$driver» не прочитана (orca automations list)"
+    elif [ -z "$auto" ]; then
+        bad "автоматизация драйвера «$driver» не найдена — без неё застрявшие задачи MVP никто не делит (драйвер — задача 6 плана автопилота)"
+    elif [ "$(jq -r '.enabled == true' <<<"$auto")" != true ]; then
+        bad "автоматизация драйвера «$driver» выключена — orca automations edit $(jq -r .id <<<"$auto") --enabled"
+    else
+        ok "автоматизация драйвера «$driver»: включена"
     fi
 }
 

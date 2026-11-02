@@ -240,7 +240,7 @@ Release the workers and delete the task worktree — and every worktree of a fai
 
 Use when: a question the issue and docs cannot answer; a dependency change; a change to `.agent-queue/`; 3 failed attempts of the same step; review still `changes` after the rounds step 5 allows; a rebase conflict the implementer cannot resolve; an update of the main checkout that stays `pending`; exhausted agent limits.
 
-**Autopilot first.** When the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` right before blocking — every time, never from an earlier answer. `autopilot` true: read [references/autopilot.md](references/autopilot.md) and do what it says for this case — Fable decides, a new attempt, the hand-over to splitting (`agent:split`, worktrees kept), a deferral, or this block after all. `autopilot` false, or no such line: block as below.
+**Autopilot first.** When the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` right before blocking — every time, never from an earlier answer. `autopilot` true: read [references/autopilot.md](references/autopilot.md) and do what it says for this case — Fable decides, a new attempt, the hand-over to splitting (`agent:split`, worktrees kept), a deferral, or this block after all (a task already split or started anew twice — `part_of`, `returns` — is blocked with the history of its attempts). `autopilot` false, or no such line: block as below.
 
 1. Make sure the implementer's last work is pushed to `<branch>`; release the merge lock if you hold it.
 2. Release the workers and delete the worktree like in step 8 — the work is on `<branch>`; a predecessor's worktree that step 1 has not verified stays for the next takeover.
