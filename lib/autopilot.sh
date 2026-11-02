@@ -56,38 +56,41 @@
 #                                     {issue, comment}; exit 4 for an issue that is neither
 #   autopilot automation              print the command that creates the driver's automation «<project>: автопилот»
 #   autopilot worktree <mvp-issue> [--remove]
-#                                     the driver's own worktree of the acceptance of #E, <cache_dir>/autopilot/
-#                                     acceptance-<E>: one left by an earlier run removed, a new one detached at a freshly
-#                                     fetched origin/<base>, autopilot.app.setup of the config run in it; JSON {mvp, path,
-#                                     sha}. --remove: removed (git worktree remove), JSON {mvp, path, removed}. GitHub is
-#                                     not read
+#                                     the driver's worktree of the acceptance of #E, <cache_dir>/autopilot/
+#                                     acceptance-<E>: one an earlier run left removed, a new one detached at a
+#                                     freshly fetched origin/<base>, autopilot.app.setup of the config run in it;
+#                                     JSON {mvp, path, sha}. --remove: removed (git worktree remove), JSON {mvp,
+#                                     path, removed}. GitHub is not read
 #   autopilot acceptance <mvp-issue> [fixes|ready|stop <text-file|->]
-#                                     the acceptance of #E (docs/autopilot.md, «Приёмка»). Without a subcommand: where it
-#                                     stands, JSON {mvp, title, autopilot, reason, blocked, step, tasks, all_closed, open,
-#                                     started, ended, rounds, failed, round, outcome, exhausted, saved, app, request};
-#                                     changes nothing. fixes: the Codex acceptance did not pass — the driver's tasks for
-#                                     what failed ({"summary", "tasks": 1–10 tasks of a plan file without key}) checked
-#                                     and saved once (keys accept-<n>-<k>), enqueued (enqueue-plan --mvp --driver), the
-#                                     round comment «🤖 Приёмка MVP не прошла: раунд <r> из 2 …» posted once; JSON {mvp,
-#                                     step, round, tasks, comment}. ready: it passed — «🤖 MVP готов к вашей приёмке …»
-#                                     with the text and the stand of autopilot.app posted once, then agent:blocked; JSON
-#                                     {mvp, step, comment, blocked}. stop: it did not pass in 2 rounds — «🤖 Приёмка MVP
-#                                     не прошла за 2 раунда …» with the remainder posted once, then agent:blocked; JSON
-#                                     {mvp, step, comment, blocked}. Each needs the step «приёмка <n>» started and not
-#                                     ended and #E under the autopilot without agent:blocked, read again right before each
-#                                     write: exit 4 otherwise (and when the outcome of this step is another, fixes after the
-#                                     2 rounds, stop before them, ready with a task of #E open) — nothing more changed;
-#                                     exit 5 when fixes refuses the answer (nothing saved) or #E refuses the tasks (its
-#                                     limit total, its checklist; nothing created)
-#   autopilot accept <mvp-issue>      the owner accepts the MVP: needs «🤖 MVP готов к вашей приёмке» of the step of the
-#                                     current number of tasks and no open task of #E; agent:autopilot and agent:blocked
-#                                     removed, then «🤖 MVP принят владельцем …» posted once, then #E closed; JSON {mvp,
-#                                     step, accepted, already, labels_removed, comment, closed}; #E closed by an earlier
-#                                     accept: already, nothing changed; exit 4 when it may not be accepted (nothing changed)
-#   autopilot resume <mvp-issue>      the autopilot goes on after the owner's remarks were enqueued: agent:blocked removed
-#                                     from #E; JSON {mvp, unblocked}; exit 4 when #E is not under the autopilot, or its
-#                                     last acceptance outcome (ready or stop) names the current number of tasks — no
-#                                     task was added since
+#                                     the acceptance of #E (docs/autopilot.md, «Приёмка»). Without a subcommand:
+#                                     where it stands, JSON {mvp, title, autopilot, reason, blocked, step, tasks,
+#                                     all_closed, open, started, ended, running, rounds, failed, round, outcome,
+#                                     exhausted, ready, saved, app, request}; changes nothing. fixes: the Codex
+#                                     acceptance did not pass — the driver's tasks for what failed ({"summary",
+#                                     "tasks": 1–10 tasks of a plan file without key}) checked and saved once (keys
+#                                     accept-<n>-<k>), enqueued (enqueue-plan --mvp --driver), the round comment
+#                                     «🤖 Приёмка MVP не прошла: раунд <r> из 2 …» posted once; JSON {mvp, step,
+#                                     round, tasks, comment}. ready: it passed — «🤖 MVP готов к вашей приёмке …»
+#                                     with the text and the stand of autopilot.app posted once, then agent:blocked;
+#                                     JSON {mvp, step, comment, blocked}. stop: it did not pass in 2 rounds —
+#                                     «🤖 Приёмка MVP не прошла за 2 раунда …» with the remainder posted once, then
+#                                     agent:blocked; JSON {mvp, step, comment, blocked}. Each needs a step
+#                                     «приёмка <n>» started and not ended and #E under the autopilot without
+#                                     agent:blocked, read again right before each write: exit 4 otherwise (and when
+#                                     the step has another outcome already, fixes after the 2 rounds, stop before
+#                                     them, ready with a task of #E open or added since) — nothing more changed;
+#                                     exit 5 when fixes refuses the answer (nothing saved) or #E refuses the tasks
+#                                     (its limit total, its checklist; nothing created)
+#   autopilot accept <mvp-issue>      the owner accepts the MVP: needs «🤖 MVP готов к вашей приёмке» of the step
+#                                     of the current number of tasks and no open task of #E; agent:autopilot and
+#                                     agent:blocked removed, then «🤖 MVP принят владельцем …» posted once, then #E
+#                                     closed; JSON {mvp, step, accepted, already, labels_removed, comment, closed};
+#                                     #E closed by an earlier accept: already, nothing changed; exit 4 when it may
+#                                     not be accepted (nothing changed)
+#   autopilot resume <mvp-issue>      the autopilot goes on after the owner's remarks were enqueued: agent:blocked
+#                                     removed from #E; JSON {mvp, unblocked}; exit 4 when #E is not under the
+#                                     autopilot, or its last acceptance outcome (ready or stop) names the current
+#                                     number of tasks — no task was added since
 #
 # Every command changes GitHub only under the conditions it names; a failure of gh, git or jq is an error (exit 1; 2 for
 # has-work), never «no work», «not due», «free» or «refused»: the output of every gh, git or jq call is taken in an
@@ -128,8 +131,8 @@ DRIVER_KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 #   acceptance_marks the outcomes of the acceptance among the comments of an MVP issue: {kind: ready|round|stopped, n,
 #                    round, at, i}
 #   acceptance_state the answer of `autopilot acceptance` (but saved and app)
-#   fixes_errors     what is wrong with the driver's answer for the tasks of a failed acceptance; fixes_plan — the answer
-#                    as an enqueue-plan file
+#   fixes_errors     what is wrong with the driver's answer for the tasks of a failed acceptance; fixes_plan — the
+#                    answer as an enqueue-plan file
 DRIVER_JQ='
 def step_marks($owner):
     [.[] | select(.user == $owner) | . as $c | ((.body // "") | split("\n")[0] | sub("\r$"; ""))
@@ -206,14 +209,14 @@ def driver_state($n; $owner; $labels; $now; $lease; $lease_seconds; $summary_sec
        work: (if $reason != null or $blocked then []
               else [(if $unfinished != [] then "unfinished" else empty end), (if $split != [] then "split" else empty end),
                     (if $now >= $next then "summary" else empty end), (if $acceptance_due then "acceptance" else empty end)] end)};
-# Over [MVP issue #$n as `gh api` JSON, its comments, the open issues of the owner (REST_ISSUE_JQ)]: where its acceptance
-# stands. The step is «приёмка <n>», <n> the tasks of #E now (its checklist items); started/ended — its latest mark;
-# running — the acceptance step whose latest mark is a start (the latest such), null when none: the step the driver
-# runs — the tasks of a round change <n>, never the step they belong to; failed — the round comments since the last
-# outcome for the owner (ready or stopped), the rounds of this cycle; outcome — what was posted for the running step
-# (the step of <n> when none runs) already; round — its round, or the round a failure now would be; exhausted — no
-# outcome yet and the rounds of this cycle used up: a failure now is a stop; ready — «🤖 MVP готов к вашей приёмке» of
-# the step of <n> is there; request — the criteria for review-app.
+# Over [MVP issue #$n as `gh api` JSON, its comments, the open issues of the owner (REST_ISSUE_JQ)]: where its
+# acceptance stands. The step is «приёмка <n>», <n> the tasks of #E now (its checklist items); started/ended — its
+# latest mark; running — the acceptance step whose latest mark is a start (the latest such), null when none: the step
+# the driver runs — the tasks of a round change <n>, never the step they belong to; failed — the round comments since
+# the last outcome for the owner (ready or stopped), the rounds of this cycle; outcome — what was posted for the
+# running step (the step of <n> when none runs) already; round — its round, or the round a failure now would be;
+# exhausted — no outcome yet and the rounds of this cycle used up: a failure now is a stop; ready — «🤖 MVP готов к
+# вашей приёмке» of the step of <n> is there; request — the criteria for review-app.
 def acceptance_state($n; $owner; $labels; $rounds):
     .[0] as $m | (.[1] | numbered) as $comments | .[2] as $open
     | [$open[] | select(task_of($n; $owner))] as $tasks
@@ -1054,7 +1057,7 @@ cmd_autopilot_automation() {
         'gsub("\\{\\{name\\}\\}"; $name) | gsub("\\{\\{trigger\\}\\}"; $trigger) | gsub("\\{\\{main\\}\\}"; $main)' "$template"
 }
 
-# --- the acceptance of an MVP (docs/autopilot.md, «Приёмка») ------------------------------------------------------------
+# --- the acceptance of an MVP (docs/autopilot.md, «Приёмка») -----------------------------------------------------
 
 # accept_worktree <E>: the driver's worktree of the acceptance of #E.
 accept_worktree() { printf '%s/autopilot/acceptance-%s\n' "$CACHE_DIR" "$1"; }

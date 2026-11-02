@@ -15,7 +15,8 @@
 #                                     {mvp, mvp_created, autopilot, tasks, created, existing}; exit 4 when the plan or #E
 #                                     is refused (nothing created, reasons on stderr) — also when #E has agent:autopilot
 #                                     and the plan's keys new to #E would take it over the limit total of #E; with
-#                                     --driver (the driver of the autopilot, `autopilot divide`) exit 5 when — read under
+#                                     --driver (the driver of the autopilot: `autopilot divide`, `autopilot acceptance …
+#                                     fixes`) exit 5 when — read under
 #                                     its lock before anything is created, and again right before each of its writes —
 #                                     #E is not under the autopilot or has agent:blocked, or the part_of #N is not open
 #                                     with agent:split and without agent:blocked: nothing more is created or changed,
