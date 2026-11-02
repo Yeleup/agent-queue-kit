@@ -5,9 +5,13 @@
 # markers, the checklist and the limits of the MVP issue; nothing created for a refused plan (bad JSON, duplicate key,
 # unknown dependency, cycle, missing or unknown field, a dependency line in a text) or a refused --mvp; a re-run after
 # gh failed on the way (before a create, after a create, at the checklist) creates only what is missing; --mvp appends
-# tasks and checklist items to an existing MVP and keeps its ticks and limits; a gh failure is exit 1, never 0 or 4; and
-# the existing queue commands (list, has-work, claim) never take the MVP issue for a queue item while the plan's tasks
-# are claimable in dependency order.
+# tasks and checklist items to an existing MVP and keeps its ticks and limits; a gh failure is exit 1, never 0 or 4; the
+# existing queue commands (list, has-work, claim) never take the MVP issue for a queue item while the plan's tasks are
+# claimable in dependency order; with more than 1000 newer issues of the owner a re-run (plain and --mvp) still finds
+# the MVP issue and every task (the whole REST listing, page by page, pull requests left out), and a listing that fails
+# on a later page or misses #E is exit 1; a new MVP issue whose body as created (every task «not queued yet») is over
+# 60000 characters and an --mvp that would make the body of #E too long are refused before anything is created; a task
+# allows another package only by a decision of Fable in the log of the MVP.
 #
 #   bash tests/enqueue-plan-check.sh
 set -euo pipefail
@@ -24,10 +28,14 @@ mkdir -p "$HOME" "$T/bin" "$FAKE" "$T/plans"
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh over $FAKE/issues.json (issues as `gh issue list --json` prints them, `pr: true` for a pull request) and
-# $FAKE/labels (one name per line); every call is appended to $FAKE/calls.
+# $FAKE/labels (one name per line); every call is appended to $FAKE/calls. `issue list` stops at --limit (default 30)
+# like gh; `api repos/<repo>/issues?…` is the REST listing (pull requests too, per_page per page, default 30), only its
+# first page without --paginate, every page with it.
 #   $FAKE/fail            a regex: a matching call fails (exit $FAKE/fail-code, default 1) and changes nothing
 #   $FAKE/creates-left    so many more `issue create` succeed, the next ones fail — before the issue exists, or with
 #                         $FAKE/fail-after-create after it was created (an answer lost on the way back)
+#   $FAKE/fail-page       the REST listing prints its first page, then fails (a page lost on the way)
+#   $FAKE/hide            an issue number the REST listing leaves out (a listing that is not complete)
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/calls"
 if [ -f "$FAKE/fail" ] && [[ "$*" =~ $(cat "$FAKE/fail") ]]; then
@@ -36,10 +44,12 @@ if [ -f "$FAKE/fail" ] && [[ "$*" =~ $(cat "$FAKE/fail") ]]; then
 fi
 sub="${1:-} ${2:-}"
 shift 2 || shift "$#"
-jq_expr="" state=open author="" search="" title="" body_file="" body="" labels=() add_labels=() pos=()
+jq_expr="" state=open author="" search="" title="" body_file="" body="" limit=30 paginate=no labels=() add_labels=() pos=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        -R | --limit | --color | --description | --json) shift 2 ;;
+        -R | --color | --description | --json) shift 2 ;;
+        --limit) limit="$2"; shift 2 ;;
+        --paginate) paginate=yes; shift ;;
         --jq) jq_expr="$2"; shift 2 ;;
         --state) state="$2"; shift 2 ;;
         --author) author="$2"; shift 2 ;;
@@ -60,6 +70,31 @@ read_body() { if [ "$body_file" = - ]; then cat; else cat "$body_file"; fi; }
 json_of() { printf '%s\n' "$@" | jq -R . | jq -sc 'map(select(. != ""))'; }
 case "$sub" in
     "api user") echo '{"login":"owner"}' | emit ;;
+    "api repos/acme/shop/issues?"*)
+        query="${sub#*\?}"
+        param() { tr '&' '\n' <<<"$query" | sed -n "s/^$1=//p"; }
+        per_page="$(param per_page)"
+        per_page="${per_page:-30}"
+        rest="$(jq -c --arg state "$(param state)" --arg creator "$(param creator)" --arg direction "$(param direction)" \
+            --argjson hide "$(cat "$FAKE/hide" 2>/dev/null || echo 0)" '
+            [.[] | select(.number != $hide)
+                | select(($state | if . == "" then "open" else . end) as $s | $s == "all" or (.state | ascii_downcase) == $s)
+                | select($creator == "" or .author.login == $creator)
+                | {number, title, body, state: (.state | ascii_downcase), user: {login: .author.login}, labels: [.labels[] | {name}]}
+                  + (if .pr then {pull_request: {url: "x"}} else {} end)]
+            | sort_by(.number) | if $direction == "asc" then . else reverse end' "$FAKE/issues.json")"
+        total="$(jq length <<<"$rest")"
+        page=0
+        while :; do
+            jq -c --argjson p "$page" --argjson s "$per_page" '.[$p * $s:($p + 1) * $s]' <<<"$rest" | emit
+            page=$((page + 1))
+            { [ "$paginate" = yes ] && [ $((page * per_page)) -lt "$total" ]; } || break
+            if [ -f "$FAKE/fail-page" ]; then
+                echo "HTTP 502: Bad Gateway (fake, page $((page + 1)))" >&2
+                exit 1
+            fi
+        done
+        ;;
     "api repos/"*)
         n="${sub##*/}"
         issue="$(jq -c --argjson n "$n" '.[] | select(.number == $n)' "$FAKE/issues.json")"
@@ -105,7 +140,7 @@ case "$sub" in
                 | select(all($labels[]; . as $l | $names | index($l) != null))
                 | select(($search | startswith("label:") | not)
                     or any($search | ltrimstr("label:") | split(",")[]; . as $l | $names | index($l) != null))]
-            | sort_by(-.number)' "$FAKE/issues.json" | emit
+            | sort_by(-.number) | .[:($limit | tonumber)]' --arg limit "$limit" "$FAKE/issues.json" | emit
         ;;
     "issue view") jq -c --argjson n "${pos[0]}" '.[] | select(.number == $n)' "$FAKE/issues.json" | emit ;;
     "issue edit")
@@ -219,12 +254,18 @@ MVP: #41
 
 ## Пакеты
 
-Новых пакетов задача не ставит. Другой пакет — только по решению, записанному в журнал решений задачи «MVP» #41 (комментарий «🤖 Решение по #N»).
+Новых пакетов задача не ставит. Другой пакет — только по решению Fable, записанному в журнал решений задачи «MVP» #41 (комментарий «🤖 Решение по #N»).
 
 Этап 2 плана MVP #41, ключ `orders-list`.
 EOF
 )" "$(body_of 45)" "the body of a task: its key marker, MVP and dependency lines, the text, criteria, packages and stage"
 check "auth: its packages" grep -qF 'Задача ставит пакеты: `laravel/breeze`.' <(body_of 42)
+for n in 42 43 44 45 46; do
+    check "#$n: another package only by a decision of Fable in the log of #41" \
+        grep -qF 'Другой пакет — только по решению Fable, записанному в журнал решений задачи «MVP» #41' <(body_of "$n")
+done
+check "the issues of the owner are read from the REST listing to its last page, oldest first" \
+    grep -qF 'api repos/acme/shop/issues?state=all&creator=owner&sort=created&direction=asc&per_page=100 --paginate' "$FAKE/calls"
 same "<!-- agent-queue:mvp plan=$PLAN_ID -->" "$(body_of 41 | head -n 1)" "the MVP issue: the marker of its plan (from the title) first"
 for want in "https://github.com/acme/shop/tree/master/docs/mvp" "## Критерии приёмки MVP" \
     "Покупатель выбирает букет, оформляет заказ и видит его статус." "Владелец видит заказы в панели." \
@@ -433,7 +474,7 @@ same 3 "$(count_issues)" "nothing was created by a usage error"
 
 echo "# gh fails: exit 1, never 0 or 4"
 world
-printf '^issue list\n' >"$FAKE/fail"
+printf '^api repos/acme/shop/issues[?]\n' >"$FAKE/fail"
 : >"$FAKE/calls"
 run_aq enqueue-plan "$PLAN"
 check "the listing of the issues fails: exit 1, nothing created (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ]'
@@ -516,5 +557,99 @@ echo "# two open MVP issues of one plan: refused"
 jq '. + [(.[] | select(.number == 41) | .number = 70)]' "$FAKE/issues.json" >"$FAKE/i.tmp"
 mv "$FAKE/i.tmp" "$FAKE/issues.json"
 refused "two open MVP issues of the plan" "several open MVP issues of this plan: #41, #70" "$PLAN"
+
+echo "# a long history: the MVP issue and its tasks are older than the newest 1000 issues of the owner"
+world
+run_aq enqueue-plan "$PLAN"
+check "the plan: exit 0 (exit $CODE)" [ "$CODE" = 0 ]
+run_aq enqueue-plan --mvp 41 "$T/plans/more.json"
+check "--mvp: exit 0, orders-filter #47 and reviews #48 (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.tasks[\"orders-filter\"], .tasks.reviews]" <<<"$OUT")" = "[47,48]" ]'
+# 1060 newer issues and pull requests of the owner (every 20th a pull request); the pull request #1000 carries the
+# marker of a task «delivery» of #41 — a pull request is no task.
+jq '. + [range(49; 1109) as $n | {number: $n, title: "Заметка \($n)", body: "", state: "CLOSED", labels: [], author: {login: "owner"},
+        createdAt: "2026-01-02T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z", comments: [], pr: ($n % 20 == 0)}]
+    | map(if .number == 1000 then .body = "<!-- agent-queue:mvp-task mvp=41 key=delivery stage=3 -->\nMVP: #41" | .state = "OPEN" else . end)' \
+    "$FAKE/issues.json" >"$FAKE/i.tmp"
+mv "$FAKE/i.tmp" "$FAKE/issues.json"
+same "" "$(gh issue list -R acme/shop --state all --author owner --limit 1000 --json number --jq '.[] | select(.number <= 48) | .number')" \
+    "the MVP issue and its tasks are not among the newest 1000 issues of the owner"
+: >"$FAKE/calls"
+run_aq enqueue-plan "$PLAN"
+same '{"mvp":41,"mvp_created":false,"autopilot":false,"tasks":{"orders-list":45,"auth":42,"catalog":43,"orders":44,"status":46},"created":[],"existing":["auth","catalog","orders","orders-list","status"]}' \
+    "$OUT" "a long history, the plan again: exit $CODE, the MVP issue and every task found"
+same "" "$(writes)" "a long history, the plan again: no second MVP issue, no task twice, no edit"
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/more.json"
+same '{"mvp":41,"mvp_created":false,"autopilot":false,"tasks":{"reviews":48,"orders-filter":47},"created":[],"existing":["orders-filter","reviews"]}' \
+    "$OUT" "a long history, --mvp again: exit $CODE, both tasks found"
+same "" "$(writes)" "a long history, --mvp again: nothing written"
+cat >"$T/plans/later.json" <<'EOF2'
+{"tasks": [{"key": "delivery", "title": "Доставка букета", "what": "Выбор времени доставки.", "acceptance": ["Тест: время доставки сохраняется"],
+  "depends_on": ["auth", "reviews"], "stage": 3}]}
+EOF2
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/later.json"
+same '{"mvp":41,"mvp_created":false,"autopilot":false,"tasks":{"delivery":1109},"created":["delivery"],"existing":[]}' \
+    "$OUT" "a long history, --mvp with a task on old keys: exit $CODE, created (the pull request with its marker is no task)"
+same "MVP: #41|Зависит от #42, #48" "$(body_of 1109 | sed -n '2,3p' | paste -sd '|')" "delivery: the numbers of the old tasks auth and reviews"
+check "the checklist of #41 gets delivery in stage 3" grep -qxF -- '- [ ] #1109 Доставка букета <!-- agent-queue:item key=delivery -->' <(section 41 checklist)
+same 8 "$(section 41 checklist | grep -c 'agent-queue:item')" "the checklist of #41: every task once (5 + 2 + 1)"
+# #1109 is on the last of the 12 pages of the listing, #41 on the first.
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/later.json"
+check "a long history, --mvp again: delivery (on the last page of the listing) found, nothing written (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c .existing <<<"$OUT")" = "[\"delivery\"]" ] && [ -z "$(writes)" ]'
+touch "$FAKE/fail-page"
+: >"$FAKE/calls"
+run_aq enqueue-plan "$PLAN"
+check "the listing fails after its first page: exit 1, nothing written (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ]'
+rm -f "$FAKE/fail-page"
+printf '41\n' >"$FAKE/hide"
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/later.json"
+check "a listing without #41: exit 1, «the listing is incomplete», nothing written (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ] && contains "$ERR" "the listing is incomplete"'
+rm -f "$FAKE/hide"
+
+echo "# a new MVP issue: its body is checked as it is created (every task «not queued yet»), to the character"
+world
+# The edit of the checklist fails: the MVP issue keeps the body it was created with.
+printf '^issue edit\n' >"$FAKE/fail"
+run_aq enqueue-plan "$PLAN"
+rm -f "$FAKE/fail"
+same 5 "$(body_of 41 | grep -c 'ещё не в очереди')" "the MVP issue as created lists its five tasks as not queued yet (exit $CODE)"
+# The body as the command makes it ends with a line feed, which the fake drops: «\n» + k letters more in the criteria
+# make it CREATED + 2 + k characters long.
+CREATED="$(issue 41 | jq '.body | length')"
+world
+plan edge ".acceptance += \"\\n\" + (\"я\" * $((60000 - CREATED - 2)))"
+run_aq enqueue-plan "$T/plans/edge.json"
+check "a body of 60000 characters as created: exit 0, the MVP issue made (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$(jq .mvp <<<"$OUT")" = 41 ]'
+world
+plan over ".acceptance += \"\\n\" + (\"я\" * $((60000 - CREATED - 1)))"
+refused "a body of 60001 characters as created (with the numbers of the tasks it would be shorter)" \
+    "the body of the MVP issue would be longer than 60000 characters" "$T/plans/over.json"
+
+echo "# --mvp that would make the body of the MVP issue too long: refused before anything is created"
+world
+jq -n '{title: "Большой MVP", acceptance: ([range(1; 1701) | "Критерий приёмки MVP номер \(.)."] | join("\n")), owner_only: [],
+    limits: {total: 1000}, tasks: [{key: "base", title: "Основа", what: "Основа магазина.", acceptance: ["Тест: основа"], stage: 1}]}' \
+    >"$T/plans/big.json"
+run_aq enqueue-plan "$T/plans/big.json"
+check "a plan with long criteria: exit 0, the MVP issue #41 (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$(jq .mvp <<<"$OUT")" = 41 ]'
+check "its body is over 55000 characters, below 60000" eval '[ "$(issue 41 | jq ".body | length")" -gt 55000 ] && [ "$(issue 41 | jq ".body | length")" -le 60000 ]'
+jq -n '{tasks: [range(1; 61) | {key: "extra-\(.)", title: "Дополнительная задача номер \(.) плана", what: "Доработка.",
+    acceptance: ["Тест: доработка"], stage: 2}]}' >"$T/plans/many.json"
+BIG_BODY="$(body_of 41)"
+refused "--mvp of 60 tasks over the size of #41" "#41: with the tasks of the plan in its checklist its body would be" --mvp 41 "$T/plans/many.json"
+check "the refusal names the limit" contains "$ERR" "more than 60000"
+same "$BIG_BODY" "$(body_of 41)" "the body of #41 is unchanged"
+same 2 "$(count_issues | jq '. - 3')" "no task of the refused plan was created"
+jq '{tasks: .tasks[:2]}' "$T/plans/many.json" >"$T/plans/two.json"
+: >"$FAKE/calls"
+run_aq enqueue-plan --mvp 41 "$T/plans/two.json"
+check "--mvp of two of them fits: exit 0, two creates, one edit (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(creates)" = 2 ] && [ "$(grep -c "^issue edit 41" "$FAKE/calls")" = 1 ]'
 
 finish

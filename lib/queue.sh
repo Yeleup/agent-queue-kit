@@ -422,7 +422,7 @@ def task_body($mvp; $deps):
     + "\n## Критерии приёмки\n\n\(.acceptance | map("- \(.)") | join("\n"))\n"
     + "\n## Пакеты\n\n"
     + (if (.packages // []) == [] then "Новых пакетов задача не ставит." else "Задача ставит пакеты: \(.packages | map("`\(.)`") | join(", "))." end)
-    + " Другой пакет — только по решению, записанному в журнал решений задачи «MVP» #\($mvp) (комментарий «🤖 Решение по #N»).\n"
+    + " Другой пакет — только по решению Fable, записанному в журнал решений задачи «MVP» #\($mvp) (комментарий «🤖 Решение по #N»).\n"
     + "\nЭтап \(.stage) плана MVP #\($mvp), ключ `\(.key)`.\n";
 def item_line($check; $number; $title; $key):
     "- [\($check)] \(if $number == null then "\($title) — ещё не в очереди" else "#\($number) \($title)" end) <!-- agent-queue:item key=\($key) -->";
@@ -453,8 +453,10 @@ def mvp_body($id; $docs; $limits; $entries):
        "", "## Журнал решений", "",
        "Решения автопилота — комментарии «🤖 Решение по #N» в этой задаче: их пишут координаторы и драйвер автопилота."]
     | join("\n") + "\n";
-# The problems of a plan, one per line: its fields, then (only when they are right) a cycle and the sizes of the bodies.
-def plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day):
+# The problems of a plan, one per line: its fields, then (only when they are right) a cycle and the sizes of the bodies
+# (a new MVP issue is checked as it is created, every task «not queued yet», and with the longest numbers; an existing
+# one by cmd_enqueue_plan, with mvp_update).
+def plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day; $docs):
     plan_errors($with_mvp; $mvp; $known) as $errors
     | if $errors != [] then $errors[]
       else
@@ -462,8 +464,9 @@ def plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day):
         (.tasks[] | select((task_body(999999999; [(.depends_on // [])[] | 999999999]) | length) > $max)
             | "task «\(.key)»: its issue body would be longer than \($max) characters"),
         (if $with_mvp then empty
-         else select((mvp_body("0000000000000000"; "https://github.com/"; plan_limits($in_progress; $per_day);
-                [.tasks[] | {key, stage, title, number: 999999999}]) | length) > $max)
+         else . as $plan
+            | select(any((null, 999999999) as $n | $plan | mvp_body("0000000000000000"; $docs; plan_limits($in_progress; $per_day);
+                [.tasks[] | {key, stage, title, number: $n}]) | length; . > $max))
             | "the body of the MVP issue would be longer than \($max) characters"
          end)
       end;
@@ -500,6 +503,12 @@ def plan_entries($numbers; $others):
     (.tasks | topo) as $order
     | [$order[] as $k | .tasks[] | select(.key == $k) | {key, stage, title, number: $numbers[$k]}]
       + [$others[] | select(.key as $k | $order | index([$k]) == null) | {key, stage, title, number}];
+# Over [plan, others, MVP issue as `gh api` JSON]: its body with every task of the plan ($numbers: the issue of each
+# key, a key without one is «not queued yet») and of the MVP in the checklist, as {changed, body, length}.
+def mvp_update($numbers):
+    .[0] as $plan | .[1] as $others | (.[2].body // "") as $b
+    | ($b | checklist_update($plan | plan_entries($numbers; $others))) as $new
+    | {changed: ($new != $b), body: $new, length: ($new | length)};
 # Over an issue of `gh api repos/<repo>/issues/<n>`: why it is not an open MVP issue of enqueue-plan, nothing when it is.
 def mvp_problem($n; $owner; $label):
     if has("pull_request") then "#\($n) is a pull request, not an MVP issue"
@@ -509,7 +518,7 @@ def mvp_problem($n; $owner; $label):
     elif ((.body // "") | test("<!-- agent-queue:mvp plan=[0-9a-f]{16} -->") | not) then "#\($n) has no marker <!-- agent-queue:mvp plan=… -->: not an MVP issue of enqueue-plan"
     elif ((.body // "") | checklist_parse) == null then "#\($n): its checklist markers <!-- agent-queue:checklist --> and <!-- /agent-queue:checklist --> are missing, repeated or out of order"
     else empty end;
-# Over `gh issue list` JSON: the open MVP issues of the plan with id $id, and the tasks of MVP $mvp (any state) by number.
+# Over owner_issues JSON: the open MVP issues of the plan with id $id, and the tasks of MVP $mvp (any state) by number.
 def plan_mvps($id; $owner):
     [.[] | select(.author.login == $owner and .state == "OPEN" and ((.body // "") | contains("<!-- agent-queue:mvp plan=\($id) -->"))) | .number] | sort;
 def mvp_tasks($mvp; $owner):
@@ -536,13 +545,34 @@ refuse() {
     answer 4
 }
 
+# The docs/mvp/ folder of the project on its base branch, linked from the MVP issue.
+mvp_docs_url() { printf 'https://github.com/%s/tree/%s/docs/mvp\n' "$REPO" "$BASE"; }
+
 # check_plan <plan> <with_mvp> <mvp> <known keys JSON>: refuses a plan that has a problem (plan_problems).
 check_plan() {
     local problems
     problems="$(plan_jq -r --argjson with_mvp "$2" --argjson mvp "$3" --argjson known "$4" --argjson max "$BODY_MAX" \
-        --argjson in_progress "$MVP_IN_PROGRESS" --argjson per_day "$MVP_PER_DAY" \
-        'plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day)' <<<"$1")"
+        --argjson in_progress "$MVP_IN_PROGRESS" --argjson per_day "$MVP_PER_DAY" --arg docs "$(mvp_docs_url)" \
+        'plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day; $docs)' <<<"$1")"
     [ -z "$problems" ] || refuse "$problems"
+}
+
+# mvp_update <plan> <numbers JSON> <others JSON> <MVP issue JSON>: {changed, body, length} (PLAN_JQ mvp_update). The
+# texts go through stdin, never the command line, which takes at most 128 KiB in one argument.
+mvp_update() {
+    printf '%s\n' "$1" "$3" "$4" | plan_jq -c -s --argjson numbers "$2" 'mvp_update($numbers)'
+}
+
+# owner_issues: every issue the owner opened in the repository, closed ones included, as [{number, state (OPEN or
+# CLOSED), title, body, author: {login}}] by number. The REST listing is read to its last page (gh api --paginate follows
+# the pages until there is no next one; a page that fails fails the command): not the search index, which lags behind a
+# create, nor a list that stops at a limit, after which an old issue would read as «not created yet». Oldest first, so
+# that an issue created meanwhile only adds to the last page; pull requests are left out.
+owner_issues() {
+    gh api "repos/$REPO/issues?state=all&creator=$OWNER&sort=created&direction=asc&per_page=100" --paginate \
+        --jq '.[] | select(has("pull_request") | not)
+            | {number, state: (.state | ascii_upcase), title, body: (.body // ""), author: {login: .user.login}}' \
+        | jq -c -s 'unique_by(.number)'
 }
 
 # issue_rest N: issue N of the repository as `gh api` JSON, nothing when there is none (404); any other failure is an
@@ -577,16 +607,17 @@ label_present() {
 
 # enqueue-plan [--mvp <E>] [--autopilot] <plan-file>. The plan (format: lib/help.sh, docs/autopilot.md) is checked
 # whole before anything is created: a refusal is exit 4 with nothing created. Then, under a lock of the clone, the
-# open MVP issue of the plan (or #E) and its tasks are read from a listing of the owner's issues — not from the search
-# index, which lags behind a create — every missing issue is created with exactly one request (a retried create could
-# duplicate it), in dependency order, and the checklist of the MVP issue gets every task. A failure on the way is exit 1:
+# open MVP issue of the plan (or #E) and its tasks are read from every issue of the owner (owner_issues) — not from the
+# search index, which lags behind a create — the body of an existing MVP issue is checked with the new checklist items,
+# every missing issue is created with exactly one request (a retried create could duplicate it), in dependency order,
+# and the checklist of the MVP issue gets every task. A failure on the way is exit 1:
 # the same command again creates only what is missing, since every task carries its key and the MVP issue the id of its
 # plan. Prints {mvp, mvp_created, autopilot, tasks: {<key>: <number>}, created: [<key>], existing: [<key>]}.
 cmd_enqueue_plan() {
     local usage="usage: agent-queue enqueue-plan [--mvp <E>] [--autopilot] <plan-file>"
     local mvp="" with_mvp=false autopilot=no file="" raw plan listing mvp_json problem id="" found others dups numbers
-    local order key title body url number entries current updated has_autopilot mvp_created=false created='[]'
-    local existing='[]' to_create present known changed
+    local order key title body url number current updated has_autopilot mvp_created=false created='[]'
+    local existing='[]' to_create present known changed longest size
     local -a labels
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -631,7 +662,7 @@ cmd_enqueue_plan() {
     flock -w 300 9 || die "Another enqueue-plan holds $(common_dir)/agent-enqueue-plan.lock."
 
     # Every issue of the owner, closed ones included: a task done since an interrupted run must not come again.
-    listing="$(gh issue list -R "$REPO" --state all --author "$OWNER" --limit "$ISSUE_LIMIT" --json number,state,title,body,author)"
+    listing="$(owner_issues)"
     if [ -z "$mvp" ]; then
         id="$(jq -j .title <<<"$plan" | git hash-object --stdin)"
         id="${id:0:16}"
@@ -650,6 +681,9 @@ cmd_enqueue_plan() {
         [ -n "$mvp_json" ] || refuse "#$mvp is not an issue of $REPO."
         problem="$(plan_jq -r --argjson n "$mvp" --arg owner "$OWNER" --arg label "$LABEL_MVP" 'mvp_problem($n; $owner; $label)' <<<"$mvp_json")"
         [ -z "$problem" ] || refuse "$problem"
+        # #E is an issue of the owner: a listing without it is incomplete, and its tasks would read as missing.
+        found="$(jq --argjson n "$mvp" 'any(.[]; .number == $n)' <<<"$listing")"
+        [ "$found" = true ] || die "#$mvp is missing from the listing of the issues of $OWNER: the listing is incomplete, nothing was created; run the same enqueue-plan again."
         others="$(plan_jq -c --argjson mvp "$mvp" --arg owner "$OWNER" 'mvp_tasks($mvp; $owner)' <<<"$listing")"
         dups="$(jq -r 'group_by(.key)[] | select(length > 1) | "Issues \(map("#\(.number)") | join(", ")) are the same task «\(.[0].key)»: #\(.[0].number) counts."' <<<"$others")"
         [ -z "$dups" ] || log "$dups"
@@ -661,6 +695,14 @@ cmd_enqueue_plan() {
     numbers="$(jq -c 'map({key, value: .number}) | from_entries' <<<"$others")"
     order="$(plan_jq -r '.tasks | topo[]' <<<"$plan")"
     to_create="$(jq -r --argjson n "$numbers" '[.tasks[] | select($n[.key] == null)] | length' <<<"$plan")"
+    # An existing MVP issue with the new items of its checklist, each with the longest number: an edit that GitHub would
+    # refuse after the creates (and again on every re-run) is refused now, before anything is created.
+    if [ -n "$mvp" ]; then
+        longest="$(jq -c --argjson n "$numbers" '[.tasks[] | {key, value: 999999999}] | from_entries + $n' <<<"$plan")"
+        size="$(mvp_update "$plan" "$longest" "$others" "$mvp_json" | jq -r 'if .changed then .length else 0 end')"
+        [ "$size" -le "$BODY_MAX" ] \
+            || refuse "#$mvp: with the tasks of the plan in its checklist its body would be $size characters long, more than $BODY_MAX (GitHub takes at most 65536): put the tasks into a new MVP issue or shorten their titles."
+    fi
 
     # Labels first, created on first need (as enqueue does): projects without an MVP never get the MVP labels.
     if [ "$to_create" -gt 0 ]; then
@@ -680,10 +722,9 @@ cmd_enqueue_plan() {
                 --description 'Автопилот MVP включён для этой задачи «MVP»; снять метку — выключить' --force >/dev/null
             labels+=(--label "$LABEL_AUTOPILOT")
         fi
-        entries="$(plan_jq -c 'plan_entries({}; [])' <<<"$plan")"
-        body="$(plan_jq -r --arg id "$id" --arg docs "https://github.com/$REPO/tree/$BASE/docs/mvp" --argjson entries "$entries" \
+        body="$(plan_jq -r --arg id "$id" --arg docs "$(mvp_docs_url)" \
             --argjson in_progress "$MVP_IN_PROGRESS" --argjson per_day "$MVP_PER_DAY" \
-            'mvp_body($id; $docs; plan_limits($in_progress; $per_day); $entries)' <<<"$plan")"
+            'mvp_body($id; $docs; plan_limits($in_progress; $per_day); plan_entries({}; []))' <<<"$plan")"
         title="$(jq -r .title <<<"$plan")"
         url="$(printf '%s\n' "$body" | gh issue create -R "$REPO" --title "MVP: $title" --body-file - "${labels[@]}")"
         mvp="$(issue_number_of "$url")"
@@ -709,11 +750,9 @@ cmd_enqueue_plan() {
     done
 
     # The checklist of the MVP issue, read again right before the edit: a tick set meanwhile stays.
-    entries="$(plan_jq -c --argjson numbers "$numbers" --argjson others "$others" 'plan_entries($numbers; $others)' <<<"$plan")"
     current="$(issue_rest "$mvp")"
     [ -n "$current" ] || die "#$mvp is gone: the tasks are created, the checklist is not updated."
-    updated="$(plan_jq -c --argjson entries "$entries" \
-        '(.body // "") as $b | ($b | checklist_update($entries)) as $new | {changed: ($new != $b), body: $new}' <<<"$current")" \
+    updated="$(mvp_update "$plan" "$numbers" "$others" "$current")" \
         || die "Could not update the checklist of #$mvp (its markers are broken?): the tasks are created."
     changed="$(jq -r .changed <<<"$updated")"
     if [ "$changed" = true ]; then
