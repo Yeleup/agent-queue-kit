@@ -884,10 +884,10 @@ same "$(sort <<'EOF'
   ок   автопилот #41: в работе 2 из 3, взято за сутки 0 из 20, всего задач 1 из 8
   ок   автопилот: задача «MVP» #46 «Задача 46» — метки agent:autopilot нет, задачи идут обычной очередью
   ок   автопилот #46: в работе 0 из 3, взято за сутки 0 из 20, всего задач 1 из 8
-  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит (драйвер — задача 6 плана автопилота)
+  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; команду создания печатает agent-queue autopilot automation
 EOF
 )" "$(sort <<<"$OUT")" "doctor: every open MVP issue of the owner (not the stranger's #49), its label, limits and counts; the driver missing is «!!»"
-same "  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит (драйвер — задача 6 плана автопилота)" \
+same "  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; команду создания печатает agent-queue autopilot automation" \
     "$(tail -n 1 <<<"$OUT")" "doctor: the driver's line comes after the MVP issues"
 driver true
 check "doctor: the driver enabled is «ок»" contains "$(doctor_autopilot)" "  ок   автоматизация драйвера «shop: автопилот»: включена"

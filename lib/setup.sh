@@ -393,8 +393,8 @@ else "ok\t" + ("в работе \(.counts.in_progress | n) из \(.limits.in_pro
 # autopilot of an MVP (docs/autopilot.md, «Пределы и остановка»). Every open MVP issue of the owner (label agent:mvp):
 # its number and title, the label agent:autopilot, a label agent or a missing marker of enqueue-plan («!!»); its limits
 # and counts from `agent-queue autopilot limits` («!!» for a limits block that cannot be read while the label is on);
-# then, while an open MVP issue has the label, the driver's automation «<project>: автопилот» (task 6 of the plan) —
-# «!!» when it is missing or disabled. Without an open MVP issue one «--» line and nothing else; a failed read is «!!»
+# then, while an open MVP issue has the label, the driver's automation «<project>: автопилот» (`agent-queue autopilot
+# automation` prints the command that creates it) — «!!» when it is missing or disabled. Without an open MVP issue one «--» line and nothing else; a failed read is «!!»
 # naming it, never «no MVP issue».
 doctor_autopilot() {
     local main="$1" repo="$2" project="$3" automations="$4" owner list rows line number title on agent marker status out
@@ -454,7 +454,7 @@ doctor_autopilot() {
         || [[ "$auto" != missing && "$auto" != enabled && "$auto" != disabled$'\t'* ]]; then
         bad "автоматизация драйвера «$driver» не прочитана (orca automations list)"
     elif [ "$auto" = missing ]; then
-        bad "автоматизация драйвера «$driver» не найдена — без неё застрявшие задачи MVP никто не делит (драйвер — задача 6 плана автопилота)"
+        bad "автоматизация драйвера «$driver» не найдена — без неё застрявшие задачи MVP никто не делит; команду создания печатает agent-queue autopilot automation"
     elif [ "$auto" != enabled ]; then
         bad "автоматизация драйвера «$driver» выключена — orca automations edit ${auto#*$'\t'} --enabled"
     else
