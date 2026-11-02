@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # agent-queue review-doc: a Codex review of a document — a plan, specification, mock-up or diagram — before an entry
 # session shows it to the owner for a decision (the entry rule, templates/agent-queue.md). Run through bin/agent-queue,
-# which checks the tools (git, codex, timeout; with --pages also npx, python3 and jq) and passes the main checkout of
-# the project of the current directory in AQ_MAIN (from a worktree as well); no config is read.
+# which checks the tools (git, codex, timeout; with --pages or --dir also npx, python3 and jq) and passes the main
+# checkout of the project of the current directory in AQ_MAIN (from a worktree as well); no config is read.
 #
 #   agent-queue review-doc --request <file> [--changed <file>] [--previous <file> [--answers <file>]]
 #                          [--output <file>] [--timeout <seconds>] <document> [image...]
 #   agent-queue review-doc --request <file> --pages <dir> [the options above] [<document> [image...]]
+#   agent-queue review-doc --request <file> --dir <folder> [the options above] [<document> [image...]]
 #
 #   <document>            the document as text: markdown, plain text or HTML (a Claude Docs document exported to
 #                         markdown); options and files may come in any order, `--` ends the options; optional with
-#                         --pages, which then reviews the document that goes with the mock-up too
+#                         --pages and --dir, which then review the document that goes with the mock-up or the folder
+#                         too (with --dir, for example, the plan file made from the folder's plan)
 #   image...              the document's diagrams as they rendered: png, jpg, jpeg, gif or webp, attached in this order
 #   --request <file>      required: the owner's request and decisions, quoted verbatim; the author's own assessment of
 #                         the document is never passed to Codex
@@ -19,9 +21,19 @@
 #                         (project/canvas.json, its .dc.html screens, artifact-type/dc-runtime.js) or a page artifact
 #                         (index.html). It must lie outside every checkout of the clone, like --output, and hold only
 #                         readable files and directories (no symbolic link)
+#   --dir <folder>        the documents of an MVP and its mock-up as files of the project, such as docs/mvp/ of the
+#                         worktree of the start skill (skill/agent-queue-start): every .md file of the folder outside
+#                         maket/ — the whole tree but maket/, in the order of their paths — is the document, and every
+#                         .html file under maket/ is a screen, which Codex views and clicks through in the review browser
+#                         of --pages, at the width 1440 and at the phone width 390. Unlike --pages the folder may lie
+#                         inside a checkout of the clone, the main one or a worktree: it is copied, and nothing is
+#                         written into it. It must have maket/ with at least one screen and at least one .md file, each
+#                         a non-empty text file, and hold only readable files and directories (no symbolic link); a
+#                         folder without a screen is refused, never reviewed without the browser. Not with --pages
 #   --changed <file>      a review of a document already reviewed and then edited: the changed sections and diagrams
-#                         (a list or a diff), with --pages the changed screens too; Codex checks only them and reads the
-#                         rest as context
+#                         (a list or a diff), with --pages the changed screens too, with --dir the changed files and
+#                         screens (such as git diff of the folder since the last review); Codex checks only them and
+#                         reads the rest as context
 #   --previous <file>     the report of the previous round: Codex checks each of its findings again
 #   --answers <file>      the author's answer to each previous finding (fixed, or why not); only with --previous
 #   --output <file>       the report is also written to <file>, which must lie outside every checkout of the clone
@@ -61,6 +73,11 @@
 # browser_navigate of agent_queue_browser to the local copy is exit 1, whatever its verdict: the browser did not start
 # or Codex did not use it.
 #
+# --dir works as --pages on a copy of the folder, served whole by the same local server, with the same browser and the
+# same check of the events. The prompt lists the screens — maket/index.html first, then the other .html files under
+# maket/ in the order of their paths — with their URLs, each to be viewed at 1440 and 390, and holds every .md file of
+# the folder (the copy's, checked again) as THE FOLDER'S FILE <path>; the copy is named for the other files.
+#
 # Exit 0: VERDICT: approve, 4: VERDICT: changes — the report on stdout (and in --output). 1: an error, the reason on
 # stderr and nothing on stdout — a usage error, an input file missing, unreadable, empty or not a text file (an image:
 # not one of the formats above), --output or TMPDIR inside a checkout of the clone (nothing written, codex not run),
@@ -71,12 +88,17 @@
 # project/canvas.json that is not a JSON object with boards or without a screen; TMPDIR too long; the directory changed
 # while it was copied (the copy has an entry that is neither a file nor a directory); the local server
 # (lib/review-doc-server.py) missing or not answering; and after it: no completed browser_navigate to the local copy.
+# With --dir likewise: the folder missing, not a directory, unreadable, given with --pages, with an entry that is
+# neither a readable file nor a directory, without maket/, without a .html file under it or without a .md file outside
+# it, a .md file empty or not text, TMPDIR too long, changed while it was copied, the server not answering, no completed
+# browser_navigate to the local copy.
 # -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
-# Changes nothing but the --output file: the prompt, the image copies, the copy of --pages, the report and codex's log
-# live in a temporary directory made in TMPDIR (/tmp when unset), which must lie outside every checkout of the clone,
-# symlinks and `..` resolved. At the end — also when the command fails or is stopped; a signal stops codex first — the
-# local server and every process of the browser (found by its environment) are stopped and the directory is removed.
+# Changes nothing but the --output file: the prompt, the image copies, the copy of --pages or --dir, the report and
+# codex's log live in a temporary directory made in TMPDIR (/tmp when unset), which must lie outside every checkout of
+# the clone, symlinks and `..` resolved. At the end — also when the command fails or is stopped; a signal stops codex
+# first — the local server and every process of the browser (found by its environment) are stopped and the directory is
+# removed. The folder of --dir and the directory of --pages are never changed.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -101,7 +123,7 @@ BROWSER_TOOLS=(browser_navigate browser_navigate_back browser_tabs browser_snaps
     browser_drag browser_find browser_wait_for browser_handle_dialog browser_emulate_media browser_console_messages
     browser_network_requests browser_network_request browser_close)
 
-USAGE="usage: agent-queue review-doc --request <file> [--pages <dir>] [--changed <file>] [--previous <file> [--answers <file>]] [--output <file>] [--timeout <seconds>] <document> [image...] (with --pages the document is optional)"
+USAGE="usage: agent-queue review-doc --request <file> [--pages <dir> | --dir <folder>] [--changed <file>] [--previous <file> [--answers <file>]] [--output <file>] [--timeout <seconds>] <document> [image...] (with --pages or --dir the document is optional)"
 declare -A OPT=()
 DOCUMENT=""
 IMAGES=()
@@ -114,7 +136,7 @@ while [ "$#" -gt 0 ]; do
                 shift
                 continue
                 ;;
-            --request | --pages | --changed | --previous | --answers | --output | --timeout)
+            --request | --pages | --dir | --changed | --previous | --answers | --output | --timeout)
                 [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value. $USAGE"
                 [ -z "${OPT[$1]+set}" ] || die "$1 is given twice."
                 OPT[$1]="$2"
@@ -134,12 +156,18 @@ while [ "$#" -gt 0 ]; do
 done
 REQUEST="${OPT[--request]:-}"
 PAGES="${OPT[--pages]:-}"
+DIR="${OPT[--dir]:-}"
 CHANGED="${OPT[--changed]:-}"
 PREVIOUS="${OPT[--previous]:-}"
 ANSWERS="${OPT[--answers]:-}"
 OUTPUT="${OPT[--output]:-}"
 LIMIT="${OPT[--timeout]:-540}"
-[ -n "$DOCUMENT" ] || [ -n "$PAGES" ] || die "no document. $USAGE"
+[ -z "$PAGES" ] || [ -z "$DIR" ] \
+    || die "--pages and --dir do not go together: --pages is an exported artifact, --dir a folder of the project. $USAGE"
+[ -n "$DOCUMENT" ] || [ -n "$PAGES" ] || [ -n "$DIR" ] || die "no document. $USAGE"
+# BROWSE: the review browser is needed — a mock-up of --pages or of --dir.
+BROWSE=""
+[ -z "$PAGES$DIR" ] || BROWSE=yes
 [ -n "$REQUEST" ] || die "--request <file> with the owner's request and decisions, quoted verbatim, is required. $USAGE"
 [ -z "$ANSWERS" ] || [ -n "$PREVIOUS" ] || die "--answers needs --previous: they answer the findings of the previous report."
 [[ "$LIMIT" =~ ^[0-9]{1,6}$ ]] || die "--timeout: a number of seconds expected, got «$LIMIT»."
@@ -218,13 +246,38 @@ if [ -n "$OUTPUT" ]; then
 fi
 
 # --pages: the files of an artifact, outside the checkouts, only readable files and directories; KIND is canvas or page.
+# --dir: a folder of the project, anywhere, only readable files and directories, with maket/ and its screens and a .md
+# file; KIND is folder.
 KIND=""
 SERVER_PY=""
-if [ -n "$PAGES" ]; then
+if [ -n "$BROWSE" ]; then
     SERVER_PY="$(readlink -f -- "${BASH_SOURCE[0]}")" || die "cannot resolve ${BASH_SOURCE[0]}."
     SERVER_PY="${SERVER_PY%/*}/review-doc-server.py"
     [ -f "$SERVER_PY" ] && [ -r "$SERVER_PY" ] \
-        || die "$SERVER_PY, the local server of --pages, is missing or unreadable: the kit copy is incomplete."
+        || die "$SERVER_PY, the local server of --pages and --dir, is missing or unreadable: the kit copy is incomplete."
+fi
+if [ -n "$DIR" ]; then
+    [ -e "$DIR" ] || die "the --dir folder $DIR does not exist."
+    [ -d "$DIR" ] || die "--dir $DIR is not a directory: pass the folder of the documents and the mock-up, such as docs/mvp."
+    [ -r "$DIR" ] && [ -x "$DIR" ] || die "the --dir folder $DIR cannot be read."
+    real_dir="$(realpath -e -- "$DIR")" || die "cannot resolve --dir $DIR."
+    odd="$(find "$real_dir" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" \
+        || die "the --dir folder $DIR cannot be read."
+    [ -z "$odd" ] || die "--dir $DIR has ${odd#"$real_dir"/}, which is neither a file nor a directory (a symbolic link?): put the file itself into the folder."
+    unreadable="$(find "$real_dir" \( ! -readable -o -type d ! -executable \) -print -quit 2>/dev/null)" \
+        || die "the --dir folder $DIR cannot be read."
+    [ -z "$unreadable" ] || die "--dir $DIR has ${unreadable#"$real_dir"/}, which cannot be read."
+    [ -d "$real_dir/maket" ] \
+        || die "--dir $DIR has no maket/: the mock-up is part of the review, and a folder whose mock-up nobody viewed is never approved."
+    screen="$(cd "$real_dir/maket" && find . -type f -name '*.html' -print -quit)" || die "the --dir folder $DIR cannot be read."
+    [ -n "$screen" ] \
+        || die "--dir $DIR has no screen: no .html file under maket/, and a folder whose mock-up nobody viewed is never approved."
+    doc="$(cd "$real_dir" && find . -path ./maket -prune -o -type f -name '*.md' -print -quit)" \
+        || die "the --dir folder $DIR cannot be read."
+    [ -n "$doc" ] || die "--dir $DIR has no document: no .md file outside maket/ (pass the folder that holds maket/, such as docs/mvp)."
+    KIND=folder
+fi
+if [ -n "$PAGES" ]; then
     [ -e "$PAGES" ] || die "the --pages directory $PAGES does not exist."
     [ -d "$PAGES" ] || die "--pages $PAGES is not a directory: pass the directory the artifact's files were saved to."
     [ -r "$PAGES" ] && [ -x "$PAGES" ] || die "the --pages directory $PAGES cannot be read."
@@ -263,8 +316,8 @@ fi
 # The review browser's TMPDIR is <temporary directory>/b, where Chrome keeps the socket
 # com.google.Chrome.XXXXXX/SingletonSocket (org.chromium.Chromium.XXXXXX for Chromium): with tmp.XXXXXXXXXX that is 61
 # characters more than TMPDIR, and a socket path has 107 at most.
-if [ -n "$PAGES" ] && [ "${#real_base}" -gt 46 ]; then
-    die "the temporary directory $real_base (TMPDIR) is too long for the review browser of --pages, which keeps a socket in it (46 characters at most): set TMPDIR to a shorter directory, such as /tmp."
+if [ -n "$BROWSE" ] && [ "${#real_base}" -gt 46 ]; then
+    die "the temporary directory $real_base (TMPDIR) is too long for the review browser of --pages and --dir, which keeps a socket in it (46 characters at most): set TMPDIR to a shorter directory, such as /tmp."
 fi
 
 TMP="$(mktemp -d -p "$real_base")" || die "cannot create a temporary directory in $real_base."
@@ -333,18 +386,28 @@ for i in "${!IMAGES[@]}"; do
     cp -- "${IMAGES[$i]}" "${COPIES[$i]}" || die "cannot copy the image ${IMAGES[$i]}."
 done
 
-# The copy of --pages, the runtime of a canvas as support.js, and the local server; SCREENS lists the screens for the
-# prompt. ORIGIN is the local copy's origin.
+# The copy of --pages or --dir, the runtime of a canvas as support.js, and the local server; SCREENS lists the screens
+# for the prompt, DOCS the .md files of --dir (their paths in the copy). ORIGIN is the local copy's origin.
 COPY="$TMP/pages"
+[ -z "$DIR" ] || COPY="$TMP/folder"
 SCREENS="$TMP/screens.md"
 ORIGIN=""
 REPLACED=()
+DOCS=()
 # answers <port>: the local server answers an HTTP request on 127.0.0.1:<port>.
 answers() {
     local reply
     reply="$({ exec 3<>"/dev/tcp/127.0.0.1/$1" && printf 'HEAD / HTTP/1.0\r\n\r\n' >&3 && timeout 5 head -n 1 <&3; } 2>/dev/null)" \
         || return 1
     [[ "$reply" == HTTP/* ]]
+}
+# check_copied <shown name> <file>: a .md file of the copy of --dir, a part of the prompt: not empty, no NUL byte.
+check_copied() {
+    local size text
+    [ -s "$2" ] || die "the document $1 of --dir is empty."
+    size="$(wc -c <"$2")" || die "cannot read the copy of $1."
+    text="$(tr -d '\000' <"$2" | wc -c)" || die "cannot read the copy of $1."
+    [ "$size" = "$text" ] || die "the document $1 of --dir is not a text file (it has NUL bytes)."
 }
 if [ -n "$PAGES" ]; then
     cp -R -- "$real_pages" "$COPY" || die "cannot copy --pages $PAGES."
@@ -364,6 +427,24 @@ if [ -n "$PAGES" ]; then
             cp -f -- "$COPY/artifact-type/dc-runtime.js" "$dir/support.js" || die "cannot put the runtime in $dir."
         done
     fi
+elif [ -n "$DIR" ]; then
+    # The folder may lie in a checkout: only its copy, outside every checkout, is read from here on — by this command,
+    # the server, the browser and Codex.
+    cp -R -- "$real_dir" "$COPY" || die "cannot copy --dir $DIR."
+    odd="$(find "$COPY" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" || die "cannot read the copy of --dir $DIR."
+    [ -z "$odd" ] || die "--dir $DIR changed while it was copied: ${odd#"$COPY"/} is neither a file nor a directory (a symbolic link?)."
+    chmod -R u+rwX -- "$COPY" || die "cannot copy --dir $DIR."
+    # The documents, in the order of their paths (bytes, as for the screens), each checked again in the copy.
+    (cd "$COPY" && find . -path ./maket -prune -o -type f -name '*.md' -printf '%P\0') >"$TMP/documents" \
+        || die "cannot read the copy of --dir $DIR."
+    LC_ALL=C sort -z -o "$TMP/documents" "$TMP/documents" || die "cannot read the copy of --dir $DIR."
+    mapfile -d '' DOCS <"$TMP/documents" || die "cannot read the copy of --dir $DIR."
+    [ "${#DOCS[@]}" -gt 0 ] || die "--dir $DIR changed while it was copied: no .md file outside maket/ in the copy."
+    for doc in "${DOCS[@]}"; do
+        check_copied "$DIR/$doc" "$COPY/$doc"
+    done
+fi
+if [ -n "$BROWSE" ]; then
     # The server is the browser's proxy too: it lets through only its own origin and a CONNECT to the hosts of ORIGINS.
     tunnels=("${ORIGINS[@]#https://}")
     python3 -I -u "$SERVER_PY" "$COPY" "${tunnels[@]/%/:443}" </dev/null >"$TMP/server.out" 2>"$TMP/server.log" &
@@ -379,8 +460,8 @@ if [ -n "$PAGES" ]; then
         sleep 0.1
     done
     if [ -z "$ORIGIN" ]; then
-        printf '[agent-queue] ERROR: the local server of the --pages copy (python3 %s) did not answer on 127.0.0.1.\n' \
-            "$SERVER_PY" >&2
+        printf '[agent-queue] ERROR: the local server of the copy of --%s (python3 %s) did not answer on 127.0.0.1.\n' \
+            "$([ -n "$PAGES" ] && echo pages || echo dir)" "$SERVER_PY" >&2
         if [ -s "$TMP/server.log" ]; then
             tail -n 5 "$TMP/server.log" | sed 's/^/[agent-queue]   | /' >&2
         fi
@@ -429,9 +510,23 @@ if [ -n "$PAGES" ]; then
                 | if length == 0 then "(none)" else .[] end )
         ' "$COPY/project/canvas.json" >"$SCREENS" 2>/dev/null \
             || die "project/canvas.json of --pages $PAGES has no screen: no board in it and no .dc.html file under project/."
-    else
+    elif [ "$KIND" = page ]; then
         printf 'A page artifact: index.html at %s/index.html — view it at the width 1440 and at the phone width 390.\n' \
             "$ORIGIN" >"$SCREENS"
+    else
+        # The screens of the folder: maket/index.html first, then the other .html files under maket/ by their paths.
+        (cd "$COPY/maket" 2>/dev/null && find . -type f -name '*.html' -printf '%P\0') >"$TMP/screens" \
+            || die "--dir $DIR changed while it was copied: no maket/ in the copy."
+        jq -Rrs --arg base "$ORIGIN/maket/" '
+            def line: gsub("[\r\n]+"; " ");
+            def url($file): $base + ($file | split("/") | map(@uri) | join("/"));
+            split("\u0000") | map(select(length > 0)) | sort as $files
+            | (($files | map(select(. == "index.html"))) + ($files | map(select(. != "index.html")))) as $screens
+            | if ($screens | length) == 0 then error("no screen") else . end
+            | "The mock-up maket/ of the folder, \($screens | length) screens (maket/index.html first, then by their paths); view each at the width 1440 and at the phone width 390:",
+              ($screens | to_entries[] | "\(.key + 1). maket/\(.value | line) — \(url(.value))")
+        ' "$TMP/screens" >"$SCREENS" 2>/dev/null \
+            || die "--dir $DIR changed while it was copied: no .html file under maket/ in the copy."
     fi
 fi
 
@@ -446,7 +541,7 @@ section() {
     } >>"$PROMPT"
 }
 
-if [ -z "$PAGES" ]; then
+if [ -z "$BROWSE" ]; then
     cat >"$PROMPT" <<'EOF'
 Review a document before it is shown to the owner of this project for a decision: a plan, specification, mock-up or
 diagram. You are a separate reviewer with a clean context; this review is your whole task. The working directory is the
@@ -461,7 +556,7 @@ Look for:
 - unclear or ambiguous wording;
 - on the diagram images: overlapping elements and unreadable labels.
 EOF
-else
+elif [ -n "$PAGES" ]; then
     {
         cat <<'EOF'
 Review a mock-up before it is shown to the owner of this project for a decision: the screens of an artifact, which you
@@ -519,6 +614,58 @@ Look for:
 - on the diagram images of the document: overlapping elements and unreadable labels.
 EOF
     } >"$PROMPT"
+else
+    {
+        cat <<'EOF'
+Review the documents of an MVP and its mock-up before they are shown to the owner of this project for a decision: the
+.md files of a folder (such as the specification, the plan and the owner's decisions) and the screens of its mock-up
+maket/, which you view in a browser. You are a separate reviewer with a clean context; this review is your whole task.
+The working directory is the main checkout of the project, read-only: read its code and documentation to check the
+documents and the mock-up against them, and change nothing. The rules of the repository's AGENTS.md for entry sessions
+(the queue for changes, the review of documents) are not for you: do not enqueue anything and do not start another
+review.
+
+The .md files of the folder are below, in the order of their paths, each between the lines BEGIN THE FOLDER'S FILE
+<path> and END THE FOLDER'S FILE <path>; THE DOCUMENT, when there is one, goes with them (such as the plan file made
+from the folder's plan): it must agree with them.
+EOF
+        hosts="$(printf '%s, ' "${ORIGINS[@]#https://}")"
+        printf '\nReview the mock-up itself in the browser of the MCP server %s: a separate headless browser of this\n' "$BROWSER"
+        printf 'run with an empty profile. It reaches only the local copy of the folder at %s/ and, over https,\n' "$ORIGIN"
+        printf 'the fonts and CDNs pages load:\n%s.\n' "${hosts%, }"
+        cat <<'EOF'
+Every request of the browser goes through the local server, which lets nothing else through: a request to another
+host or port, a redirect to one and a WebSocket to one fail (net::ERR_BLOCKED_BY_CLIENT,
+net::ERR_TUNNEL_CONNECTION_FAILED or 403 «Blocked by agent-queue review-doc»), and WebRTC sends no UDP. A page of the
+mock-up may load only from these hosts. Use no other browser: not the owner's Chrome, not claude.ai, not computer use.
+For each screen of THE SCREENS below:
+- open it with browser_navigate at its URL and look at it (browser_take_screenshot, browser_snapshot);
+- click through its states and transitions: buttons, tabs, menus, fields, links to other screens;
+- view it at the width 1440 and at the phone width 390 (browser_resize);
+- compare it with the neighbouring screens, with what the documents say about it and with its source in the copy below.
+A screen you have to review and could not open or view is a finding of severity high, and then your verdict is
+changes: never approve a screen you have not viewed.
+EOF
+        printf '\nThe copy of the folder is in %s: its .md files are the documents below, maket/ holds the screens and\n' "$COPY"
+        printf 'their sources, and the other files are there for the documents that name them. Read them, and change nothing\n'
+        printf 'there.\n'
+        cat <<'EOF'
+
+Look for:
+- contradictions with the owner's request and decisions, quoted verbatim below: they bind the documents and the
+  mock-up;
+- discrepancies with the code and documentation of this repository;
+- discrepancies between the documents, and between the documents and the mock-up: a screen, state or transition no
+  document describes, a function or scenario without its screen;
+- missing screens, states and steps;
+- requirements and acceptance criteria that no test could check;
+- unclear or ambiguous wording;
+- in the browser: overlapping or clipped elements, unreadable labels, a layout that breaks at the phone width, controls
+  and transitions that do nothing or lead to the wrong screen, screens and files that do not load (a 404 is a file
+  missing from the folder), errors in the console;
+- on the diagram images of the document: overlapping elements and unreadable labels.
+EOF
+    } >"$PROMPT"
 fi
 if [ "${#IMAGES[@]}" -gt 0 ]; then
     printf '\nThe attached images are the diagrams of the document as they rendered, in this order:\n' >>"$PROMPT"
@@ -528,19 +675,26 @@ if [ "${#IMAGES[@]}" -gt 0 ]; then
 elif [ -n "$DOCUMENT" ]; then
     printf '\nNo images of diagrams are attached.\n' >>"$PROMPT"
 fi
-if [ -n "$CHANGED" ] && [ -z "$PAGES" ]; then
+if [ -n "$CHANGED" ] && [ -z "$BROWSE" ]; then
     cat >>"$PROMPT" <<'EOF'
 
 The document was reviewed before and then edited. Review only the changed sections and diagrams named in CHANGED
 SECTIONS AND DIAGRAMS; read the rest of the document as context and report a problem there only when a change makes it
 wrong.
 EOF
-elif [ -n "$CHANGED" ]; then
+elif [ -n "$CHANGED" ] && [ -n "$PAGES" ]; then
     cat >>"$PROMPT" <<'EOF'
 
 The mock-up was reviewed before and then edited. Review only the changed screens, sections and diagrams named in
 CHANGED SCREENS, SECTIONS AND DIAGRAMS, every changed screen in the browser; view the other screens and read the rest
 as context, and report a problem there only when a change makes it wrong.
+EOF
+elif [ -n "$CHANGED" ]; then
+    cat >>"$PROMPT" <<'EOF'
+
+The folder was reviewed before and then edited. Review only the changed files, sections and screens named in CHANGED
+FILES, SECTIONS AND SCREENS (a list or a diff of the folder), every changed screen in the browser; view the other
+screens and read the rest as context, and report a problem there only when a change makes it wrong.
 EOF
 fi
 if [ -n "$PREVIOUS" ] && [ -n "$ANSWERS" ]; then
@@ -557,7 +711,7 @@ THE PREVIOUS REPORT holds the findings of the previous round. Check every one of
 severity, when it is not fixed.
 EOF
 fi
-if [ -z "$PAGES" ]; then
+if [ -z "$BROWSE" ]; then
     cat >>"$PROMPT" <<'EOF'
 
 Report every finding with its severity (high, medium or low), where it is (the section or the image), the problem and a
@@ -567,7 +721,7 @@ when nothing must be fixed before the owner sees the document, and otherwise exa
 VERDICT: changes
 as plain text, without any other mark.
 EOF
-else
+elif [ -n "$PAGES" ]; then
     cat >>"$PROMPT" <<'EOF'
 
 Report every finding with its severity (high, medium or low), where it is (the screen and its state, the section or the
@@ -578,14 +732,30 @@ when nothing must be fixed before the owner sees the mock-up, and otherwise exac
 VERDICT: changes
 as plain text, without any other mark.
 EOF
+else
+    cat >>"$PROMPT" <<'EOF'
+
+Report every finding with its severity (high, medium or low), where it is (the file and its section, the screen and its
+state, or the image), the problem and a suggested fix. Write in the language of the owner's request. The last line of
+your answer is exactly
+VERDICT: approve
+when nothing must be fixed before the owner sees the documents and the mock-up, and otherwise exactly
+VERDICT: changes
+as plain text, without any other mark.
+EOF
 fi
 section "THE OWNER'S REQUEST AND DECISIONS (verbatim)" "$REQUEST" || die "cannot read the request file $REQUEST."
-[ -z "$PAGES" ] || section "THE SCREENS" "$SCREENS" || die "cannot read the list of the screens."
+[ -z "$BROWSE" ] || section "THE SCREENS" "$SCREENS" || die "cannot read the list of the screens."
+for doc in "${DOCS[@]}"; do
+    section "THE FOLDER'S FILE ${doc//$'\n'/ }" "$COPY/$doc" || die "cannot read the copy of $DIR/$doc."
+done
 [ -z "$DOCUMENT" ] || section "THE DOCUMENT ($(basename -- "$DOCUMENT"))" "$DOCUMENT" || die "cannot read the document $DOCUMENT."
-if [ -n "$CHANGED" ] && [ -z "$PAGES" ]; then
+if [ -n "$CHANGED" ] && [ -z "$BROWSE" ]; then
     section "CHANGED SECTIONS AND DIAGRAMS" "$CHANGED" || die "cannot read the --changed file $CHANGED."
-elif [ -n "$CHANGED" ]; then
+elif [ -n "$CHANGED" ] && [ -n "$PAGES" ]; then
     section "CHANGED SCREENS, SECTIONS AND DIAGRAMS" "$CHANGED" || die "cannot read the --changed file $CHANGED."
+elif [ -n "$CHANGED" ]; then
+    section "CHANGED FILES, SECTIONS AND SCREENS" "$CHANGED" || die "cannot read the --changed file $CHANGED."
 fi
 [ -z "$PREVIOUS" ] || section "THE PREVIOUS REPORT" "$PREVIOUS" || die "cannot read the previous report $PREVIOUS."
 [ -z "$ANSWERS" ] || section "THE AUTHOR'S ANSWERS" "$ANSWERS" || die "cannot read the answers file $ANSWERS."
@@ -596,7 +766,7 @@ toml_array() { jq -cn '$ARGS.positional' --args -- "$@"; }
 
 # `--` before the prompt `-`: codex's -i takes any number of values and would take `-` for one more image.
 args=(exec -s read-only --ephemeral -C "$AQ_MAIN" -o "$TMP/report.md")
-if [ -n "$PAGES" ]; then
+if [ -n "$BROWSE" ]; then
     mkdir -p "$TMP/b" "$TMP/browser/output" || die "cannot create a directory in $TMP."
     npx="$(command -v npx)" || die "npx is missing."
     allowed="$ORIGIN"
@@ -626,10 +796,10 @@ for copy in "${COPIES[@]}"; do
     args+=(-i "$copy")
 done
 args+=(-- -)
-# In the background with wait, so that a signal reaches the trap above while codex runs. With --pages its stdout is
-# the stream of events (--json).
+# In the background with wait, so that a signal reaches the trap above while codex runs. With --pages and --dir its
+# stdout is the stream of events (--json).
 SECONDS=0
-if [ -z "$PAGES" ]; then
+if [ -z "$BROWSE" ]; then
     timeout --kill-after=10 "$LIMIT" codex "${args[@]}" <"$PROMPT" >"$TMP/codex.log" 2>&1 &
 else
     timeout --kill-after=10 "$LIMIT" codex "${args[@]}" <"$PROMPT" >"$TMP/events.jsonl" 2>"$TMP/codex.log" &
@@ -647,16 +817,16 @@ if [ "$status" -ne 0 ]; then
     fi
     printf '[agent-queue] ERROR: %s\n' "$reason" >&2
     log="$TMP/codex.log"
-    [ -s "$log" ] || [ -z "$PAGES" ] || log="$TMP/events.jsonl"
+    [ -s "$log" ] || [ -z "$BROWSE" ] || log="$TMP/events.jsonl"
     if [ -s "$log" ]; then
         printf '[agent-queue] the last lines of its output:\n' >&2
         tail -n 20 "$log" | sed 's/^/[agent-queue]   | /' >&2
     fi
     exit 1
 fi
-# --pages: no approve without viewing. The events must hold a completed browser_navigate of the review browser to the
-# local copy; a report without one does not count, whatever its verdict.
-if [ -n "$PAGES" ]; then
+# --pages and --dir: no approve without viewing. The events must hold a completed browser_navigate of the review browser
+# to the local copy; a report without one does not count, whatever its verdict.
+if [ -n "$BROWSE" ]; then
     calls="$(jq -Rr --arg server "$BROWSER" --arg origin "$ORIGIN" '
         def local: . == $origin or startswith($origin + "/");
         def viewed: .tool == "browser_navigate" and .status == "completed"
