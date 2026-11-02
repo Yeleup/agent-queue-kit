@@ -12,10 +12,14 @@
 # the line only from a main checkout it read without an error (a failing fetch, branch, status, rev-parse or ls-tree:
 # exit 1, nothing written, no commit, push or reset, the lock released), refuses a checkout off the base branch, dirty
 # or ahead (exit 2), undoes a failed commit or push and says when the undo failed too, and waits for a held lock; the
-# entry rule (v4) renders for the three projects of the design without a placeholder or an old path to queue.sh and
-# sends documents for the owner to `agent-queue review-doc` with options its help knows (artifact pages and Design
-# canvases as the whole exported artifact with --pages, no screenshots by hand; after round 3 Claude Fable 5.1 with
-# effort max is asked once and the same session runs rounds 4–6, a Codex session goes to the user), the kit's own
+# entry rule (v5) renders for the three projects of the design without a placeholder or an old path to queue.sh,
+# names the start skill and /agent-queue-start, offers it in one line in a new project (no docs/mvp/ in the main
+# checkout, never an issue labelled agent, open or closed, by a gh call naming the project's repository) and starts it
+# only on the owner's «да», offers nothing when the check fails, and has a Codex session advise Claude instead (and
+# docs/autopilot.md, «Правило входа», is filled with the same); it sends documents for the owner to `agent-queue
+# review-doc` with options its help knows (artifact pages and Design canvases as the whole exported artifact with
+# --pages, no screenshots by hand; after round 3 Claude Fable 5.1 with effort max is asked once and the same session
+# runs rounds 4–6, a Codex session goes to the user), the kit's own
 # CLAUDE.md and AGENTS.md hold the rule rendered with the kit's config, rules --check compares, the files mode writes
 # only its own block and a repeat changes nothing, the setup hook of the kit's own orca.yaml names a missing tool, and
 # the run-list loop of the adapter, as written there, finds the Runs of this repository only and never reads a failed
@@ -293,7 +297,7 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v4 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v5 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
     check "$name: sends a change of the queue itself to the kit's queue" \
         eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
@@ -303,6 +307,37 @@ check "satu-plus: tests.full, base and data_rule with & substituted as written" 
 check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "run the full \`make test\`" && contains "$SALA_RULE" "origin/main...HEAD"'
 check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr diff <pr> --repo Yeleup/sala"'
 check "esepteu: a backslash in data_rule stays as written" contains "$ESEP_RULE" 'phone numbers \ keys).'
+
+echo "# the entry rule: the start skill and a new project (v5)"
+start_section() { awk '/^## Start of an MVP$/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
+SALA_START="$(start_section "$SALA_RULE")"
+check "the rule has the section «Start of an MVP»" [ -n "$SALA_START" ]
+for want in "The start skill \`agent-queue-start\` takes a new project to its MVP: it asks the owner questions, writes the specification (ТЗ), the plan and the mock-up as files in \`docs/mvp/\`, and after the owner's «да» puts the plan into the queue." \
+    "\`/agent-queue-start\` starts it in any project, whenever the owner runs it: the skill makes its own checks." \
+    "It exists in Claude only." \
+    "A new project — «без ТЗ и задач» — has no \`docs/mvp/\` in the main checkout and has never had a queue task" \
+    "(no issue labelled \`agent\`, open or closed)" \
+    "An entry session checks it once, before its first answer; it runs \`gh\` only when \`docs/mvp/\` is missing." \
+    "In a new project add one line to that answer offering the start skill, and start the skill only on the owner's «да»." \
+    "The line never replaces the answer to the owner's request." \
+    "Only that \`0\` makes a project new." \
+    "A failed check (\`gh\` exits non-zero: no network, no auth) is not «no tasks»: offer nothing; you may say that the check failed." \
+    "A Codex session has no start skill: in a new project, instead of the offer, and whenever the owner asks for \`/agent-queue-start\` or the start of an MVP, it advises in one line to open the project in Claude for the start skill."; do
+    check "the start section says «$want»" contains "$SALA_START" "$want"
+done
+check "the new-project check reads every issue labelled agent, open or closed, of the project's own repository" \
+    eval 'contains "$SALA_START" "\`gh issue list --repo Yeleup/sala --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" &&
+        contains "$(start_section "$SATU_RULE")" "\`gh issue list --repo Yeleup/satu-plus --label agent --state all --limit 1 --json number --jq length\` prints \`0\`"'
+check "the start section is the same in the three projects but for the repository" \
+    eval '[ "$(start_section "$SATU_RULE" | sed "s|Yeleup/satu-plus|<repo>|g")" = "$(sed "s|Yeleup/sala|<repo>|g" <<<"$SALA_START")" ] &&
+        [ "$(start_section "$ESEP_RULE" | sed "s|Yeleup/eseply|<repo>|g")" = "$(sed "s|Yeleup/sala|<repo>|g" <<<"$SALA_START")" ]'
+check "the skill the rule offers is the start skill of the kit, run by /agent-queue-start" \
+    eval 'grep -qx "name: agent-queue-start" "$START" && contains "$START_DESCRIPTION" "/agent-queue-start"'
+# shellcheck disable=SC2034 # read by the check below (eval)
+AUTOPILOT_RULE="$(awk '/^## Правило входа$/ { f = 1; next } /^## / { f = 0 } f' "$KIT_ROOT/docs/autopilot.md")"
+check "docs/autopilot.md, «Правило входа»: filled (no stub of task 3), the same check and the Codex advice" \
+    eval 'not contains "$AUTOPILOT_RULE" "Заполнит задача 3" && contains "$AUTOPILOT_RULE" "gh issue list --repo <repo> --label agent --state all --limit 1 --json number --jq length" &&
+        contains "$AUTOPILOT_RULE" "/agent-queue-start" && contains "$AUTOPILOT_RULE" "советует открыть проект в Claude"'
 
 echo "# the entry rule: a Codex review of documents for the user (v3), mock-ups in a browser and Fable after round 3 (v4)"
 for want in "## Codex review of a document for the user" \
@@ -339,8 +374,8 @@ done
 review_section() { awk '/^## Codex review of a document/ { f = 1 } /^## Reviewing/ { f = 0 } f' <<<"$1"; }
 check "the review section is the same in the three projects" \
     eval '[ "$(review_section "$SATU_RULE")" = "$(review_section "$SALA_RULE")" ] && [ "$(review_section "$ESEP_RULE")" = "$(review_section "$SALA_RULE")" ]'
-check "the review section comes before «Reviewing a queue task»" \
-    eval '[ "$(grep -n "^## " <<<"$SALA_RULE" | cut -d: -f2- | paste -sd "|" -)" = "## Codex review of a document for the user|## Reviewing a queue task" ]'
+check "the sections in order: the start of an MVP, the review of documents, «Reviewing a queue task»" \
+    eval '[ "$(grep -n "^## " <<<"$SALA_RULE" | cut -d: -f2- | paste -sd "|" -)" = "## Start of an MVP|## Codex review of a document for the user|## Reviewing a queue task" ]'
 REVIEW_HELP="$(bash "$AQ" review-doc --help)"
 mapfile -t RULE_OPTIONS < <(awk '/^## Codex review of a document/ { f = 1; next } /^## / { f = 0 } f' <<<"$SALA_RULE" \
     | grep -oE -- '--[a-z]+' | grep -vx -- --help | sort -u)
@@ -357,7 +392,10 @@ cd "$K"
 run_aq rules --check
 check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
-check "the kit's rule is v4" eval 'grep -qx "<!-- agent-queue rule v4 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v4 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's rule is v5" eval 'grep -qx "<!-- agent-queue rule v5 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v5 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's CLAUDE.md and AGENTS.md offer the start skill by a check of the kit's own repository" \
+    eval '[ "$(grep -lF "\`gh issue list --repo Yeleup/agent-queue-kit --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
+        [ "$(grep -lF "\`/agent-queue-start\` starts it in any project" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
 check "the kit's CLAUDE.md and AGENTS.md ask Fable after round 3 and allow 6 rounds" \
     eval '[ "$(grep -lF "After the third \`VERDICT: changes\` ask Claude Fable 5.1 with effort \`max\`, once" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "Not approved after round 6" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
