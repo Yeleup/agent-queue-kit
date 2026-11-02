@@ -1,4 +1,4 @@
-<!-- agent-queue rule v4 -->
+<!-- agent-queue rule v5 -->
 # Agent Task Queue
 
 Code changes are done through a queue of GitHub issues (label `agent`) worked by coordinators that follow the `agent-queue` skill: Claude implements, Codex reviews, the PR is merged after a clean review.
@@ -19,6 +19,15 @@ When the user asks an entry session for a code change (feature, bug fix, refacto
 - The queue itself — the `agent-queue` command and skill, the watchdog, the test result format and the kit's reference recorder, this rule's template — is the code of agent-queue-kit. Outside the kit's own repository a request to change it is only enqueued, in the kit's queue: `agent-queue list --kit`, then `agent-queue enqueue --kit "<short Russian title>" <file>` (the rules for the issue body above apply; describe this project's case in general terms). It never goes into this project's queue and is never changed from this session, «сразу» and «сделай сам» included.
 
 Questions, analysis, code review, SQL for production data fixes and other work that does not change repository files are answered directly, without the queue.
+
+## Start of an MVP
+
+The start skill `agent-queue-start` takes a new project to its MVP: it asks the owner questions, writes the specification (ТЗ), the plan and the mock-up as files in `docs/mvp/`, and after the owner's «да» puts the plan into the queue. `/agent-queue-start` starts it in any project, whenever the owner runs it: the skill makes its own checks. It exists in Claude only.
+
+- A new project — «без ТЗ и задач» — has no `docs/mvp/` in the main checkout and has never had a queue task: `gh issue list --repo {{repo}} --label agent --state all --limit 1 --json number --jq length` prints `0` (no issue labelled `agent`, open or closed). An entry session checks it once, before its first answer; it runs `gh` only when `docs/mvp/` is missing.
+- In a new project add one line to that answer offering the start skill, and start the skill only on the owner's «да». The line never replaces the answer to the owner's request.
+- Only that `0` makes a project new. A failed check (`gh` exits non-zero: no network, no auth) is not «no tasks»: offer nothing; you may say that the check failed.
+- A Codex session has no start skill: in a new project, instead of the offer, and whenever the owner asks for `/agent-queue-start` or the start of an MVP, it advises in one line to open the project in Claude for the start skill.
 
 ## Codex review of a document for the user
 
