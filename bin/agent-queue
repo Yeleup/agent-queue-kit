@@ -4,9 +4,9 @@
 # Finds the project from the current directory (its main checkout, from any checkout of the clone), reads its
 # .agent-queue/config.json, sets PATH, checks the tools and runs the command. Commands and the config: README.md.
 #
-#   agent-queue <queue command> [args]   setup-labels, enqueue, list, has-work, claim, owner, salvage, block, release,
-#                                        merge-lock, review-check, test-result, merge, sync-main, after-merge-done,
-#                                        sync-open
+#   agent-queue <queue command> [args]   setup-labels, enqueue, enqueue-plan, list, has-work, claim, owner, salvage,
+#                                        block, release, merge-lock, review-check, test-result, merge, sync-main,
+#                                        after-merge-done, sync-open
 #                                        (lib/queue.sh)
 #   agent-queue enqueue --kit <title> [file|-] | list --kit
 #                                        the same in the kit's own queue, from any directory: the project of the
@@ -198,6 +198,7 @@ agent-queue — очередь агентов проекта (README.md кита
 
   agent-queue setup-labels | enqueue <title> [file|-] | list | has-work | claim <owner> [issue]
               enqueue --kit <title> [file|-] | list --kit       (очередь самого кита)
+              enqueue-plan [--mvp <E>] [--autopilot] <plan-file>   (план MVP в очередь, docs/autopilot.md)
               owner <issue> [wait] | salvage <issue> | block <issue> <file|-> | release <issue>
               merge-lock acquire|release <owner> [wait] | review-check <file> <SHA> [issue]
               test-result <SHA> | merge <owner> <issue> <SHA> <review.json> <pr-body>
@@ -216,8 +217,8 @@ EOF
 }
 
 case "$COMMAND" in
-    setup-labels | enqueue | list | has-work | claim | owner | salvage | block | release | merge-lock | review-check \
-        | test-result | merge | sync-main | after-merge-done | sync-open)
+    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | salvage | block | release | merge-lock \
+        | review-check | test-result | merge | sync-main | after-merge-done | sync-open)
         answer_help "$@"
         require_tools git gh jq flock tar
         # --kit: the kit's own queue, whatever the current directory; a body file is found from where the command started.
