@@ -50,6 +50,7 @@ same "$HOME/.cache/satu-agent-reports" "$(jq -r '.history_dirs[0]' <<<"$OUT")" "
 same '["docs/changelog.md"]' "$(jq -c .rebase_ignore <<<"$OUT")" "rebase_ignore defaults to docs/changelog.md"
 same docker/test-result.sh "$(jq -r .tests.recorder <<<"$OUT")" "tests.recorder defaults to docker/test-result.sh"
 same files "$(jq -r .entry_rule <<<"$OUT")" "entry_rule defaults to files without boost.json"
+same shared "$(jq -r .worktree_dependencies <<<"$OUT")" "worktree_dependencies defaults to shared"
 same "make test-worktree" "$(bash "$AQ" config tests.full)" "config <key> prints one value"
 same 3 "$(bash "$AQ" config after_merge | jq length)" "config <key> prints a list as JSON"
 cmd="$(jq -r '.after_merge[0].run[1]' <<<"$OUT")"
@@ -64,6 +65,10 @@ rm boost.json
 AGENT_QUEUE_CACHE_DIR="$T/elsewhere" run_aq config
 same "$T/elsewhere" "$(jq -r .cache_dir <<<"$OUT")" "AGENT_QUEUE_CACHE_DIR overrides cache_dir"
 same "$T/elsewhere/test-results" "$(jq -r .test_results_dir <<<"$OUT")" "and moves the test results with it"
+jq '.worktree_dependencies = "own"' <<<"$SATU" >"$MAIN/.agent-queue/config.json"
+run_aq config worktree_dependencies
+same "0 own " "$CODE $OUT $ERR" "worktree_dependencies own: valid, read as written, no warning"
+printf '%s\n' "$SATU" >"$MAIN/.agent-queue/config.json"
 
 echo "# from a worktree, and through a link to a copy of the kit"
 git -C "$MAIN" worktree add -q "$T/wt" -b agent/issue-7
@@ -116,6 +121,8 @@ invalid "if_changed outside the repository" '.after_merge[1].if_changed = ["../x
 invalid "bad report_if" '.worktree_cleanup.report_if = "(stale"' "worktree_cleanup.report_if:"
 invalid "bad base_branch" '.base_branch = "a..b"' "base_branch:"
 invalid "entry_rule other" '.entry_rule = "global"' "entry_rule: boost or files expected"
+invalid "worktree_dependencies other" '.worktree_dependencies = "yes"' "worktree_dependencies: own or shared expected"
+invalid "worktree_dependencies a boolean" '.worktree_dependencies = true' "worktree_dependencies: own or shared expected"
 printf '{"version": 1} {"version": 1}\n' >"$MAIN/.agent-queue/config.json"
 run_aq has-work
 check "two JSON values: has-work exits 2 and says so" eval '[ "$CODE" = 2 ] && contains "$ERR" "not valid JSON"'

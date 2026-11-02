@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Check of the skills, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
-# them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists; the
-# start skill agent-queue-start says when to use it, runs only commands of bin/agent-queue with options their help
+# them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists; a
+# task under the autopilot of an MVP goes to references/autopilot.md before every block (Fable with effort max asked by
+# the coordinator only, as a new sub-agent; a part never split again; worktrees kept for the driver); the start skill
+# agent-queue-start says when to use it, runs only commands of bin/agent-queue with options their help
 # knows (review-doc --dir, enqueue-plan with and without --autopilot), names the repository in every gh call, holds the
 # rules of its issue (nothing enqueued before «да», the worktree of mvp/spec, the question blocks, the review with Fable,
 # the first and the last task, the four answers of the launch question, the task-rules line under the merge lock) and
@@ -221,6 +223,54 @@ same "$(printf '# Правила проекта\n\n- Тесты: make test.\n%s\
     "the line is appended after a line break the file lacked"
 check "one commit of task-rules.md only, pushed to origin's base; the checkout clean, the lock released" \
     eval '[ "$(git -C "$M8" rev-parse HEAD^)" = "$HEAD8" ] && [ "$(git -C "$M8" diff --name-only HEAD^ HEAD)" = .agent-queue/task-rules.md ] && [ "$(git -C "$M8" log -1 --format=%s)" = "task-rules: ссылка на docs/mvp/" ] && [ "$(git -C "$M8.origin.git" rev-parse master)" = "$(git -C "$M8" rev-parse HEAD)" ] && [ -z "$(git -C "$M8" status --porcelain)" ] && [ ! -e "$M8/.git/agent-merge.lock" ]'
+
+echo "# the autopilot of an MVP: SKILL.md hands every block of such a task to references/autopilot.md first"
+AUTOPILOT="$KIT_ROOT/skill/agent-queue/references/autopilot.md"
+check "references/autopilot.md exists" [ -f "$AUTOPILOT" ]
+for want in '**Autopilot first.** When the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` right before blocking' \
+    'The one exception: under the autopilot you ask Claude Fable 5.1 with effort `max` yourself' \
+    '«Стоит метка `agent:split` — …»' '`agent:blocked`, or `agent:split` when `split` is true'; do
+    check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
+done
+for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session.' \
+    'The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».' \
+    'Only you ask Fable, never a worker.' '«Fable не отвечал: <причина>»' 'Run it right before every decision below, never from an earlier answer' \
+    'Splitting happens once.' 'Do **not** remove the task'"'"'s worktrees' 'Never merge without the approving review file of Codex' \
+    '"$Q" autopilot decide <N> <question|package|review>' '"$Q" autopilot split <N> -' '"$Q" autopilot defer <N>' \
+    'Fable is not asked again, not even about new findings of rounds 4–6.' '`attempts` 0 → one new attempt of the same task' \
+    'about an item of `owner_only` → block'; do
+    check "references/autopilot.md says «$want»" grep -qF -- "$want" "$AUTOPILOT"
+done
+# Step 5: the normal mode keeps its extra minor/nit round 4; under the autopilot Fable comes right after round 3 and the
+# rounds after it are 4–6, one sequence in SKILL.md, the reference and docs/autopilot.md.
+STEP5="$(awk '/^### 5\. Fix loop/{on=1; next} /^### 6\./{on=0} on' "$SKILL")"
+for want in '- Normal mode (`autopilot` false, or no such line): if round 3 leaves only minor/nit findings, run one more fix round and a review of `git diff <last reviewed SHA>..HEAD` only (round 4); block (step 9)' \
+    '- Under the autopilot (`autopilot` true): no extra minor/nit round. Right after round 3, whatever the severity of its findings, ask Fable once about them, then rounds 4, 5 and 6 (`review-r4` … `review-r6`) run like rounds 1–3' \
+    'When round 3 is not `approve` and the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` first'; do
+    check "SKILL.md step 5 says «$want»" contains "$STEP5" "$want"
+done
+check "SKILL.md step 5 no longer runs the extra round before Fable under the autopilot" \
+    not contains "$STEP5" "(under the autopilot: Fable and rounds 4–6 instead"
+for want in '## Review after round 3 (step 5)' 'One sequence: rounds 1–3 → Fable → rounds 4–6 → split. The extra minor/nit round 4 of the normal mode' \
+    'Round 3 is not `approve` — critical, major or only minor/nit findings — and `autopilot task` says true: ask Fable now, once per attempt of the task.' \
+    'Rounds 4, 5 and 6 run like rounds 1–3'; do
+    check "references/autopilot.md says «$want»" grep -qF -- "$want" "$AUTOPILOT"
+done
+check "references/autopilot.md no longer asks Fable «where step 5 would block» (after the extra round)" \
+    not grep -qF 'Where step 5 would block' "$AUTOPILOT"
+check "docs/autopilot.md: Fable right after round 3, then rounds 4–6, no extra minor/nit round" \
+    eval 'grep -qF "Порядок один: раунды 1–3, сразу после" "$KIT_ROOT/docs/autopilot.md" \
+        && grep -qF "Дополнительного четвёртого раунда по minor/nit, как в обычном режиме, нет." "$KIT_ROOT/docs/autopilot.md"'
+# The comments the reference makes the coordinator write are the ones lib/queue.sh reads.
+NEW_ATTEMPT='🤖 Новая попытка'
+check "the reference makes the coordinator write «$NEW_ATTEMPT (<owner>): …»" grep -qF -- "--body \"$NEW_ATTEMPT (<owner>): " "$AUTOPILOT"
+check "autopilot task counts the comments that start with «$NEW_ATTEMPT»" grep -qF -- "startswith(\\\"$NEW_ATTEMPT\\\")" "$KIT_ROOT/lib/queue.sh"
+mapfile -t named < <(grep -ohE '"\$Q" autopilot [a-z]+' "$SKILL" "$AUTOPILOT" | awk '{ print $3 }' | sort -u)
+AUTOPILOT_HELP="$(bash "$AQ" autopilot --help)"
+check "the skill names the autopilot subcommands (${named[*]})" [ "${#named[@]}" = 4 ]
+for sub in "${named[@]}"; do
+    check "autopilot $sub is in agent-queue autopilot --help" grep -q "^agent-queue autopilot $sub " <<<"$AUTOPILOT_HELP"
+done
 
 echo "# the entry rule for the three projects of the design"
 # config <project> <repo> <base> <tests.full> <data_rule>

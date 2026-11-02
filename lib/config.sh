@@ -95,7 +95,7 @@ def unknown_paths:
     if type != "object" then empty
     else
         (extra(["version", "project", "repo", "base_branch", "cache_dir", "history_dirs", "tests", "data_rule",
-            "worktree_cleanup", "rebase_ignore", "automation", "after_merge", "entry_rule"])[] | [.]),
+            "worktree_cleanup", "rebase_ignore", "automation", "after_merge", "entry_rule", "worktree_dependencies"])[] | [.]),
         (.tests | objects | extra(["full", "filtered", "recorder"])[] | ["tests", .]),
         (.worktree_cleanup | objects | extra(["run", "report_if", "hint"])[] | ["worktree_cleanup", .]),
         (.automation | objects | extra(["name", "trigger"])[] | ["automation", .]),
@@ -175,7 +175,8 @@ def problems:
         (if has("after_merge") | not then empty
          elif (.after_merge | type) != "array" then "after_merge: a list of steps expected"
          else .after_merge | to_entries[] | .key as $i | .value | step_problems("after_merge[\($i)]") end),
-        opt("entry_rule"; . == "boost" or . == "files"; "boost or files expected")
+        opt("entry_rule"; . == "boost" or . == "files"; "boost or files expected"),
+        opt("worktree_dependencies"; . == "own" or . == "shared"; "own or shared expected")
     end;
 def unknown: unknown_paths | path_name;
 '
@@ -288,7 +289,8 @@ aq_config_resolve() {
          after_merge: [(.after_merge // [])[]
             | (if has("run") then {run: (.run | map(cmd))} else {note} end)
               + (if has("if_changed") then {if_changed} else {} end) + (if has("if_running") then {if_running} else {} end)],
-         entry_rule: (.entry_rule // (if $boost then "boost" else "files" end))}
+         entry_rule: (.entry_rule // (if $boost then "boost" else "files" end)),
+         worktree_dependencies: (.worktree_dependencies // "shared")}
         | .test_results_dir = .cache_dir + "/test-results"' "$file")" || return 1
     # The queue's files inside the main checkout would make it dirty, and sync-main would never update it. Both paths are
     # compared canonical — symlinks of existing parts resolved, ./ and ../ gone — so that no alias slips through.

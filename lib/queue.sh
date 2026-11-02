@@ -21,8 +21,9 @@
 #   claim <owner> [issue]             claim the oldest claimable issue (or the given one), print JSON;
 #                                     exit 3 when the queue is empty
 #   owner <issue> [wait-seconds]      who leads the issue according to its thread, print JSON
-#                                     {owner,pending,previous,blocked,in_progress,events}; while `pending`
-#                                     (a newer claim not yet confirmed or cancelled) wait up to wait-seconds
+#                                     {owner,pending,previous,blocked,split,in_progress,events}; while `pending`
+#                                     (a newer claim not yet confirmed or cancelled) wait up to wait-seconds; `blocked`
+#                                     is true for agent:blocked and for agent:split (`split`: only agent:split)
 #   salvage <issue>                   save the work of the issue's worktrees before a takeover removes them,
 #                                     print JSON (see cmd_salvage); needs only git, jq and tar
 #   sync-main [<owner>]               fast-forward the main checkout's <base> to origin/<base> when safe, print JSON
@@ -47,6 +48,21 @@
 #                                     step 6.5 of SKILL.md: check, merge the PR, delete the branch, close the issue,
 #                                     print JSON (see cmd_merge); exit 4 when a check refuses (nothing merged), 5 when
 #                                     the PR is MERGED but not as the tested SHA into <base> (branch and issue kept)
+#   autopilot task <issue>            whether the issue is under the autopilot (docs/autopilot.md, «Координатор под
+#                                     автопилотом»): JSON {issue, mvp, autopilot, reason, part_of, attempts, packages,
+#                                     packages_in_task, owner_only}; changes nothing
+#   autopilot decide <issue> <question|package|review> <body-file|->
+#                                     a decision of Fable: the comment «🤖 Решение по #<issue>: <kind>» with the body
+#                                     in the decision log (the MVP issue) and in the issue, each once; JSON {issue, mvp,
+#                                     posted, present}; exit 4 when the issue is not under the autopilot (nothing posted)
+#   autopilot split <issue> <reason-file|->
+#                                     hand the issue over to splitting: comment «🤖 Отдано на деление …» with the
+#                                     reason + label agent:split instead of agent:in-progress; JSON {issue, mvp}; exit 4
+#                                     when the issue is not under the autopilot or is a part of a split one (unchanged)
+#   autopilot defer <issue> [minutes]
+#                                     defer the issue: comment «🤖 Отложено до <UTC time>» (in 60 minutes by default)
+#                                     and drop agent:in-progress; JSON {issue, mvp, until}; exit 4 when the issue is
+#                                     not under the autopilot (unchanged)
 #
 # `agent-queue <command> -h|--help` (an argument equal to -h or --help, in any position) never reaches this script:
 # bin/agent-queue prints the command's help from lib/help.sh, which starts with the synopsis above word for word
@@ -64,6 +80,12 @@
 # An issue whose body has a line "Зависит от #N" (or "Depends on #N"; several numbers allowed, Markdown
 # list, checkbox, quote and emphasis marks are ignored) is not claimable while any of those issues is open.
 #
+# Only the autopilot of an MVP writes these two, but claim and has-work read them for every issue: an issue with the
+# label agent:split (handed over to splitting, `autopilot split`) is never claimable, like one with agent:blocked; an
+# issue is deferred — not claimable — while the LAST comment of its author that starts with «🤖 Отложено до <time>»
+# (`autopilot defer`; <time> in UTC as YYYY-MM-DDTHH:MM:SSZ) names a time still to come — the last of the whole thread,
+# also beyond the first 100 comments that `gh issue list` gives (with_full_deferrals).
+#
 # Claims and the merge lock are serialised with flock in the git common dir: every coordinator must run
 # on this machine against a checkout of this clone (the main checkout or one of its worktrees).
 #
@@ -75,6 +97,8 @@ shopt -s inherit_errexit
 LABEL_QUEUED=agent
 LABEL_ACTIVE=agent:in-progress
 LABEL_BLOCKED=agent:blocked
+# Set by the autopilot only (autopilot split), created on first need.
+LABEL_SPLIT=agent:split
 STALE_HOURS="${AGENT_QUEUE_STALE_HOURS:-3}"
 MERGE_LOCK_STALE_MINUTES="${AGENT_QUEUE_MERGE_LOCK_STALE_MINUTES:-60}"
 # How long merge waits for `Closes #N` to close the issue before it closes it itself.
@@ -172,19 +196,30 @@ require_issue_number() {
 }
 
 # jq definitions for one issue object (number, createdAt, author, comments, labels, body), run by the system
-# jq so that tests and production use one regex engine. Arguments: $blocked, $active, $stale_seconds, $states.
-#   qstate    queued | stale (in progress, no author comment for STALE_HOURS) | active | blocked
+# jq so that tests and production use one regex engine. Arguments: $blocked, $split, $active, $stale_seconds, $states.
+#   deferred_until  the time of the last comment of the author that starts with «🤖 Отложено до <time>» (autopilot
+#             defer), null when there is none; read from .full_deferrals when the issue has it (with_full_deferrals:
+#             the deferrals of the whole thread of an issue whose list answer may be cut), from .comments otherwise
+#   qstate    queued | stale (in progress, no author comment for STALE_HOURS) | active | blocked | split (handed over
+#             to splitting) | deferred (not in progress, deferred_until still to come)
 #   deps      numbers from dependency lines; Markdown decoration is ignored, so "- [ ] **Зависит от:** #17",
 #             "1. Depends on #17" and ".../issues/17" count, "Не зависит от #17" and "Связано с #17" do not
 #   waits     "#N" for every dependency that is open, "#N?" for one that is not an issue of this repository
 #             (held until the line is fixed); the issue itself is never its own dependency
 JQ_DEFS='
+def deferred_until:
+    (.author.login) as $author
+    | [(.full_deferrals // .comments)[]? | select(.author.login == $author) | (.body // "")
+        | capture("^🤖 Отложено до (?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)") | .at] | last;
+def deferred: deferred_until as $at | $at != null and ($at | fromdateiso8601) > now;
 def qstate:
     ([.labels[].name]) as $names
     | (.author.login) as $author
     | ([.comments[]? | select(.author.login == $author) | .createdAt] + [.createdAt] | max | fromdateiso8601) as $active_at
     | if ($names | index($blocked)) then "blocked"
+      elif ($names | index($split)) then "split"
       elif ($names | index($active)) then (if $active_at < (now - $stale_seconds) then "stale" else "active" end)
+      elif deferred then "deferred"
       else "queued" end;
 def deps:
     [(.body // "") | split("\n")[]
@@ -242,15 +277,45 @@ dependency_state() {
 # jq PROGRAM over issue JSON on stdin, with the definitions above; STATES is issue_states output.
 queue_jq() {
     local states="$1" program="$2"
-    jq -r --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" \
+    jq -r --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" \
         --argjson stale_seconds "$((STALE_HOURS * 3600))" --argjson states "$states" "$JQ_DEFS $program"
+}
+
+# `gh issue list --json comments` gives at most the first LIST_COMMENTS comments of an issue (gh 2.98 asks GraphQL for
+# comments(first: 100) and reads no further page; `gh issue view --json comments` reads them all). The last deferral of an
+# issue with that many may lie beyond them: with_full_deferrals reads it from the whole thread.
+LIST_COMMENTS=100
+
+# with_full_deferrals: the JSON array of a `gh issue list` answer (number, comments, …) from stdin to stdout, every issue
+# with LIST_COMMENTS comments or more given .full_deferrals — the comments of its whole thread that start with «🤖 Отложено
+# до », oldest first, as {author: {login}, body} (REST, read to the last page). deferred_until reads them instead of
+# .comments; the rest of qstate (the last activity of «stale») reads .comments as before. One more read per such issue
+# and none for the others: has-work runs every few minutes for every project. Any failure — a page included — is an
+# error (exit 1), never a thread without a deferral. Called where errexit may be off (`queue_rows … || return 1`), so
+# every step is checked.
+with_full_deferrals() {
+    local list numbers number deferrals
+    list="$(cat)" || die "Could not read the list of issues."
+    numbers="$(jq -r --argjson page "$LIST_COMMENTS" '.[] | select((.comments // []) | length >= $page) | .number' <<<"$list")" \
+        || die "Could not read the list of issues (jq failed)."
+    for number in $numbers; do
+        deferrals="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate \
+            --jq '.[] | select((.body // "") | startswith("🤖 Отложено до ")) | {author: {login: .user.login}, body}' \
+            | jq -c -s .)" || die "Could not read the comments of #$number (gh api failed)."
+        list="$(printf '%s\n%s\n' "$list" "$deferrals" \
+            | jq -c -s --argjson n "$number" '.[1] as $d | .[0] | map(if .number == $n then .full_deferrals = $d else . end)')" \
+            || die "Could not add the deferrals of #$number (jq failed)."
+    done
+    printf '%s\n' "$list"
 }
 
 # Queue issues as "<number>\t<qstate>\t<waits>", oldest first (search index: may lag a few seconds).
 queue_rows() {
-    gh issue list -R "$REPO" --state open --label "$LABEL_QUEUED" --author "$OWNER" --limit "$ISSUE_LIMIT" \
-        --json number,createdAt,author,comments,labels,body \
-        | queue_jq "$1" 'sort_by(.createdAt) | .[] | row'
+    local issues
+    issues="$(gh issue list -R "$REPO" --state open --label "$LABEL_QUEUED" --author "$OWNER" --limit "$ISSUE_LIMIT" \
+        --json number,createdAt,author,comments,labels,body)" || return 1
+    issues="$(with_full_deferrals <<<"$issues")" || return 1
+    queue_jq "$1" 'sort_by(.createdAt) | .[] | row' <<<"$issues"
 }
 
 # Numbers of the queue issues a coordinator could take, oldest first; held ones are logged.
@@ -532,8 +597,8 @@ def mvp_tasks($mvp; $owner):
 # plan_jq [jq options] <program>: jq with JQ_DEFS and PLAN_JQ; the arguments of JQ_DEFS get neutral values.
 plan_jq() {
     local program="${*: -1}"
-    jq "${@:1:$#-1}" --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" --argjson stale_seconds 0 \
-        --argjson states '{}' "$JQ_DEFS $PLAN_JQ $program"
+    jq "${@:1:$#-1}" --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" \
+        --argjson stale_seconds 0 --argjson states '{}' "$JQ_DEFS $PLAN_JQ $program"
 }
 
 # refuse <problems>: enqueue-plan refuses (exit 4), each line of <problems> on stderr. Called plainly in the main shell
@@ -771,13 +836,14 @@ cmd_enqueue_plan() {
 }
 
 cmd_list() {
-    local states
+    local states issues
     states="$(issue_states)"
-    gh issue list -R "$REPO" --state open --author "$OWNER" --limit "$ISSUE_LIMIT" \
+    issues="$(gh issue list -R "$REPO" --state open --author "$OWNER" --limit "$ISSUE_LIMIT" \
         --search "label:$LABEL_QUEUED,$LABEL_ACTIVE,$LABEL_BLOCKED" \
-        --json number,title,labels,updatedAt,createdAt,author,comments,body \
-        | queue_jq "$states" '.[] | (waits) as $w
-            | "#\(.number)\t\([.labels[].name | select(startswith("agent"))] | join(","))\(if ($w | length) > 0 then "\twaits:" + ($w | join(",")) else "" end)\t\(.updatedAt)\t\(.title)"'
+        --json number,title,labels,updatedAt,createdAt,author,comments,body)"
+    issues="$(with_full_deferrals <<<"$issues")"
+    queue_jq "$states" '.[] | (waits) as $w
+            | "#\(.number)\t\([.labels[].name | select(startswith("agent"))] | join(","))\(if ($w | length) > 0 then "\twaits:" + ($w | join(",")) else "" end)\(if qstate == "deferred" then "\tdeferred:" + deferred_until else "" end)\t\(.updatedAt)\t\(.title)"' <<<"$issues"
 }
 
 cmd_has_work() {
@@ -833,7 +899,7 @@ cmd_claim() {
     line=""
     if [ -n "$wanted" ]; then
         line="$(verify_claimable "$wanted" "$states")"
-        [ -n "$line" ] || die "Issue #$wanted is not claimable (needs to be open, yours, labelled $LABEL_QUEUED, not blocked, not in progress, not waiting for an open issue it depends on)."
+        [ -n "$line" ] || die "Issue #$wanted is not claimable (needs to be open, yours, labelled $LABEL_QUEUED, not blocked, not handed over to splitting ($LABEL_SPLIT), not in progress, not deferred («🤖 Отложено до …» still to come), not waiting for an open issue it depends on)."
     else
         candidates="$(claimable "$states")"
         for candidate in $candidates; do
@@ -874,13 +940,14 @@ cmd_claim() {
         "$number" "$REPO" "$number" "$branch" "$resumed" "$([ "$state" = stale ] && echo true || echo false)"
 }
 
-# jq definitions over one issue object (author, labels, comments). Arguments: $blocked, $active.
+# jq definitions over one issue object (author, labels, comments). Arguments: $blocked, $split, $active.
 #   events     the ownership comments of the issue author, oldest first, as {kind, who, to, at}; `to` is the
 #              owner after the comment. claim: «Взял в работу (X)» and «… задачу забрал X и продолжает» (cmd_claim);
 #              confirm: «Перехват подтверждён (X)»; cancel: «Повторный захват ошибочный (X): задачу ведёт Y»
 #              (SKILL.md step 1). Every other comment leaves the owner as it is.
 #   ownership  the newest event names the owner; a claim is `pending` while it took the issue from another
-#              owner and its claimant has not confirmed or cancelled it yet
+#              owner and its claimant has not confirmed or cancelled it yet; `blocked` — the issue waits for someone
+#              else than a coordinator: agent:blocked (a human) or agent:split (the driver of the autopilot, `split`)
 OWNERSHIP_JQ='
 def events:
     (.author.login) as $author
@@ -900,7 +967,8 @@ def ownership:
     | {owner: ($last.to // null),
         pending: ($last.kind == "claim" and $previous != null and $previous != $last.to),
         previous: $previous,
-        blocked: ($names | index($blocked) != null),
+        blocked: (($names | index($blocked)) != null or ($names | index($split)) != null),
+        split: (($names | index($split)) != null),
         in_progress: ($names | index($active) != null),
         events: ($e | .[-10:])};
 '
@@ -912,7 +980,7 @@ cmd_owner() {
     while true; do
         # Read directly, not through the search index: a confirmation posted seconds ago must count.
         state="$(gh issue view "$number" -R "$REPO" --json author,labels,comments \
-            | jq -c --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership")"
+            | jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership")"
         if [ "$(jq -r .pending <<<"$state")" != true ] || [ "$waited" -ge "$wait" ]; then
             printf '%s\n' "$state"
             return 0
@@ -1450,6 +1518,227 @@ cmd_release() {
     local number="${1:-}"
     require_issue_number "$number"
     gh issue edit "$number" -R "$REPO" --remove-label "$LABEL_ACTIVE" >/dev/null
+}
+
+# --- autopilot: the coordinator's commands for a task under the autopilot of an MVP (docs/autopilot.md) --------------
+
+# How long `autopilot defer` defers an issue by default (the agents' limits are reset within the hour), and at most.
+DEFER_MINUTES=60
+DEFER_MAX_MINUTES=1440
+
+# jq definitions over issues as `gh api repos/<repo>/issues/<n>` prints them. The lines the coordinator reads (formats:
+# docs/autopilot.md), with Markdown decoration ignored as in deps:
+#   «MVP: #<E>»            a task of the MVP issue #E (enqueue-plan writes it)
+#   «Часть #<N>»           a part of the split issue #N (the driver of the autopilot writes it)
+#   section «## Пакеты»    of a plan task: «Задача ставит пакеты: `a`, `b`. …» (enqueue-plan)
+#   section «## Только владелец»  of the MVP issue: one «- <item>» line per item, «Ничего.» for none (enqueue-plan)
+AUTOPILOT_JQ='
+def ap_lines: (. // "") | split("\n") | map(sub("\r$"; "") | gsub("[*_`]"; "") | sub("^[\\s>#]*"; "")
+    | sub("^([-+]|[0-9]+[.)])\\s+"; "") | sub("^\\[[ xX]\\]\\s*"; ""));
+def mvp_refs: [ap_lines[] | capture("^MVP:\\s*#(?<n>[0-9]+)\\s*$") | .n | tonumber] | unique;
+def part_refs: [ap_lines[] | capture("^Часть\\s+#(?<n>[0-9]+)\\s*$") | .n | tonumber] | unique;
+# The lines of the section «## <name>» of a body up to the next heading of level 1 or 2; null when there is none.
+def section($name):
+    ((. // "") | split("\n") | map(sub("\r$"; ""))) as $l
+    | ([$l | to_entries[] | select(.value | test("^##\\s+\($name)\\s*$")) | .key] | first) as $s
+    | if $s == null then null
+      else $l[$s + 1:] as $rest
+        | ([$rest | to_entries[] | select(.value | test("^#{1,2}\\s")) | .key] | first) as $e
+        | $rest[:($e // ($rest | length))] end;
+def package_names:
+    (section("Пакеты") // []) | map(select(test("ставит пакеты:")) | split("ставит пакеты:")[1] | split(" Другой пакет")[0]
+        | [scan("`([^`]+)`") | .[0]]) | add // [];
+def owner_only_items:
+    (section("Только владелец") // []) | map(select(test("^\\s*[-*]\\s+\\S")) | sub("^\\s*[-*]\\s+"; "") | sub("\\s+$"; ""));
+# Over [task, MVP issue or null (the line names no issue of the repository), attempts, own]: the state printed by
+# `autopilot task`. attempts — the comments of the owner in the task that start with «🤖 Новая попытка»; own — the
+# worktrees of the project install their own dependencies (worktree_dependencies "own" in the config).
+def ap_state($owner; $mvp_label; $autopilot_label):
+    .[0] as $t | .[1] as $m | .[2] as $attempts | .[3] as $own
+    | ($t.body | mvp_refs) as $refs
+    | (if $m == null then false
+       else ($m | has("pull_request") | not) and $m.user.login == $owner and ([$m.labels[]?.name] | index($mvp_label)) != null end) as $is_mvp
+    | (if ($t | has("pull_request")) then "#\($t.number) is a pull request, not a queue issue"
+       elif $t.user.login != $owner then "#\($t.number) was not opened by \($owner): not a queue issue"
+       elif ($refs | length) == 0 then "#\($t.number) has no line «MVP: #E»: not a task of an MVP"
+       elif ($refs | length) > 1 then "#\($t.number) has several lines «MVP: #E» (\($refs | map("#\(.)") | join(", "))): not a task of one MVP"
+       elif $m == null then "#\($refs[0]) is not an issue of this repository"
+       elif ($is_mvp | not) then "#\($refs[0]) is not an MVP issue (an issue of \($owner) with the label \($mvp_label))"
+       elif $m.state != "open" then "the MVP issue #\($refs[0]) is closed"
+       elif ([$m.labels[]?.name] | index($autopilot_label)) == null then "the MVP issue #\($refs[0]) has no label \($autopilot_label): the autopilot is off"
+       else null end) as $reason
+    | {issue: $t.number, mvp: (if ($refs | length) == 1 then $refs[0] else null end), autopilot: ($reason == null),
+       reason: $reason, part_of: ($t.body | part_refs | first), attempts: $attempts,
+       packages: ($t.body | package_names), packages_in_task: ($reason == null and $own),
+       owner_only: (if $is_mvp then ($m.body | owner_only_items) else [] end)};
+'
+
+# ap_task <issue>: the autopilot state of the issue (ap_state), read from GitHub right now. A failure of gh or jq is an
+# error of the command, never «not under the autopilot»; the issues go to jq through stdin (an argument takes at most
+# 128 KiB, a body up to 65536 characters).
+ap_task() {
+    local number="$1" task mvp_ref mvp_json=null attempts own
+    task="$(issue_rest "$number")"
+    [ -n "$task" ] || die "#$number is not an issue of $REPO."
+    mvp_ref="$(jq -r "$AUTOPILOT_JQ"' .body | mvp_refs | if length == 1 then .[0] else "" end' <<<"$task")"
+    if [ -n "$mvp_ref" ]; then
+        mvp_json="$(issue_rest "$mvp_ref")"
+        [ -n "$mvp_json" ] || mvp_json=null
+    fi
+    attempts="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate \
+        --jq ".[] | select(.user.login == \"$OWNER\" and ((.body // \"\") | startswith(\"🤖 Новая попытка\"))) | .id" \
+        | jq -s length)"
+    own="$(jq '.worktree_dependencies == "own"' <<<"$AQ_RESOLVED")"
+    printf '%s\n' "$task" "$mvp_json" "$attempts" "$own" \
+        | jq -c -s --arg owner "$OWNER" --arg mvp_label "$LABEL_MVP" --arg autopilot_label "$LABEL_AUTOPILOT" \
+            "$AUTOPILOT_JQ"' ap_state($owner; $mvp_label; $autopilot_label)'
+}
+
+# ap_require <state>: a command that acts only under the autopilot refuses (exit 4, the reason on stderr) when the issue
+# is not under it. Called plainly in the main shell of the command, never in a command substitution: the code is the
+# answer.
+ap_require() {
+    local autopilot reason
+    autopilot="$(jq -r .autopilot <<<"$1")"
+    if [ "$autopilot" != true ]; then
+        reason="$(jq -r .reason <<<"$1")"
+        log "REFUSED: $reason. The issue is not under the autopilot: nothing was changed, it goes on as without the autopilot."
+        answer 4
+    fi
+}
+
+# ap_text <variable> <file|->: the text of the file (stdin for «-») into the variable; an unreadable or empty one is an
+# error.
+ap_text() {
+    local -n ap_text_out="$1"
+    local source="$2"
+    if [ "$source" = - ]; then
+        ap_text_out="$(cat)"
+    else
+        [ -f "$source" ] && [ -r "$source" ] || die "Cannot read $source."
+        ap_text_out="$(cat -- "$source")"
+    fi
+    [[ "$ap_text_out" =~ [^[:space:]] ]] || die "The text of $source is empty."
+}
+
+# comment_once <issue> <file>: the text of <file> as a comment of the issue, unless the owner has posted the same text
+# there already (a re-run after a failure posts nothing twice); prints «posted» or «present».
+comment_once() {
+    local number="$1" file="$2" found
+    found="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate --jq '.[] | {user: .user.login, body}' \
+        | jq -s --arg owner "$OWNER" --rawfile text "$file" \
+            'def norm: gsub("\r"; "") | sub("\\s+$"; ""); ($text | norm) as $t | any(.[]; .user == $owner and ((.body // "") | norm) == $t)')"
+    if [ "$found" = true ]; then
+        echo present
+        return 0
+    fi
+    gh issue comment "$number" -R "$REPO" --body-file "$file" >/dev/null
+    echo posted
+}
+
+cmd_autopilot_task() {
+    [ "$#" -eq 1 ] || die "usage: agent-queue autopilot task <issue>"
+    require_issue_number "$1"
+    ap_task "$1"
+}
+
+# autopilot decide: Fable's decision, logged in the MVP issue (the decision log) and in the task with the same text. The
+# body has the parts «**Вопрос:**», «**Решение:**» and «**Обоснование:**», each at the start of a line; the command adds
+# the first line «🤖 Решение по #<issue>: <вопрос|пакет|ревью>» (task 6 of the autopilot counts these) and the last.
+cmd_autopilot_decide() {
+    local usage="usage: agent-queue autopilot decide <issue> <question|package|review> <body-file|->"
+    local number="${1:-}" kind="${2:-}" source="${3:-}" heading body missing state mvp tmp in_log in_task
+    [ "$#" -le 3 ] || die "$usage"
+    require_issue_number "$number"
+    case "$kind" in
+        question) heading=вопрос ;;
+        package) heading=пакет ;;
+        review) heading=ревью ;;
+        *) die "$usage" ;;
+    esac
+    [ -n "$source" ] || die "$usage"
+    ap_text body "$source"
+    missing="$(jq -Rrs '[("Вопрос", "Решение", "Обоснование") as $p | select(test("(^|\\n)\\*\\*\($p):\\*\\*") | not)
+        | "**\($p):**"] | join(", ")' <<<"$body")"
+    [ -z "$missing" ] || die "The decision needs the parts $missing, each at the start of a line (docs/autopilot.md)."
+    state="$(ap_task "$number")"
+    ap_require "$state"
+    mvp="$(jq -r .mvp <<<"$state")"
+    tmp="$(mktemp)"
+    # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
+    trap 'rm -f "$tmp"; trap - RETURN' RETURN
+    printf '🤖 Решение по #%s: %s\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #%s.\n' \
+        "$number" "$heading" "$body" "$mvp" >"$tmp"
+    in_log="$(comment_once "$mvp" "$tmp")"
+    in_task="$(comment_once "$number" "$tmp")"
+    jq -c -n --argjson issue "$number" --argjson mvp "$mvp" --arg log "$in_log" --arg task "$in_task" \
+        '[[$mvp, $log], [$issue, $task]] as $r
+         | {issue: $issue, mvp: $mvp, posted: [$r[] | select(.[1] == "posted") | .[0]], present: [$r[] | select(.[1] == "present") | .[0]]}'
+}
+
+# autopilot split: hand the issue over to the driver of the autopilot, which splits it — like block, with the label
+# agent:split instead of agent:blocked. A part of a split issue is never split again: refused, the coordinator blocks it.
+cmd_autopilot_split() {
+    local usage="usage: agent-queue autopilot split <issue> <reason-file|->"
+    local number="${1:-}" source="${2:-}" reason state part mvp present tmp
+    [ "$#" -le 2 ] || die "$usage"
+    require_issue_number "$number"
+    [ -n "$source" ] || die "$usage"
+    ap_text reason "$source"
+    state="$(ap_task "$number")"
+    ap_require "$state"
+    part="$(jq -r '.part_of // empty' <<<"$state")"
+    if [ -n "$part" ]; then
+        log "REFUSED: #$number is a part of the split issue #$part (the line «Часть #$part»): a part is never split again — block it, the owner decides. Nothing was changed."
+        answer 4
+    fi
+    mvp="$(jq -r .mvp <<<"$state")"
+    present="$(label_present "$LABEL_SPLIT")"
+    [ -n "$present" ] || gh label create "$LABEL_SPLIT" -R "$REPO" --color c5def5 \
+        --description 'Автопилот MVP: задача отдана на деление, её делит драйвер автопилота' --force >/dev/null
+    tmp="$(mktemp)"
+    # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
+    trap 'rm -f "$tmp"; trap - RETURN' RETURN
+    printf '🤖 Отдано на деление (метка `%s`): задачу разделит драйвер автопилота MVP #%s. Worktree задачи остаются — их работу сохранит драйвер.\n\n%s\n' \
+        "$LABEL_SPLIT" "$mvp" "$reason" >"$tmp"
+    comment_once "$number" "$tmp" >/dev/null
+    gh issue edit "$number" -R "$REPO" --add-label "$LABEL_SPLIT" --remove-label "$LABEL_ACTIVE" >/dev/null
+    log "Issue #$number handed over to splitting ($LABEL_SPLIT)."
+    jq -c -n --argjson issue "$number" --argjson mvp "$mvp" '{issue: $issue, mvp: $mvp}'
+}
+
+# autopilot defer: the agents' limits are spent — the issue leaves the queue until the time named in the comment, so
+# that the automation does not start coordinators for it in vain (claim and has-work read the comment, JQ_DEFS).
+cmd_autopilot_defer() {
+    local usage="usage: agent-queue autopilot defer <issue> [minutes]"
+    local number="${1:-}" minutes="${2:-$DEFER_MINUTES}" state mvp until tmp
+    [ "$#" -le 2 ] || die "$usage"
+    require_issue_number "$number"
+    [[ "$minutes" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$minutes))" -ge 1 ] && [ "$((10#$minutes))" -le "$DEFER_MAX_MINUTES" ] \
+        || die "minutes: a whole number from 1 to $DEFER_MAX_MINUTES expected, got '$minutes'."
+    state="$(ap_task "$number")"
+    ap_require "$state"
+    mvp="$(jq -r .mvp <<<"$state")"
+    until="$(date -u -d "+$((10#$minutes)) minutes" +%Y-%m-%dT%H:%M:%SZ)"
+    tmp="$(mktemp)"
+    # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
+    trap 'rm -f "$tmp"; trap - RETURN' RETURN
+    printf '🤖 Отложено до %s: кончились лимиты агентов. До этого времени (UTC) координаторы задачу не берут, потом её возьмёт следующий.\n' \
+        "$until" >"$tmp"
+    gh issue comment "$number" -R "$REPO" --body-file "$tmp" >/dev/null
+    gh issue edit "$number" -R "$REPO" --remove-label "$LABEL_ACTIVE" >/dev/null
+    log "Issue #$number deferred until $until."
+    jq -c -n --argjson issue "$number" --argjson mvp "$mvp" --arg until "$until" '{issue: $issue, mvp: $mvp, until: $until}'
+}
+
+cmd_autopilot() {
+    case "${1:-}" in
+        task) cmd_autopilot_task "${@:2}" ;;
+        decide) cmd_autopilot_decide "${@:2}" ;;
+        split) cmd_autopilot_split "${@:2}" ;;
+        defer) cmd_autopilot_defer "${@:2}" ;;
+        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package|review> <body-file|-> | split <issue> <reason-file|-> | defer <issue> [minutes]" ;;
+    esac
 }
 
 # The holder the merge lock file $1 names, nothing when there is no file. A file that exists but cannot be read is an
@@ -2001,11 +2290,11 @@ merge_cleanup() {
 
 # The config and the GitHub user are read (under the startup trap): from here on each command's own trap.
 case "$command" in
-    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge) init_github ;;
+    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge | autopilot) init_github ;;
 esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;
-    review-check | test-result | merge | enqueue-plan) trap answer_or_error EXIT ;;
+    review-check | test-result | merge | enqueue-plan | autopilot) trap answer_or_error EXIT ;;
     *) trap - EXIT ;;
 esac
 case "$command" in
@@ -2026,5 +2315,6 @@ case "$command" in
     review-check) cmd_review_check "${2:-}" "${3:-}" "${4:-}" ;;
     test-result) cmd_test_result "${2:-}" ;;
     merge) cmd_merge "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" ;;
-    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|salvage|block|release|merge-lock|sync-main|review-check|test-result|merge|after-merge-done|sync-open (see the header)" ;;
+    autopilot) cmd_autopilot "${@:2}" ;;
+    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|salvage|block|release|merge-lock|sync-main|review-check|test-result|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
 esac

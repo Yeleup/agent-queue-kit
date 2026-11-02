@@ -3,8 +3,9 @@
 # does nothing else — no gh, git, flock, orca, systemctl, notify-send, docker or codex call, no lock, link, label, config
 # or cache file — with -h or --help in any position, in a project and outside any git checkout; the help of enqueue says
 # how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
-# install both skills it links, of review-doc each of its options (--dir too); the help of each queue command names its
-# synopsis from the header of lib/queue.sh word for word, so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
+# install both skills it links, of autopilot its subcommands and the comments they write, of review-doc each of its
+# options (--dir too); the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
 # unknown command keep their answers.
@@ -199,6 +200,10 @@ help_is review-doc review-doc "$T/body.md" "$T/review.json" -h
 help_is review-doc review-doc --timeout 5 --help
 help_is review-doc review-doc --pages "$T/elsewhere" --request "$T/body.md" -h
 help_is config config tests.full --help
+help_is autopilot autopilot task 5 --help
+help_is autopilot autopilot decide 5 package "$T/body.md" -h
+help_is autopilot autopilot split 5 - --help
+help_is autopilot autopilot defer 5 30 -h
 
 echo "# a repository without a config (init's place) and outside any git checkout"
 cd "$FRESH"
@@ -273,6 +278,19 @@ echo "# the help of install names both skills it links"
 for want in "skills/agent-queue (координатор)" "skills/agent-queue-start (старт MVP нового проекта)"; do
     check "the help of install names «$want»" contains "${HELP[install]}" "$want"
 done
+
+echo "# the help of autopilot names its subcommands, the answers and the comments they write"
+for want in "agent-queue autopilot task <issue>" "agent-queue autopilot decide <issue> <question|package|review> <body-file|->" \
+    "agent-queue autopilot split <issue> <reason-file|->" "agent-queue autopilot defer <issue> [minutes]" "MVP: #E" \
+    agent:autopilot agent:split "Часть #N" "🤖 Решение по #<issue>" "🤖 Отдано на деление" "🤖 Отложено до" \
+    worktree_dependencies "**Обоснование:**" "4 — decide, split, defer"; do
+    check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
+done
+for want in agent:split "🤖 Отложено до"; do
+    check "the help of claim names «$want»" contains "${HELP[claim]}" "$want"
+    check "the help of has-work names «$want»" contains "${HELP[has-work]}" "$want"
+done
+check "the help of owner names the field split" contains "${HELP[owner]}" "{owner, pending, previous, blocked, split, in_progress, events}"
 
 echo "# the help of review-doc names each of its options"
 for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \

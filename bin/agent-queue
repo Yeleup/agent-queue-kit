@@ -6,7 +6,7 @@
 #
 #   agent-queue <queue command> [args]   setup-labels, enqueue, enqueue-plan, list, has-work, claim, owner, salvage,
 #                                        block, release, merge-lock, review-check, test-result, merge, sync-main,
-#                                        after-merge-done, sync-open
+#                                        after-merge-done, sync-open, autopilot
 #                                        (lib/queue.sh)
 #   agent-queue enqueue --kit <title> [file|-] | list --kit
 #                                        the same in the kit's own queue, from any directory: the project of the
@@ -205,6 +205,8 @@ agent-queue — очередь агентов проекта (README.md кита
               merge-lock acquire|release <owner> [wait] | review-check <file> <SHA> [issue]
               test-result <SHA> | merge <owner> <issue> <SHA> <review.json> <pr-body>
               sync-main [<owner>] | after-merge-done <owner> <SHA> [--failed <i>...] | sync-open
+              autopilot task <issue> | autopilot decide <issue> <question|package|review> <file|->
+              autopilot split <issue> <file|-> | autopilot defer <issue> [minutes]   (координатор под автопилотом)
   agent-queue install | init | doctor [--all]
   agent-queue watchdog <main checkout>
   agent-queue rules [--check]
@@ -222,7 +224,7 @@ EOF
 
 case "$COMMAND" in
     setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | salvage | block | release | merge-lock \
-        | review-check | test-result | merge | sync-main | after-merge-done | sync-open)
+        | review-check | test-result | merge | sync-main | after-merge-done | sync-open | autopilot)
         answer_help "$@"
         require_tools git gh jq flock tar
         # --kit: the kit's own queue, whatever the current directory; a body file is found from where the command started.
