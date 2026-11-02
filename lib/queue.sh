@@ -83,7 +83,8 @@
 # Only the autopilot of an MVP writes these two, but claim and has-work read them for every issue: an issue with the
 # label agent:split (handed over to splitting, `autopilot split`) is never claimable, like one with agent:blocked; an
 # issue is deferred — not claimable — while the LAST comment of its author that starts with «🤖 Отложено до <time>»
-# (`autopilot defer`; <time> in UTC as YYYY-MM-DDTHH:MM:SSZ) names a time still to come.
+# (`autopilot defer`; <time> in UTC as YYYY-MM-DDTHH:MM:SSZ) names a time still to come — the last of the whole thread,
+# also beyond the first 100 comments that `gh issue list` gives (with_full_deferrals).
 #
 # Claims and the merge lock are serialised with flock in the git common dir: every coordinator must run
 # on this machine against a checkout of this clone (the main checkout or one of its worktrees).
@@ -197,7 +198,8 @@ require_issue_number() {
 # jq definitions for one issue object (number, createdAt, author, comments, labels, body), run by the system
 # jq so that tests and production use one regex engine. Arguments: $blocked, $split, $active, $stale_seconds, $states.
 #   deferred_until  the time of the last comment of the author that starts with «🤖 Отложено до <time>» (autopilot
-#             defer), null when there is none
+#             defer), null when there is none; read from .full_deferrals when the issue has it (with_full_deferrals:
+#             the deferrals of the whole thread of an issue whose list answer may be cut), from .comments otherwise
 #   qstate    queued | stale (in progress, no author comment for STALE_HOURS) | active | blocked | split (handed over
 #             to splitting) | deferred (not in progress, deferred_until still to come)
 #   deps      numbers from dependency lines; Markdown decoration is ignored, so "- [ ] **Зависит от:** #17",
@@ -207,7 +209,7 @@ require_issue_number() {
 JQ_DEFS='
 def deferred_until:
     (.author.login) as $author
-    | [.comments[]? | select(.author.login == $author) | (.body // "")
+    | [(.full_deferrals // .comments)[]? | select(.author.login == $author) | (.body // "")
         | capture("^🤖 Отложено до (?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)") | .at] | last;
 def deferred: deferred_until as $at | $at != null and ($at | fromdateiso8601) > now;
 def qstate:
@@ -279,11 +281,41 @@ queue_jq() {
         --argjson stale_seconds "$((STALE_HOURS * 3600))" --argjson states "$states" "$JQ_DEFS $program"
 }
 
+# `gh issue list --json comments` gives at most the first LIST_COMMENTS comments of an issue (gh 2.98 asks GraphQL for
+# comments(first: 100) and reads no further page; `gh issue view --json comments` reads them all). The last deferral of an
+# issue with that many may lie beyond them: with_full_deferrals reads it from the whole thread.
+LIST_COMMENTS=100
+
+# with_full_deferrals: the JSON array of a `gh issue list` answer (number, comments, …) from stdin to stdout, every issue
+# with LIST_COMMENTS comments or more given .full_deferrals — the comments of its whole thread that start with «🤖 Отложено
+# до », oldest first, as {author: {login}, body} (REST, read to the last page). deferred_until reads them instead of
+# .comments; the rest of qstate (the last activity of «stale») reads .comments as before. One more read per such issue
+# and none for the others: has-work runs every few minutes for every project. Any failure — a page included — is an
+# error (exit 1), never a thread without a deferral. Called where errexit may be off (`queue_rows … || return 1`), so
+# every step is checked.
+with_full_deferrals() {
+    local list numbers number deferrals
+    list="$(cat)" || die "Could not read the list of issues."
+    numbers="$(jq -r --argjson page "$LIST_COMMENTS" '.[] | select((.comments // []) | length >= $page) | .number' <<<"$list")" \
+        || die "Could not read the list of issues (jq failed)."
+    for number in $numbers; do
+        deferrals="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate \
+            --jq '.[] | select((.body // "") | startswith("🤖 Отложено до ")) | {author: {login: .user.login}, body}' \
+            | jq -c -s .)" || die "Could not read the comments of #$number (gh api failed)."
+        list="$(printf '%s\n%s\n' "$list" "$deferrals" \
+            | jq -c -s --argjson n "$number" '.[1] as $d | .[0] | map(if .number == $n then .full_deferrals = $d else . end)')" \
+            || die "Could not add the deferrals of #$number (jq failed)."
+    done
+    printf '%s\n' "$list"
+}
+
 # Queue issues as "<number>\t<qstate>\t<waits>", oldest first (search index: may lag a few seconds).
 queue_rows() {
-    gh issue list -R "$REPO" --state open --label "$LABEL_QUEUED" --author "$OWNER" --limit "$ISSUE_LIMIT" \
-        --json number,createdAt,author,comments,labels,body \
-        | queue_jq "$1" 'sort_by(.createdAt) | .[] | row'
+    local issues
+    issues="$(gh issue list -R "$REPO" --state open --label "$LABEL_QUEUED" --author "$OWNER" --limit "$ISSUE_LIMIT" \
+        --json number,createdAt,author,comments,labels,body)" || return 1
+    issues="$(with_full_deferrals <<<"$issues")" || return 1
+    queue_jq "$1" 'sort_by(.createdAt) | .[] | row' <<<"$issues"
 }
 
 # Numbers of the queue issues a coordinator could take, oldest first; held ones are logged.
@@ -804,13 +836,14 @@ cmd_enqueue_plan() {
 }
 
 cmd_list() {
-    local states
+    local states issues
     states="$(issue_states)"
-    gh issue list -R "$REPO" --state open --author "$OWNER" --limit "$ISSUE_LIMIT" \
+    issues="$(gh issue list -R "$REPO" --state open --author "$OWNER" --limit "$ISSUE_LIMIT" \
         --search "label:$LABEL_QUEUED,$LABEL_ACTIVE,$LABEL_BLOCKED" \
-        --json number,title,labels,updatedAt,createdAt,author,comments,body \
-        | queue_jq "$states" '.[] | (waits) as $w
-            | "#\(.number)\t\([.labels[].name | select(startswith("agent"))] | join(","))\(if ($w | length) > 0 then "\twaits:" + ($w | join(",")) else "" end)\(if qstate == "deferred" then "\tdeferred:" + deferred_until else "" end)\t\(.updatedAt)\t\(.title)"'
+        --json number,title,labels,updatedAt,createdAt,author,comments,body)"
+    issues="$(with_full_deferrals <<<"$issues")"
+    queue_jq "$states" '.[] | (waits) as $w
+            | "#\(.number)\t\([.labels[].name | select(startswith("agent"))] | join(","))\(if ($w | length) > 0 then "\twaits:" + ($w | join(",")) else "" end)\(if qstate == "deferred" then "\tdeferred:" + deferred_until else "" end)\t\(.updatedAt)\t\(.title)"' <<<"$issues"
 }
 
 cmd_has_work() {

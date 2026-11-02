@@ -7,7 +7,8 @@
 # `autopilot split` hands a task over to splitting (agent:split, created on first need, instead of agent:in-progress)
 # and refuses a part of a split task; `autopilot defer` releases a task and defers it for an hour; every one of them
 # refuses (exit 4, nothing written) a task that is not under the autopilot; claim and has-work never take a task with
-# agent:split or one whose last deferral of its author is still to come (an earlier or a stranger's does not count),
+# agent:split or one whose last deferral of its author is still to come (an earlier or a stranger's does not count; the
+# last one also beyond the first 100 comments that `gh issue list` gives, read in full only for such an issue),
 # `list` shows the deferral, `owner` reports agent:split as blocked; an issue without the autopilot is claimed as
 # before; a gh failure is exit 1 (has-work 2), never «not under the autopilot», «refused» or «nothing to claim».
 #
@@ -27,8 +28,10 @@ cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh over $FAKE/issues.json (issues as `gh issue view --json` prints them, comments included) and $FAKE/labels (one
 # name per line); every call is appended to $FAKE/calls. The REST forms (`api repos/<repo>/issues/<n>` and its
-# `/comments`) are derived from the same records. $FAKE/fail is a regex: a matching call fails (exit 1, HTTP 502) and
-# changes nothing.
+# `/comments`) are derived from the same records. Like gh 2.98, `issue list` gives only the first 100 comments of an
+# issue, `issue view` and the REST listing all of them. $FAKE/fail is a regex: a matching call fails (exit 1, HTTP 502)
+# and changes nothing; with $FAKE/fail-page the REST listing of more than 100 comments prints the first page, then
+# fails on the second.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/calls"
 if [ -f "$FAKE/fail" ] && [[ "$*" =~ $(cat "$FAKE/fail") ]]; then
@@ -69,8 +72,14 @@ case "$sub" in
         n="${n%%/*}"
         issue="$(issue_of "$n")"
         [ -n "$issue" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-        jq -c '[.comments | to_entries[] | {id: (.key + 1), user: {login: .value.author.login}, body: .value.body,
-            created_at: .value.createdAt}]' <<<"$issue" | emit
+        rest_comments="$(jq -c '[.comments | to_entries[] | {id: (.key + 1), user: {login: .value.author.login}, body: .value.body,
+            created_at: .value.createdAt}]' <<<"$issue")"
+        if [ -f "$FAKE/fail-page" ] && [ "$(jq length <<<"$rest_comments")" -gt 100 ]; then
+            jq -c '.[:100]' <<<"$rest_comments" | emit
+            echo "HTTP 502: Bad Gateway (fake, page 2)" >&2
+            exit 1
+        fi
+        emit <<<"$rest_comments"
         ;;
     "api repos/acme/shop/issues/"*)
         issue="$(issue_of "${sub##*/}")"
@@ -87,7 +96,7 @@ case "$sub" in
                 | select(all($labels[]; . as $l | $names | index($l) != null))
                 | select(($search | startswith("label:") | not)
                     or any($search | ltrimstr("label:") | split(",")[]; . as $l | $names | index($l) != null))]
-            | sort_by(-.number) | .[:($limit | tonumber)]' --arg limit "$limit" "$FAKE/issues.json" | emit
+            | sort_by(-.number) | .[:($limit | tonumber)] | map(.comments |= .[:100])' --arg limit "$limit" "$FAKE/issues.json" | emit
         ;;
     "issue view") issue_of "${pos[0]}" | emit ;;
     "issue edit")
@@ -412,5 +421,66 @@ run_aq claim orca:term_a
 same "0 43" "$CODE $(jq -r .number <<<"$OUT")" "claim passes the deferred task and takes the next"
 printf '^issue list' >"$FAKE/fail"
 has_work 2 "gh fails: has-work exits 2, never «no work»"
+
+echo "# a deferral after the 100th comment: gh issue list gives no more, the deferrals are read from the whole thread"
+# add_many <number> <count>: that many comments of the owner, none of them a deferral.
+add_many() {
+    jq --argjson n "$1" --argjson c "$2" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        'map(if .number == $n then .comments += [range($c) | {author: {login: "owner"}, body: "Заметка \(. + 1).", createdAt: $at}] else . end)' \
+        "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+}
+# comment_reads <number>: how many times the comments of the issue were read in full (REST) since $FAKE/calls was emptied.
+comment_reads() { grep -c "^api repos/acme/shop/issues/$1/comments" "$FAKE/calls" || true; }
+world
+only_open 42
+set_labels 42 agent
+add_many 42 100
+add_comment 42 owner "🤖 Отложено до $(in_hours +1): кончились лимиты агентов."
+has_work 1 "a deferral in the 101st comment: no work"
+run_aq list
+check "list shows the deferral of the 101st comment" contains "$OUT" "deferred:$(in_hours +1 | cut -c1-13)"
+run_aq claim orca:term_a
+same 3 "$CODE" "claim: a task deferred in its 101st comment is not taken"
+world
+only_open 42
+set_labels 42 agent
+add_comment 42 owner "🤖 Отложено до $(in_hours +2): кончились лимиты агентов."
+add_many 42 99
+add_comment 42 owner "🤖 Отложено до $(in_hours -1): кончились лимиты агентов."
+has_work 0 "the 1st comment defers, the 101st (the last deferral) is past: work"
+run_aq list
+check "list: no deferral when the last one, after the 100th comment, is past" not contains "$OUT" "deferred:"
+run_aq claim orca:term_a
+same "0 42" "$CODE $(jq -r .number <<<"$OUT")" "claim takes a task whose last deferral, the 101st comment, is past"
+world
+only_open 42
+set_labels 42 agent
+add_many 42 100
+add_comment 42 stranger "🤖 Отложено до $(in_hours +1): чужой комментарий."
+has_work 0 "a stranger's deferral after the 100th comment does not count"
+world
+only_open 42 43
+set_labels 42 agent
+add_many 42 99
+add_many 43 100
+: >"$FAKE/calls"
+has_work 0 "plain issues with 99 and 100 comments: work, as before"
+same "0 1" "$(comment_reads 42) $(comment_reads 43)" \
+    "the whole thread is read only for an issue whose list answer may be cut (100 comments), once"
+run_aq claim orca:term_a
+same "0 42" "$CODE $(jq -r .number <<<"$OUT")" "an issue without the autopilot with 99 comments is claimed as before"
+world
+only_open 42 43
+set_labels 42 agent
+add_many 42 150
+touch "$FAKE/fail-page"
+has_work 2 "the second page of the comments fails: has-work exits 2, never «no work» or «work»"
+run_aq list
+check "list: the second page fails, exit 1 (exit $CODE)" [ "$CODE" = 1 ]
+: >"$FAKE/calls"
+run_aq claim orca:term_a
+check "claim: the second page fails, exit 1, nothing claimed (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$(writes)" ]'
+rm -f "$FAKE/fail-page"
+has_work 0 "the same thread read in full again: work"
 
 finish

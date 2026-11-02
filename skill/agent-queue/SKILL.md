@@ -192,7 +192,12 @@ Classify every report on the reviewer's dispatch by `"$Q" review-check <S>/revie
 
 ### 5. Fix loop
 
-On `changes`, give all findings to the **same** implementer (it keeps its context; when its terminal can no longer take a task, the adapter starts a new implementer in the same worktree with the context it needs). It may reject a finding with a technical reason; the next review decides. Then review again. At most **3 review rounds**; a review that only re-checks rebase conflicts (step 6.4) does not count. If round 3 leaves only minor/nit findings, run one more fix round and a review of `git diff <last reviewed SHA>..HEAD` only; block (step 9) if that is not `approve`, or if round 3 left any critical/major finding (under the autopilot: Fable and rounds 4–6 instead, [references/autopilot.md](references/autopilot.md)). A task resumed after a human unblocked it starts a new count; the human's answer defines its scope.
+On `changes`, give all findings to the **same** implementer (it keeps its context; when its terminal can no longer take a task, the adapter starts a new implementer in the same worktree with the context it needs). It may reject a finding with a technical reason; the next review decides. Then review again. At most **3 review rounds**; a review that only re-checks rebase conflicts (step 6.4) does not count. When round 3 is not `approve` and the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` first:
+
+- Normal mode (`autopilot` false, or no such line): if round 3 leaves only minor/nit findings, run one more fix round and a review of `git diff <last reviewed SHA>..HEAD` only (round 4); block (step 9) if that is not `approve`, or if round 3 left any critical/major finding.
+- Under the autopilot (`autopilot` true): no extra minor/nit round. Right after round 3, whatever the severity of its findings, ask Fable once about them, then rounds 4, 5 and 6 (`review-r4` … `review-r6`) run like rounds 1–3; still not `approve` after round 6 → hand over to splitting — [references/autopilot.md](references/autopilot.md), «Review after round 3».
+
+A task resumed after a human unblocked it starts a new count; the human's answer defines its scope.
 
 ### 6. Merge (serialised)
 

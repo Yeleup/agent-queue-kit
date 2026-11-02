@@ -28,7 +28,7 @@ Run it right before every decision below, never from an earlier answer: the owne
 |---|---|
 | a question the issue and docs cannot answer (step 2, a worker's question) | Fable decides (`question`, below). A question about keys, payment, accounts, access or deploy, or about an item of `owner_only` → block |
 | a new or updated package (step 2, a worker's report) | `packages_in_task` true: a package in `packages` is installed in the task; another one — Fable decides (`package`). `packages_in_task` false → block |
-| review still `changes` after the rounds step 5 allows | Fable reviews the remaining findings once, then up to 3 more rounds; still not approved → split |
+| review still `changes` after round 3 (step 5; under the autopilot there is no extra minor/nit round) | Fable reviews round 3's findings once, then rounds 4–6; still not approved → split |
 | 3 failed attempts of the same step of the work (an implementer that cannot make the tests pass or keeps failing the same check) | split |
 | a rebase conflict the implementer cannot resolve (steps 3 and 6) | `attempts` 0 → a new attempt from a fresh `origin/<base>`; otherwise → split |
 | exhausted agent limits (a worker, or its start, stops on the agent's usage limit) | defer |
@@ -73,14 +73,15 @@ Then:
 - A package that is not in `packages` (named in the issue's discussion, or in a worker's report): ask Fable (`package`) with the package, why it is needed and the alternatives. Install → `decide`, then tell the implementer it may install it. Do not install → `decide`, then tell the implementer the decided alternative.
 - `packages_in_task` false → as SKILL step 2: block.
 
-## Review after the allowed rounds (step 5)
+## Review after round 3 (step 5)
 
-Where step 5 would block:
+One sequence: rounds 1–3 → Fable → rounds 4–6 → split. The extra minor/nit round 4 of the normal mode (a review of `git diff <last reviewed SHA>..HEAD` only) is not run under the autopilot. Round `<r>` writes `<S>/review-r<r>.md` and `<S>/review-r<r>.json`.
 
-1. Ask Fable once per attempt of the task. It gets, besides the three files: the diff of the last reviewed commit (`git -C <worktree> diff origin/<base>...<last reviewed SHA>` into `<S>/fable-diff.patch`), every `review-r*.md`, and the implementer's answer to each finding. For every remaining finding it answers «исправить — и как» or «не исправлять — и почему».
-2. `"$Q" autopilot decide <N> review <S>/decision-<k>.md` («Вопрос:» — the findings left after round <k>; «Решение:» — per finding; «Обоснование:»).
-3. Rounds 4–6 run like rounds 1–3: first the implementer fixes per Fable's answer, then Codex reviews. The review task text of the next round gives Fable's reasoning itself for every finding Fable said not to fix — Codex sees only what its task text holds. Fable is not asked again, not even about new findings of rounds 4–6.
+1. Round 3 is not `approve` — critical, major or only minor/nit findings — and `autopilot task` says true: ask Fable now, once per attempt of the task. It gets, besides the three files: the diff of round 3's commit (`git -C <worktree> diff origin/<base>...<round 3's reviewed SHA>` into `<S>/fable-diff.patch`), `review-r1.md` … `review-r3.md`, and the implementer's answer to each finding. For every finding round 3 left it answers «исправить — и как» or «не исправлять — и почему».
+2. `"$Q" autopilot decide <N> review <S>/decision-<k>.md` («Вопрос:» — the findings left after round 3; «Решение:» — per finding; «Обоснование:»).
+3. Rounds 4, 5 and 6 run like rounds 1–3 (the review task text of step 4 from round 2 on; files `review-r4.*` … `review-r6.*`): first the implementer fixes per Fable's answer, then Codex reviews. The review task text of the next round gives Fable's reasoning itself for every finding Fable said not to fix — Codex sees only what its task text holds. Fable is not asked again, not even about new findings of rounds 4–6. Before rounds 5 and 6, `autopilot task` again: false → block (step 9), the normal mode allows no more rounds.
 4. Still not `approve` after round 6 → split (a part → block).
+5. Only when the autopilot was off after round 3 — the normal extra round 4 ran — and is on again when that round fails: ask Fable then (1–2, about round 4's findings); the three rounds after it are 5–7, split after round 7.
 
 ## Rebase conflict
 
@@ -92,7 +93,7 @@ The implementer cannot resolve a rebase conflict (step 3's rebase onto the recor
   2. `gh issue comment <N> --repo <repo> --body "🤖 Новая попытка (<owner>): конфликт ребейза в <files> исполнитель не разрешил — задача делается заново от свежего origin/<base>. Прежняя ветка: <old SHA>, сохранена в <S>/attempt-<k>.bundle."` The comment starts with «🤖 Новая попытка»: `attempts` counts these.
   3. Release the workers and remove the worktree (adapter): the work is on the branch and in the bundle.
   4. A new implementer in a new worktree (step 3) gets the original task text and: «New attempt: the previous one (`<old SHA>`; `git fetch <S>/attempt-<k>.bundle` and `git diff origin/<base>...FETCH_HEAD`) conflicted with `<base>` in <files>. Implement the issue anew on the current `origin/<base>`, reuse what still fits, and push with `git push --force-with-lease=refs/heads/<branch>:<old SHA> origin HEAD:<branch>`.»
-  5. The review rounds count anew (rounds 1–3, then Fable as above).
+  5. The review rounds count anew (rounds 1–3, then Fable as above). Before the new attempt's round 1, move the earlier attempt's `review-r*` files into `<S>/attempt-<k>/`, next to its bundle: a round's number names the files of the current attempt only.
 
 ## Exhausted agent limits
 
