@@ -276,7 +276,8 @@ orca_hooks() {
 
 # doctor_project <main>: the checks of one project; its config is read here.
 doctor_project() {
-    local main="$1" resolved repo name escaped auto automations label labels status latest version rule_out warnings seen recorder open
+    local main="$1" resolved repo name project escaped auto automations label labels status latest version rule_out
+    local warnings seen recorder open
     printf '%s  %s\n' "$(basename "$main")" "$main"
     if [ ! -f "$main/.agent-queue/config.json" ]; then
         if [ -f "$main/.ai/skills/implement-review/queue.sh" ]; then na "ещё на своей копии очереди"; else bad "нет .agent-queue/config.json — agent-queue init"; fi
@@ -340,7 +341,8 @@ doctor_project() {
         automations=""
         bad "автоматизации Orca не прочитаны (orca automations list)"
     fi
-    doctor_autopilot "$main" "$repo" "$(jq -r .project <<<"$resolved")" "$automations"
+    project="$(jq -r .project <<<"$resolved")"
+    doctor_autopilot "$main" "$repo" "$project" "$automations"
     escaped="$(systemd-escape --path "$main" 2>/dev/null || true)"
     if [ -n "$escaped" ] && systemctl --user is-active --quiet "agent-queue-watchdog@$escaped.timer" 2>/dev/null; then
         ok "сторож: таймер agent-queue-watchdog@… активен"
@@ -377,6 +379,16 @@ doctor_project() {
     fi
 }
 
+# The line of the limits of an MVP issue over the answer of `agent-queue autopilot limits`: «ok<TAB><the limits and the
+# counts>», or «broken<TAB><why the block is not read>». An answer without its limits or counts is an error.
+DOCTOR_LIMITS_JQ='
+def n: if . == null then "?" else tostring end;
+def one_line: gsub("[\r\n\t]"; " ");
+if .limits == null then "broken\t\(.problem // "без причины" | one_line)"
+elif (.limits | type) != "object" or (.counts | type) != "object" or (.reached | type) != "array" then error("no limits or counts")
+else "ok\t" + ("в работе \(.counts.in_progress | n) из \(.limits.in_progress), взято за сутки \(.counts.per_day | n) из \(.limits.per_day), всего задач \(.counts.total | n) из \(.limits.total)"
+    + (if .reached == [] then "" else "; достигнуто: \(.reached | join(", "))" end) | one_line) end'
+
 # doctor_autopilot <main> <repo> <project> <orca automations list JSON, empty when it was not read>: the lines of the
 # autopilot of an MVP (docs/autopilot.md, «Пределы и остановка»). Every open MVP issue of the owner (label agent:mvp):
 # its number and title, the label agent:autopilot, a label agent or a missing marker of enqueue-plan («!!»); its limits
@@ -386,7 +398,7 @@ doctor_project() {
 # naming it, never «no MVP issue».
 doctor_autopilot() {
     local main="$1" repo="$2" project="$3" automations="$4" owner list rows line number title on agent marker status out
-    local driver="$3: автопилот" any=no auto
+    local driver="$3: автопилот" any=no auto summary
     local -a mvps
     if ! owner="$(timeout 30 gh api user --jq .login 2>/dev/null)" \
         || ! list="$(timeout 30 gh issue list -R "$repo" --state open --label agent:mvp --author "$owner" --limit 100 \
@@ -413,32 +425,38 @@ doctor_autopilot() {
         else
             ok "автопилот: задача «MVP» #$number «$title» — $([ "$on" = true ] && echo "метка agent:autopilot стоит, автопилот включён" || echo "метки agent:autopilot нет, задачи идут обычной очередью")"
         fi
+        # The answer, then its line read with its own status: a failure of either is «!!», never «ок» without numbers.
         status=0
         out="$(cd "$main" && timeout 90 "$KIT/bin/agent-queue" autopilot limits "$number" 2>/dev/null)" || status=$?
         if [ "$status" -ne 0 ]; then
             bad "автопилот #$number: пределы не прочитаны (agent-queue autopilot limits $number, код $status)"
-        elif [ "$(jq -r '.limits == null' <<<"$out")" = true ]; then
+            continue
+        fi
+        summary="$(jq -r "$DOCTOR_LIMITS_JQ" <<<"$out" 2>/dev/null)" || status=$?
+        if [ "$status" -ne 0 ] || [[ "$summary" != ok$'\t'* && "$summary" != broken$'\t'* ]]; then
+            bad "автопилот #$number: ответ agent-queue autopilot limits $number не прочитан (jq, код $status)"
+        elif [ "${summary%%$'\t'*}" = broken ]; then
             if [ "$on" = true ]; then
-                bad "автопилот #$number: блок «Пределы автопилота» не прочитан ($(jq -r .problem <<<"$out")) — новые задачи MVP не берутся, пока владелец не исправит его в задаче #$number"
+                bad "автопилот #$number: блок «Пределы автопилота» не прочитан (${summary#*$'\t'}) — новые задачи MVP не берутся, пока владелец не исправит его в задаче #$number"
             else
-                na "автопилот #$number: блок «Пределы автопилота» не прочитан ($(jq -r .problem <<<"$out")); без метки agent:autopilot пределы не действуют"
+                na "автопилот #$number: блок «Пределы автопилота» не прочитан (${summary#*$'\t'}); без метки agent:autopilot пределы не действуют"
             fi
         else
-            ok "автопилот #$number: $(jq -r 'def n: if . == null then "?" else tostring end;
-                "в работе \(.counts.in_progress | n) из \(.limits.in_progress), взято за сутки \(.counts.per_day | n) из \(.limits.per_day), всего задач \(.counts.total | n) из \(.limits.total)"
-                + (if .reached == [] then "" else "; достигнуто: \(.reached | join(", "))" end)' <<<"$out")"
+            ok "автопилот #$number: ${summary#*$'\t'}"
         fi
     done
     if [ "$any" = no ]; then
         na "автоматизация драйвера «$driver»: ни у одной открытой задачи «MVP» нет agent:autopilot"
     elif [ -z "$automations" ]; then
         bad "автоматизация драйвера «$driver» не прочитана (orca automations list)"
-    elif ! auto="$(jq -c --arg n "$driver" '[.result.automations[]? | select(.name == $n)] | first // empty' <<<"$automations" 2>/dev/null)"; then
+    elif ! auto="$(jq -r --arg n "$driver" '[.result.automations[]? | select(.name == $n)] | first
+            | if . == null then "missing" elif .enabled == true then "enabled" else "disabled\t\(.id)" end' <<<"$automations" 2>/dev/null)" \
+        || [[ "$auto" != missing && "$auto" != enabled && "$auto" != disabled$'\t'* ]]; then
         bad "автоматизация драйвера «$driver» не прочитана (orca automations list)"
-    elif [ -z "$auto" ]; then
+    elif [ "$auto" = missing ]; then
         bad "автоматизация драйвера «$driver» не найдена — без неё застрявшие задачи MVP никто не делит (драйвер — задача 6 плана автопилота)"
-    elif [ "$(jq -r '.enabled == true' <<<"$auto")" != true ]; then
-        bad "автоматизация драйвера «$driver» выключена — orca automations edit $(jq -r .id <<<"$auto") --enabled"
+    elif [ "$auto" != enabled ]; then
+        bad "автоматизация драйвера «$driver» выключена — orca automations edit ${auto#*$'\t'} --enabled"
     else
         ok "автоматизация драйвера «$driver»: включена"
     fi

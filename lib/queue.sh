@@ -68,7 +68,7 @@
 #                                     not under the autopilot (unchanged)
 #   autopilot limits <mvp-issue>      the limits of the MVP issue (its block «Пределы автопилота») and its counts now:
 #                                     JSON {mvp, title, state, created_at, autopilot, reason, blocked, limits, problem,
-#                                     counts, tasks_in_progress, tasks_taken, last_closed, reached, held}
+#                                     counts, tasks_in_progress, tasks_taken, last_closed, last_merged, reached, held}
 #                                     (docs/autopilot.md, «Пределы и остановка»); changes nothing
 #
 # `agent-queue <command> -h|--help` (an argument equal to -h or --help, in any position) never reaches this script:
@@ -1786,6 +1786,8 @@ cmd_autopilot_split() {
     fi
     returns="$(jq -r '"\(.returns) \(.attempts) \(.takeovers)"' <<<"$state")"
     read -r returns attempts takeovers <<<"$returns"
+    [[ "$returns $attempts $takeovers" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] \
+        || die "Could not read the returns of #$number (got '$returns $attempts $takeovers')."
     if [ "$returns" -ge 2 ]; then
         log "REFUSED: #$number was started anew $returns times (new attempts: $attempts, takeovers: $takeovers): a task that came back twice is not taken apart again — block it with the history of its attempts, the owner decides. Nothing was changed."
         answer 4
@@ -1870,9 +1872,11 @@ def limits_of:
       end;
 def task_of($n; $owner): (has("pull_request") | not) and .user.login == $owner and mvp_ref == $n;
 # Over [MVP issue #$n as `gh api` JSON, the open issues in progress, the issues of the owner updated since $since, the
-# claim comments of the owner since $since] — each listing null when it was not read: then its counts are null.
+# claim comments of the owner since $since, the merges since $since (merges_listing)] — each listing null when it was
+# not read: then its counts are null. last_closed — the latest close of a task of #$n, with its pull request merged or
+# not; last_merged — the latest merge of the pull request of a task of #$n (closing an issue is no merge).
 def mvp_state($n; $owner; $since; $labels):
-    .[0] as $m | .[1] as $active | .[2] as $recent | .[3] as $claims
+    .[0] as $m | .[1] as $active | .[2] as $recent | .[3] as $claims | .[4] as $merges
     | [$m.labels[]?.name] as $ml
     | (if ($m | has("pull_request")) then "#\($n) is a pull request, not an MVP issue"
        elif $m.user.login != $owner then "#\($n) was not opened by \($owner): not an MVP issue of the queue"
@@ -1892,6 +1896,9 @@ def mvp_state($n; $owner; $since; $labels):
          | unique end) as $taken
     | (if $recent == null then null
        else [$recent[] | select(task_of($n; $owner) and .state == "closed") | .closed_at | select(. != null)] | max end) as $last_closed
+    | (if $merges == null then null
+       else [($recent // [])[], ($active // [])[] | select(task_of($n; $owner)) | .number] as $tasks
+         | [$merges[] | select(.issue as $i | $tasks | index($i) != null) | .merged_at] | max end) as $last_merged
     | {in_progress: ($in_progress | if . == null then null else length end),
        per_day: ($taken | if . == null then null else length end),
        total: (if $checklist == null then null else $checklist.items | map(.key) | unique | length end)} as $counts
@@ -1899,7 +1906,8 @@ def mvp_state($n; $owner; $since; $labels):
        else [("in_progress", "per_day", "total") as $k | select($counts[$k] != null and $counts[$k] >= $lim.limits[$k]) | $k] end) as $reached
     | {mvp: $n, title: $m.title, state: $m.state, created_at: $m.created_at, autopilot: ($reason == null), reason: $reason,
        blocked: (($ml | index($labels.blocked)) != null), limits: $lim.limits, problem: $lim.problem, counts: $counts,
-       tasks_in_progress: $in_progress, tasks_taken: $taken, last_closed: $last_closed, reached: $reached,
+       tasks_in_progress: $in_progress, tasks_taken: $taken, last_closed: $last_closed, last_merged: $last_merged,
+       reached: $reached,
        held: (if $reason != null then [] elif $lim.limits == null then ["limits"] else $reached - ["total"] end)};
 # Over an MVP issue #$n (`gh api` JSON) to which enqueue-plan would add the tasks of $plan ($others: its tasks found in the
 # listing of the issues of the owner): why the limit total refuses it, nothing when it does not — no agent:autopilot on #$n
@@ -1963,10 +1971,39 @@ limits_listings() {
     LIMITS_READ=yes
 }
 
+# merges_listing: LIMITS_MERGES := the merges of queue tasks within the window of limits_listings, as [{issue: <N>,
+# merged_at}] — the pull requests from agent/issue-<N> into the base (what `merge` merges) merged since LIMITS_SINCE.
+# Read from the closed pull requests into the base, the latest update first, page by page until a page reaches past the
+# window: a merge updates its pull request, so one merged within the window comes before any updated earlier — usually
+# one call. Read for `autopilot limits` only (last_merged), never by claim, has-work or list. Any failure — a page
+# included — is an error, never «no merge».
+LIMITS_MERGES=null
+merges_listing() {
+    local page=1 out merges='[]' more
+    [ "$LIMITS_MERGES" = null ] || return 0
+    limits_listings
+    while true; do
+        out="$(gh api "repos/$REPO/pulls?state=closed&base=$BASE&sort=updated&direction=desc&per_page=100&page=$page" \
+            --jq '[.[] | {head: .head.ref, merged_at, updated_at}]')" \
+            || die "Could not read the pull requests of $REPO into $BASE (gh api failed, page $page)."
+        merges="$(printf '%s\n' "$merges" "$out" | jq -c -s --argjson since "$LIMITS_SINCE" '.[0] + [.[1][]
+            | select(.merged_at != null and (.merged_at | fromdateiso8601) >= $since)
+            | {issue: ((.head // "") | capture("^agent/issue-(?<n>[0-9]+)$") | .n | tonumber), merged_at}]')" \
+            || die "Could not read the pull requests of $REPO into $BASE (jq failed, page $page)."
+        more="$(jq -r --argjson since "$LIMITS_SINCE" \
+            'if length == 100 and all(.[]; (.updated_at | fromdateiso8601) >= $since) then "yes" else "no" end' <<<"$out")" \
+            || die "Could not read the pull requests of $REPO into $BASE (jq failed, page $page)."
+        [ "$more" = yes ] || break
+        page=$((page + 1))
+    done
+    LIMITS_MERGES="$merges"
+}
+
 # mvp_status <E> [full]: MVP_STATUS := the state of the MVP issue #E (mvp_state), nothing when #E is no issue of the
 # repository (404). Its counts are read only when they decide something — #E is under the autopilot and its limits
-# are readable — or with «full». Called in the shell of the command, never in a command substitution: #E is read once
-# per command. Any failure is an error (exit 1), never «not under the autopilot» or «not held».
+# are readable — or with «full», which reads the merges (last_merged) too. Called in the shell of the command, never in
+# a command substitution: #E is read once per command. Any failure is an error (exit 1), never «not under the
+# autopilot» or «not held».
 declare -A MVP_STATES=()
 MVP_STATUS=""
 mvp_status() {
@@ -1983,17 +2020,20 @@ mvp_status() {
             || die "Could not read the limits of #$number (jq failed)."
         if [ "$need" = yes ]; then
             limits_listings
-            state="$(mvp_state_of "$number" "$json" "$LIMITS_ACTIVE" "$LIMITS_RECENT" "$LIMITS_CLAIMS")" \
+            [ "$full" != full ] || merges_listing
+            state="$(mvp_state_of "$number" "$json" "$LIMITS_ACTIVE" "$LIMITS_RECENT" "$LIMITS_CLAIMS" "$LIMITS_MERGES")" \
                 || die "Could not count the tasks of #$number (jq failed)."
         fi
         MVP_STATUS="$state"
     fi
     MVP_STATES[$number]="$MVP_STATUS"
 }
-# mvp_state_of <E> <issue JSON> [<in progress> <recent> <claims>]: mvp_state; the texts go through stdin.
+# mvp_state_of <E> <issue JSON> [<in progress> <recent> <claims> <merges>]: mvp_state; the texts go through stdin.
 mvp_state_of() {
-    printf '%s\n' "$2" "${3:-null}" "${4:-null}" "${5:-null}" \
-        | plan_jq -c -s --argjson n "$1" --arg owner "$OWNER" --argjson since "$LIMITS_SINCE" --argjson labels "$(limit_labels)" \
+    local labels
+    labels="$(limit_labels)" || return 1
+    printf '%s\n' "$2" "${3:-null}" "${4:-null}" "${5:-null}" "${6:-null}" \
+        | plan_jq -c -s --argjson n "$1" --arg owner "$OWNER" --argjson since "$LIMITS_SINCE" --argjson labels "$labels" \
             'mvp_state($n; $owner; $since; $labels)'
 }
 

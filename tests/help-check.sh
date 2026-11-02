@@ -286,7 +286,7 @@ for want in "agent-queue autopilot task <issue>" "agent-queue autopilot decide <
     "agent-queue autopilot split <issue> <reason-file|->" "agent-queue autopilot defer <issue> [minutes]" "MVP: #E" \
     agent:autopilot agent:split "Часть #N" "🤖 Решение по #<issue>" "🤖 Отдано на деление" "🤖 Отложено до" \
     worktree_dependencies "**Обоснование:**" "4 — decide, split, defer" "agent-queue autopilot limits <mvp-issue>" \
-    takeovers "returns ≥ 2" tasks_taken "held"; do
+    takeovers "returns ≥ 2" tasks_taken last_merged "закрытие без мержа — не мерж" "held"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
 done
 for want in held:in_progress held:per_day held:limits; do

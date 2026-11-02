@@ -19,11 +19,13 @@
 # issue do not count), or its limits block cannot be read (the rest of the queue goes on); the limits are read from #E
 # every time, #E once per command; two claims seconds apart count each other while the search index lags (REST under
 # the claim lock); without agent:autopilot nothing is held; a failed read of #E, a listing or jq is an error; `autopilot
-# limits <E>` prints the limits, counts, tasks, last close, reached and held, read only; `autopilot task` counts the new
+# limits <E>` prints the limits, counts, tasks, last close, last merge (of the pull request of a task into the base, page
+# by page while the pages are within the 24 hours; a close without a merge is none; read by it alone, never by has-work,
+# claim or list), reached and held, read only; `autopilot task` counts the new
 # attempts and the takeovers of the owner as returns with their history, and `autopilot split` refuses a task with two
 # returns; the lines of the autopilot in `doctor` (every open MVP issue, its label, limits and counts, a broken block,
 # a label agent, the driver's automation «shop: автопилот» only while one has the label, one «--» line without an open
-# MVP issue, «!!» for a failed read).
+# MVP issue, «!!» for a failed read — also of the answer of `autopilot limits` or of the automations by the local jq).
 #
 #   bash tests/autopilot-check.sh
 set -euo pipefail
@@ -46,7 +48,9 @@ cat >"$T/bin/gh" <<'EOF'
 # comments of an issue, `issue view` and the REST listing all of them. $FAKE/fail is a regex: a matching call fails
 # (exit 1, HTTP 502) and changes nothing; with $FAKE/fail-page the REST listing of more than 100 comments prints the
 # first page, then fails on the second. With $FAKE/search.json `issue list` (the search index) answers from it — an
-# index that lags behind the labels — while every other call reads issues.json.
+# index that lags behind the labels — while every other call reads issues.json. The pull requests of the REST listing
+# `pulls?state=…&base=…&sort=updated&direction=desc&per_page=…&page=…` are $FAKE/pulls.json (none without it), in their
+# REST form {number, state, merged_at, updated_at, head: {ref}, base: {ref}}, the latest update first, page by page.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/calls"
 if [ -f "$FAKE/fail" ] && [[ "$*" =~ $(cat "$FAKE/fail") ]]; then
@@ -95,6 +99,15 @@ case "$sub" in
                 | select(\$creator == \"\" or .author.login == \$creator)
                 | [.labels[].name] as \$names | select(all(\$labels | split(\",\")[] | select(. != \"\"); . as \$l | \$names | index(\$l) != null))
                 | $REST] | sort_by(.number)" "$FAKE/issues.json" | emit
+        ;;
+    "api repos/acme/shop/pulls?"*)
+        query="${sub#*\?}"
+        param() { tr '&' '\n' <<<"$query" | sed -n "s/^$1=//p"; }
+        per="$(param per_page)" page="$(param page)"
+        { cat "$FAKE/pulls.json" 2>/dev/null || echo '[]'; } | jq -c --arg state "$(param state)" --arg base "$(param base)" \
+            --argjson per "${per:-30}" --argjson page "${page:-1}" '
+            [.[] | select($state == "all" or .state == $state) | select($base == "" or .base.ref == $base)]
+            | sort_by(.updated_at) | reverse | .[($page - 1) * $per:$page * $per]' | emit
         ;;
     "api repos/acme/shop/issues/"*/comments*)
         n="${sub#api repos/acme/shop/issues/}"
@@ -727,9 +740,9 @@ set_limits 1 2 1
 : >"$FAKE/calls"
 run_aq autopilot limits 41
 check "exit 0, one JSON object (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && [ "$(jq -s length <<<"$OUT")" = 1 ]'
-same '{"mvp":41,"autopilot":true,"reason":null,"blocked":false,"limits":{"in_progress":1,"per_day":2,"total":1},"problem":null,"counts":{"in_progress":1,"per_day":2,"total":1},"tasks_in_progress":[60],"tasks_taken":[60,62],"last_closed":"2026-01-05T10:00:00Z","reached":["in_progress","per_day","total"],"held":["in_progress","per_day"]}' \
+same '{"mvp":41,"autopilot":true,"reason":null,"blocked":false,"limits":{"in_progress":1,"per_day":2,"total":1},"problem":null,"counts":{"in_progress":1,"per_day":2,"total":1},"tasks_in_progress":[60],"tasks_taken":[60,62],"last_closed":"2026-01-05T10:00:00Z","last_merged":null,"reached":["in_progress","per_day","total"],"held":["in_progress","per_day"]}' \
     "$(jq -c 'del(.title, .state, .created_at)' <<<"$OUT")" \
-    "the limits of #41, its counts (the checklist has one item), the tasks behind them, its last close; total never holds a claim"
+    "the limits of #41, its counts (the checklist has one item), the tasks behind them, its last close — closed without a merge: no last merge; total never holds a claim"
 same "MVP: Задача 41|open|2026-01-01T00:00:01Z" "$(jq -r '"\(.title)|\(.state)|\(.created_at)"' <<<"$OUT" | sed 's/^Задача 41/MVP: Задача 41/')" \
     "… and the title, state and creation of #41"
 check "autopilot limits changes nothing" [ -z "$(writes)" ]
@@ -746,6 +759,75 @@ run_aq autopilot limits x
 same 1 "$CODE" "not a number: exit 1"
 run_aq autopilot limits 41 42
 same 1 "$CODE" "an extra argument: exit 1"
+
+echo "# autopilot limits: last_merged — the merge of the pull request of a task, never the close of its issue"
+# pr <number> <head> <base> <merged_at, empty: closed without a merge> <updated_at>: a closed pull request (REST form).
+pr() {
+    jq -nc --argjson n "$1" --arg head "$2" --arg base "$3" --arg merged "$4" --arg updated "$5" '{number: $n,
+        state: "closed", head: {ref: $head}, base: {ref: $base}, merged_at: (if $merged == "" then null else $merged end),
+        updated_at: $updated}'
+}
+pulls() { if [ "$#" -eq 0 ]; then echo '[]'; else printf '%s\n' "$@" | jq -s .; fi >"$FAKE/pulls.json"; }
+# noise <count> <hours ago> [first number]: closed pull requests of other branches, never merged, updated then.
+noise() {
+    jq -nc --argjson c "$1" --arg at "$(in_hours "-$2")" --argjson from "${3:-1000}" '[range($c) | {number: ($from + .),
+        state: "closed", head: {ref: "feature/x\($from + .)"}, base: {ref: "master"}, merged_at: null, updated_at: $at}]'
+}
+pulls_reads() { grep -c '^api repos/acme/shop/pulls' "$FAKE/calls" || true; }
+limits_world
+only_open 60 61
+working 60
+CLOSED_62="$(in_hours -1)"
+MERGED_63="$(in_hours -2)"
+LATER="$(in_hours -1)"
+set_field 62 ".state = \"CLOSED\" | .closedAt = \"$CLOSED_62\""
+set_field 63 ".state = \"CLOSED\" | .closedAt = \"$MERGED_63\""
+pulls "$(pr 500 agent/issue-62 master "" "$CLOSED_62")" "$(pr 501 agent/issue-63 master "$MERGED_63" "$MERGED_63")" \
+    "$(pr 502 agent/issue-43 master "$LATER" "$LATER")" "$(pr 503 agent/issue-61 release "$LATER" "$LATER")" \
+    "$(pr 504 feature/agent/issue-61 master "$LATER" "$LATER")" "$(pr 505 agent/issue-60 master "$(in_hours -25)" "$(in_hours -25)")"
+: >"$FAKE/calls"
+run_aq autopilot limits 41
+same "0 $CLOSED_62 $MERGED_63 1" "$CODE $(jq -r '"\(.last_closed) \(.last_merged)"' <<<"$OUT") $(pulls_reads)" \
+    "#62 closed an hour ago without a merge, #63 merged two hours ago: last_closed is #62's close, last_merged #63's merge — not the later merges of the plain #43, into another base or of another branch, nor one 25 hours ago (one read)"
+same 1 "$(grep -c '^api repos/acme/shop/pulls?state=closed&base=master&sort=updated&direction=desc&per_page=100&page=1 ' "$FAKE/calls")" \
+    "the closed pull requests into the base, the latest update first"
+pulls "$(pr 500 agent/issue-62 master "" "$CLOSED_62")"
+run_aq autopilot limits 41
+same "$CLOSED_62 null" "$(jq -r '"\(.last_closed) \(.last_merged)"' <<<"$OUT")" "only a close without a merge: last_merged null"
+noise 100 1 | jq -c --argjson merged "$(pr 501 agent/issue-63 master "$MERGED_63" "$MERGED_63")" --argjson old "$(noise 20 30 2000)" \
+    '. + [$merged] + $old' >"$FAKE/pulls.json"
+: >"$FAKE/calls"
+run_aq autopilot limits 41
+same "$MERGED_63 2" "$(jq -r .last_merged <<<"$OUT") $(pulls_reads)" \
+    "a hundred pull requests updated later: the merge on the second page is found (two reads)"
+noise 60 1 | jq -c --argjson old "$(noise 140 30 2000)" '. + $old' >"$FAKE/pulls.json"
+: >"$FAKE/calls"
+run_aq autopilot limits 41
+same "null 1" "$(jq -r .last_merged <<<"$OUT") $(pulls_reads)" "a first page that reaches past the 24 hours: no second read"
+: >"$FAKE/calls"
+has_work 0 "has-work: #61, a queued task of #41 within its limits, is work"
+run_aq list
+run_aq claim orca:term_a
+same "0 61 0" "$CODE $(jq -r .number <<<"$OUT") $(pulls_reads)" \
+    "list and claim (it takes #61) read no pull request, nor does has-work: only autopilot limits does"
+printf '^api repos/acme/shop/pulls' >"$FAKE/fail"
+run_aq autopilot limits 41
+check "the pull requests not read: autopilot limits exit 1, nothing on stdout (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Could not read the pull requests of acme/shop into master"'
+noise 100 1 | jq -c --argjson old "$(noise 20 30 2000)" '. + $old' >"$FAKE/pulls.json"
+printf '^api repos/acme/shop/pulls.*&page=2 ' >"$FAKE/fail"
+: >"$FAKE/calls"
+run_aq autopilot limits 41
+check "the second page not read: exit 1, never «no merge» (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ "$(pulls_reads)" = 2 ]'
+rm -f "$FAKE/fail"
+printf '#!/usr/bin/env bash\n# jq that fails on the program over the merged pull requests (merges_listing), works otherwise.\ncase "$*" in *%s*) echo "jq: broken" >&2; exit 5 ;; esac\nexec %s "$@"\n' \
+    "'agent/issue-(?<n>'" "$(command -v jq)" >"$T/jqfail/jq"
+CODE=0
+OUT="$(PATH="$T/jqfail:$PATH" bash "$AQ" autopilot limits 41 2>/dev/null)" || CODE=$?
+check "jq fails over the pull requests: exit 1, nothing on stdout (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ]'
+rm -f "$FAKE/pulls.json"
+
 
 echo "# looping: new attempts and takeovers are returns; a task started anew twice is not split"
 world
@@ -838,5 +920,18 @@ world
 printf '^api repos/acme/shop/issues/41$' >"$FAKE/fail"
 check "doctor: autopilot limits fails — «!!» naming it" contains "$(doctor_autopilot)" "  !!   автопилот #41: пределы не прочитаны (agent-queue autopilot limits 41, код 1)"
 rm -f "$FAKE/fail"
+mkdir -p "$T/jqdoctor"
+printf '#!/usr/bin/env bash\n# jq that fails on a program holding $JQ_FAIL_ON and works otherwise.\ncase "$*" in *"$JQ_FAIL_ON"*) echo "jq: broken" >&2; exit 5 ;; esac\nexec %s "$@"\n' \
+    "$(command -v jq)" >"$T/jqdoctor/jq"
+chmod +x "$T/jqdoctor/jq"
+# doctor_jq_failing <text>: the autopilot lines of doctor while the local jq fails on a program holding <text>.
+doctor_jq_failing() { (export JQ_FAIL_ON="$1" PATH="$T/jqdoctor:$PATH" && doctor_autopilot); }
+OUT="$(doctor_jq_failing 'взято за сутки')"
+check "doctor: autopilot limits answers, but jq fails reading its limits and counts — «!!» naming the read, never «ок» without numbers" \
+    eval 'contains "$OUT" "  !!   автопилот #41: ответ agent-queue autopilot limits 41 не прочитан (jq, код 5)" && ! grep -q "автопилот #41: в работе\|ок   автопилот #41:" <<<"$OUT"'
+driver true
+OUT="$(doctor_jq_failing 'disabled\t')"
+check "doctor: jq fails reading the driver's automation — «!!», never «включена»" \
+    eval 'contains "$OUT" "  !!   автоматизация драйвера «shop: автопилот» не прочитана" && ! grep -q "включена" <<<"$OUT"'
 
 finish
