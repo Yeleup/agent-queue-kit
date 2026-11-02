@@ -18,7 +18,10 @@
 # names the start skill and /agent-queue-start, offers it in one line in a new project (no docs/mvp/ in the main
 # checkout, never an issue labelled agent, open or closed, by a gh call naming the project's repository) and starts it
 # only on the owner's «да», offers nothing when the check fails, and has a Codex session advise Claude instead (and
-# docs/autopilot.md, «Правило входа», is filled with the same); it sends documents for the owner to `agent-queue
+# docs/autopilot.md, «Правило входа», is filled with the same), runs `autopilot accept` on the owner's «принимаю» and
+# enqueues the owner's remarks to a ready MVP with enqueue-plan --mvp and `autopilot resume` (section «Acceptance of an
+# MVP», after «Start of an MVP»); the driver's reference runs the acceptance (worktree, the full tests, review-app, ready,
+# fixes or stop) and docs/autopilot.md fills «Приёмка»; it sends documents for the owner to `agent-queue
 # review-doc` with options its help knows (artifact pages and Design canvases as the whole exported artifact with
 # --pages, no screenshots by hand; after round 3 Claude Fable 5.1 with effort max is asked once and the same session
 # runs rounds 4–6, a Codex session goes to the user), the kit's own
@@ -314,7 +317,7 @@ for want in 'Agent tool with `model: fable`, `effort: max` and `subagent_type: g
     'right before and right after every long call — Fable above all' 'Without `agent:autopilot` the driver splits and enqueues nothing' \
     '"$Q" salvage <N>' '"$Q" autopilot divide <N>' '"$Q" autopilot parts <N>' 'Fable не отвечал: <причина>' \
     'A malformed plan never blocks the MVP and is never retried a third time' 'orca worktree rm --worktree path:<path> --run-hooks --json' \
-    '#N is a part of the split task #P and is never split again' 'Task 7 of the autopilot fills this step' '"$Q" autopilot block <E> -' \
+    '#N is a part of the split task #P and is never split again' '"$Q" autopilot block <E> -' \
     'You never write, commit, push or merge code' \
     '`"$Q" autopilot divide <N>` first, never Fable' 'and never ask Fable for it' 'Exit 4 → as exit 4 of c' \
     '`autopilot` false or `blocked` true → stop here and change nothing more'; do
@@ -322,8 +325,19 @@ for want in 'Agent tool with `model: fable`, `effort: max` and `subagent_type: g
 done
 check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks, the split and the summary" \
     eval 'not grep -qF "Заполнит задача 6" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Аренда" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Отметки шагов" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Деление" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Сводка" "$KIT_ROOT/docs/autopilot.md"'
-check "README: six of the seven tasks of the autopilot are ready, the sixth is the driver" \
-    eval 'grep -qF "готовы первые шесть" "$KIT_ROOT/README.md" && grep -qF "Шестая — драйвер" "$KIT_ROOT/README.md"'
+check "README: the seven tasks of the autopilot are ready, the sixth is the driver, the seventh the acceptance" \
+    eval 'grep -qF "готовы все семь" "$KIT_ROOT/README.md" && grep -qF "Шестая — драйвер" "$KIT_ROOT/README.md" && grep -qF "Седьмая — приёмка" "$KIT_ROOT/README.md"'
+echo "# the acceptance in the driver's reference and in docs/autopilot.md"
+for want in '"$Q" autopilot acceptance <E> > "$S/acceptance.json"' '"$Q" autopilot worktree <E> > "$S/worktree.json"' \
+    '"$Q" review-app --request "$S/request.md" --output "$S/review-app.md" <W>' '"$Q" autopilot worktree <E> --remove' \
+    '"$Q" autopilot acceptance <E> ready -' '"$Q" autopilot acceptance <E> fixes "$S/fixes.json"' '"$Q" autopilot acceptance <E> stop -' \
+    '<tests.full>' 'run_in_background' 'never `step start` of another number' 'no `key` (the command names them `accept-<n>-<k>`)' \
+    'at most 2 rounds between two outcomes for the owner' 'agent-queue autopilot resume <E>'; do
+    check "the driver's reference says «$want»" grep -qF -- "$want" "$DRIVER"
+done
+check "the driver's reference no longer hands the MVP over without the Codex acceptance" not grep -qF 'Task 7 of the autopilot' "$DRIVER"
+check "docs/autopilot.md: «Приёмка» filled — no stub of task 7 left, the stand, review-app, the rounds, accept, the remarks" \
+    eval 'not grep -qiE "заполнит задача|задача 7|задачи 7" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Стенд: \`autopilot.app\`" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### \`agent-queue review-app\`" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Раунды" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Приёмка владельца: \`agent-queue autopilot accept <E>\`" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Замечания владельца" "$KIT_ROOT/docs/autopilot.md"'
 
 echo "# the entry rule for the three projects of the design"
 # config <project> <repo> <base> <tests.full> <data_rule>
@@ -423,8 +437,21 @@ done
 review_section() { awk '/^## Codex review of a document/ { f = 1 } /^## Reviewing/ { f = 0 } f' <<<"$1"; }
 check "the review section is the same in the three projects" \
     eval '[ "$(review_section "$SATU_RULE")" = "$(review_section "$SALA_RULE")" ] && [ "$(review_section "$ESEP_RULE")" = "$(review_section "$SALA_RULE")" ]'
-check "the sections in order: the start of an MVP, the review of documents, «Reviewing a queue task»" \
-    eval '[ "$(grep -n "^## " <<<"$SALA_RULE" | cut -d: -f2- | paste -sd "|" -)" = "## Start of an MVP|## Codex review of a document for the user|## Reviewing a queue task" ]'
+check "the sections in order: the start of an MVP, its acceptance, the review of documents, «Reviewing a queue task»" \
+    eval '[ "$(grep -n "^## " <<<"$SALA_RULE" | cut -d: -f2- | paste -sd "|" -)" = "## Start of an MVP|## Acceptance of an MVP|## Codex review of a document for the user|## Reviewing a queue task" ]'
+acceptance_section() { awk '/^## Acceptance of an MVP/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
+ACCEPT_RULE="$(acceptance_section "$SALA_RULE")"
+for want in "«принимаю»" 'run `agent-queue autopilot accept <E>`' "Exit 4: tell the owner why" "never issues of \`agent-queue enqueue\`" \
+    'run `agent-queue enqueue-plan --mvp <E> <file>`, then `agent-queue autopilot resume <E>`' "«🤖 MVP готов к вашей приёмке»" \
+    "«🤖 Приёмка MVP не прошла за 2 раунда»" "raise \`total\`" "--label agent:mvp --state open"; do
+    check "the acceptance section of the rule says «$want»" contains "$ACCEPT_RULE" "$want"
+done
+ACCEPT_HELP="$(bash "$AQ" autopilot --help)"
+for sub in accept resume; do
+    check "the rule's autopilot $sub is in agent-queue autopilot --help" grep -q "^agent-queue autopilot $sub " <<<"$ACCEPT_HELP"
+done
+check "the kit's CLAUDE.md and AGENTS.md hold the acceptance section with the kit's repository" \
+    eval '[ "$(grep -lF "gh issue list --repo Yeleup/agent-queue-kit --label agent:mvp --state open" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
 REVIEW_HELP="$(bash "$AQ" review-doc --help)"
 mapfile -t RULE_OPTIONS < <(awk '/^## Codex review of a document/ { f = 1; next } /^## / { f = 0 } f' <<<"$SALA_RULE" \
     | grep -oE -- '--[a-z]+' | grep -vx -- --help | sort -u)

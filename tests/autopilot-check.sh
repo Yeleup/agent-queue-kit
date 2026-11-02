@@ -884,11 +884,18 @@ same "$(sort <<'EOF'
   ок   автопилот #41: в работе 2 из 3, взято за сутки 0 из 20, всего задач 1 из 8
   ок   автопилот: задача «MVP» #46 «Задача 46» — метки agent:autopilot нет, задачи идут обычной очередью
   ок   автопилот #46: в работе 0 из 3, взято за сутки 0 из 20, всего задач 1 из 8
+  !!   автопилот: в конфиге нет autopilot.app — стенда приёмки: когда закроются все задачи MVP, драйвер заблокирует задачу «MVP», приёмка Codex не начнётся (ключ — README кита, «Настройки проекта»)
   !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; команду создания печатает agent-queue autopilot automation
 EOF
-)" "$(sort <<<"$OUT")" "doctor: every open MVP issue of the owner (not the stranger's #49), its label, limits and counts; the driver missing is «!!»"
+)" "$(sort <<<"$OUT")" "doctor: every open MVP issue of the owner (not the stranger's #49), its label, limits and counts; no stand of the acceptance and the driver missing are «!!»"
 same "  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; команду создания печатает agent-queue autopilot automation" \
     "$(tail -n 1 <<<"$OUT")" "doctor: the driver's line comes after the MVP issues"
+jq '.autopilot = {app: {up: "make up", url: "http://127.0.0.1:8080", down: "make down"}}' .agent-queue/config.json >"$T/config.json"
+cp .agent-queue/config.json "$T/config.saved"
+mv "$T/config.json" .agent-queue/config.json
+check "doctor: the stand of the acceptance in the config is «ок» with its address" \
+    contains "$(doctor_autopilot)" "  ок   автопилот: стенд приёмки — autopilot.app конфига, адрес http://127.0.0.1:8080"
+mv "$T/config.saved" .agent-queue/config.json
 driver true
 check "doctor: the driver enabled is «ок»" contains "$(doctor_autopilot)" "  ок   автоматизация драйвера «shop: автопилот»: включена"
 driver false
@@ -911,6 +918,7 @@ set_field 46 '.state = "CLOSED"'
 OUT="$(doctor_autopilot)"
 same "  --   автоматизация драйвера «shop: автопилот»: ни у одной открытой задачи «MVP» нет agent:autopilot" "$(tail -n 1 <<<"$OUT")" \
     "doctor: no open MVP issue with agent:autopilot — the driver is «--»"
+check "doctor: no open MVP issue with agent:autopilot — nothing about the stand" not contains "$OUT" "autopilot.app"
 set_field 41 '.state = "CLOSED"'
 same "  --   автопилот: нет открытой задачи «MVP»" "$(doctor_autopilot)" "doctor: no open MVP issue — one «--» line, no «!!»"
 printf '^issue list .*agent:mvp' >"$FAKE/fail"

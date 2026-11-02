@@ -415,6 +415,40 @@ CDN страниц по https: запрос на другой хост или п
 --pages и папка --dir не меняются.
 EOF
             ;;
+        review-app)
+            cat <<'EOF'
+agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>
+
+Приёмка MVP Codex в браузере — шаг драйвера автопилота «приёмка <n>» (docs/autopilot.md кита, «Приёмка»). Стенд —
+ключ autopilot.app конфига: up поднимает его в <checkout>, по адресу url он отвечает, down останавливает. Codex
+(codex exec -s read-only в <checkout>) пользуется приложением на стенде, как его пользователи, в своём браузере —
+тот же, что у review-doc --pages: сеть только к стенду (по 127.0.0.1 и localhost на его порту), к локальной копии
+макета и к шрифтам и CDN, остальное получает отказ, — проходит каждый критерий и сравнивает экраны с макетом.
+
+  <checkout>           чекаут приложения на принимаемой версии — worktree драйвера (agent-queue autopilot worktree
+                       <E>): в нём поднимается стенд; из его docs/mvp/ — макет maket/ (хотя бы один .html) и ТЗ tz.md
+  --request <file>     обязателен: критерии приёмки и «Только владелец» задачи «MVP» (request у agent-queue
+                       autopilot acceptance <E>)
+  --output <file>      отчёт ещё и в файл, вне чекаутов репозитория
+  --timeout <seconds>  предел работы Codex, по умолчанию 1800 (0 — без предела); вся команда идёт дольше вызова
+                       инструмента, драйвер запускает её в фоне
+  --wait <seconds>     сколько ждать, пока стенд ответит по адресу после up, по умолчанию 300
+
+До up по адресу никто не должен отвечать — иначе отказ, ничего не поднято. Процессы стенда несут метку запуска в
+окружении. Отчёт: каждый критерий — прошёл или нет, каждая ошибка — важность, где, как повторить, что ждут ТЗ и
+макет, и в конце ошибки задачами.
+
+Код 0 — VERDICT: approve, 4 — VERDICT: changes (отчёт в stdout и в --output); 1 — приёмка не состоялась (причина в
+stderr, stdout пуст): нет autopilot.app в конфиге, нет codex, npx, python3 или jq, входного файла или чекаута нет,
+нет docs/mvp/tz.md или экрана в docs/mvp/maket/, в maket/ симлинк или нечитаемый файл, --output или TMPDIR внутри
+чекаута, TMPDIR длиннее 46 символов, по адресу уже кто-то отвечает, up упал или стенд не ответил за --wait, Codex
+упал, не уложился в --timeout или остановлен сигналом, Codex ни разу не открыл стенд в браузере (при любом
+вердикте), нет отчёта или вердикта, стенд не остановился.
+Меняет: только файл --output и то, что делает сам стенд. При любом выходе — успехе, ошибке, пределе, сигнале —
+выполняет down, останавливает процессы стенда по метке, сервер и браузер и удаляет временный каталог; после
+успеха стенд по адресу больше не отвечает.
+EOF
+            ;;
         watchdog)
             cat <<'EOF'
 agent-queue watchdog <main checkout>
@@ -455,6 +489,10 @@ agent-queue autopilot divide <issue>
 agent-queue autopilot summary <mvp-issue>
 agent-queue autopilot block <issue> <reason-file|->
 agent-queue autopilot automation
+agent-queue autopilot worktree <mvp-issue> [--remove]
+agent-queue autopilot acceptance <mvp-issue> [fixes|ready|stop <text-file|->]
+agent-queue autopilot accept <mvp-issue>
+agent-queue autopilot resume <mvp-issue>
 
 Команды координатора под автопилотом MVP (docs/autopilot.md кита, «Координатор под автопилотом») и драйвера
 автопилота («Драйвер»). Задача под автопилотом, когда в её описании строка «MVP: #E», а #E — ваша открытая задача
@@ -531,12 +569,41 @@ agent-queue autopilot automation
   automation  команда создания автоматизации драйвера «<project>: автопилот» для этого проекта: раз в 30 минут,
             claude, основной чекаут, свежая сессия, проверка «agent-queue autopilot has-work»
 
+Приёмка MVP (шаг драйвера «приёмка <n>», когда закрыты все задачи MVP; docs/autopilot.md, «Приёмка»):
+  worktree  свой worktree драйвера <cache_dir>/autopilot/acceptance-<E>: прежний удаляется, новый — на только что
+            полученном origin/<base> (без ветки), в нём выполняется autopilot.app.setup конфига. JSON {mvp, path,
+            sha}; --remove — удалить его, JSON {mvp, path, removed}. GitHub не читает
+  acceptance  без подкоманды — где приёмка #E, JSON {mvp, title, autopilot, reason, blocked, step, tasks,
+            all_closed, open, started, ended, rounds, failed, round, outcome, exhausted, saved, app, request}:
+            step — «приёмка <n>» по числу задач; failed — раунды этого цикла (после последнего «готов» или «не
+            прошла за 2 раунда»); outcome — что этому шагу уже написано (fixes, ready, stopped); exhausted — оба
+            раунда использованы, не прошла — остановка; request — критерии для review-app. Ничего не меняет.
+            fixes <ответ> — приёмка не прошла: задачи драйвера ({"summary", "tasks": 1–10 задач файла плана без
+            key; depends_on — номера других задач ответа}) проверяются и сохраняются один раз (ключи
+            accept-<n>-<k>), ставятся (enqueue-plan --mvp --driver), комментарий «🤖 Приёмка MVP не прошла: раунд
+            <r> из 2 …» — один раз. ready <текст> — прошла: «🤖 MVP готов к вашей приёмке …» с итогом и стендом
+            из autopilot.app, затем agent:blocked. stop <остаток> — не прошла за 2 раунда: «🤖 Приёмка MVP не
+            прошла за 2 раунда …», затем agent:blocked. Каждая — только при начатом и не законченном шаге и #E под
+            автопилотом без agent:blocked (#E читается заново перед каждой записью); повтор ничего не удваивает
+  accept    приёмка владельца: нужен «🤖 MVP готов к вашей приёмке» шага с нынешним числом задач и ни одной
+            открытой задачи MVP; снимает agent:autopilot и agent:blocked, пишет «🤖 MVP принят владельцем …» и
+            закрывает задачу «MVP». JSON {mvp, step, accepted, already, labels_removed, comment, closed}; повтор
+            после успеха — already true, ничего не меняет
+  resume    после замечаний владельца, поставленных задачами (enqueue-plan --mvp <E>): снять agent:blocked с #E,
+            автопилот продолжает. JSON {mvp, unblocked}; код 4 — #E не под автопилотом или новых задач после
+            последнего «готов» или «не прошла за 2 раунда» нет
+
 Код 0; 4 — decide, split, defer: задача не под автопилотом (split — или это часть, или returns ≥ 2), ничего не
-изменено; коды драйвера — выше; 1 — ошибка (сбой gh, git или jq — никогда не «не под автопилотом», «дела нет» или
-«свободно»; limits — и нет такого issue).
+изменено; коды драйвера — выше; acceptance fixes|ready|stop — 4: шаг не идёт, #E не под автопилотом или
+заблокирована, у шага уже другой итог, fixes после двух раундов, stop до них, ready при открытой задаче — дальше
+ничего не меняется; 5 — fixes: ответ отклонён (ничего не сохранено) или задача «MVP» не приняла задачи (total, её
+чек-лист; ничего не создано); accept — 4: нет «готов» этого шага, есть открытая задача, это не задача «MVP», она
+закрыта не accept; 1 — ошибка (сбой gh, git или jq — никогда не «не под автопилотом», «дела нет» или «свободно»;
+limits — и нет такого issue).
 Меняет: decide, split, defer — комментарии и метки задачи (decide — и задачи «MVP»), метку agent:split; step,
-summary, block, divide — комментарии, метки, задачи и PR на GitHub; lease — файл аренды; parts — файл плана в кэше;
-task, limits, has-work, state, automation — ничего.
+summary, block, divide, acceptance fixes|ready|stop, accept, resume — комментарии, метки, задачи и PR на GitHub;
+lease — файл аренды; parts — файл плана в кэше; acceptance fixes — и файл задач приёмки; worktree — worktree
+драйвера (git); task, limits, has-work, state, automation, acceptance без подкоманды — ничего.
 EOF
             ;;
         version)

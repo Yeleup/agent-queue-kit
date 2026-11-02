@@ -55,6 +55,39 @@
 #                                     (once), the label agent:blocked, agent:split and agent:in-progress removed; JSON
 #                                     {issue, comment}; exit 4 for an issue that is neither
 #   autopilot automation              print the command that creates the driver's automation «<project>: автопилот»
+#   autopilot worktree <mvp-issue> [--remove]
+#                                     the driver's own worktree of the acceptance of #E, <cache_dir>/autopilot/
+#                                     acceptance-<E>: one left by an earlier run removed, a new one detached at a freshly
+#                                     fetched origin/<base>, autopilot.app.setup of the config run in it; JSON {mvp, path,
+#                                     sha}. --remove: removed (git worktree remove), JSON {mvp, path, removed}. GitHub is
+#                                     not read
+#   autopilot acceptance <mvp-issue> [fixes|ready|stop <text-file|->]
+#                                     the acceptance of #E (docs/autopilot.md, «Приёмка»). Without a subcommand: where it
+#                                     stands, JSON {mvp, title, autopilot, reason, blocked, step, tasks, all_closed, open,
+#                                     started, ended, rounds, failed, round, outcome, exhausted, saved, app, request};
+#                                     changes nothing. fixes: the Codex acceptance did not pass — the driver's tasks for
+#                                     what failed ({"summary", "tasks": 1–10 tasks of a plan file without key}) checked
+#                                     and saved once (keys accept-<n>-<k>), enqueued (enqueue-plan --mvp --driver), the
+#                                     round comment «🤖 Приёмка MVP не прошла: раунд <r> из 2 …» posted once; JSON {mvp,
+#                                     step, round, tasks, comment}. ready: it passed — «🤖 MVP готов к вашей приёмке …»
+#                                     with the text and the stand of autopilot.app posted once, then agent:blocked; JSON
+#                                     {mvp, step, comment, blocked}. stop: it did not pass in 2 rounds — «🤖 Приёмка MVP
+#                                     не прошла за 2 раунда …» with the remainder posted once, then agent:blocked; JSON
+#                                     {mvp, step, comment, blocked}. Each needs the step «приёмка <n>» started and not
+#                                     ended and #E under the autopilot without agent:blocked, read again right before each
+#                                     write: exit 4 otherwise (and when the outcome of this step is another, fixes after the
+#                                     2 rounds, stop before them, ready with a task of #E open) — nothing more changed;
+#                                     exit 5 when fixes refuses the answer (nothing saved) or #E refuses the tasks (its
+#                                     limit total, its checklist; nothing created)
+#   autopilot accept <mvp-issue>      the owner accepts the MVP: needs «🤖 MVP готов к вашей приёмке» of the step of the
+#                                     current number of tasks and no open task of #E; agent:autopilot and agent:blocked
+#                                     removed, then «🤖 MVP принят владельцем …» posted once, then #E closed; JSON {mvp,
+#                                     step, accepted, already, labels_removed, comment, closed}; #E closed by an earlier
+#                                     accept: already, nothing changed; exit 4 when it may not be accepted (nothing changed)
+#   autopilot resume <mvp-issue>      the autopilot goes on after the owner's remarks were enqueued: agent:blocked removed
+#                                     from #E; JSON {mvp, unblocked}; exit 4 when #E is not under the autopilot, or its
+#                                     last acceptance outcome (ready or stop) names the current number of tasks — no
+#                                     task was added since
 #
 # Every command changes GitHub only under the conditions it names; a failure of gh, git or jq is an error (exit 1; 2 for
 # has-work), never «no work», «not due», «free» or «refused»: the output of every gh, git or jq call is taken in an
@@ -66,6 +99,13 @@
 # How long a lease of the driver holds without being renewed: a Fable run with effort max lasts well below it. The
 # driver renews it at every step and before and after every long call.
 DRIVER_LEASE_MINUTES="${AGENT_QUEUE_AUTOPILOT_LEASE_MINUTES:-90}"
+# The Codex acceptance of an MVP: at most so many rounds — a check whose failures became tasks — between two outcomes
+# for the owner (ready or stop); at most so many tasks per round.
+ACCEPT_ROUNDS=2
+ACCEPT_TASKS_MAX=10
+# The first words of the comments of the acceptance (docs/autopilot.md, «Тексты комментариев драйвера»).
+ACCEPT_READY_PREFIX='🤖 MVP готов к вашей приёмке'
+ACCEPT_DONE_PREFIX='🤖 MVP принят владельцем'
 # The summary is due this long after the previous one (or after the MVP issue was created).
 DRIVER_SUMMARY_SECONDS=86400
 DRIVER_SUMMARY_PREFIX='🤖 Сводка автопилота'
@@ -85,6 +125,11 @@ DRIVER_KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 #                    file with part_of
 #   deps_rewrite     a body with every dependency on #$n replaced by the parts
 #   summary_text     the daily summary
+#   acceptance_marks the outcomes of the acceptance among the comments of an MVP issue: {kind: ready|round|stopped, n,
+#                    round, at, i}
+#   acceptance_state the answer of `autopilot acceptance` (but saved and app)
+#   fixes_errors     what is wrong with the driver's answer for the tasks of a failed acceptance; fixes_plan — the answer
+#                    as an enqueue-plan file
 DRIVER_JQ='
 def step_marks($owner):
     [.[] | select(.user == $owner) | . as $c | ((.body // "") | split("\n")[0] | sub("\r$"; ""))
@@ -99,6 +144,13 @@ def unfinished_steps:
     group_by(.step) | map(max_by(.i)) | map(select(.kind == "start")) | sort_by(.i)
     | map({step, by, at} + (.step | step_info));
 def numbered: to_entries | map(.value + {i: .key});
+def acceptance_marks($owner):
+    [.[] | select(.user == $owner) | . as $c | ((.body // "") | split("\n")[0] | sub("\r$"; ""))
+        | ((capture("^🤖 MVP готов к вашей приёмке \\(шаг «приёмка (?<n>[0-9]+)»\\)") | {kind: "ready", n: (.n | tonumber), round: null}),
+           (capture("^🤖 Приёмка MVP не прошла: раунд (?<r>[0-9]+) из [0-9]+ \\(шаг «приёмка (?<n>[0-9]+)»\\)")
+            | {kind: "round", n: (.n | tonumber), round: (.r | tonumber)}),
+           (capture("^🤖 Приёмка MVP не прошла за [0-9]+ раунд[а-я]* \\(шаг «приёмка (?<n>[0-9]+)»\\)") | {kind: "stopped", n: (.n | tonumber), round: null}))
+        | . + {at: $c.created_at, i: $c.i}];
 def mvp_reason($n; $owner; $labels):
     [.labels[]?.name] as $ml
     | if has("pull_request") then "#\($n) is a pull request, not an MVP issue"
@@ -154,6 +206,72 @@ def driver_state($n; $owner; $labels; $now; $lease; $lease_seconds; $summary_sec
        work: (if $reason != null or $blocked then []
               else [(if $unfinished != [] then "unfinished" else empty end), (if $split != [] then "split" else empty end),
                     (if $now >= $next then "summary" else empty end), (if $acceptance_due then "acceptance" else empty end)] end)};
+# Over [MVP issue #$n as `gh api` JSON, its comments, the open issues of the owner (REST_ISSUE_JQ)]: where its acceptance
+# stands. The step is «приёмка <n>», <n> the tasks of #E now (its checklist items); started/ended — its latest mark;
+# running — the acceptance step whose latest mark is a start (the latest such), null when none: the step the driver
+# runs — the tasks of a round change <n>, never the step they belong to; failed — the round comments since the last
+# outcome for the owner (ready or stopped), the rounds of this cycle; outcome — what was posted for the running step
+# (the step of <n> when none runs) already; round — its round, or the round a failure now would be; exhausted — no
+# outcome yet and the rounds of this cycle used up: a failure now is a stop; ready — «🤖 MVP готов к вашей приёмке» of
+# the step of <n> is there; request — the criteria for review-app.
+def acceptance_state($n; $owner; $labels; $rounds):
+    .[0] as $m | (.[1] | numbered) as $comments | .[2] as $open
+    | [$open[] | select(task_of($n; $owner))] as $tasks
+    | (($m.body // "") | checklist_parse) as $c
+    | (if $c == null then null else $c.items | map(.key) | unique | length end) as $count
+    | (if $c == null then null else [$c.items[] | select(.number == null)] | length end) as $not_queued
+    | ($c != null and $count > 0 and $not_queued == 0 and $tasks == []) as $all_closed
+    | (if $count == null then null else "приёмка \($count)" end) as $step
+    | ($comments | step_marks($owner)) as $marks
+    | ([$marks[] | select(.step == $step)] | max_by(.i) | .kind // null) as $mark
+    | ([$marks | unfinished_steps[] | select(.kind == "acceptance")] | last | .step // null) as $running
+    | (if $running == null then $count else ($running | capture("(?<k>[0-9]+)$") | .k | tonumber) end) as $k
+    | ($comments | acceptance_marks($owner)) as $am
+    | ([$am[] | select(.kind == "ready" or .kind == "stopped") | .i] | max // -1) as $since
+    | [$am[] | select(.kind == "round" and .i > $since)] as $failed
+    | ([$am[] | select($k != null and .n == $k)] | last) as $this
+    | ($m | mvp_reason($n; $owner; $labels)) as $reason
+    | def text_of($name; $none): (($m.body | section($name)) // []) | join("\n") | sub("^\\s+"; "") | sub("\\s+$"; "")
+        | if . == "" then $none else . end;
+    {mvp: $n, title: $m.title, autopilot: ($reason == null), reason: $reason,
+     blocked: (([$m.labels[]?.name] | index($labels.blocked)) != null),
+     step: $step, tasks: $count, all_closed: $all_closed, open: ([$tasks[].number] | sort),
+     started: ($mark == "start"), ended: ($mark == "end"), running: $running, rounds: $rounds,
+     failed: [$failed[] | {round, step: "приёмка \(.n)", at}],
+     outcome: (if $this == null then null elif $this.kind == "round" then "fixes" else $this.kind end),
+     round: (if $this != null and $this.kind == "round" then $this.round else ($failed | length) + 1 end),
+     exhausted: ($this == null and ($failed | length) >= $rounds),
+     ready: any($am[]; .kind == "ready" and $count != null and .n == $count),
+     request: ("# \($m.title) — задача «MVP» #\($n)\n\n## Критерии приёмки MVP\n\n"
+        + text_of("Критерии приёмки MVP"; "(в задаче «MVP» нет раздела «Критерии приёмки MVP»)")
+        + "\n\n## Только владелец\n\n" + text_of("Только владелец"; "Ничего.") + "\n")};
+# Over the answer of the driver for the tasks of the failed acceptance «приёмка $n»: its problems, one string each.
+def fixes_errors($n; $max):
+    if type != "object" then ["the answer is not a JSON object {\"summary\": …, \"tasks\": […]}"]
+    else
+        [(keys_unsorted - ["summary", "tasks"])[] | "unknown field \(tojson) of the answer (only summary and tasks)"]
+        + (if .summary | text_ok then [] else ["summary: what did not pass, as a non-empty text expected"] end)
+        + (if (.summary | type) == "string" and (.summary | length) > 20000 then ["summary: at most 20000 characters"] else [] end)
+        + [.summary | strings | marker_problem | "summary \(.)"]
+        + (if (.tasks | type) == "array" and (.tasks | length) >= 1 and (.tasks | length) <= $max then []
+           else ["tasks: 1 to \($max) tasks expected"] end)
+        + [(.tasks | if type == "array" then . else [] end) as $t | $t | to_entries[] | .key as $i | .value
+            | if type != "object" then "tasks[\($i)]: an object expected"
+              else ((keys_unsorted - ["title", "what", "acceptance", "packages", "depends_on", "stage"])[]
+                      | "tasks[\($i)]: unknown field \(tojson) (the command names the tasks itself: accept-\($n)-\($i + 1))"),
+                   (if ((.depends_on // []) | type) != "array" then "tasks[\($i)]: depends_on: an array expected"
+                    else (.depends_on // [])[]
+                        | select(type != "number" or . != floor or . < 1 or . > ($t | length) or . == $i + 1)
+                        | "tasks[\($i)]: depends_on: \(tojson) is not the number of another task of the answer (1 to \($t | length)): every other task of the MVP is closed"
+                    end)
+              end]
+    end;
+def fixes_plan($n; $stage):
+    {tasks: [.tasks | to_entries[] | .key as $i | .value
+        | {key: "accept-\($n)-\($i + 1)", title, what, acceptance}
+          + (if has("packages") then {packages} else {} end)
+          + (if has("depends_on") then {depends_on: (.depends_on | map("accept-\($n)-\(.)"))} else {} end)
+          + {stage: (.stage // $stage)}]};
 # Over Fable answer for the split of #$n: its problems, one string each. $allowed — the keys of tasks of the MVP a part
 # may depend on: closed ones and those #$n itself depends on (any other open task could wait for #$n, and the parts that
 # replace it would wait for it in turn).
@@ -934,4 +1052,411 @@ cmd_autopilot_automation() {
     main="$(shell_word "$AQ_MAIN")"
     jq -Rjs --arg name "$name" --arg trigger "$trigger" --arg main "$main" \
         'gsub("\\{\\{name\\}\\}"; $name) | gsub("\\{\\{trigger\\}\\}"; $trigger) | gsub("\\{\\{main\\}\\}"; $main)' "$template"
+}
+
+# --- the acceptance of an MVP (docs/autopilot.md, «Приёмка») ------------------------------------------------------------
+
+# accept_worktree <E>: the driver's worktree of the acceptance of #E.
+accept_worktree() { printf '%s/autopilot/acceptance-%s\n' "$CACHE_DIR" "$1"; }
+# accept_fixes_file <E> <n>: the saved tasks of the failed acceptance «приёмка <n>» of #E (written once).
+accept_fixes_file() { printf '%s/autopilot/acceptance-%s-%s.json\n' "$CACHE_DIR" "$1" "$2"; }
+
+# accept_tree_remove <path>: the worktree at <path> removed (git worktree remove --force; a directory git does not know
+# any more, rm -rf), then the worktrees of the clone pruned. Status 1, nothing hidden, when it cannot be removed.
+accept_tree_remove() {
+    local path="$1" listed
+    listed="$(git -C "$AQ_MAIN" worktree list --porcelain)" || die "Could not list the worktrees of $AQ_MAIN (git failed)."
+    if grep -qxF "worktree $path" <<<"$listed"; then
+        git -C "$AQ_MAIN" worktree remove --force --force "$path" >&2 \
+            || die "Could not remove the worktree $path (git worktree remove): remove it by hand — a stand left files there that this user cannot delete?"
+    fi
+    if [ -e "$path" ]; then
+        rm -rf -- "$path" || die "Could not remove $path."
+    fi
+    git -C "$AQ_MAIN" worktree prune || die "git worktree prune failed in $AQ_MAIN."
+}
+
+cmd_autopilot_worktree() {
+    local usage="usage: agent-queue autopilot worktree <mvp-issue> [--remove]"
+    local mvp="${1:-}" path setup sha removed=false status=0
+    [ "$#" -ge 1 ] && [ "$#" -le 2 ] || die "$usage"
+    require_issue_number "$mvp"
+    [ "$#" -eq 1 ] || [ "$2" = --remove ] || die "$usage"
+    path="$(accept_worktree "$mvp")"
+    if [ "${2:-}" = --remove ]; then
+        [ ! -e "$path" ] || removed=true
+        accept_tree_remove "$path"
+        log "The worktree of the acceptance of MVP #$mvp is gone: $path."
+        jq -cn --argjson mvp "$mvp" --arg path "$path" --argjson removed "$removed" '{mvp: $mvp, path: $path, removed: $removed}'
+        return 0
+    fi
+    accept_tree_remove "$path"
+    git -C "$AQ_MAIN" fetch -q origin "$BASE" >&2 || die "git fetch origin $BASE failed in $AQ_MAIN."
+    mkdir -p "$(dirname "$path")"
+    git -C "$AQ_MAIN" worktree add -q --detach "$path" "refs/remotes/origin/$BASE" >&2 \
+        || die "Could not add the worktree $path at origin/$BASE."
+    sha="$(git -C "$path" rev-parse HEAD)" || die "Could not read HEAD of $path."
+    setup="$(jq -j '.autopilot.app.setup // empty' <<<"$AQ_RESOLVED")" || die "Could not read autopilot.app.setup of the config."
+    if [ -n "$setup" ]; then
+        log "Preparing $path: autopilot.app.setup."
+        (cd "$path" && bash -c "$setup") </dev/null >&2 || status=$?
+        [ "$status" -eq 0 ] \
+            || die "autopilot.app.setup failed (exit $status) in $path: the worktree stays for a look; agent-queue autopilot worktree $mvp --remove removes it."
+    fi
+    log "The worktree of the acceptance of MVP #$mvp: $path at origin/$BASE ($sha)."
+    jq -cn --argjson mvp "$mvp" --arg path "$path" --arg sha "$sha" '{mvp: $mvp, path: $path, sha: $sha}'
+}
+
+# accept_state <E> <issue JSON>: the answer of `autopilot acceptance <E>`. driver_open_load first, in the shell of the
+# command.
+accept_state() {
+    local number="$1" json="$2" comments labels state file saved=null app
+    comments="$(driver_comments "$number")"
+    labels="$(limit_labels)"
+    state="$(printf '%s\n' "$json" "$comments" "$DRIVER_OPEN" \
+        | driver_jq -c -s --argjson n "$number" --arg owner "$OWNER" --argjson labels "$labels" --argjson rounds "$ACCEPT_ROUNDS" \
+            'acceptance_state($n; $owner; $labels; $rounds)')"
+    file="$(jq -r 'if .running != null then .running | capture("(?<k>[0-9]+)$").k elif .tasks == null then "" else .tasks end' <<<"$state")"
+    if [ -n "$file" ]; then
+        file="$(accept_fixes_file "$number" "$file")"
+        if [ -f "$file" ]; then
+            saved="$(jq -c --arg file "$file" '{file: $file, round, keys: [.plan.tasks[].key]}' "$file")" \
+                || die "$file is not a saved plan of the acceptance: remove it, and the driver writes the tasks again."
+        fi
+    fi
+    app="$(jq -c '.autopilot.app' <<<"$AQ_RESOLVED")"
+    jq -c --argjson saved "$saved" --argjson app "$app" '. + {saved: $saved, app: $app}' <<<"$state"
+}
+
+# accept_require <state JSON> <what> <jq condition> <reason>: refuses (exit 4) the write <what> unless the condition
+# holds over the state. In the shell of the command.
+accept_require() {
+    local ok
+    ok="$(jq -r "if $3 then \"yes\" else \"no\" end" <<<"$1")"
+    [ "$ok" = yes ] || {
+        log "REFUSED: $2: $4 Nothing was changed."
+        answer 4
+    }
+}
+
+# accept_step_running <state JSON> <what>: a step «приёмка <n>» is started and not ended (the driver runs it), else exit
+# 4; RUNNING := its <n>.
+RUNNING=""
+accept_step_running() {
+    accept_require "$1" "$2" '.running != null' "no step «приёмка <n>» is running in #$(jq -r .mvp <<<"$1") (no start mark without its end): autopilot step start first."
+    RUNNING="$(jq -r '.running | capture("(?<k>[0-9]+)$").k' <<<"$1")"
+}
+
+# accept_outcome_posted <E> <kind> <n>: «present» when the comment of the outcome <kind> (ready, round, stopped) of the
+# step «приёмка <n>» is in #E, nothing otherwise.
+accept_outcome_posted() {
+    local comments
+    comments="$(driver_comments "$1")"
+    driver_jq -r --arg owner "$OWNER" --arg kind "$2" --argjson n "$3" \
+        'numbered | acceptance_marks($owner) | if any(.[]; .kind == $kind and .n == $n) then "present" else empty end' <<<"$comments"
+}
+
+# accept_post <E> <kind> <n> <text> <before what>: #E read again (driver_require_mvp: under the autopilot, not blocked),
+# then the text as a comment of #E unless the outcome <kind> of the step is there already; COMMENTED := posted|present.
+# In the shell of the command.
+accept_post() {
+    local json present tmp
+    json="$(issue_rest "$1")"
+    [ -n "$json" ] || die "#$1 is not an issue of $REPO (any more): nothing more was changed."
+    driver_require_mvp "$1" "$json"
+    present="$(accept_outcome_posted "$1" "$2" "$3")"
+    if [ -n "$present" ]; then
+        COMMENTED=present
+        return 0
+    fi
+    tmp="$(mktemp)"
+    printf '%s\n' "$4" >"$tmp"
+    gh issue comment "$1" -R "$REPO" --body-file "$tmp" >/dev/null
+    rm -f "$tmp"
+    COMMENTED=posted
+}
+
+# accept_block <E> <step>: #E read again; agent:blocked set unless it is there — exit 4 (STOPPED) when #E is no longer
+# under the autopilot: the comment stays, the label is not set. In the shell of the command.
+accept_block() {
+    local json labels reason blocked present
+    json="$(issue_rest "$1")"
+    [ -n "$json" ] || die "#$1 is not an issue of $REPO (any more): agent:blocked is not set."
+    labels="$(limit_labels)"
+    reason="$(driver_jq -r --argjson n "$1" --arg owner "$OWNER" --argjson labels "$labels" 'mvp_reason($n; $owner; $labels) // empty' <<<"$json")"
+    if [ -n "$reason" ]; then
+        log "STOPPED before $LABEL_BLOCKED on #$1: $reason. The comment of the step «$2» stays; nothing more is changed."
+        answer 4
+    fi
+    blocked="$(jq -r --arg b "$LABEL_BLOCKED" '[.labels[]?.name] | index($b) != null' <<<"$json")"
+    [ "$blocked" = false ] || return 0
+    present="$(label_present "$LABEL_BLOCKED")"
+    [ -n "$present" ] || cmd_setup_labels
+    gh issue edit "$1" -R "$REPO" --add-label "$LABEL_BLOCKED" >/dev/null
+}
+
+# accept_stand_text: the stand of the raw config (the commands as the owner wrote them, <main> not replaced: no local
+# path goes to GitHub), as lines of the ready comment.
+accept_stand_text() {
+    local file app
+    file="$(jq -r .config <<<"$AQ_RESOLVED")"
+    app="$(jq -c '.autopilot.app // empty' "$file")" || die "Could not read autopilot.app of $file."
+    [ -n "$app" ] || return 0
+    jq -r --arg base "$BASE" '
+        "**Стенд** — в каталоге проекта на `origin/\($base)` (например, в основном чекауте после его обновления), адрес \(.url):",
+        "", "```bash", (if .setup then .setup, "" else empty end), .up, "```", "", "Остановить:", "", "```bash", .down, "```"' <<<"$app"
+}
+
+cmd_autopilot_acceptance() {
+    local usage="usage: agent-queue autopilot acceptance <mvp-issue> [fixes|ready|stop <text-file|->]"
+    local mvp="${1:-}" action="${2:-}" source="${3:-}" json state
+    [ "$#" -eq 1 ] || [ "$#" -eq 3 ] || die "$usage"
+    require_issue_number "$mvp"
+    case "$action" in
+        '' | fixes | ready | stop) ;;
+        *) die "$usage" ;;
+    esac
+    json="$(issue_rest "$mvp")"
+    [ -n "$json" ] || die "#$mvp is not an issue of $REPO."
+    if [ -z "$action" ]; then
+        driver_open_load
+        accept_state "$mvp" "$json"
+        return 0
+    fi
+    "accept_$action" "$mvp" "$json" "$source"
+}
+
+# fixes_refuse <problems>: `autopilot acceptance … fixes` refuses the driver's answer (exit 5), each line on stderr; nothing
+# is saved. In the shell of the command.
+fixes_refuse() {
+    local line
+    while IFS= read -r line; do log "REFUSED: $line"; done <<<"$1"
+    log "Nothing was saved or created: fix the answer by these reasons, then run autopilot acceptance fixes again."
+    answer 5
+}
+
+# accept_fixes <E> <issue JSON> <answer-file|->: the round of a failed acceptance (cmd_autopilot_acceptance).
+accept_fixes() {
+    local mvp="$1" json="$2" source="$3" state n step answer raw parsed error problems stage plan known docs file dir tmp
+    local wrapper saved plan_file out status=0 tasks list round text
+    driver_require_mvp "$mvp" "$json"
+    driver_open_load
+    state="$(accept_state "$mvp" "$json")"
+    accept_step_running "$state" "fixes"
+    n="$RUNNING"
+    step="приёмка $n"
+    accept_require "$state" "fixes" '.outcome == null or .outcome == "fixes"' "the step «$step» has its outcome already ($(jq -r .outcome <<<"$state"))."
+    file="$(accept_fixes_file "$mvp" "$n")"
+    if [ -f "$file" ]; then
+        log "The tasks of the step «$step» are saved already ($file): they are used, the answer is not read."
+    else
+        accept_require "$state" "fixes" '.exhausted | not' "the $ACCEPT_ROUNDS rounds of this acceptance are used: a failure now is a stop (autopilot acceptance $mvp stop), not another round."
+        ap_text answer "$source"
+        raw="$(printf '%s' "$answer" | jq -c -R -s 'try {plan: fromjson} catch {error: (tostring | .[:300])}')"
+        parsed="$(jq -r 'has("error")' <<<"$raw")"
+        if [ "$parsed" != false ]; then
+            error="$(jq -r .error <<<"$raw")"
+            fixes_refuse "the answer is not valid JSON: $error"
+        fi
+        answer="$(jq -c .plan <<<"$raw")"
+        problems="$(driver_jq -r --argjson n "$n" --argjson max "$ACCEPT_TASKS_MAX" 'fixes_errors($n; $max)[]' <<<"$answer")"
+        [ -z "$problems" ] || fixes_refuse "$problems"
+        # The stage of a task without one: the last stage of the checklist of #E.
+        stage="$(jq -r '.body // ""' <<<"$json" | driver_jq -R -s -r '[checklist_parse.items[]?.stage | numbers] | max // 1')"
+        plan="$(driver_jq -c --argjson n "$n" --argjson stage "$stage" 'fixes_plan($n; $stage)' <<<"$answer")"
+        known="$(driver_tasks_of "$mvp" | jq -c 'map(.key)')"
+        docs="$(mvp_docs_url)"
+        problems="$(plan_jq -r --argjson with_mvp true --argjson mvp "$mvp" --argjson known "$known" \
+            --argjson max "$BODY_MAX" --argjson in_progress "$MVP_IN_PROGRESS" --argjson per_day "$MVP_PER_DAY" --arg docs "$docs" \
+            'plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day; $docs)' <<<"$plan")"
+        [ -z "$problems" ] || fixes_refuse "$problems"
+        round="$(jq -r .round <<<"$state")"
+        wrapper="$(printf '%s\n' "$answer" "$plan" | jq -c -s --argjson mvp "$mvp" --argjson n "$n" --argjson round "$round" \
+            --argjson rounds "$ACCEPT_ROUNDS" '{mvp: $mvp, step: "приёмка \($n)", n: $n, round: $round, rounds: $rounds,
+                summary: .[0].summary, plan: .[1]}')"
+        # Written once: a link of a whole file, which fails when another run saved its tasks first (that one is kept).
+        dir="$(dirname "$file")"
+        (umask 077 && mkdir -p "$dir")
+        tmp="$(mktemp "$dir/.acceptance-$mvp.XXXXXX")"
+        printf '%s\n' "$wrapper" >"$tmp"
+        if ln "$tmp" "$file" 2>/dev/null; then
+            log "Saved the tasks of the step «$step»: $file."
+        else
+            [ -f "$file" ] || {
+                rm -f "$tmp"
+                die "Could not save $file."
+            }
+            log "Another run saved the tasks of the step «$step» meanwhile ($file): it is kept."
+        fi
+        rm -f "$tmp"
+    fi
+    saved="$(jq -c --argjson mvp "$mvp" --argjson n "$n" 'if .mvp == $mvp and .n == $n and (.plan.tasks | type) == "array"
+        then . else error("not the tasks of the step") end' "$file")" \
+        || die "$file is not the saved tasks of the step «$step» of #$mvp: remove it, and the driver writes them again."
+
+    # The tasks, by enqueue-plan in a process of its own (its refusal is an exit code, not the end of this command);
+    # --driver reads #E again under its lock and before each of its writes.
+    plan_file="$(mktemp)"
+    jq -c .plan <<<"$saved" >"$plan_file"
+    out="$("$BASH" "$0" enqueue-plan --mvp "$mvp" --driver "$plan_file")" || status=$?
+    rm -f "$plan_file"
+    case "$status" in
+        0) ;;
+        4)
+            log "REFUSED: MVP #$mvp refuses the tasks of the step «$step» (the lines above): nothing was created; the owner fixes #$mvp (raises total, mends its checklist)."
+            answer 5
+            ;;
+        5)
+            log "STOPPED at the tasks: MVP #$mvp may no longer take tasks from the driver (the lines above). The tasks created so far stay; nothing more is changed. Run the same command again once it may: it creates only what is missing."
+            answer 4
+            ;;
+        *) die "enqueue-plan --mvp $mvp failed (exit $status): run autopilot acceptance $mvp fixes again, it creates only what is missing." ;;
+    esac
+    tasks="$(jq -c .tasks <<<"$out")"
+    list="$(jq -r --argjson numbers "$tasks" '[.plan.tasks[] | "#\($numbers[.key]) «\(.title)»"] | join(", ")' <<<"$saved")"
+    text="$(jq -r --arg list "$list" '"🤖 Приёмка MVP не прошла: раунд \(.round) из \(.rounds) (шаг «\(.step)»). Что не прошло, стало задачами этого MVP: \($list). Когда они закрыты, драйвер проведёт приёмку снова.\n\n\(.summary | sub("\\s+$"; ""))"' <<<"$saved")"
+    round="$(jq -r .round <<<"$saved")"
+    accept_post "$mvp" round "$n" "$text" "the round comment"
+    log "The round $round of the acceptance of MVP #$mvp: $list."
+    jq -cn --argjson mvp "$mvp" --arg step "$step" --argjson round "$round" --argjson tasks "$tasks" --arg comment "$COMMENTED" \
+        '{mvp: $mvp, step: $step, round: $round, tasks: $tasks, comment: $comment}'
+}
+
+# accept_ready <E> <issue JSON> <text-file|->: the acceptance passed (cmd_autopilot_acceptance).
+accept_ready() {
+    local mvp="$1" json="$2" source="$3" state n step summary stand text
+    driver_require_mvp "$mvp" "$json"
+    driver_open_load
+    state="$(accept_state "$mvp" "$json")"
+    accept_step_running "$state" "ready"
+    n="$RUNNING"
+    step="приёмка $n"
+    accept_require "$state" "ready" '.outcome == null or .outcome == "ready"' "the step «$step» has its outcome already ($(jq -r .outcome <<<"$state"))."
+    accept_require "$state" "ready" ".tasks == $n" "#$mvp has $(jq -r '.tasks // "?"' <<<"$state") tasks now, not the $n of the step «$step»: tasks were added since it started, the MVP is not ready."
+    accept_require "$state" "ready" '.all_closed' "a task of #$mvp is open ($(jq -r '.open | map("#\(.)") | join(", ")' <<<"$state")): the MVP is not ready."
+    accept_require "$state" "ready" '.app != null' "the project's config has no autopilot.app: the owner gets no stand to look at."
+    ap_text summary "$source"
+    stand="$(accept_stand_text)"
+    text="$(printf '%s (шаг «%s»): все задачи MVP закрыты, полные тесты на `origin/%s` и приёмка Codex в браузере на стенде прошли.\n\n%s\n\n%s\n\n**Принять:** `agent-queue autopilot accept %s` или «принимаю» в сессии этого проекта — метка `agent:autopilot` снимется, задача «MVP» закроется, дальше проект живёт обычной очередью.\n**Есть замечания:** напишите их комментарием здесь или в сессии — сессия поставит их задачами этого MVP (`agent-queue enqueue-plan --mvp %s`) и вернёт автопилот (`agent-queue autopilot resume %s`); после них снова приёмка Codex, затем ваша.' \
+        "$ACCEPT_READY_PREFIX" "$step" "$BASE" "$summary" "$stand" "$mvp" "$mvp" "$mvp")"
+    accept_post "$mvp" ready "$n" "$text" "the ready comment"
+    accept_block "$mvp" "$step"
+    log "MVP #$mvp is ready for the owner's acceptance: #$mvp blocked, it waits for agent-queue autopilot accept $mvp or the owner's remarks."
+    jq -cn --argjson mvp "$mvp" --arg step "$step" --arg comment "$COMMENTED" '{mvp: $mvp, step: $step, comment: $comment, blocked: true}'
+}
+
+# accept_stop <E> <issue JSON> <text-file|->: the acceptance did not pass in its rounds (cmd_autopilot_acceptance).
+accept_stop() {
+    local mvp="$1" json="$2" source="$3" state n step remainder text
+    driver_require_mvp "$mvp" "$json"
+    driver_open_load
+    state="$(accept_state "$mvp" "$json")"
+    accept_step_running "$state" "stop"
+    n="$RUNNING"
+    step="приёмка $n"
+    accept_require "$state" "stop" '.outcome == "stopped" or (.outcome == null and .exhausted)' \
+        "$(jq -r 'if .outcome != null then "the step «\(.step)» has its outcome already (\(.outcome))." else "only \(.failed | length) of the \(.rounds) rounds of this acceptance are used: a failure now is another round (autopilot acceptance \(.mvp) fixes)." end' <<<"$state")"
+    ap_text remainder "$source"
+    text="$(printf '🤖 Приёмка MVP не прошла за %s раунда (шаг «%s»): задача «MVP» ждёт владельца, новых задач автопилот не ставит.\n\n%s\n\nРешаете вы: поставьте исправления задачами этого MVP (`agent-queue enqueue-plan --mvp %s`) и верните автопилот (`agent-queue autopilot resume %s`) — после них снова приёмка Codex, ещё до %s раундов; или доведите MVP сами — снимите метку `agent:autopilot`.' \
+        "$ACCEPT_ROUNDS" "$step" "$remainder" "$mvp" "$mvp" "$ACCEPT_ROUNDS")"
+    accept_post "$mvp" stopped "$n" "$text" "the stop comment"
+    accept_block "$mvp" "$step"
+    log "The acceptance of MVP #$mvp did not pass in $ACCEPT_ROUNDS rounds: #$mvp blocked for the owner."
+    jq -cn --argjson mvp "$mvp" --arg step "$step" --arg comment "$COMMENTED" '{mvp: $mvp, step: $step, comment: $comment, blocked: true}'
+}
+
+cmd_autopilot_accept() {
+    local usage="usage: agent-queue autopilot accept <mvp-issue>"
+    local mvp="${1:-}" json kind comments accepted state n step ready open remove=() removed='[]' label present tmp comment
+    [ "$#" -eq 1 ] || die "$usage"
+    require_issue_number "$mvp"
+    json="$(issue_rest "$mvp")"
+    [ -n "$json" ] || die "#$mvp is not an issue of $REPO."
+    kind="$(jq -r --arg owner "$OWNER" --arg label "$LABEL_MVP" 'if has("pull_request") or .user.login != $owner
+        or ([.labels[]?.name] | index($label)) == null then "none" elif .state == "open" then "open" else "closed" end' <<<"$json")"
+    if [ "$kind" = none ]; then
+        log "REFUSED: #$mvp is not an MVP issue of $OWNER (an issue with the label $LABEL_MVP): nothing to accept. Nothing was changed."
+        answer 4
+    fi
+    comments="$(driver_comments "$mvp")"
+    if [ "$kind" = closed ]; then
+        accepted="$(jq -r --arg owner "$OWNER" --arg prefix "$ACCEPT_DONE_PREFIX" 'any(.[]; .user == $owner and ((.body // "") | startswith($prefix)))' <<<"$comments")"
+        if [ "$accepted" = true ]; then
+            log "MVP #$mvp is accepted and closed already: nothing is changed."
+            jq -cn --argjson mvp "$mvp" '{mvp: $mvp, step: null, accepted: true, already: true, labels_removed: [], comment: "present", closed: true}'
+            return 0
+        fi
+        log "REFUSED: the MVP issue #$mvp is closed, and not by agent-queue autopilot accept: nothing to accept. Nothing was changed."
+        answer 4
+    fi
+    driver_open_load
+    state="$(printf '%s\n' "$json" "$comments" "$DRIVER_OPEN" \
+        | driver_jq -c -s --argjson n "$mvp" --arg owner "$OWNER" --argjson labels "$(limit_labels)" --argjson rounds "$ACCEPT_ROUNDS" \
+            'acceptance_state($n; $owner; $labels; $rounds)')"
+    n="$(jq -r '.tasks // "?"' <<<"$state")"
+    step="приёмка $n"
+    ready="$(jq -r .ready <<<"$state")"
+    if [ "$ready" != true ]; then
+        log "REFUSED: #$mvp has no «$ACCEPT_READY_PREFIX» of the step «$step» — the Codex acceptance of its current $n tasks has not passed (or tasks were added after it): it comes after the driver's acceptance. Nothing was changed."
+        answer 4
+    fi
+    open="$(jq -r '.open | map("#\(.)") | join(", ")' <<<"$state")"
+    if [ -n "$open" ]; then
+        log "REFUSED: tasks of #$mvp are open ($open): the MVP is accepted once they are closed and the Codex acceptance passed again. Nothing was changed."
+        answer 4
+    fi
+    # agent:autopilot goes before #E is closed: the watchdog reads a closed #E with the label as a stopped autopilot.
+    for label in $(jq -r --arg a "$LABEL_AUTOPILOT" --arg b "$LABEL_BLOCKED" '.labels[]?.name | select(. == $a or . == $b)' <<<"$json"); do
+        remove+=(--remove-label "$label")
+        removed="$(jq -c --arg l "$label" '. + [$l]' <<<"$removed")"
+    done
+    [ "${#remove[@]}" -eq 0 ] || gh issue edit "$mvp" -R "$REPO" "${remove[@]}" >/dev/null
+    tmp="$(mktemp)"
+    printf '%s (`agent-queue autopilot accept`, шаг «%s»): метка `agent:autopilot` снята, задача «MVP» закрыта. Дальше проект живёт обычной очередью.\n' \
+        "$ACCEPT_DONE_PREFIX" "$step" >"$tmp"
+    comment="$(comment_once "$mvp" "$tmp")"
+    rm -f "$tmp"
+    # #E read again right before the close; a failed read is an error, never «closed».
+    json="$(issue_rest "$mvp")"
+    [ -n "$json" ] || die "#$mvp is not an issue of $REPO (any more): it is not closed."
+    present="$(jq -r .state <<<"$json")"
+    case "$present" in
+        open) gh issue close "$mvp" -R "$REPO" --reason completed >/dev/null ;;
+        closed) ;;
+        *) die "Could not read the state of #$mvp (got '$present'): run autopilot accept $mvp again." ;;
+    esac
+    log "MVP #$mvp accepted by the owner: $LABEL_AUTOPILOT removed, #$mvp closed; the project goes on with the ordinary queue."
+    jq -cn --argjson mvp "$mvp" --arg step "$step" --argjson removed "$removed" --arg comment "$comment" \
+        '{mvp: $mvp, step: $step, accepted: true, already: false, labels_removed: $removed, comment: $comment, closed: true}'
+}
+
+cmd_autopilot_resume() {
+    local usage="usage: agent-queue autopilot resume <mvp-issue>"
+    local mvp="${1:-}" json labels reason blocked comments last n
+    [ "$#" -eq 1 ] || die "$usage"
+    require_issue_number "$mvp"
+    json="$(issue_rest "$mvp")"
+    [ -n "$json" ] || die "#$mvp is not an issue of $REPO."
+    labels="$(limit_labels)"
+    reason="$(driver_jq -r --argjson n "$mvp" --arg owner "$OWNER" --argjson labels "$labels" 'mvp_reason($n; $owner; $labels) // empty' <<<"$json")"
+    if [ -n "$reason" ]; then
+        log "REFUSED: $reason: there is no autopilot to resume. Nothing was changed."
+        answer 4
+    fi
+    blocked="$(jq -r --arg b "$LABEL_BLOCKED" '[.labels[]?.name] | index($b) != null' <<<"$json")"
+    if [ "$blocked" != true ]; then
+        log "#$mvp has no $LABEL_BLOCKED: the autopilot runs already, nothing is changed."
+        jq -cn --argjson mvp "$mvp" '{mvp: $mvp, unblocked: false}'
+        return 0
+    fi
+    comments="$(driver_comments "$mvp")"
+    last="$(driver_jq -r --arg owner "$OWNER" 'numbered | acceptance_marks($owner) | map(select(.kind == "ready" or .kind == "stopped")) | last | .n // empty' <<<"$comments")"
+    n="$(jq -r '.body // ""' <<<"$json" | driver_jq -R -s -r '(checklist_parse // {items: []}).items | map(.key) | unique | length')"
+    if [ -n "$last" ] && [ "$last" = "$n" ]; then
+        log "REFUSED: the last outcome of the acceptance of #$mvp is of its current $n tasks: no task was added since. Enqueue the owner's remarks first (agent-queue enqueue-plan --mvp $mvp <plan>), then resume. Nothing was changed."
+        answer 4
+    fi
+    gh issue edit "$mvp" -R "$REPO" --remove-label "$LABEL_BLOCKED" >/dev/null
+    log "#$mvp: $LABEL_BLOCKED removed — the autopilot goes on; the driver runs the acceptance again once the new tasks are closed."
+    jq -cn --argjson mvp "$mvp" '{mvp: $mvp, unblocked: true}'
 }

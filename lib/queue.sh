@@ -78,7 +78,8 @@
 #                                     (docs/autopilot.md, «Пределы и остановка»); changes nothing
 #
 # The commands of the driver of the autopilot — autopilot has-work, state, lease, step, parts, divide, summary, block and
-# automation — are in lib/autopilot.sh, which this script sources; its header describes them.
+# automation — and of the acceptance of an MVP — autopilot worktree, acceptance, accept and resume — are in
+# lib/autopilot.sh, which this script sources; its header describes them.
 #
 # `agent-queue <command> -h|--help` (an argument equal to -h or --help, in any position) never reaches this script:
 # bin/agent-queue prints the command's help from lib/help.sh, which starts with the synopsis above word for word
@@ -2216,7 +2217,11 @@ cmd_autopilot() {
         summary) cmd_autopilot_summary "${@:2}" ;;
         block) cmd_autopilot_block "${@:2}" ;;
         automation) cmd_autopilot_automation "${@:2}" ;;
-        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package|review> <body-file|-> | split <issue> <reason-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | parts <issue> <answer-file|-> | divide <issue> | summary <mvp-issue> | block <issue> <reason-file|-> | automation" ;;
+        worktree) cmd_autopilot_worktree "${@:2}" ;;
+        acceptance) cmd_autopilot_acceptance "${@:2}" ;;
+        accept) cmd_autopilot_accept "${@:2}" ;;
+        resume) cmd_autopilot_resume "${@:2}" ;;
+        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package|review> <body-file|-> | split <issue> <reason-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | parts <issue> <answer-file|-> | divide <issue> | summary <mvp-issue> | block <issue> <reason-file|-> | automation; the acceptance: autopilot worktree <mvp-issue> [--remove] | acceptance <mvp-issue> [fixes|ready|stop <text-file|->] | accept <mvp-issue> | resume <mvp-issue>" ;;
     esac
 }
 
@@ -2774,8 +2779,8 @@ merge_cleanup() {
 # The config and the GitHub user are read (under the startup trap): from here on each command's own trap.
 case "$command" in
     setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge) init_github ;;
-    # The lease and the automation's command need no GitHub.
-    autopilot) case "$subcommand" in lease | automation) ;; *) init_github ;; esac ;;
+    # The lease, the automation's command and the worktree of the acceptance need no GitHub.
+    autopilot) case "$subcommand" in lease | automation | worktree) ;; *) init_github ;; esac ;;
 esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;

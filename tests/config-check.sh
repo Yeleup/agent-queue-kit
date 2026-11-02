@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Check of the entry point and the config: how bin/agent-queue finds the project (from the main checkout, a worktree, a
 # copy of the kit reached through a link), reads and checks .agent-queue/config.json, fills in defaults, and which exit
-# codes a problem before the command gives (has-work: 2, every other command: 1).
+# codes a problem before the command gives (has-work: 2, every other command: 1); the optional autopilot.app — the stand
+# of the acceptance of an MVP (<main> replaced in its commands, its address only on 127.0.0.1 or localhost with a port).
 #
 #   bash tests/config-check.sh
 #
@@ -68,6 +69,18 @@ same "$T/elsewhere/test-results" "$(jq -r .test_results_dir <<<"$OUT")" "and mov
 jq '.worktree_dependencies = "own"' <<<"$SATU" >"$MAIN/.agent-queue/config.json"
 run_aq config worktree_dependencies
 same "0 own " "$CODE $OUT $ERR" "worktree_dependencies own: valid, read as written, no warning"
+same '{"app":null}' "$(bash "$AQ" config autopilot)" "autopilot.app: none by default (a project without an autopilot)"
+jq '.autopilot = {app: {setup: "cp <main>/.env.example .env\nmake build", up: "make -C <main> up", url: "http://127.0.0.1:8080/app", down: "make down"}}' \
+    <<<"$SATU" >"$MAIN/.agent-queue/config.json"
+run_aq config autopilot.app
+check "autopilot.app: valid, no warning, setup over two lines (exit $CODE${ERR:+: $ERR})" eval '[ "$CODE" = 0 ] && [ -z "$ERR" ]'
+same "make -C '$T/my shop'\''s/satu-plus' up|http://127.0.0.1:8080/app|make down" "$(jq -r '"\(.up)|\(.url)|\(.down)"' <<<"$OUT")" \
+    "autopilot.app: <main> in up becomes the quoted path, url and down as written"
+same "cp '$T/my shop'\''s/satu-plus'/.env.example .env"$'\n'"make build" "$(jq -r .setup <<<"$OUT")" "autopilot.app.setup: <main> replaced, the line break kept"
+jq '.autopilot = {app: {up: "make up", url: "http://localhost:3000", down: "make down", port: 3000}}' <<<"$SATU" >"$MAIN/.agent-queue/config.json"
+run_aq config autopilot.app.setup
+check "autopilot.app at localhost without setup: valid, setup null, an unknown key a warning (exit $CODE: $OUT $ERR)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = null ] && contains "$ERR" "unknown key autopilot.app.port"'
 printf '%s\n' "$SATU" >"$MAIN/.agent-queue/config.json"
 
 echo "# from a worktree, and through a link to a copy of the kit"
@@ -123,6 +136,16 @@ invalid "bad base_branch" '.base_branch = "a..b"' "base_branch:"
 invalid "entry_rule other" '.entry_rule = "global"' "entry_rule: boost or files expected"
 invalid "worktree_dependencies other" '.worktree_dependencies = "yes"' "worktree_dependencies: own or shared expected"
 invalid "worktree_dependencies a boolean" '.worktree_dependencies = true' "worktree_dependencies: own or shared expected"
+invalid "autopilot a string" '.autopilot = "on"' "autopilot: an object expected"
+invalid "autopilot.app a list" '.autopilot = {app: ["make up"]}' "autopilot.app: an object {up, url, down} expected"
+invalid "autopilot.app without up" '.autopilot = {app: {url: "http://127.0.0.1:8080", down: "make down"}}' "autopilot.app.up: the command that starts the stand expected"
+invalid "autopilot.app without down" '.autopilot = {app: {up: "make up", url: "http://127.0.0.1:8080"}}' "autopilot.app.down: the command that stops the stand expected"
+invalid "autopilot.app.url another host" '.autopilot = {app: {up: "make up", url: "http://example.com:8080", down: "make down"}}' "autopilot.app.url: the address of the stand"
+invalid "autopilot.app.url https" '.autopilot = {app: {up: "make up", url: "https://127.0.0.1:8443", down: "make down"}}' "autopilot.app.url:"
+invalid "autopilot.app.url without a port" '.autopilot = {app: {up: "make up", url: "http://127.0.0.1/", down: "make down"}}' "autopilot.app.url:"
+invalid "autopilot.app.url port 0" '.autopilot = {app: {up: "make up", url: "http://127.0.0.1:0", down: "make down"}}' "autopilot.app.url:"
+invalid "autopilot.app.url over two lines" '.autopilot = {app: {up: "make up", url: "http://127.0.0.1:8080/\nx", down: "make down"}}' "autopilot.app.url"
+invalid "autopilot.app.setup empty" '.autopilot = {app: {setup: "", up: "make up", url: "http://127.0.0.1:8080", down: "make down"}}' "autopilot.app.setup: a command expected"
 printf '{"version": 1} {"version": 1}\n' >"$MAIN/.agent-queue/config.json"
 run_aq has-work
 check "two JSON values: has-work exits 2 and says so" eval '[ "$CODE" = 2 ] && contains "$ERR" "not valid JSON"'

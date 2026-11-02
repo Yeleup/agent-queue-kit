@@ -29,6 +29,13 @@ The start skill `agent-queue-start` takes a new project to its MVP: it asks the 
 - Only that `0` makes a project new. A failed check (`gh` exits non-zero: no network, no auth) is not «no tasks»: offer nothing; you may say that the check failed.
 - A Codex session has no start skill: in a new project, instead of the offer, and whenever the owner asks for `/agent-queue-start` or the start of an MVP, it advises in one line to open the project in Claude for the start skill.
 
+## Acceptance of an MVP
+
+The autopilot of an MVP ends with the owner's acceptance. Once the Codex acceptance passed, its driver posts «🤖 MVP готов к вашей приёмке» with the stand to look at in the open «MVP» issue #E (label `agent:mvp`: `gh issue list --repo {{repo}} --label agent:mvp --state open`) and blocks #E until the owner decides.
+
+- The owner says «принимаю» (or otherwise clearly accepts the MVP): run `agent-queue autopilot accept <E>` — it removes `agent:autopilot` and closes #E; the project then lives on with the ordinary queue. Exit 4: tell the owner why (its stderr — no «готов» for the current tasks, a task still open) and change nothing.
+- The owner's remarks to the ready MVP, or after «🤖 Приёмка MVP не прошла за 2 раунда»: they are tasks of the same MVP, never issues of `agent-queue enqueue`. Settle them with the owner as above, write them to a plan file with `tasks` only in a temporary directory (`agent-queue enqueue-plan --help`: new keys, `title`, `what`, `acceptance` checked by tests, `stage`; the rules for the issue body above hold for the texts), run `agent-queue enqueue-plan --mvp <E> <file>`, then `agent-queue autopilot resume <E>`: it removes `agent:blocked`, the autopilot goes on, and once the new tasks are closed the Codex acceptance runs again, then the owner's. Reply with the issue links. Exit 4 of `enqueue-plan` naming the limit `total`: ask the owner to raise `total` in the block «Пределы автопилота» of #E, then run it again.
+
 ## Codex review of a document for the user
 
 Before an entry session shows the user a document or page for a decision — a Claude Docs document, an artifact page, a Claude Design canvas, a file with a plan, specification, mock-up or diagram — Codex reviews it, synchronously in this session, not through an issue, a PR or the queue. A short plan of a few points in the chat answer goes without review.

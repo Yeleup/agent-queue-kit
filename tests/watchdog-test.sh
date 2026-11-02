@@ -4,8 +4,8 @@
 # recurrence notifies again. It also checks the exit codes of agent-queue has-work that the watchdog relies on: 0 work,
 # 1 none, 2 the queue could not be read; the conditions of an MVP under the autopilot — autopilot-stalled-<E> (6 hours
 # without a task in progress or a merge, from the creation of #E or the last merge of the pull request of a task; a
-# task closed without a merge does not count), autopilot-limit-<E> (per_day or total reached), autopilot-done-<E> (#E
-# closed or blocked with the label on), none without the label, their state kept over a failed read — of GitHub, or of
+# task closed without a merge does not count), autopilot-limit-<E> (per_day or total reached), autopilot-done-<E>
+# (#E closed or blocked with the label on; its text names `autopilot accept`), none without the label, their state kept over a failed read — of GitHub, or of
 # the answer of `autopilot limits` by the local jq; and, for the kit, a copy run from outside the project, two projects side by side without
 # WATCHDOG_STATE_DIR, and the project's name in notify-send --app-name.
 #
@@ -703,7 +703,7 @@ check $((T3 + 1800))
 marker autopilot-limit-700 absent "read again — per_day 5, total 4 of the default: cleared"
 issues "$(mvp agent:mvp,agent:autopilot,agent:blocked 27000)" "$(task 702 agent,agent:in-progress 27000 "$T3")"
 check $((T3 + 2100))
-expect 1 "MVP #700: автопилот остановлен.*заблокирована" "#700 blocked with agent:autopilot on it: one notification at once"
+expect 1 "MVP #700: автопилот остановлен.*заблокирована.*agent-queue autopilot accept 700" "#700 blocked with agent:autopilot on it (a ready MVP too): one notification at once, naming accept"
 check $((T3 + 2400))
 expect 0 "" "same state: silent"
 issues "$(mvp agent:mvp,agent:autopilot 27000)" "$(task 702 agent,agent:in-progress 27000 "$T3")"

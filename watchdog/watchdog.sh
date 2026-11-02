@@ -26,8 +26,9 @@
 #                      merged for AUTOPILOT_STALL_HOURS (last_merged; a task closed without a merge does not count) —
 #                      counted from #E's creation when none was
 #   autopilot-limit-<E>    #E is open and not blocked and its limit per_day or total is reached
-#   autopilot-done-<E>     #E is closed or has agent:blocked while it still has agent:autopilot (the acceptance removes
-#                      the label before it closes #E, so a normal acceptance is silent)
+#   autopilot-done-<E>     #E is closed or has agent:blocked while it still has agent:autopilot (the owner's acceptance,
+#                      `agent-queue autopilot accept`, removes the label before it closes #E, so it is silent; a ready
+#                      MVP — blocked for the owner's acceptance — notifies, and the text names accept)
 # A project without an issue labelled agent:autopilot gets none of them. A marker of an #E that lost its label is cleared.
 #
 # A claim made between two checks (and finished before the next) still restarts the claimable countdown: claim writes
@@ -427,7 +428,7 @@ evaluate_autopilot() {
         if [ "$state" != OPEN ] || [ "$blocked" = yes ]; then
             if [ "$state" != OPEN ]; then what="закрыта"; else what="заблокирована (agent:blocked)"; fi
             signal "autopilot-done-$number" yes "MVP #$number: автопилот остановлен" \
-                "Задача «MVP» #$number «$title» $what, а метка agent:autopilot на ней стоит: задачи MVP больше не идут под автопилотом. Посмотрите последние комментарии #$number; продолжить — открыть задачу и снять agent:blocked, закончить — снять agent:autopilot."
+                "Задача «MVP» #$number «$title» $what, а метка agent:autopilot на ней стоит: задачи MVP больше не идут под автопилотом. Посмотрите последние комментарии #$number: «🤖 MVP готов к вашей приёмке» — посмотрите стенд и примите MVP (agent-queue autopilot accept $number) или напишите замечания; продолжить — открыть задачу и снять agent:blocked, закончить — снять agent:autopilot."
             signal "autopilot-stalled-$number" no
             signal "autopilot-limit-$number" no
             continue

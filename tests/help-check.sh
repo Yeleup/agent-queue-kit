@@ -5,7 +5,7 @@
 # how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
 # install both skills it links, of autopilot its subcommands (limits too) and the comments they write, of list and claim
 # the holds of the limits of an MVP, of enqueue-plan the limit total, of review-doc each of its
-# options (--dir too); the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# options (--dir too), of review-app its options, the stand and its codes, of autopilot the subcommands of the acceptance; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
@@ -103,7 +103,7 @@ mapfile -t QUEUE_COMMANDS < <(sed -n '/^    setup-labels | enqueue/,/)$/p' "$AQ"
 mapfile -t COMMANDS < <(sed -n '/^case "\$COMMAND" in$/,/^esac$/p' "$AQ" | sed -z 's/\\\n */ /g' \
     | sed -nE 's/^    ([^ ][^)]*)\).*$/\1/p' | tr '|' '\n' | tr -d " '" | sed '/^$/d' | grep -vxE 'help|-h|--help|\*')
 missing=""
-for cmd in "${QUEUE_COMMANDS[@]}" watchdog install init doctor rules review-doc config version; do
+for cmd in "${QUEUE_COMMANDS[@]}" watchdog install init doctor rules review-doc review-app config version; do
     contains " ${COMMANDS[*]} " " $cmd " || missing+=" $cmd"
 done
 check "the commands of bin/agent-queue are read (${#QUEUE_COMMANDS[@]} of the queue, ${#COMMANDS[@]} in all)${missing:+, missing:$missing}" \
@@ -201,6 +201,8 @@ help_is review-doc review-doc --request "$T/body.md" "$T/body.md" --help
 help_is review-doc review-doc "$T/body.md" "$T/review.json" -h
 help_is review-doc review-doc --timeout 5 --help
 help_is review-doc review-doc --pages "$T/elsewhere" --request "$T/body.md" -h
+help_is review-app review-app --request "$T/body.md" "$T/elsewhere" --help
+help_is review-app review-app "$T/elsewhere" --wait 5 -h
 help_is config config tests.full --help
 help_is autopilot autopilot task 5 --help
 help_is autopilot autopilot decide 5 package "$T/body.md" -h
@@ -216,6 +218,10 @@ help_is autopilot autopilot divide 5 -h
 help_is autopilot autopilot summary 5 --help
 help_is autopilot autopilot block 5 - -h
 help_is autopilot autopilot automation --help
+help_is autopilot autopilot worktree 5 --remove --help
+help_is autopilot autopilot acceptance 5 fixes - -h
+help_is autopilot autopilot accept 5 --help
+help_is autopilot autopilot resume 5 -h
 
 echo "# a repository without a config (init's place) and outside any git checkout"
 cd "$FRESH"
@@ -228,6 +234,7 @@ done
 help_is enqueue enqueue --kit "Заголовок" -h
 help_is merge-lock merge-lock acquire someone --help
 help_is review-doc review-doc --request "$T/body.md" "$T/body.md" -h
+help_is review-app review-app --request "$T/body.md" "$T/elsewhere" --help
 cd "$S"
 
 echo "# help and an unknown command keep their answers"
@@ -329,6 +336,22 @@ for want in "agent-queue review-doc --request <file>" --changed --previous --ans
     "  --dir <folder>  " "все .md" "все .html в maket/" "на 1440 и 390" "ничего туда не пишет" \
     "без просмотра макета approve не бывает" "С --pages и --dir нужны ещё npx, python3 и jq"; do
     check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
+done
+
+echo "# the help of review-app names its options, the stand and its exit codes"
+for want in "agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>" \
+    autopilot.app "  --request <file>  " "  --output <file>  " "  --timeout <seconds>  " "  --wait <seconds>  " "docs/mvp/" \
+    "tz.md" "VERDICT: approve" "VERDICT: changes" "по адресу уже кто-то отвечает" "Codex ни разу не открыл стенд" \
+    "выполняет down" "по 127.0.0.1 и localhost"; do
+    check "the help of review-app names «$want»" contains "${HELP[review-app]}" "$want"
+done
+
+echo "# the help of autopilot names the subcommands of the acceptance"
+for want in "agent-queue autopilot worktree <mvp-issue> [--remove]" "agent-queue autopilot acceptance <mvp-issue> [fixes|ready|stop <text-file|->]" \
+    "agent-queue autopilot accept <mvp-issue>" "agent-queue autopilot resume <mvp-issue>" "accept-<n>-<k>" \
+    "🤖 Приёмка MVP не прошла: раунд" "🤖 MVP готов к вашей приёмке" "🤖 MVP принят владельцем" "не прошла за 2 раунда" \
+    "autopilot.app.setup" "already true"; do
+    check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
 done
 
 echo "# the help of each queue command names its synopsis from the header of lib/queue.sh (and of lib/autopilot.sh)"

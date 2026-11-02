@@ -55,9 +55,9 @@
 # the export is replaced, since the canvas serves the runtime there, and the prompt says so.
 # `python3 -I lib/review-doc-server.py` serves the files of the copy on 127.0.0.1 only, on a free port, never following
 # a symbolic link and listing no directory, and is the browser's proxy: it lets through only the requests for the copy
-# and a CONNECT (https, a WebSocket) to a host of ORIGINS below on port 443 — a request to another host or port of
-# 127.0.0.1, a redirect to one and a WebSocket to one get 403 —, and drops a connection or tunnel through which nothing
-# has moved for 300 s; Codex starts once it answers. Codex gets a browser of this run only, declared whole with
+# and a CONNECT (https, a WebSocket) to a host of ORIGINS (lib/review-browser.sh) on port 443 — a request to another
+# host or port of 127.0.0.1, a redirect to one and a WebSocket to one get 403 —, and drops a connection or tunnel
+# through which nothing has moved for 300 s; Codex starts once it answers. Codex gets a browser of this run only, declared whole with
 # -c (nothing is written into the user's Codex config; nothing else is overridden): the MCP server agent_queue_browser,
 # `npx -y @playwright/mcp@0.0.83 --headless --isolated --allowed-origins <the local copy and the hosts of ORIGINS>
 # --proxy-server <the local server> --proxy-bypass '<-loopback>' --config <temporary>/browser/config.json --output-dir
@@ -109,20 +109,15 @@ die() {
 }
 [ -n "${AQ_MAIN:-}" ] || die "Run through agent-queue review-doc: it finds the main checkout."
 
-# The review browser of --pages: its MCP server name, the pinned package, the hosts a page may load besides the local
-# copy (the fonts and CDNs of the artifact contract, https only), the switches that keep the browser on the local
-# server as its proxy (WebRTC sends no UDP of its own and goes through the proxy, no QUIC, no host name resolved by the
-# browser itself: the proxy resolves the allowed hosts), and the tools Codex gets.
-BROWSER=agent_queue_browser
-PLAYWRIGHT_MCP=@playwright/mcp@0.0.83
-ORIGINS=(https://fonts.googleapis.com https://fonts.gstatic.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net
-    https://unpkg.com https://cdn.tailwindcss.com https://code.jquery.com)
-BROWSER_SWITCHES=(--webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic
-    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1")
-BROWSER_TOOLS=(browser_navigate browser_navigate_back browser_tabs browser_snapshot browser_take_screenshot
-    browser_resize browser_click browser_hover browser_type browser_press_key browser_fill_form browser_select_option
-    browser_drag browser_find browser_wait_for browser_handle_dialog browser_emulate_media browser_console_messages
-    browser_network_requests browser_network_request browser_close)
+# The review browser of --pages and --dir — its MCP server, the pinned package, the hosts a page may load besides the
+# local copy (ORIGINS), the switches of the browser, its tools — and the helpers it shares with review-app:
+# lib/review-browser.sh.
+LIB="$(readlink -f -- "${BASH_SOURCE[0]}")" || die "cannot resolve ${BASH_SOURCE[0]}."
+LIB="${LIB%/*}"
+[ -f "$LIB/review-browser.sh" ] && [ -r "$LIB/review-browser.sh" ] \
+    || die "$LIB/review-browser.sh is missing or unreadable: the kit copy is incomplete."
+# shellcheck source=lib/review-browser.sh
+. "$LIB/review-browser.sh" || die "cannot read $LIB/review-browser.sh."
 
 USAGE="usage: agent-queue review-doc --request <file> [--pages <dir> | --dir <folder>] [--changed <file>] [--previous <file> [--answers <file>]] [--output <file>] [--timeout <seconds>] <document> [image...] (with --pages or --dir the document is optional)"
 declare -A OPT=()
@@ -174,18 +169,6 @@ BROWSE=""
 [[ "$LIMIT" =~ ^[0-9]{1,6}$ ]] || die "--timeout: a number of seconds expected, got «$LIMIT»."
 LIMIT=$((10#$LIMIT))
 
-# check_text <what> <file>: a readable, non-empty text file (no NUL byte), or the reason and exit 1.
-check_text() {
-    local what="$1" file="$2" size text
-    [ -e "$file" ] || die "$what $file does not exist."
-    [ -f "$file" ] || die "$what $file is not a file."
-    [ -r "$file" ] || die "$what $file cannot be read."
-    [ -s "$file" ] || die "$what $file is empty."
-    size="$(wc -c <"$file")" || die "cannot read $what $file."
-    text="$(tr -d '\000' <"$file" | wc -c)" || die "cannot read $what $file."
-    [ "$size" = "$text" ] || die "$what $file is not a text file (it has NUL bytes)."
-}
-
 # check_image <file>: a readable, non-empty image in a format codex attaches; prints its extension in lower case.
 check_image() {
     local file="$1" name ext
@@ -217,26 +200,7 @@ done
 # The command creates nothing in any checkout of the clone (the main one and its worktrees), neither the --output report
 # nor its temporary files, which stay there for the whole Codex run; both are checked before a file is written. The
 # checkouts and the paths are compared canonical, so a symlink or `..` into a checkout counts as inside.
-trees="$(git -C "$AQ_MAIN" worktree list --porcelain)" || die "cannot list the checkouts of $AQ_MAIN."
-TREES=()
-while IFS= read -r line; do
-    [[ "$line" == "worktree "* ]] || continue
-    tree="$(realpath -m -- "${line#worktree }")" || die "cannot resolve the checkout ${line#worktree }."
-    TREES+=("${tree%/}")
-done < <(printf '%s\n' "$trees")
-# checkout_of <canonical path>: the checkout the path lies in (stdout), status 1 when it lies in none.
-checkout_of() {
-    local tree
-    for tree in "${TREES[@]}"; do
-        case "$1/" in
-            "$tree/"*)
-                printf '%s\n' "${tree:-/}"
-                return 0
-                ;;
-        esac
-    done
-    return 1
-}
+review_checkouts "$AQ_MAIN"
 if [ -n "$OUTPUT" ]; then
     [ ! -d "$OUTPUT" ] || die "--output $OUTPUT is a directory."
     [ -d "$(dirname -- "$OUTPUT")" ] || die "--output: the directory of $OUTPUT does not exist."
@@ -321,45 +285,17 @@ if [ -n "$BROWSE" ] && [ "${#real_base}" -gt 46 ]; then
 fi
 
 TMP="$(mktemp -d -p "$real_base")" || die "cannot create a temporary directory in $real_base."
-# The local server of --pages, and the environment entry every process of the review browser carries.
+# The local server of --pages, and the environment entry every process of the review browser carries (MARK: the name
+# and a hex token of this run, stop_marked of lib/review-browser.sh finds the processes by it).
 SERVER=""
 MARK=""
-# marked: the ids of the processes whose environment has MARK, an entry equal to it as a whole. MARK is the name and a
-# hex token of this run, never a path: grep takes each line of a pattern for a pattern of its own, and a TMPDIR with a
-# newline would make a line of it match another process's variable.
-# shellcheck disable=SC2329 # run by cleanup, the EXIT trap below
-marked() {
-    grep -lzxF -- "$MARK" /proc/[0-9]*/environ 2>/dev/null | sed -n 's|^/proc/\([0-9]*\)/environ$|\1|p' || true
-}
-# stop_browser: TERM, then KILL, every process of the review browser — npx, the MCP server, the browser, which runs in a
-# process group of its own (its whole group goes, never this command's), whatever started it — and waits for them.
-# shellcheck disable=SC2329 # run by cleanup, the EXIT trap below
-stop_browser() {
-    local signal pids pid group own
-    own="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')" || own=""
-    for signal in TERM KILL; do
-        pids="$(marked)"
-        [ -n "$pids" ] || return 0
-        for pid in $pids; do
-            group="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" || group=""
-            if [ "$group" = "$pid" ] && [ "$group" != "$own" ]; then
-                kill "-$signal" -- "-$group" 2>/dev/null || true
-            fi
-            kill "-$signal" "$pid" 2>/dev/null || true
-        done
-        for _ in $(seq 50); do
-            [ -n "$(marked)" ] || return 0
-            sleep 0.1
-        done
-    done
-}
 # shellcheck disable=SC2329 # run by the trap below
 cleanup() {
     if [ -n "$SERVER" ]; then
         kill "$SERVER" 2>/dev/null || true
         wait "$SERVER" 2>/dev/null || true
     fi
-    [ -z "$MARK" ] || stop_browser || true
+    [ -z "$MARK" ] || stop_marked "$MARK" || true
     rm -rf -- "$TMP"
 }
 trap cleanup EXIT
@@ -394,13 +330,6 @@ SCREENS="$TMP/screens.md"
 ORIGIN=""
 REPLACED=()
 DOCS=()
-# answers <port>: the local server answers an HTTP request on 127.0.0.1:<port>.
-answers() {
-    local reply
-    reply="$({ exec 3<>"/dev/tcp/127.0.0.1/$1" && printf 'HEAD / HTTP/1.0\r\n\r\n' >&3 && timeout 5 head -n 1 <&3; } 2>/dev/null)" \
-        || return 1
-    [[ "$reply" == HTTP/* ]]
-}
 # check_copied <shown name> <file>: a .md file of the copy of --dir, a part of the prompt: not empty, no NUL byte.
 check_copied() {
     local size text
@@ -760,37 +689,18 @@ fi
 [ -z "$PREVIOUS" ] || section "THE PREVIOUS REPORT" "$PREVIOUS" || die "cannot read the previous report $PREVIOUS."
 [ -z "$ANSWERS" ] || section "THE AUTHOR'S ANSWERS" "$ANSWERS" || die "cannot read the answers file $ANSWERS."
 
-# toml_string <text>, toml_array <text...>: TOML values for codex -c (a JSON string is a TOML basic string).
-toml_string() { jq -n --arg text "$1" '$text'; }
-toml_array() { jq -cn '$ARGS.positional' --args -- "$@"; }
-
 # `--` before the prompt `-`: codex's -i takes any number of values and would take `-` for one more image.
 args=(exec -s read-only --ephemeral -C "$AQ_MAIN" -o "$TMP/report.md")
 if [ -n "$BROWSE" ]; then
-    mkdir -p "$TMP/b" "$TMP/browser/output" || die "cannot create a directory in $TMP."
-    npx="$(command -v npx)" || die "npx is missing."
     allowed="$ORIGIN"
     for origin in "${ORIGINS[@]}"; do
         allowed+=";$origin"
     done
-    jq -n '{browser: {launchOptions: {args: $ARGS.positional}}}' --args -- "${BROWSER_SWITCHES[@]}" \
-        >"$TMP/browser/config.json" || die "cannot write the config of the review browser."
     token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || token=""
     [[ "$token" =~ ^[0-9a-f]{32}$ ]] || die "cannot make the marker of the review browser (od of /dev/urandom)."
     MARK="AGENT_QUEUE_REVIEW_BROWSER=$token"
-    server="mcp_servers.$BROWSER"
-    # Every request of the browser goes to the local server as its proxy, loopback ones too (<-loopback>); the switches
-    # of BROWSER_SWITCHES come with the config.
-    args=(exec --json -s read-only --ephemeral -C "$AQ_MAIN" -o "$TMP/report.md"
-        -c "$server.command=$(toml_string "$npx")"
-        -c "$server.args=$(toml_array -y "$PLAYWRIGHT_MCP" --headless --isolated --allowed-origins "$allowed" \
-            --proxy-server "$ORIGIN" --proxy-bypass "<-loopback>" --config "$TMP/browser/config.json" \
-            --output-dir "$TMP/browser/output")"
-        -c "$server.cwd=$(toml_string "$TMP/browser")"
-        -c "$server.env={AGENT_QUEUE_REVIEW_BROWSER=$(toml_string "$token"),TMPDIR=$(toml_string "$TMP/b")}"
-        -c "$server.startup_timeout_sec=120"
-        -c "$server.default_tools_approval_mode=\"approve\""
-        -c "$server.enabled_tools=$(toml_array "${BROWSER_TOOLS[@]}")")
+    args=(exec --json -s read-only --ephemeral -C "$AQ_MAIN" -o "$TMP/report.md")
+    browser_settings args "$TMP" "$allowed" "$ORIGIN" "$token"
 fi
 for copy in "${COPIES[@]}"; do
     args+=(-i "$copy")
@@ -827,13 +737,7 @@ fi
 # --pages and --dir: no approve without viewing. The events must hold a completed browser_navigate of the review browser
 # to the local copy; a report without one does not count, whatever its verdict.
 if [ -n "$BROWSE" ]; then
-    calls="$(jq -Rr --arg server "$BROWSER" --arg origin "$ORIGIN" '
-        def local: . == $origin or startswith($origin + "/");
-        def viewed: .tool == "browser_navigate" and .status == "completed"
-            and ([.arguments | objects | .url | strings | select(local)] | length > 0);
-        fromjson? | select(type == "object" and .type == "item.completed") | .item | objects
-        | select(.type == "mcp_tool_call" and .server == $server)
-        | if viewed then "viewed" else "other" end' "$TMP/events.jsonl")" || die "cannot read the events of the Codex run."
+    calls="$(browser_calls "$TMP/events.jsonl" "$ORIGIN")" || die "cannot read the events of the Codex run."
     viewed="$(grep -c '^viewed$' <<<"$calls" || true)"
     others="$(grep -c '^other$' <<<"$calls" || true)"
     if [ "$viewed" = 0 ]; then

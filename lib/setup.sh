@@ -342,7 +342,7 @@ doctor_project() {
         bad "автоматизации Orca не прочитаны (orca automations list)"
     fi
     project="$(jq -r .project <<<"$resolved")"
-    doctor_autopilot "$main" "$repo" "$project" "$automations"
+    doctor_autopilot "$main" "$repo" "$project" "$automations" "$(jq -c '.autopilot.app' <<<"$resolved")"
     escaped="$(systemd-escape --path "$main" 2>/dev/null || true)"
     if [ -n "$escaped" ] && systemctl --user is-active --quiet "agent-queue-watchdog@$escaped.timer" 2>/dev/null; then
         ok "сторож: таймер agent-queue-watchdog@… активен"
@@ -393,11 +393,12 @@ else "ok\t" + ("в работе \(.counts.in_progress | n) из \(.limits.in_pro
 # autopilot of an MVP (docs/autopilot.md, «Пределы и остановка»). Every open MVP issue of the owner (label agent:mvp):
 # its number and title, the label agent:autopilot, a label agent or a missing marker of enqueue-plan («!!»); its limits
 # and counts from `agent-queue autopilot limits` («!!» for a limits block that cannot be read while the label is on);
-# then, while an open MVP issue has the label, the driver's automation «<project>: автопилот» (`agent-queue autopilot
-# automation` prints the command that creates it) — «!!» when it is missing or disabled. Without an open MVP issue one «--» line and nothing else; a failed read is «!!»
-# naming it, never «no MVP issue».
+# then, while an open MVP issue has the label, the stand of its acceptance (autopilot.app of the config, <app>: «!!» when
+# there is none) and the driver's automation «<project>: автопилот» (`agent-queue autopilot automation` prints the
+# command that creates it) — «!!» when it is missing or disabled. Without an open MVP issue one «--» line and nothing
+# else; a failed read is «!!» naming it, never «no MVP issue».
 doctor_autopilot() {
-    local main="$1" repo="$2" project="$3" automations="$4" owner list rows line number title on agent marker status out
+    local main="$1" repo="$2" project="$3" automations="$4" app="${5:-null}" owner list rows line number title on agent marker status out
     local driver="$3: автопилот" any=no auto summary
     local -a mvps
     if ! owner="$(timeout 30 gh api user --jq .login 2>/dev/null)" \
@@ -445,6 +446,13 @@ doctor_autopilot() {
             ok "автопилот #$number: ${summary#*$'\t'}"
         fi
     done
+    if [ "$any" = yes ]; then
+        if [ "$app" = null ] || [ -z "$app" ]; then
+            bad "автопилот: в конфиге нет autopilot.app — стенда приёмки: когда закроются все задачи MVP, драйвер заблокирует задачу «MVP», приёмка Codex не начнётся (ключ — README кита, «Настройки проекта»)"
+        else
+            ok "автопилот: стенд приёмки — autopilot.app конфига, адрес $(jq -r '.url' <<<"$app" 2>/dev/null || echo '?')"
+        fi
+    fi
     if [ "$any" = no ]; then
         na "автоматизация драйвера «$driver»: ни у одной открытой задачи «MVP» нет agent:autopilot"
     elif [ -z "$automations" ]; then
