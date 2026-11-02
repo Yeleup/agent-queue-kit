@@ -2,7 +2,8 @@
 # Check of `agent-queue <command> -h|--help`: every command of the dispatch prints its own help on stdout, exits 0 and
 # does nothing else — no gh, git, flock, orca, systemctl, notify-send, docker or codex call, no lock, link, label, config
 # or cache file — with -h or --help in any position, in a project and outside any git checkout; the help of enqueue says
-# how a dependency is given, the help of review-doc names each of its options; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
+# review-doc names each of its options; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
@@ -170,6 +171,9 @@ help_is enqueue enqueue --kit -h
 help_is enqueue enqueue "Заголовок" --help
 help_is enqueue enqueue "Заголовок" "$T/body.md" -h
 help_is enqueue enqueue --kit "Заголовок" "$T/body.md" --help
+help_is enqueue-plan enqueue-plan "$T/body.md" --help
+help_is enqueue-plan enqueue-plan --mvp 5 "$T/body.md" -h
+help_is enqueue-plan enqueue-plan --autopilot --help "$T/body.md"
 help_is list list --kit --help
 help_is claim claim someone --help
 help_is claim claim someone 5 -h
@@ -257,6 +261,12 @@ untouched "kit copies whose help cannot be printed"
 echo "# the help of enqueue says how a dependency is given"
 for want in "agent-queue enqueue --kit <title> [body-file|-]" "Зависит от #" "Depends on #" "waits:#" "Связано с #" "stdin"; do
     check "the help of enqueue names «$want»" contains "${HELP[enqueue]}" "$want"
+done
+
+echo "# the help of enqueue-plan names its options, the fields of the plan and its exit codes"
+for want in --mvp --autopilot agent:mvp agent:autopilot "MVP: #E" "Зависит от #N, #M" owner_only limits depends_on packages \
+    stage "Код 0" "4 — план или #E отклонены" data_rule docs/autopilot.md; do
+    check "the help of enqueue-plan names «$want»" contains "${HELP[enqueue-plan]}" "$want"
 done
 
 echo "# the help of review-doc names each of its options"
