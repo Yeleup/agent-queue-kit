@@ -17,7 +17,8 @@
 #   doctor [--all] changes nothing; one line per check: «ок», «!!» (to fix) or «--» (not applicable). --all: every project
 #                  of the projects file, one line «ещё на своей копии» for a project without a config. The autopilot of
 #                  an MVP (doctor_autopilot): every open MVP issue, its label agent:autopilot, its limits and counts
-#                  (`agent-queue autopilot limits`) and, while one has the label, the driver's automation; a project
+#                  (`agent-queue autopilot limits`) and, while one has the label, the stand of the acceptance
+#                  (autopilot.app of the config; jq failing on it is an error) and the driver's automation; a project
 #                  without an open MVP issue gets one «--» line. Exit 0: all is well, 4: something to fix, 1: an error.
 #
 # Environment for tests: AGENT_QUEUE_KIT_HOME (~/.local/share/agent-queue-kit), AGENT_QUEUE_PROJECTS (the projects file).
@@ -277,7 +278,7 @@ orca_hooks() {
 # doctor_project <main>: the checks of one project; its config is read here.
 doctor_project() {
     local main="$1" resolved repo name project escaped auto automations label labels status latest version rule_out
-    local warnings seen recorder open
+    local warnings seen recorder open stand
     printf '%s  %s\n' "$(basename "$main")" "$main"
     if [ ! -f "$main/.agent-queue/config.json" ]; then
         if [ -f "$main/.ai/skills/implement-review/queue.sh" ]; then na "ещё на своей копии очереди"; else bad "нет .agent-queue/config.json — agent-queue init"; fi
@@ -342,7 +343,11 @@ doctor_project() {
         bad "автоматизации Orca не прочитаны (orca automations list)"
     fi
     project="$(jq -r .project <<<"$resolved")"
-    doctor_autopilot "$main" "$repo" "$project" "$automations" "$(jq -c '.autopilot.app' <<<"$resolved")"
+    # The stand of the acceptance in an assignment of its own: a failing jq is an error of doctor, never «ок» or «no
+    # autopilot.app».
+    stand="$(jq -r 'if .autopilot.app == null then "none" else "url\t\(.autopilot.app.url)" end' <<<"$resolved")" \
+        || die "doctor could not read autopilot.app of $main/.agent-queue/config.json (jq failed)."
+    doctor_autopilot "$main" "$repo" "$project" "$automations" "$stand"
     escaped="$(systemd-escape --path "$main" 2>/dev/null || true)"
     if [ -n "$escaped" ] && systemctl --user is-active --quiet "agent-queue-watchdog@$escaped.timer" 2>/dev/null; then
         ok "сторож: таймер agent-queue-watchdog@… активен"
@@ -393,12 +398,13 @@ else "ok\t" + ("в работе \(.counts.in_progress | n) из \(.limits.in_pro
 # autopilot of an MVP (docs/autopilot.md, «Пределы и остановка»). Every open MVP issue of the owner (label agent:mvp):
 # its number and title, the label agent:autopilot, a label agent or a missing marker of enqueue-plan («!!»); its limits
 # and counts from `agent-queue autopilot limits` («!!» for a limits block that cannot be read while the label is on);
-# then, while an open MVP issue has the label, the stand of its acceptance (autopilot.app of the config, <app>: «!!» when
-# there is none) and the driver's automation «<project>: автопилот» (`agent-queue autopilot automation` prints the
-# command that creates it) — «!!» when it is missing or disabled. Without an open MVP issue one «--» line and nothing
-# else; a failed read is «!!» naming it, never «no MVP issue».
+# then, while an open MVP issue has the label, the stand of its acceptance (autopilot.app of the config, <stand>: «none»
+# or «url<TAB><its url>», anything else an error of doctor; «!!» when there is none) and the driver's automation
+# «<project>: автопилот» (`agent-queue autopilot automation` prints the command that creates it) — «!!» when it is
+# missing or disabled. Without an open MVP issue one «--» line and nothing else; a failed read is «!!» naming it, never
+# «no MVP issue».
 doctor_autopilot() {
-    local main="$1" repo="$2" project="$3" automations="$4" app="${5:-null}" owner list rows line number title on agent marker status out
+    local main="$1" repo="$2" project="$3" automations="$4" stand="$5" owner list rows line number title on agent marker status out
     local driver="$3: автопилот" any=no auto summary
     local -a mvps
     if ! owner="$(timeout 30 gh api user --jq .login 2>/dev/null)" \
@@ -446,11 +452,12 @@ doctor_autopilot() {
             ok "автопилот #$number: ${summary#*$'\t'}"
         fi
     done
+    [[ "$stand" == none || "$stand" == url$'\t'?* ]] || die "doctor could not read autopilot.app of $main/.agent-queue/config.json (got «$stand»)."
     if [ "$any" = yes ]; then
-        if [ "$app" = null ] || [ -z "$app" ]; then
+        if [ "$stand" = none ]; then
             bad "автопилот: в конфиге нет autopilot.app — стенда приёмки: когда закроются все задачи MVP, драйвер заблокирует задачу «MVP», приёмка Codex не начнётся (ключ — README кита, «Настройки проекта»)"
         else
-            ok "автопилот: стенд приёмки — autopilot.app конфига, адрес $(jq -r '.url' <<<"$app" 2>/dev/null || echo '?')"
+            ok "автопилот: стенд приёмки — autopilot.app конфига, адрес ${stand#url$'\t'}"
         fi
     fi
     if [ "$any" = no ]; then

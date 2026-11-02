@@ -71,22 +71,28 @@
 #                                     accept-<n>-<k>), enqueued (enqueue-plan --mvp --driver), the round comment
 #                                     «🤖 Приёмка MVP не прошла: раунд <r> из 2 …» posted once; JSON {mvp, step,
 #                                     round, tasks, comment}. ready: it passed — «🤖 MVP готов к вашей приёмке …»
-#                                     with the text and the stand of autopilot.app posted once, then agent:blocked;
-#                                     JSON {mvp, step, comment, blocked}. stop: it did not pass in 2 rounds —
-#                                     «🤖 Приёмка MVP не прошла за 2 раунда …» with the remainder posted once, then
-#                                     agent:blocked; JSON {mvp, step, comment, blocked}. Each needs a step
-#                                     «приёмка <n>» started and not ended and #E under the autopilot without
-#                                     agent:blocked, read again right before each write: exit 4 otherwise (and when
-#                                     the step has another outcome already, fixes after the 2 rounds, stop before
-#                                     them, ready with a task of #E open or added since) — nothing more changed;
-#                                     exit 5 when fixes refuses the answer (nothing saved) or #E refuses the tasks
-#                                     (its limit total, its checklist; nothing created)
+#                                     with the text and the stand of autopilot.app (<main> as "$M", set by the
+#                                     block) posted once, then agent:blocked; JSON {mvp, step, comment, blocked}.
+#                                     stop: it did not pass in 2 rounds — «🤖 Приёмка MVP не прошла за 2 раунда …»
+#                                     with the remainder posted once, then agent:blocked; JSON {mvp, step, comment,
+#                                     blocked}. ready or stop whose comment is there already (a driver that crashed
+#                                     before the label) reads no text, posts nothing and sets agent:blocked — while
+#                                     no task was added since. Each needs a step «приёмка <n>» started and not ended
+#                                     and #E under the autopilot without agent:blocked, read again right before each
+#                                     write: exit 4 otherwise (and when the step has another outcome already, fixes
+#                                     after the 2 rounds, stop before them, ready with a task of #E open or added
+#                                     since, ready or stop to finish with a task added since) — nothing more
+#                                     changed; exit 5 when fixes refuses the answer (nothing saved) or #E refuses
+#                                     the tasks (its limit total, its checklist; nothing created)
 #   autopilot accept <mvp-issue>      the owner accepts the MVP: needs «🤖 MVP готов к вашей приёмке» of the step
-#                                     of the current number of tasks and no open task of #E; agent:autopilot and
-#                                     agent:blocked removed, then «🤖 MVP принят владельцем …» posted once, then #E
-#                                     closed; JSON {mvp, step, accepted, already, labels_removed, comment, closed};
-#                                     #E closed by an earlier accept: already, nothing changed; exit 4 when it may
-#                                     not be accepted (nothing changed)
+#                                     of the current number of tasks and no open task of #E; under the lock of
+#                                     enqueue-plan, agent:autopilot and agent:blocked removed, then «🤖 MVP принят
+#                                     владельцем …» posted once, then #E closed — #E, its comments and the open
+#                                     issues read again right before the comment and the close; JSON {mvp, step,
+#                                     accepted, already, labels_removed, comment, closed}; #E closed by an earlier
+#                                     accept: already, nothing changed; exit 4 when it may not be accepted (nothing
+#                                     changed), or when a task of #E was added or opened before the comment or the
+#                                     close (STOPPED: what was done stays, #E stays open)
 #   autopilot resume <mvp-issue>      the autopilot goes on after the owner's remarks were enqueued: agent:blocked
 #                                     removed from #E; JSON {mvp, unblocked}; exit 4 when #E is not under the
 #                                     autopilot, or its last acceptance outcome (ready or stop) names the current
@@ -1198,16 +1204,21 @@ accept_block() {
     gh issue edit "$1" -R "$REPO" --add-label "$LABEL_BLOCKED" >/dev/null
 }
 
-# accept_stand_text: the stand of the raw config (the commands as the owner wrote them, <main> not replaced: no local
-# path goes to GitHub), as lines of the ready comment.
+# accept_stand_text: the stand of the raw config, as lines of the ready comment — no local path goes to GitHub: <main>
+# of a command is "$M", and a block with it starts with the line that sets M to the main checkout of the project from
+# any of its checkouts (what <main> is in the config), so the owner runs the block as it is.
 accept_stand_text() {
     local file app
-    file="$(jq -r .config <<<"$AQ_RESOLVED")"
+    file="$(jq -r .config <<<"$AQ_RESOLVED")" || die "Could not read the path of the config."
     app="$(jq -c '.autopilot.app // empty' "$file")" || die "Could not read autopilot.app of $file."
     [ -n "$app" ] || return 0
     jq -r --arg base "$BASE" '
+        def main: gsub("<main>"; "\"$M\"");
+        def block($commands): "```bash",
+            (if any($commands[]; test("<main>")) then "M=\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")\"  # основной чекаут проекта" else empty end),
+            ($commands | map(main) | join("\n\n")), "```";
         "**Стенд** — в каталоге проекта на `origin/\($base)` (например, в основном чекауте после его обновления), адрес \(.url):",
-        "", "```bash", (if .setup then .setup, "" else empty end), .up, "```", "", "Остановить:", "", "```bash", .down, "```"' <<<"$app"
+        "", block([(.setup // empty), .up]), "", "Остановить:", "", block([.down])' <<<"$app"
 }
 
 cmd_autopilot_acceptance() {
@@ -1325,9 +1336,11 @@ accept_fixes() {
         '{mvp: $mvp, step: $step, round: $round, tasks: $tasks, comment: $comment}'
 }
 
-# accept_ready <E> <issue JSON> <text-file|->: the acceptance passed (cmd_autopilot_acceptance).
+# accept_ready <E> <issue JSON> <text-file|->: the acceptance passed (cmd_autopilot_acceptance). Its comment posted
+# already — a driver that crashed before agent:blocked —: the text is not read, the comment not posted again, the label
+# set, while the tasks are those of the step (none added since: the owner did not have the MVP yet).
 accept_ready() {
-    local mvp="$1" json="$2" source="$3" state n step summary stand text
+    local mvp="$1" json="$2" source="$3" state n step outcome summary stand text
     driver_require_mvp "$mvp" "$json"
     driver_open_load
     state="$(accept_state "$mvp" "$json")"
@@ -1337,20 +1350,27 @@ accept_ready() {
     accept_require "$state" "ready" '.outcome == null or .outcome == "ready"' "the step «$step» has its outcome already ($(jq -r .outcome <<<"$state"))."
     accept_require "$state" "ready" ".tasks == $n" "#$mvp has $(jq -r '.tasks // "?"' <<<"$state") tasks now, not the $n of the step «$step»: tasks were added since it started, the MVP is not ready."
     accept_require "$state" "ready" '.all_closed' "a task of #$mvp is open ($(jq -r '.open | map("#\(.)") | join(", ")' <<<"$state")): the MVP is not ready."
-    accept_require "$state" "ready" '.app != null' "the project's config has no autopilot.app: the owner gets no stand to look at."
-    ap_text summary "$source"
-    stand="$(accept_stand_text)"
-    text="$(printf '%s (шаг «%s»): все задачи MVP закрыты, полные тесты на `origin/%s` и приёмка Codex в браузере на стенде прошли.\n\n%s\n\n%s\n\n**Принять:** `agent-queue autopilot accept %s` или «принимаю» в сессии этого проекта — метка `agent:autopilot` снимется, задача «MVP» закроется, дальше проект живёт обычной очередью.\n**Есть замечания:** напишите их комментарием здесь или в сессии — сессия поставит их задачами этого MVP (`agent-queue enqueue-plan --mvp %s`) и вернёт автопилот (`agent-queue autopilot resume %s`); после них снова приёмка Codex, затем ваша.' \
-        "$ACCEPT_READY_PREFIX" "$step" "$BASE" "$summary" "$stand" "$mvp" "$mvp" "$mvp")"
-    accept_post "$mvp" ready "$n" "$text" "the ready comment"
+    outcome="$(jq -r '.outcome // ""' <<<"$state")"
+    if [ "$outcome" = ready ]; then
+        log "The ready comment of the step «$step» is in #$mvp already: the text is not read, only $LABEL_BLOCKED is set."
+        COMMENTED=present
+    else
+        accept_require "$state" "ready" '.app != null' "the project's config has no autopilot.app: the owner gets no stand to look at."
+        ap_text summary "$source"
+        stand="$(accept_stand_text)"
+        text="$(printf '%s (шаг «%s»): все задачи MVP закрыты, полные тесты на `origin/%s` и приёмка Codex в браузере на стенде прошли.\n\n%s\n\n%s\n\n**Принять:** `agent-queue autopilot accept %s` или «принимаю» в сессии этого проекта — метка `agent:autopilot` снимется, задача «MVP» закроется, дальше проект живёт обычной очередью.\n**Есть замечания:** напишите их комментарием здесь или в сессии — сессия поставит их задачами этого MVP (`agent-queue enqueue-plan --mvp %s`) и вернёт автопилот (`agent-queue autopilot resume %s`); после них снова приёмка Codex, затем ваша.' \
+            "$ACCEPT_READY_PREFIX" "$step" "$BASE" "$summary" "$stand" "$mvp" "$mvp" "$mvp")"
+        accept_post "$mvp" ready "$n" "$text" "the ready comment"
+    fi
     accept_block "$mvp" "$step"
     log "MVP #$mvp is ready for the owner's acceptance: #$mvp blocked, it waits for agent-queue autopilot accept $mvp or the owner's remarks."
     jq -cn --argjson mvp "$mvp" --arg step "$step" --arg comment "$COMMENTED" '{mvp: $mvp, step: $step, comment: $comment, blocked: true}'
 }
 
-# accept_stop <E> <issue JSON> <text-file|->: the acceptance did not pass in its rounds (cmd_autopilot_acceptance).
+# accept_stop <E> <issue JSON> <text-file|->: the acceptance did not pass in its rounds (cmd_autopilot_acceptance). Its
+# comment posted already: as for ready — the label set, nothing read or posted, while no task was added since.
 accept_stop() {
-    local mvp="$1" json="$2" source="$3" state n step remainder text
+    local mvp="$1" json="$2" source="$3" state n step outcome remainder text
     driver_require_mvp "$mvp" "$json"
     driver_open_load
     state="$(accept_state "$mvp" "$json")"
@@ -1359,31 +1379,85 @@ accept_stop() {
     step="приёмка $n"
     accept_require "$state" "stop" '.outcome == "stopped" or (.outcome == null and .exhausted)' \
         "$(jq -r 'if .outcome != null then "the step «\(.step)» has its outcome already (\(.outcome))." else "only \(.failed | length) of the \(.rounds) rounds of this acceptance are used: a failure now is another round (autopilot acceptance \(.mvp) fixes)." end' <<<"$state")"
-    ap_text remainder "$source"
-    text="$(printf '🤖 Приёмка MVP не прошла за %s раунда (шаг «%s»): задача «MVP» ждёт владельца, новых задач автопилот не ставит.\n\n%s\n\nРешаете вы: поставьте исправления задачами этого MVP (`agent-queue enqueue-plan --mvp %s`) и верните автопилот (`agent-queue autopilot resume %s`) — после них снова приёмка Codex, ещё до %s раундов; или доведите MVP сами — снимите метку `agent:autopilot`.' \
-        "$ACCEPT_ROUNDS" "$step" "$remainder" "$mvp" "$mvp" "$ACCEPT_ROUNDS")"
-    accept_post "$mvp" stopped "$n" "$text" "the stop comment"
+    outcome="$(jq -r '.outcome // ""' <<<"$state")"
+    if [ "$outcome" = stopped ]; then
+        accept_require "$state" "stop" ".tasks == $n" "#$mvp has $(jq -r '.tasks // "?"' <<<"$state") tasks now, not the $n of the step «$step»: tasks were added since its stop comment — the owner has it already, $LABEL_BLOCKED is not set again."
+        log "The stop comment of the step «$step» is in #$mvp already: the text is not read, only $LABEL_BLOCKED is set."
+        COMMENTED=present
+    else
+        ap_text remainder "$source"
+        text="$(printf '🤖 Приёмка MVP не прошла за %s раунда (шаг «%s»): задача «MVP» ждёт владельца, новых задач автопилот не ставит.\n\n%s\n\nРешаете вы: поставьте исправления задачами этого MVP (`agent-queue enqueue-plan --mvp %s`) и верните автопилот (`agent-queue autopilot resume %s`) — после них снова приёмка Codex, ещё до %s раундов; или доведите MVP сами — снимите метку `agent:autopilot`.' \
+            "$ACCEPT_ROUNDS" "$step" "$remainder" "$mvp" "$mvp" "$ACCEPT_ROUNDS")"
+        accept_post "$mvp" stopped "$n" "$text" "the stop comment"
+    fi
     accept_block "$mvp" "$step"
     log "The acceptance of MVP #$mvp did not pass in $ACCEPT_ROUNDS rounds: #$mvp blocked for the owner."
     jq -cn --argjson mvp "$mvp" --arg step "$step" --arg comment "$COMMENTED" '{mvp: $mvp, step: $step, comment: $comment, blocked: true}'
 }
 
+# accept_lock <E>: the lock of enqueue-plan (agent-enqueue-plan.lock in the git common dir), held by accept until it
+# ends: a session of this clone that enqueues the owner's remarks (enqueue-plan --mvp <E>) waits until the accept is
+# done, or the accept waits for it and then reads its tasks. In the shell of the command.
+accept_lock() {
+    local dir
+    dir="$(common_dir)" || die "Could not read the git common dir (git rev-parse failed): the lock of enqueue-plan is not taken, nothing was changed."
+    [ -n "$dir" ] || die "git rev-parse printed no git common dir: the lock of enqueue-plan is not taken, nothing was changed."
+    exec 9>"$dir/agent-enqueue-plan.lock"
+    flock -w 300 9 || die "Another enqueue-plan holds $dir/agent-enqueue-plan.lock: nothing was changed; run autopilot accept $1 again once it is done."
+}
+
+# accept_read <E>: #E, its comments and the open issues of the owner read now — never the snapshot of an earlier read
+# (DRIVER_OPEN read again) — into ACCEPT_JSON (#E as `gh api` JSON), ACCEPT_COMMENTS and ACCEPT_STATE
+# (acceptance_state). In the shell of the command.
+ACCEPT_JSON=""
+ACCEPT_COMMENTS=""
+ACCEPT_STATE=""
+accept_read() {
+    local labels
+    ACCEPT_JSON="$(issue_rest "$1")"
+    [ -n "$ACCEPT_JSON" ] || die "#$1 is not an issue of $REPO."
+    ACCEPT_COMMENTS="$(driver_comments "$1")"
+    labels="$(limit_labels)"
+    DRIVER_OPEN=""
+    driver_open_load
+    ACCEPT_STATE="$(printf '%s\n' "$ACCEPT_JSON" "$ACCEPT_COMMENTS" "$DRIVER_OPEN" \
+        | driver_jq -c -s --argjson n "$1" --arg owner "$OWNER" --argjson labels "$labels" --argjson rounds "$ACCEPT_ROUNDS" \
+            'acceptance_state($n; $owner; $labels; $rounds)')"
+}
+
+# accept_still <step> <before what> <done so far>: over ACCEPT_STATE of a fresh accept_read, right before a later write
+# of accept — the MVP is still ready for the owner as it was when accept started: the same tasks (the step <step>), its
+# «🤖 MVP готов к вашей приёмке», no task of #E open. STOPPED (exit 4) otherwise — a session elsewhere enqueued the
+# owner's remarks meanwhile —: what accept wrote stays, nothing more is changed. In the shell of the command.
+accept_still() {
+    local problem mvp
+    problem="$(jq -r --arg step "$1" 'if .step != $step then "#\(.mvp) has \(.tasks // "?") tasks now, not the tasks of the step «\($step)»: tasks were added since the MVP was ready"
+        elif (.ready | not) then "#\(.mvp) has no «🤖 MVP готов к вашей приёмке» of the step «\($step)» now"
+        elif .open != [] then "tasks of #\(.mvp) are open now (\(.open | map("#\(.)") | join(", ")))"
+        else empty end' <<<"$ACCEPT_STATE")"
+    [ -n "$problem" ] || return 0
+    mvp="$(jq -r .mvp <<<"$ACCEPT_STATE")"
+    log "STOPPED before $2: $problem. The MVP is not accepted and #$mvp is not closed; done before the stop and kept: $3. Nothing more is changed: without $LABEL_AUTOPILOT the new tasks go on in the ordinary queue — put the label back on #$mvp for the autopilot to lead them and run the acceptance again, then the owner accepts the MVP once it is ready."
+    answer 4
+}
+
 cmd_autopilot_accept() {
     local usage="usage: agent-queue autopilot accept <mvp-issue>"
-    local mvp="${1:-}" json kind comments accepted state n step ready open remove=() removed='[]' label present tmp comment
+    local mvp="${1:-}" kind accepted n step ready open present label state tmp comment progress
+    local -a remove=()
+    local removed='[]'
     [ "$#" -eq 1 ] || die "$usage"
     require_issue_number "$mvp"
-    json="$(issue_rest "$mvp")"
-    [ -n "$json" ] || die "#$mvp is not an issue of $REPO."
+    accept_lock "$mvp"
+    accept_read "$mvp"
     kind="$(jq -r --arg owner "$OWNER" --arg label "$LABEL_MVP" 'if has("pull_request") or .user.login != $owner
-        or ([.labels[]?.name] | index($label)) == null then "none" elif .state == "open" then "open" else "closed" end' <<<"$json")"
+        or ([.labels[]?.name] | index($label)) == null then "none" elif .state == "open" then "open" else "closed" end' <<<"$ACCEPT_JSON")"
     if [ "$kind" = none ]; then
         log "REFUSED: #$mvp is not an MVP issue of $OWNER (an issue with the label $LABEL_MVP): nothing to accept. Nothing was changed."
         answer 4
     fi
-    comments="$(driver_comments "$mvp")"
     if [ "$kind" = closed ]; then
-        accepted="$(jq -r --arg owner "$OWNER" --arg prefix "$ACCEPT_DONE_PREFIX" 'any(.[]; .user == $owner and ((.body // "") | startswith($prefix)))' <<<"$comments")"
+        accepted="$(jq -r --arg owner "$OWNER" --arg prefix "$ACCEPT_DONE_PREFIX" 'any(.[]; .user == $owner and ((.body // "") | startswith($prefix)))' <<<"$ACCEPT_COMMENTS")"
         if [ "$accepted" = true ]; then
             log "MVP #$mvp is accepted and closed already: nothing is changed."
             jq -cn --argjson mvp "$mvp" '{mvp: $mvp, step: null, accepted: true, already: true, labels_removed: [], comment: "present", closed: true}'
@@ -1392,41 +1466,45 @@ cmd_autopilot_accept() {
         log "REFUSED: the MVP issue #$mvp is closed, and not by agent-queue autopilot accept: nothing to accept. Nothing was changed."
         answer 4
     fi
-    driver_open_load
-    state="$(printf '%s\n' "$json" "$comments" "$DRIVER_OPEN" \
-        | driver_jq -c -s --argjson n "$mvp" --arg owner "$OWNER" --argjson labels "$(limit_labels)" --argjson rounds "$ACCEPT_ROUNDS" \
-            'acceptance_state($n; $owner; $labels; $rounds)')"
-    n="$(jq -r '.tasks // "?"' <<<"$state")"
+    n="$(jq -r '.tasks // "?"' <<<"$ACCEPT_STATE")"
     step="приёмка $n"
-    ready="$(jq -r .ready <<<"$state")"
+    ready="$(jq -r .ready <<<"$ACCEPT_STATE")"
     if [ "$ready" != true ]; then
         log "REFUSED: #$mvp has no «$ACCEPT_READY_PREFIX» of the step «$step» — the Codex acceptance of its current $n tasks has not passed (or tasks were added after it): it comes after the driver's acceptance. Nothing was changed."
         answer 4
     fi
-    open="$(jq -r '.open | map("#\(.)") | join(", ")' <<<"$state")"
+    open="$(jq -r '.open | map("#\(.)") | join(", ")' <<<"$ACCEPT_STATE")"
     if [ -n "$open" ]; then
         log "REFUSED: tasks of #$mvp are open ($open): the MVP is accepted once they are closed and the Codex acceptance passed again. Nothing was changed."
         answer 4
     fi
     # agent:autopilot goes before #E is closed: the watchdog reads a closed #E with the label as a stopped autopilot.
-    for label in $(jq -r --arg a "$LABEL_AUTOPILOT" --arg b "$LABEL_BLOCKED" '.labels[]?.name | select(. == $a or . == $b)' <<<"$json"); do
+    # The labels in an assignment of their own: a failing jq is an error before any write, never «no label to remove».
+    present="$(jq -r --arg autopilot "$LABEL_AUTOPILOT" --arg blocked "$LABEL_BLOCKED" \
+        '.labels[]?.name | select(. == $autopilot or . == $blocked)' <<<"$ACCEPT_JSON")"
+    for label in $present; do
         remove+=(--remove-label "$label")
         removed="$(jq -c --arg l "$label" '. + [$l]' <<<"$removed")"
     done
     [ "${#remove[@]}" -eq 0 ] || gh issue edit "$mvp" -R "$REPO" "${remove[@]}" >/dev/null
+    progress="$(jq -r 'if . == [] then "no label to remove" else "removed \(join(" and "))" end' <<<"$removed")"
+    # #E read again right before the comment, and again right before the close: a task enqueued meanwhile stops it.
+    accept_read "$mvp"
+    accept_still "$step" "the accept comment" "$progress"
     tmp="$(mktemp)"
     printf '%s (`agent-queue autopilot accept`, шаг «%s»): метка `agent:autopilot` снята, задача «MVP» закрыта. Дальше проект живёт обычной очередью.\n' \
         "$ACCEPT_DONE_PREFIX" "$step" >"$tmp"
     comment="$(comment_once "$mvp" "$tmp")"
     rm -f "$tmp"
-    # #E read again right before the close; a failed read is an error, never «closed».
-    json="$(issue_rest "$mvp")"
-    [ -n "$json" ] || die "#$mvp is not an issue of $REPO (any more): it is not closed."
-    present="$(jq -r .state <<<"$json")"
-    case "$present" in
-        open) gh issue close "$mvp" -R "$REPO" --reason completed >/dev/null ;;
+    accept_read "$mvp"
+    state="$(jq -r .state <<<"$ACCEPT_JSON")"
+    case "$state" in
+        open)
+            accept_still "$step" "the close of #$mvp" "$progress, the comment «$ACCEPT_DONE_PREFIX» $comment"
+            gh issue close "$mvp" -R "$REPO" --reason completed >/dev/null
+            ;;
         closed) ;;
-        *) die "Could not read the state of #$mvp (got '$present'): run autopilot accept $mvp again." ;;
+        *) die "Could not read the state of #$mvp (got '$state'): run autopilot accept $mvp again." ;;
     esac
     log "MVP #$mvp accepted by the owner: $LABEL_AUTOPILOT removed, #$mvp closed; the project goes on with the ordinary queue."
     jq -cn --argjson mvp "$mvp" --arg step "$step" --argjson removed "$removed" --arg comment "$comment" \

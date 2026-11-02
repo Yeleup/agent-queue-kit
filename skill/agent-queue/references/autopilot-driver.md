@@ -76,7 +76,8 @@ Write its answer, exactly the JSON, to `<S>/parts-<N>.json`. The command adds to
 
 1. `"$Q" autopilot step start <me> <E> "<acceptance.step>"`.
 2. `"$Q" autopilot acceptance <E> > "$S/acceptance.json"` (read only): `running` is the step you run — `<step>` below —, `outcome` what was posted for it, `saved` its saved tasks, `round` and `exhausted` the rounds, `app` the stand of the config, `request` the criteria.
-   - `outcome` `ready` or `stopped` (a crashed driver posted it): `step end` with «Итог уже был: <outcome>.».
+   - `outcome` `ready` or `stopped` (a crashed driver posted it) and `running` is `step` (no task added since): the crashed driver may have died before `agent:blocked` — `"$Q" autopilot acceptance <E> ready - </dev/null` (`stop` for `stopped`): it reads no text, posts no second comment (`comment` `present`) and sets the label. Exit 0 → `step end` with «MVP готов, ждёт владельца.» (or «Остановлено: два раунда приёмки не помогли, решает владелец.»); exit 4 → as exit 4 in step 6.
+   - `outcome` `ready` or `stopped` and `running` is not `step`: the owner had the outcome and enqueued remarks since — `step end` with «Итог уже был: <outcome>.».
    - `outcome` `fixes`, or `saved` not null: step 6, the tasks (the saved ones are used: nothing is enqueued or posted twice).
    - `running` is not `step` (tasks were added after it started, nothing was posted): `step end` with «Устарел: после начала шага появились задачи MVP; приёмка — когда закроются и они.».
    - `app` null: block #E — `"$Q" autopilot block <E> -` with «🤖 Автопилот: приёмку MVP не начать — в `.agent-queue/config.json` проекта нет `autopilot.app`: как поднять стенд, его адрес, как остановить (README кита, «Настройки проекта»). Добавьте ключ и снимите метку `agent:blocked` — драйвер проведёт приёмку.», release the lease and end the run (the step stays unfinished; the next driver finishes it).

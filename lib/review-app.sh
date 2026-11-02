@@ -23,8 +23,10 @@
 # (http://127.0.0.1:<port> or http://localhost:<port>, a path may follow), `down` stops it, in <checkout> too. Before
 # `up` nothing may answer at the address — another app there would be accepted in its place: exit 1, nothing started.
 # `up` and every process it starts carry AGENT_QUEUE_REVIEW_STAND=<a random hex token of the run> in their environment.
-# The command waits until the address answers (any HTTP status), at most --wait seconds; `up` failing before that is
-# exit 1.
+# The command waits until the address answers (any HTTP status), at most --wait seconds. `up` ending with a non-zero
+# status is exit 1 whenever it ends before the stand is stopped — before the address answers, once it does, or while
+# Codex runs (a stand whose command failed is not the app the project starts); an `up` that returned 0 or still runs
+# in the foreground passes, and the stop ends the latter.
 #
 # The mock-up maket/ and tz.md are copied to a temporary directory and the copy is served by `python3 -I
 # lib/review-doc-server.py --forward <host>:<port>` on 127.0.0.1, which is the browser's proxy as for `review-doc
@@ -44,9 +46,10 @@
 # usage error, no autopilot.app in the config, an input missing, unreadable or empty, the checkout without docs/mvp/
 # tz.md or a screen in docs/mvp/maket/ (or with a symbolic link or an unreadable entry in maket/), --output or TMPDIR
 # inside a checkout of the clone, TMPDIR longer than 46 characters (the browser keeps a socket in it), something
-# answering at the address before `up`, `up` failing or the stand not answering within --wait, the local server not
-# answering, codex failing, stopped at the time limit or interrupted, no completed browser_navigate to the stand, no
-# report or a report whose last non-blank line is no verdict line, the stand not stopped.
+# answering at the address before `up`, `up` failing before the stand is stopped (also after the address answered) or
+# the stand not answering within --wait, the local server not answering, codex failing, stopped at the time limit or
+# interrupted, no completed browser_navigate to the stand, no report or a report whose last non-blank line is no
+# verdict line, the stand not stopped.
 # -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
 # Changes nothing but the --output file and what the stand itself does: the prompt, the copy, the report and the logs
@@ -231,38 +234,48 @@ odd="$(find "$COPY" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" |
 chmod -R u+rwX -- "$COPY" || die "cannot copy $CHECKOUT/docs/mvp."
 check_text "the copy of the specification" "$COPY/tz.md"
 
-# The stand, started in the checkout with its mark; ready once its address answers.
+# The stand, started in the checkout with its mark; ready once its address answers. The subshell writes the status of
+# `up` to up.status when it ends — read by up_check, never by polling the process, so that an `up` that started the
+# server and then failed is caught however soon the address answered.
 STAND_MARK="AGENT_QUEUE_REVIEW_STAND=$(token "the stand")"
 STAND=yes
-(cd "$REAL_CHECKOUT" && exec env "$STAND_MARK" bash -c "$UP") </dev/null >"$TMP/stand.log" 2>&1 &
+(
+    up=0
+    cd "$REAL_CHECKOUT" && env "$STAND_MARK" bash -c "$UP" || up=$?
+    printf '%s\n' "$up" >"$TMP/up.status"
+) </dev/null >"$TMP/stand.log" 2>&1 &
 UP_PID=$!
+# up_check: exit 1 when `up` has ended with a non-zero status, its output named; an `up` that returned 0 (make up,
+# docker compose up -d) or still runs (a dev server in the foreground — stop_stand stops it) passes. Run before the
+# address counts as ready, once it does, and after Codex, before the answer.
+up_check() {
+    local status
+    [ -s "$TMP/up.status" ] || return 0
+    status="$(cat -- "$TMP/up.status")" || die "cannot read the status of autopilot.app.up."
+    [ "$status" != 0 ] || return 0
+    printf '[agent-queue] ERROR: the command that starts the stand (autopilot.app.up) failed (exit %s) in %s.\n' "$status" "$CHECKOUT" >&2
+    tail -n 20 "$TMP/stand.log" | sed 's/^/[agent-queue]   | /' >&2
+    exit 1
+}
 ready=no
-up_status=""
 deadline=$((SECONDS + WAIT))
 while [ "$SECONDS" -lt "$deadline" ]; do
+    up_check
     if answers "$PORT" "$HOST" "$STAND_PATH"; then
         ready=yes
         break
     fi
-    if [ -z "$up_status" ] && ! kill -0 "$UP_PID" 2>/dev/null; then
-        up_status=0
-        wait "$UP_PID" || up_status=$?
-        UP_PID=""
-        if [ "$up_status" -ne 0 ]; then
-            printf '[agent-queue] ERROR: the command that starts the stand (autopilot.app.up) failed (exit %s) in %s.\n' "$up_status" "$CHECKOUT" >&2
-            tail -n 20 "$TMP/stand.log" | sed 's/^/[agent-queue]   | /' >&2
-            exit 1
-        fi
-    fi
     sleep 0.2
 done
 if [ "$ready" != yes ]; then
+    up_check
     printf '[agent-queue] ERROR: the stand did not answer at %s within %s s (--wait) after autopilot.app.up started in %s.\n' "$URL" "$WAIT" "$CHECKOUT" >&2
     if [ -s "$TMP/stand.log" ]; then
         tail -n 20 "$TMP/stand.log" | sed 's/^/[agent-queue]   | /' >&2
     fi
     exit 1
 fi
+up_check
 
 # The local server: the copy, and the browser's proxy to the copy, the stand and the hosts of ORIGINS.
 tunnels=("${ORIGINS[@]#https://}")
@@ -423,6 +436,8 @@ case "$verdict" in
     *) die "the report of Codex does not end with the line «VERDICT: approve» or «VERDICT: changes»; its last line: «${verdict:0:200}»." ;;
 esac
 
+# An `up` that failed while Codex ran: the stand Codex used was not the one the project's command starts.
+up_check
 # The stand goes before the answer: one that cannot be stopped would answer the next acceptance in place of its app.
 if ! stop_stand; then
     printf '[agent-queue] ERROR: the command that stops the stand (autopilot.app.down) failed in %s; the acceptance is not used.\n' "$CHECKOUT" >&2

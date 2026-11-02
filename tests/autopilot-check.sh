@@ -932,8 +932,20 @@ mkdir -p "$T/jqdoctor"
 printf '#!/usr/bin/env bash\n# jq that fails on a program holding $JQ_FAIL_ON and works otherwise.\ncase "$*" in *"$JQ_FAIL_ON"*) echo "jq: broken" >&2; exit 5 ;; esac\nexec %s "$@"\n' \
     "$(command -v jq)" >"$T/jqdoctor/jq"
 chmod +x "$T/jqdoctor/jq"
-# doctor_jq_failing <text>: the autopilot lines of doctor while the local jq fails on a program holding <text>.
-doctor_jq_failing() { (export JQ_FAIL_ON="$1" PATH="$T/jqdoctor:$PATH" && doctor_autopilot); }
+# doctor_jq_failing <text> [all]: the autopilot lines of doctor while the local jq fails on a program holding <text>;
+# with «all» all its output, then «exit <code>».
+doctor_jq_failing() {
+    (
+        export JQ_FAIL_ON="$1" PATH="$T/jqdoctor:$PATH"
+        if [ "${2:-}" = all ]; then
+            code=0
+            bash "$AQ" doctor 2>&1 || code=$?
+            echo "exit $code"
+        else
+            doctor_autopilot
+        fi
+    )
+}
 OUT="$(doctor_jq_failing 'взято за сутки')"
 check "doctor: autopilot limits answers, but jq fails reading its limits and counts — «!!» naming the read, never «ок» without numbers" \
     eval 'contains "$OUT" "  !!   автопилот #41: ответ agent-queue autopilot limits 41 не прочитан (jq, код 5)" && ! grep -q "автопилот #41: в работе\|ок   автопилот #41:" <<<"$OUT"'
@@ -941,5 +953,15 @@ driver true
 OUT="$(doctor_jq_failing 'disabled\t')"
 check "doctor: jq fails reading the driver's automation — «!!», never «включена»" \
     eval 'contains "$OUT" "  !!   автоматизация драйвера «shop: автопилот» не прочитана" && ! grep -q "включена" <<<"$OUT"'
+cp .agent-queue/config.json "$T/config.saved"
+for app in none stand; do
+    if [ "$app" = stand ]; then
+        jq '.autopilot = {app: {up: "make up", url: "http://127.0.0.1:8080", down: "make down"}}' "$T/config.saved" >.agent-queue/config.json
+    fi
+    OUT="$(doctor_jq_failing '.autopilot.app == null' all)"
+    check "doctor ($app in the config): jq fails reading autopilot.app — exit 1 naming the read, never «ок» with the address or «нет autopilot.app» ($(tail -n 1 <<<"$OUT"))" \
+        eval '[ "$(tail -n 1 <<<"$OUT")" = "exit 1" ] && contains "$OUT" "doctor could not read autopilot.app of" && ! grep -q "стенд приёмки\|нет autopilot.app" <<<"$OUT"'
+done
+cp "$T/config.saved" .agent-queue/config.json
 
 finish

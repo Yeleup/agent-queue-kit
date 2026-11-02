@@ -17,9 +17,10 @@
 #     tunnelled to it;
 #   - with --forward <host>:<port> — the stand of `review-app`, a loopback address: <host> 127.0.0.1 or localhost — a
 #     request in absolute form for http://127.0.0.1:<port>/… or http://localhost:<port>/… goes on to <host>:<port>, any
-#     method, as one request with «Connection: close» (the proxy headers dropped, the body of its Content-Length passed
-#     on, a chunked body refused with 411), and its answer comes back as it is; a CONNECT to either name on <port> (a
-#     WebSocket of the stand) is tunnelled to <host>:<port>;
+#     method that is an HTTP token (GET, POST, PROPFIND, …; the local copy answers every method but GET and HEAD with
+#     501, as before), as one request with «Connection: close» (the proxy headers dropped, the body of its
+#     Content-Length passed on, a chunked body refused with 411), and its answer comes back as it is; a CONNECT to
+#     either name on <port> (a WebSocket of the stand) is tunnelled to <host>:<port>;
 #   - anything else is answered 403 and goes nowhere: another host, another port of 127.0.0.1, localhost, plain http to
 #     an allowed host, another scheme. A redirect is no exception: the browser asks for its next hop the same way, and
 #     that request is checked like any other.
@@ -31,6 +32,7 @@ import http.server
 import io
 import os
 import posixpath
+import re
 import select
 import socket
 import stat
@@ -41,6 +43,8 @@ from http import HTTPStatus
 
 # Seconds without any data moving before a connection is dropped.
 IDLE = 300.0
+# A method of HTTP: a token (RFC 9110, 5.6.2).
+METHOD = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 USAGE = "usage: review-doc-server.py [--idle <seconds>] [--forward <host>:<port>] <directory> [<host>:<port>...]"
 
 
@@ -141,13 +145,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             super().do_HEAD()
 
     def other_method(self):
-        """Any method but GET and HEAD: the stand gets it; the local copy answers as http.server always did."""
+        """Any method but GET, HEAD and CONNECT: the stand gets it; the local copy answers as http.server always did."""
         if self.forwarding:
             self.forward_request()
         else:
             self.send_error(HTTPStatus.NOT_IMPLEMENTED, f"Unsupported method ({self.command!r})")
 
-    do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = other_method
+    def __getattr__(self, name):
+        """do_<METHOD> of every method that is an HTTP token (RFC 9110: POST, PUT, PATCH, DELETE, OPTIONS, the
+        methods of WebDAV, any other): other_method — http.server calls only the do_ methods it finds. Anything else is
+        not found, and http.server answers 501 as it always did."""
+        if name.startswith("do_") and METHOD.fullmatch(name[3:]):
+            return self.other_method
+        raise AttributeError(name)
 
     def forward_request(self):
         """The request to the stand as one request with «Connection: close»: its line in origin form, its headers but

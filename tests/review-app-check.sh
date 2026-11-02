@@ -6,16 +6,17 @@
 # local copy, the stand under 127.0.0.1 and localhost and the font and CDN hosts as allowed origins, the local server as
 # the proxy) and a prompt with the criteria of the request, the screens of docs/mvp/maket/ with their URLs (index.html
 # first) and docs/mvp/tz.md verbatim; the browser (codex plays it) reaches through the proxy the stand under both names
-# — GET and a POST with its body —, the screens of the copy and nothing else (another local port: 403, it gets no
-# request); exit 0 and 4 with the report on stdout and in --output only after a completed browser_navigate to the
+# — GET, a POST and a PROPFIND with their body —, the screens of the copy and nothing else (another local port: 403, a
+# PROPFIND too, it gets no request; a PROPFIND to the copy: 501 as before); exit 0 and 4 with the report on stdout and in --output only after a completed browser_navigate to the
 # stand, exit 1 when codex never opened the stand (the screens of the mock-up only) or never called the browser; after
 # success, changes, an error, --timeout and a signal: `down` ran once in the checkout, no process of the stand or the
 # browser remains (a stand that keeps its command in the foreground and ignores `down`, too), the address answers no
 # more, the local server is gone and the temporary directory is empty; refusals before anything starts — no
 # autopilot.app in the config, no request, no checkout, no tz.md, no screen, a symbolic link in maket/, --output or a
 # TMPDIR inside a checkout, a TMPDIR too long, something answering at the address already (`up` never runs) —; `up`
-# failing or the stand never answering within --wait: exit 1, `down` ran, nothing left; `down` failing after the
-# review: exit 1, the report not used; no npx or python3: exit 1 before anything.
+# failing or the stand never answering within --wait: exit 1, `down` ran, nothing left; `up` failing after the stand
+# answered — at once, or while codex runs —: exit 1, nothing on stdout or in --output, `down` ran, nothing left; `down`
+# failing after the review: exit 1, the report not used; no npx or python3: exit 1 before anything.
 #
 #   bash tests/review-app-check.sh
 set -euo pipefail
@@ -34,7 +35,8 @@ mkdir -p "$HOME" "$T/bin" "$FAKE" "$T/in" "$T/tmp" "$T/elsewhere"
 # free_port: a port nobody listens on now.
 free_port() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
 
-# --- the stand: GET answers «Магазин <path>», POST echoes its body; every request line goes to $FAKE/stand-requests ---
+# --- the stand: GET answers «Магазин <path>», POST and PROPFIND echo their body; every request line goes to
+# $FAKE/stand-requests -------------------------------------------------------------------------------------------------
 cat >"$T/stand.py" <<'EOF'
 import http.server, os, sys
 log = os.environ["FAKE"] + "/stand-requests"
@@ -52,6 +54,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self): self.answer("Магазин " + self.path)
     def do_HEAD(self): self.answer("")
     def do_POST(self): self.answer("echo " + self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+    def do_PROPFIND(self): self.answer("propfind " + self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
     def log_message(self, *args): pass
 with open(os.environ["FAKE"] + "/stand-pids", "a") as f:
     f.write(f"{os.getpid()}\n")
@@ -60,8 +63,10 @@ with open(os.environ["FAKE"] + "/stand-env", "w") as f:
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 EOF
 # The stand's commands, as $FAKE/stand-mode says: background (up returns, the server stays), foreground (up is the
-# server), fail (up fails), never (up returns, nothing answers); down logs itself and stops the server it started —
-# unless $FAKE/down-mode says ignore (it does nothing) or fail (exit 5).
+# server), fail (up fails), never (up returns, nothing answers), answer-fail (up starts the server, waits until it
+# answers, then fails), late-fail (up starts the server, then fails once codex has started — $FAKE/up-exited says so);
+# down logs itself and stops the server it started — unless $FAKE/down-mode says ignore (it does nothing) or fail
+# (exit 5).
 cat >"$T/stand.sh" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
@@ -72,6 +77,22 @@ case "$1" in
             foreground) exec python3 -I "$STAND_PY" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 ;;
             fail) echo "stand: no docker here" >&2; exit 3 ;;
             never) ;;
+            answer-fail | late-fail)
+                python3 -I "$STAND_PY" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
+                for _ in $(seq 100); do
+                    (exec 3<>"/dev/tcp/127.0.0.1/$(cat "$FAKE/port")") 2>/dev/null && break
+                    sleep 0.1
+                done
+                if [ "$(cat "$FAKE/stand-mode")" = late-fail ]; then
+                    for _ in $(seq 200); do
+                        [ ! -e "$FAKE/codex-started" ] || break
+                        sleep 0.1
+                    done
+                    touch "$FAKE/up-exited"
+                fi
+                echo "stand: migrations failed" >&2
+                exit 7
+                ;;
         esac
         ;;
     down)
@@ -92,10 +113,19 @@ cat >"$T/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 # Fake codex: keeps its arguments, its stdin and its parent's command line, starts the review browser from its -c
 # settings (the fake npx, detached as Playwright starts a browser) and plays it through the --proxy-server as $FAKE/mode
-# says: browse — GET the stand under both names and a POST to it, every screen of THE MOCK-UP, and the forbidden port;
-# maket-only — the screens only; then the events of the calls (--json) and a report.
+# says: browse — GET the stand under both names, a POST and a PROPFIND to it, every screen of THE MOCK-UP, and the
+# forbidden port; maket-only — the screens only; then the events of the calls (--json) and a report. With
+# $FAKE/wait-up it first waits until the stand's up has failed ($FAKE/up-exited, stand mode late-fail).
 set -euo pipefail
 echo call >>"$FAKE/calls"
+touch "$FAKE/codex-started"
+if [ -e "$FAKE/wait-up" ]; then
+    for _ in $(seq 100); do
+        [ ! -e "$FAKE/up-exited" ] || break
+        sleep 0.1
+    done
+    sleep 0.5
+fi
 ARGS=("$@")
 conf() {
     local prev="" arg
@@ -166,6 +196,9 @@ if [ "$mode" != maket-only ] && [ "$mode" != silent-browser ]; then
         echo "$(ask "$proxy" "POST http://127.0.0.1:$port/order HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Length: 11\r\n\r\nbouquet=red" "$FAKE/got/post") post"
         echo "$(ask "$proxy" "GET http://127.0.0.1:$(cat "$FAKE/forbidden-port")/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" "$FAKE/got/forbidden") forbidden"
         echo "$(ask "$proxy" "CONNECT 127.0.0.1:$(cat "$FAKE/forbidden-port") HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" "$FAKE/got/forbidden-connect") forbidden-connect"
+        echo "$(ask "$proxy" "PROPFIND http://127.0.0.1:$port/dav HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nDepth: 1\r\nContent-Length: 5\r\n\r\nprops" "$FAKE/got/propfind") propfind"
+        echo "$(ask "$proxy" "PROPFIND http://127.0.0.1:$(cat "$FAKE/forbidden-port")/dav HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nprops" "$FAKE/got/forbidden-propfind") forbidden-propfind"
+        echo "$(ask "$proxy" "PROPFIND $origin/maket/index.html HTTP/1.1\r\nHost: ${origin#http://}\r\nContent-Length: 0\r\n\r\n" "$FAKE/got/copy-propfind") copy-propfind"
     } >"$FAKE/codes"
     event browser_navigate "http://127.0.0.1:$port/catalog" completed
 fi
@@ -221,7 +254,7 @@ fresh() {
     free_port >"$FAKE/port"
     printf '%s\n' "$1" >"$FAKE/stand-mode"
     rm -f "$FAKE/updown" "$FAKE/stand-requests" "$FAKE/stand-pids" "$FAKE/stand-env" "$FAKE/down-mode" "$FAKE/codes" \
-        "$FAKE/screens-fetched" "$FAKE/browser-pids"
+        "$FAKE/screens-fetched" "$FAKE/browser-pids" "$FAKE/codex-started" "$FAKE/wait-up" "$FAKE/up-exited"
     [ ! -d "$P/.agent-queue" ] || set_stand "http://${2:-127.0.0.1}:$(cat "$FAKE/port")/"
 }
 
@@ -278,13 +311,15 @@ check "the allowed origins: the local copy, the stand under both names, the font
     eval '[[ "$(cat "$FAKE/allowed")" =~ ^http://127\.0\.0\.1:[0-9]+\;http://127\.0\.0\.1:$PORT\;http://localhost:$PORT\;https://fonts\.googleapis\.com ]]'
 check "the browser is the pinned @playwright/mcp, headless and isolated, with the local server as its proxy" \
     eval 'grep -qx "@playwright/mcp@0.0.83" "$FAKE/npx-args" && grep -qx -- --headless "$FAKE/npx-args" && grep -qx -- --isolated "$FAKE/npx-args" && grep -qx "<-loopback>" "$FAKE/npx-args"'
-same "200 stand|200 alias|200 post|403 forbidden|403 forbidden-connect" "$(paste -sd '|' "$FAKE/codes")" \
-    "through the proxy: the stand under both names (GET, POST) answers, another local port gets 403"
+same "200 stand|200 alias|200 post|403 forbidden|403 forbidden-connect|200 propfind|403 forbidden-propfind|501 copy-propfind" \
+    "$(paste -sd '|' "$FAKE/codes")" \
+    "through the proxy: the stand under both names (GET, POST, PROPFIND with a body) answers, another local port gets 403 (PROPFIND too), the local copy answers PROPFIND 501 as before"
+same "propfind props" "$(cat "$FAKE/got/propfind")" "a method of WebDAV reaches the stand with its body, its answer comes back"
 same "Магазин /catalog?page=2|Магазин /cart|echo bouquet=red" "$(cat "$FAKE/got/stand"; echo "|$(cat "$FAKE/got/alias")|$(cat "$FAKE/got/post")")" \
     "the stand's answers come back as they are, the POST body reaches it"
 check "the stand got the requests in origin form, with their Host" \
-    eval 'grep -qxF "GET /catalog?page=2 127.0.0.1:$PORT" "$FAKE/stand-requests" && grep -qxF "GET /cart localhost:$PORT" "$FAKE/stand-requests" && grep -qxF "POST /order 127.0.0.1:$PORT" "$FAKE/stand-requests"'
-check "the forbidden local server got no request" not grep -q 'GET /x' "$FAKE/forbidden.log"
+    eval 'grep -qxF "GET /catalog?page=2 127.0.0.1:$PORT" "$FAKE/stand-requests" && grep -qxF "GET /cart localhost:$PORT" "$FAKE/stand-requests" && grep -qxF "POST /order 127.0.0.1:$PORT" "$FAKE/stand-requests" && grep -qxF "PROPFIND /dav 127.0.0.1:$PORT" "$FAKE/stand-requests"'
+check "the forbidden local server got no request" not grep -qE 'GET /x|PROPFIND' "$FAKE/forbidden.log"
 same "200 maket/index.html|200 maket/%D1%8D%D0%BA%D1%80%D0%B0%D0%BD%D1%8B/%D0%BA%D0%BE%D1%80%D0%B7%D0%B8%D0%BD%D0%B0%20%D0%B7%D0%B0%D0%BA%D0%B0%D0%B7%D0%B0.html" \
     "$(paste -sd '|' "$FAKE/screens-fetched")" "the screens of maket/ (index.html first, a Cyrillic name with a space) are served from the copy"
 PROMPT_TEXT="$(cat "$FAKE/stdin")"
@@ -361,8 +396,21 @@ check "nothing answers within --wait 2: exit 1, the address named, codex not run
     eval '[ "$CODE" = 1 ] && contains "$ERR" "did not answer at http://127.0.0.1:$(cat "$FAKE/port")/ within 2 s" && [ "$(calls)" = "$before" ] && [ $((SECONDS - started)) -lt 20 ]'
 check "--wait: down ran, nothing left" eval 'grep -q "^down " "$FAKE/updown" && all_gone'
 
+echo "# up fails after the stand answered — at once, or while codex runs: exit 1, the review not used"
+for case in answer-fail late-fail; do
+    fresh "$case"
+    [ "$case" != late-fail ] || touch "$FAKE/wait-up"
+    mode browse
+    run_aq review-app --request "$T/in/request.md" --output "$T/elsewhere/up-failed.md" "$W"
+    check "$case: exit 1, the code and output of up named, nothing on stdout or in --output (exit $CODE: $(head -n 2 <<<"$ERR" | tr '\n' ' '))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/up-failed.md" ] && contains "$ERR" "autopilot.app.up) failed (exit 7)" && contains "$ERR" "migrations failed"'
+    check "$case: down ran once, nothing left" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && all_gone'
+done
+check "late-fail: codex ran before up failed — the check after codex caught it" [ -e "$FAKE/codex-started" ]
+
 echo "# something answers at the address already: refused before up"
 fresh background
+before="$(calls)"
 python3 -I "$T/stand.py" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
 squatter=$!
 for _ in $(seq 50); do stand_answers && break; sleep 0.1; done
