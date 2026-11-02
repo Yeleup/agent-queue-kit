@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check of `agent-queue owner`: who leads an issue according to its thread (OWNERSHIP_JQ of lib/queue.sh) on fixed
-# threads — the texts every copy of the queue writes, the old ones included — and the command itself against a fake gh,
-# with its wait for a pending claim.
+# threads — the texts every copy of the queue writes, the old ones included; agent:split blocks like agent:blocked — and
+# the command itself against a fake gh, with its wait for a pending claim.
 #
 #   bash tests/owner-check.sh
 set -euo pipefail
@@ -25,7 +25,7 @@ thread() {
         labels: ($labels | split(",") | map(select(. != "") | {name: .})),
         comments: [inputs | capture("^(?<a>[^|]*)[|](?<b>.*)$") | {author: {login: .a}, body: (.b | gsub("\\\\n"; "\n")), createdAt: "2026-10-21T10:00:00Z"}]}'
 }
-own() { jq -c --arg blocked agent:blocked --arg active agent:in-progress "$OWNERSHIP_JQ ownership | [.owner, .pending, .previous, .blocked, .in_progress]"; }
+own() { jq -c --arg blocked agent:blocked --arg split agent:split --arg active agent:in-progress "$OWNERSHIP_JQ ownership | [.owner, .pending, .previous, .blocked, .in_progress]"; }
 CLAIM_A='owner|🤖 Взял в работу (orca:term_a). Ветка: `agent/issue-1`.'
 RESUME_A='owner|🤖 Взял в работу (orca:term_a), продолжаю с существующей ветки `agent/issue-1`.'
 STALE_B='owner|🤖 Предыдущий координатор молчал больше 3 ч — задачу забрал orca:term_b и продолжает с ветки `agent/issue-1`.'
@@ -56,9 +56,16 @@ same '["orca:term_a",false,null,false,true]' \
     "only comments that start with 🤖 and the phrase count"
 same '["ao:satu-1",false,null,false,true]' "$(thread agent:in-progress 'owner|🤖 Взял в работу (ao:satu-1). Ветка: `agent/issue-1`.' | own)" \
     "an id of the old AO adapter is an owner as well"
+# agent:split (the autopilot handed the task over to splitting) stops a coordinator like agent:blocked: `blocked` is true
+# for both, `split` only for agent:split.
+split_of() { jq -c --arg blocked agent:blocked --arg split agent:split --arg active agent:in-progress "$OWNERSHIP_JQ ownership | [.blocked, .split]"; }
+same '[true,true]' "$(thread agent,agent:split "$CLAIM_A" 'owner|🤖 Отдано на деление (метка `agent:split`): …' | split_of)" \
+    "agent:split: blocked and split"
+same '[true,false]' "$(thread agent,agent:blocked "$CLAIM_A" | split_of)" "agent:blocked: blocked, not split"
+same '[false,false]' "$(thread agent:in-progress "$CLAIM_A" | split_of)" "neither label: not blocked, not split"
 many=()
 for i in $(seq 1 12); do many+=("owner|🤖 Взял в работу (orca:term_$i)."); done
-same 10 "$(thread agent:in-progress "${many[@]}" | jq -c --arg blocked agent:blocked --arg active agent:in-progress "$OWNERSHIP_JQ ownership | .events | length")" \
+same 10 "$(thread agent:in-progress "${many[@]}" | jq -c --arg blocked agent:blocked --arg split agent:split --arg active agent:in-progress "$OWNERSHIP_JQ ownership | .events | length")" \
     "events keep the last 10"
 
 # --- the command, against a fake gh ----------------------------------------------------------------------------------
@@ -95,6 +102,8 @@ cd "$T/shop"
 thread agent:in-progress "$CLAIM_A" >"$FAKE/issue.json"
 run_aq owner 1
 check "owner: exit 0 and one JSON object" eval '[ "$CODE" = 0 ] && [ "$(jq -s length <<<"$OUT")" = 1 ]'
+same '["owner","pending","previous","blocked","split","in_progress","events"]' "$(jq -c keys_unsorted <<<"$OUT")" \
+    "owner: the fields of the answer, split added after blocked"
 same orca:term_a "$(jq -r .owner <<<"$OUT")" "owner: the claimant"
 check "owner: the repository from the config" grep -q 'issue view 1 -R acme/shop' "$FAKE/calls"
 thread agent:in-progress "$CLAIM_A" "$STALE_B" >"$FAKE/issue.json"

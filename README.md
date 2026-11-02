@@ -88,6 +88,7 @@ bin/activate                                   # проверенная копи
 | `agent-queue <команда очереди>` | `setup-labels`, `enqueue`, `list`, `has-work`, `claim`, `owner`, `salvage`, `block`, `release`, `merge-lock`, `review-check`, `test-result`, `merge`, `sync-main` — аргументы, коды и вывод как у `queue.sh` satu-plus (описание каждой — в начале `lib/queue.sh`) |
 | `agent-queue enqueue --kit <title> [file\|-]`, `list --kit` | то же в очереди самого кита из любого каталога: кит — проект списка `~/.config/agent-queue-kit/projects` с `project` `agent-queue-kit`; файл задачи ищется от текущего каталога |
 | `agent-queue enqueue-plan [--mvp <E>] [--autopilot] <файл>` | план MVP в очередь одним вызовом (раздел «Автопилот MVP»): задача «MVP» (метка `agent:mvp`, с `--autopilot` ещё `agent:autopilot`, без `agent` — координаторы её не берут), потом задачи плана в порядке зависимостей — обычные задачи очереди со строками `MVP: #E` и `Зависит от #N` с настоящими номерами — и чек-лист по этапам в задаче «MVP»; `--mvp <E>` — ещё задачи к открытой задаче «MVP» #E. Ответ — JSON `{mvp, mvp_created, autopilot, tasks, created, existing}`; код 4 — план или #E отклонены проверкой, ничего не создано; 1 — ошибка: та же команда ещё раз доставит недостающее, ничего не удвоив. Только в проекте текущего каталога, без `--kit` |
+| `agent-queue autopilot task\|decide\|split\|defer <issue> …` | координатор под автопилотом MVP (раздел «Автопилот MVP», [`docs/autopilot.md`](docs/autopilot.md#координатор-под-автопилотом)): `task <issue>` — под автопилотом ли задача (строка `MVP: #E`, #E — открытая задача «MVP» владельца с `agent:mvp` и `agent:autopilot`), JSON `{issue, mvp, autopilot, reason, part_of, attempts, packages, packages_in_task, owner_only}`, ничего не меняет; `decide <issue> <question\|package\|review> <файл\|->` — решение Fable комментарием «🤖 Решение по #N: …» в журнал задачи «MVP» и в задачу, каждый раз один; `split <issue> <файл\|->` — отдать на деление: комментарий «🤖 Отдано на деление …» с причиной и метка `agent:split` (создаётся при первой надобности) вместо `agent:in-progress`, часть разделённой задачи отклоняет; `defer <issue> [минуты]` — кончились лимиты агентов: «🤖 Отложено до <время UTC>» (60 минут) и снять `agent:in-progress`. Код 4 у `decide`, `split`, `defer` — задача не под автопилотом, ничего не изменено; 1 — ошибка (сбой `gh` или `jq` — никогда не «не под автопилотом») |
 | `agent-queue sync-main <owner>` | под блокировкой мержа `<owner>`: fast-forward основного чекаута, запись `last-sync.json`, в ответе — шаги `after_merge` (`steps`) и заметки (`notes`); незавершённое прошлое обновление доводится первым |
 | `agent-queue after-merge-done <owner> <SHA> [--failed <i>…]` | закрыть запись обновления после шагов; номера упавших шагов остаются в записи |
 | `agent-queue sync-open` | открытое обновление основного чекаута: `{record, abandoned}` (код 0), нет такого — код 3, ошибка (в том числе битый журнал) — код 1; брошенное (`abandoned`) `has-work` считает работой |
@@ -106,6 +107,13 @@ bin/activate                                   # проверенная копи
 Зависимость задачи — строка описания, которая начинается с `Зависит от #N` (или `Depends on #N`, номеров может быть
 несколько): пока такая задача открыта, задачу не берут, а `list` показывает `waits:#N`; «Связано с #N» задачу не держит.
 Правила — в `agent-queue enqueue --help` и в начале `lib/queue.sh`.
+
+`claim` и `has-work` не берут и задачу с меткой `agent:split` (отдана на деление, как `agent:blocked`), и отложенную:
+последний комментарий автора задачи, который начинается с «🤖 Отложено до <YYYY-MM-DDTHH:MM:SSZ>» (UTC), называет время,
+которое ещё не наступило (`list` показывает её с `deferred:<время>`). Пишет то и другое только автопилот
+(`autopilot split`, `autopilot defer`), поэтому очереди без автопилота работают как раньше. `owner` отвечает
+`{owner, pending, previous, blocked, split, in_progress, events}`: `blocked` — метка `agent:blocked` или `agent:split`
+(задачу ждёт не координатор), `split` — только `agent:split`.
 
 `merge` вдобавок отказывает (код 4) задаче, ветка которой меняет `.agent-queue/` (`check: config`: настройки очереди
 меняет только владелец), и любой задаче, пока открыта запись прошлого обновления основного чекаута (`check: pending`:
@@ -139,6 +147,7 @@ bin/activate                                   # проверенная копи
 | `automation` | `{name, trigger}` | да | — | навык, сторож |
 | `after_merge` | список шагов | нет | `[]` | `sync-main` |
 | `entry_rule` | `boost` или `files` | нет | `boost`, если в проекте есть `boost.json` | правило входа |
+| `worktree_dependencies` | `own` или `shared` | нет | `shared` | `autopilot task` (`packages_in_task`), навык: `own` — worktree задачи ставит свои зависимости (`orca.yaml` setup проекта) и не делит их с основным чекаутом, поэтому под автопилотом пакет ставится в задаче; `shared` — как раньше, новый пакет — блокировка |
 
 - `~` — домашний каталог. `<main>` в командах (`tests`, `after_merge`, `worktree_cleanup`) заменяется путём основного
   чекаута в одинарных кавычках оболочки, поэтому пробелы и кавычки в пути безопасны. Команды `after_merge` и
@@ -161,7 +170,8 @@ bin/activate                                   # проверенная копи
 
 ## Навык и правило входа
 
-Навык координатора — `skill/agent-queue/SKILL.md` с адаптером Orca `references/orca.md`; `agent-queue install` ставит
+Навык координатора — `skill/agent-queue/SKILL.md` с адаптером Orca `references/orca.md` и правилами автопилота
+`references/autopilot.md` (их координатор читает только для задачи под автопилотом MVP); `agent-queue install` ставит
 его пользовательским навыком Claude Code (`~/.claude/skills/agent-queue`). Навык работает только там, где в основном
 чекауте есть `.agent-queue/config.json`: все значения проекта он берёт из `agent-queue config`, правила для заданий
 исполнителю и ревьюеру — из `.agent-queue/task-rules.md` (вставляет его в задания целиком). Имя навыка отличается от
@@ -239,6 +249,17 @@ Codex, в том числе те, кто читает только репози�
 сбоя доставляет только недостающее. Ход автопилота целиком, формат плана, задача «MVP» и её машиночитаемые маркеры — в
 [`docs/autopilot.md`](docs/autopilot.md); следующие задачи плана дописывают туда свои части.
 
+Готова и четвёртая — координатор под автопилотом (навык, `skill/agent-queue/references/autopilot.md`). Задача со
+строкой `MVP: #E`, у которой #E открыта и с меткой `agent:autopilot`, вместо `agent:blocked` решается так: вопрос, на
+который не отвечают задача и документы, и пакет вне раздела «Пакеты» решает Claude Fable 5.1 с усилием `max` (подагент
+координатора) и пишет решение в журнал задачи «MVP»; ревью, не одобренное за допустимые раунды, — разбор Fable и ещё до 3
+раундов; конфликт ребейза — одна новая попытка от свежей базы; не сошлось и после этого (или 3 неудачи одного шага) —
+метка `agent:split`, задачу делит драйвер (задача 6); кончились лимиты агентов — отсрочка на час. Ключи, оплата,
+аккаунты, доступы, деплой, список «Только владелец», `.agent-queue/`, `bad-merge`, `pending` и сбои инфраструктуры —
+блокировка, как раньше; часть разделённой задачи второй раз не делится, а блокируется. Пакет ставится в задаче, только
+когда в конфиге проекта `worktree_dependencies: own`. Команды — `agent-queue autopilot task|decide|split|defer`,
+форматы комментариев — в [`docs/autopilot.md`](docs/autopilot.md#тексты-комментариев-автопилота).
+
 ## Сторож
 
 `agent-queue watchdog <основной чекаут>` замечает очередь, которая стоит, и показывает уведомление на рабочем столе
@@ -302,7 +323,7 @@ journalctl --user -u 'agent-queue-watchdog@*' -n 20
 | `reference/test-result.sh` | эталонная запись итога тестов (формат версии 3); ею же пишет итог очередь кита |
 | `<cache_dir>/last-sync.json` | последнее обновление основного чекаута: `{old, target, completed, planned, owner, started_at, steps, notes, failed, finished_at}` |
 | `<cache_dir>/last-claim` | время последнего `claim` (для сторожа) |
-| `skill/agent-queue/` | навык координатора и адаптер Orca |
+| `skill/agent-queue/` | навык координатора, адаптер Orca и правила координатора под автопилотом (`references/autopilot.md`) |
 | `skill/agent-queue-start/` | навык старта MVP нового проекта: вопросы, ТЗ, макет и план в `docs/mvp/`, ревью Codex, запуск `enqueue-plan` |
 | `templates/` | шаблоны для `init` и `rules`; `templates/mvp/` — для навыка старта |
 | `lib/rules.sh` | `agent-queue rules` |
@@ -311,7 +332,7 @@ journalctl --user -u 'agent-queue-watchdog@*' -n 20
 | `watchdog/` | `watchdog.sh` и шаблоны юнитов `agent-queue-watchdog@.service`, `.timer` |
 | `<cache_dir>/watchdog/` | журнал и состояние сторожа проекта |
 | `docs/test-result.md` | формат итога и как подключить запись к своей команде тестов (пример `Makefile`) |
-| `docs/autopilot.md` | автопилот MVP: ход целиком, формат плана `enqueue-plan`, задача «MVP» и её маркеры |
+| `docs/autopilot.md` | автопилот MVP: ход целиком, формат плана `enqueue-plan`, задача «MVP» и её маркеры, координатор под автопилотом и тексты его комментариев |
 | `tests/` | `run.sh` — все проверки, `full.sh` — они же с записью итога (`tests.full` очереди кита), `shellcheck.sh`, сценарии по командам |
 | `.agent-queue/`, `orca.yaml`, `CLAUDE.md`, `AGENTS.md` | очередь самого кита: конфиг и правила заданий, подготовка worktree Orca, правило входа (`entry_rule: files`) |
 | `VERSION` | коммит, из которого собрана копия (`git archive` подставляет его сам) |
