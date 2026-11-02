@@ -141,26 +141,38 @@ After a launch, offer the line for `.agent-queue/task-rules.md` as text:
 - MVP: ТЗ — docs/mvp/tz.md, план — docs/mvp/plan.md, макет — docs/mvp/maket/, решения владельца — docs/mvp/decisions.md. Задача со строкой «MVP: #<E>» читает их перед работой.
 ```
 
-AskUserQuestion: «Записать эту строку в .agent-queue/task-rules.md?» — «Да: записать, закоммитить и запушить в <base>» or «Нет: добавлю сам». Only on «Да», in one Bash call, under the merge lock, so that no coordinator updates the main checkout meanwhile (exit 2: a coordinator is merging — try again in a minute):
+AskUserQuestion: «Записать эту строку в .agent-queue/task-rules.md?» — «Да: записать, закоммитить и запушить в <base>» or «Нет: добавлю сам». Only on «Да», in one Bash call, under the merge lock, so that no coordinator updates the main checkout meanwhile. Every read of the checkout is checked on its own exit code before anything is compared: a failing git is an error, never a clean checkout or a matching commit, and nothing is written after it.
 
 ```bash
-M="<main checkout>"; Q="$HOME/.local/bin/agent-queue"; B="<base>"
+M="<main checkout>"; Q="$HOME/.local/bin/agent-queue"; B="<base>"; F=.agent-queue/task-rules.md
+cd "$M" || exit 1
 "$Q" merge-lock acquire agent-queue-start 60 || exit
 status=0
-{ git -C "$M" fetch -q origin "$B" && [ "$(git -C "$M" branch --show-current)" = "$B" ] && [ -z "$(git -C "$M" status --porcelain)" ] \
-    && [ "$(git -C "$M" rev-parse HEAD)" = "$(git -C "$M" rev-parse "origin/$B")" ]; } || status=2
-if [ "$status" = 0 ]; then
-    old="$(git -C "$M" rev-parse HEAD)"
-    [ -z "$(tail -c 1 "$M/.agent-queue/task-rules.md")" ] || printf '\n' >>"$M/.agent-queue/task-rules.md"
-    printf '%s\n' '<the line>' >>"$M/.agent-queue/task-rules.md"
-    git -C "$M" commit -q -m "<по-русски: task-rules — ссылка на docs/mvp/ (решение владельца)>" -- .agent-queue/task-rules.md \
-        && git -C "$M" push -q origin "HEAD:$B" || { status=1; git -C "$M" reset -q --hard "$old"; }
+error() { printf 'ERROR: %s\n' "$*" >&2; status=1; }
+if ! git -C "$M" fetch -q origin "$B"; then error "git fetch origin $B failed: nothing written"
+elif ! branch="$(git -C "$M" branch --show-current)"; then error "git branch --show-current failed: nothing written"
+elif ! dirty="$(git -C "$M" status --porcelain)"; then error "git status failed: nothing written"
+elif ! head="$(git -C "$M" rev-parse --verify HEAD)"; then error "git rev-parse HEAD failed: nothing written"
+elif ! base="$(git -C "$M" rev-parse --verify "origin/$B")"; then error "git rev-parse origin/$B failed: nothing written"
+elif ! tracked="$(git -C "$M" ls-tree --name-only "$head" -- "$F")"; then error "git ls-tree failed: nothing written"
+elif [ "$branch" != "$B" ] || [ -n "$dirty" ] || [ "$head" != "$base" ] || [ "$tracked" != "$F" ]; then status=2
+elif ! last="$(tail -c 1 -- "$F")" || ! { { [ -z "$last" ] || printf '\n'; } && printf '%s\n' '<the line>'; } >>"$F" \
+    || ! git -C "$M" commit -q -m "<по-русски: task-rules — ссылка на docs/mvp/ (решение владельца)>" -- "$F" \
+    || ! git -C "$M" push -q origin "HEAD:$B"; then
+    if git -C "$M" reset -q --hard "$head"; then error "$F not written or not pushed: the change is undone"
+    else error "$F not written or not pushed, and git reset --hard $head failed: the main checkout needs the owner"; fi
 fi
-"$Q" merge-lock release agent-queue-start
+"$Q" merge-lock release agent-queue-start || error "merge-lock release agent-queue-start failed"
 echo "status=$status"
+exit "$status"
 ```
 
-`status=0`: written and pushed. `status=2`: the main checkout is not on `<base>`, not clean or not at `origin/<base>` — nothing written: give the owner the line to add by hand. `status=1`: the push was refused and the commit undone — the same. Every other file of `.agent-queue/` stays the owner's.
+- `status=0`: written, committed and pushed.
+- `status=2`: checked, and the main checkout is not on `<base>`, not clean, not at `origin/<base>`, or `task-rules.md` is not a file of `<base>` — nothing written: give the owner the line to add by hand.
+- `status=1`: an error, its reason on stderr — git failed while the checkout was read (nothing written), the write, commit or push failed (the change undone: the checkout is back at the checked commit), or `merge-lock release` failed. Tell the owner the error and give the line as text. When the reset failed too, say so first: the main checkout holds a change or a commit no one pushed, and only the owner resolves it.
+- No `status=` line: `merge-lock acquire` did not take the lock — exit 2, a coordinator is merging: run the block again in a minute; exit 1, an error: tell the owner and give the line.
+
+Every other file of `.agent-queue/` stays the owner's.
 
 ## At the end
 
