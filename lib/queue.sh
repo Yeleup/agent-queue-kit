@@ -6,7 +6,7 @@
 #
 #   setup-labels                      create the queue labels if they are missing
 #   enqueue <title> [body-file|-]     create an issue in the queue (label `agent`), print its URL
-#   enqueue-plan [--mvp <E>] [--autopilot] <plan-file>
+#   enqueue-plan [--mvp <E> [--driver]] [--autopilot] <plan-file>
 #                                     put an MVP plan (a JSON file, docs/autopilot.md) into the queue: the «MVP» issue
 #                                     (label agent:mvp, with --autopilot also agent:autopilot, never `agent`; with --mvp
 #                                     the open MVP issue #E instead), the plan's tasks in dependency order (queue issues
@@ -14,8 +14,12 @@
 #                                     parts of the split task #N of #E), every task in the MVP's checklist; print JSON
 #                                     {mvp, mvp_created, autopilot, tasks, created, existing}; exit 4 when the plan or #E
 #                                     is refused (nothing created, reasons on stderr) — also when #E has agent:autopilot
-#                                     and the plan's keys new to #E would take it over the limit total of #E; after any
-#                                     other failure (exit 1) the same command creates only what is missing
+#                                     and the plan's keys new to #E would take it over the limit total of #E; with
+#                                     --driver (the driver of the autopilot, `autopilot divide`) exit 5, nothing created,
+#                                     when — read under its lock, right before anything is created — #E is not under the
+#                                     autopilot or has agent:blocked, or the part_of #N is not open with agent:split and
+#                                     without agent:blocked; after any other failure (exit 1) the same command creates
+#                                     only what is missing
 #   list                              show open queue issues with their state and open dependencies (waits:#N), a
 #                                     deferral (deferred:<time>) and a hold by the limits of an MVP (held:<limit>)
 #   has-work                          exit 0 if an issue can be claimed or an update of the main checkout was left
@@ -668,16 +672,44 @@ refuse() {
 }
 
 # check_part <plan> <E> <tasks of #E>: refuses (exit 4) a plan whose part_of is refused (part_problem). One read more,
-# only for a plan with part_of (the driver of the autopilot enqueues the parts of a split task with it).
+# only for a plan with part_of (the driver of the autopilot enqueues the parts of a split task with it); PART_TASK := that
+# issue as `gh api` JSON (check_driver reads it), nothing without part_of. In the shell of the command.
+PART_TASK=""
 check_part() {
     local part task problem
+    PART_TASK=""
     part="$(jq -r '.part_of // empty' <<<"$1")"
     [ -n "$part" ] || return 0
     task="$(issue_rest "$part")"
     [ -n "$task" ] || refuse "part_of: #$part is not an issue of $REPO."
+    PART_TASK="$task"
     problem="$(printf '%s\n' "$task" "$1" "$3" | plan_jq -r -s --argjson n "$part" --argjson mvp "$2" --arg owner "$OWNER" \
         '.[0] as $t | .[1] as $plan | .[2] as $others | part_problem($t; $plan; $others; $n; $mvp; $owner)')"
     [ -z "$problem" ] || refuse "$problem"
+}
+
+# check_driver <E> <MVP issue JSON>: enqueue-plan --driver — the driver of the autopilot enqueues the parts of a split
+# task only while it may: #E open, under the autopilot (agent:autopilot) and without agent:blocked, the part_of #N
+# (PART_TASK, once check_part has read it) open with agent:split and without agent:blocked. Read under the lock of
+# enqueue-plan, before anything is created: the owner may have switched the autopilot off while the driver waited for
+# the lock. Exit 5, nothing created, the reason on stderr. In the shell of the command.
+check_driver() {
+    local problem
+    problem="$(printf '%s\n' "$2" "${PART_TASK:-null}" | jq -r -s --argjson n "$1" --arg autopilot "$LABEL_AUTOPILOT" \
+        --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" '.[0] as $m | .[1] as $t | [$m.labels[]?.name] as $ml
+        | if $m.state != "open" then "the MVP issue #\($n) is closed"
+          elif ($ml | index($autopilot)) == null then "the MVP issue #\($n) has no label \($autopilot): the autopilot is off"
+          elif ($ml | index($blocked)) != null then "the MVP issue #\($n) has \($blocked): the driver waits for the owner"
+          elif $t == null then empty
+          else [$t.labels[]?.name] as $tl
+            | if $t.state != "open" then "the split task #\($t.number) is closed"
+              elif ($tl | index($split)) == null then "the split task #\($t.number) has no label \($split) any more: it was taken back"
+              elif ($tl | index($blocked)) != null then "the split task #\($t.number) has \($blocked): the owner decides about it"
+              else empty end
+          end')"
+    [ -n "$problem" ] || return 0
+    log "REFUSED: $problem. The driver of the autopilot enqueues nothing now (--driver): nothing was created."
+    answer 5
 }
 
 # The docs/mvp/ folder of the project on its base branch, linked from the MVP issue.
@@ -740,7 +772,7 @@ label_present() {
     gh label list -R "$REPO" --search "$1" --json name --jq ".[] | select(.name == \"$1\") | .name"
 }
 
-# enqueue-plan [--mvp <E>] [--autopilot] <plan-file>. The plan (format: lib/help.sh, docs/autopilot.md) is checked
+# enqueue-plan [--mvp <E> [--driver]] [--autopilot] <plan-file>. The plan (format: lib/help.sh, docs/autopilot.md) is checked
 # whole before anything is created: a refusal is exit 4 with nothing created. Then, under a lock of the clone, the
 # open MVP issue of the plan (or #E) and its tasks are read from every issue of the owner (owner_issues) — not from the
 # search index, which lags behind a create — the body of an existing MVP issue is checked with the new checklist items,
@@ -749,8 +781,8 @@ label_present() {
 # the same command again creates only what is missing, since every task carries its key and the MVP issue the id of its
 # plan. Prints {mvp, mvp_created, autopilot, tasks: {<key>: <number>}, created: [<key>], existing: [<key>]}.
 cmd_enqueue_plan() {
-    local usage="usage: agent-queue enqueue-plan [--mvp <E>] [--autopilot] <plan-file>"
-    local mvp="" with_mvp=false autopilot=no file="" raw plan listing mvp_json problem id="" found others dups numbers
+    local usage="usage: agent-queue enqueue-plan [--mvp <E> [--driver]] [--autopilot] <plan-file>"
+    local mvp="" with_mvp=false autopilot=no driver=no file="" raw plan listing mvp_json problem id="" found others dups numbers
     local order key title body url number current updated has_autopilot mvp_created=false created='[]'
     local existing='[]' to_create present known changed longest size part_of
     local -a labels
@@ -766,6 +798,10 @@ cmd_enqueue_plan() {
                 autopilot=yes
                 shift
                 ;;
+            --driver)
+                driver=yes
+                shift
+                ;;
             -?*) die "unknown option $1; $usage" ;;
             *)
                 [ -z "$file" ] && [ -n "$1" ] || die "$usage"
@@ -777,6 +813,8 @@ cmd_enqueue_plan() {
     [ -n "$file" ] || die "$usage"
     [ -z "$mvp" ] || [ "$autopilot" = no ] \
         || die "--autopilot labels a new MVP issue and does not go with --mvp: $LABEL_AUTOPILOT on #$mvp is set by the owner or the session."
+    [ "$driver" = no ] || [ -n "$mvp" ] \
+        || die "--driver goes with --mvp <E> only: the driver of the autopilot adds the parts of a split task to an MVP issue; $usage"
     [ -f "$file" ] && [ -r "$file" ] || die "Cannot read the plan file $file."
 
     # Parsed inside a try: invalid JSON is a refused plan, a failing jq an error.
@@ -814,6 +852,7 @@ cmd_enqueue_plan() {
     if [ -n "$mvp" ]; then
         mvp_json="$(issue_rest "$mvp")"
         [ -n "$mvp_json" ] || refuse "#$mvp is not an issue of $REPO."
+        [ "$driver" = no ] || check_driver "$mvp" "$mvp_json"
         problem="$(plan_jq -r --argjson n "$mvp" --arg owner "$OWNER" --arg label "$LABEL_MVP" 'mvp_problem($n; $owner; $label)' <<<"$mvp_json")"
         [ -z "$problem" ] || refuse "$problem"
         # #E is an issue of the owner: a listing without it is incomplete, and its tasks would read as missing.
@@ -826,6 +865,7 @@ cmd_enqueue_plan() {
         if [ "$with_mvp" = true ]; then
             check_plan "$plan" true "$mvp" "$(jq -c 'map(.key)' <<<"$others")"
             check_part "$plan" "$mvp" "$others"
+            [ "$driver" = no ] || check_driver "$mvp" "$mvp_json"
         fi
     fi
     numbers="$(jq -c 'map({key, value: .number}) | from_entries' <<<"$others")"

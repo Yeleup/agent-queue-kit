@@ -25,24 +25,29 @@
 #                                     renew the lease and post the mark «🤖 Драйвер: начат|закончен шаг «<step>»
 #                                     (<owner>).» in #E, once (<step>: «деление #<N>», «сводка», «приёмка <n>»); JSON
 #                                     {mvp, step, mark, posted}; exit 2 when another driver holds the lease, 4 (nothing
-#                                     posted) when start finds #E not under the autopilot or end finds no started step
+#                                     posted) when start finds #E not under the autopilot or blocked, or end finds no
+#                                     started step
 #   autopilot parts <issue> <answer-file|->
 #                                     check Fable's parts plan for the split of #N and save it once in the cache dir
 #                                     (keys split-<N>-<k>, part_of <N>, a line on the material): JSON {issue, mvp, file,
 #                                     saved, keys}; a plan saved already is kept, the answer is not read; exit 4 when #N
-#                                     is not handed over to splitting under the autopilot or is a part, 5 when the answer
-#                                     is refused (reasons on stderr); nothing saved then
+#                                     cannot be split now — it is closed, has no agent:split or has agent:blocked, is a
+#                                     part, or its MVP issue is not under the autopilot or is blocked —, 5 when the
+#                                     answer is refused (reasons on stderr); nothing saved then
 #   autopilot divide <issue>          split #N by its saved parts plan, each step once and in this order: the parts
-#                                     (enqueue-plan --mvp with part_of), the decision «🤖 Решение по #N: деление», the
-#                                     lines «Зависит от» of the tasks that depended on #N, its open pull request closed
-#                                     unmerged, #N closed with links to the parts; JSON {issue, mvp, parts, decision,
-#                                     dependents, prs, closed}; exit 3 when no parts plan is saved, 4 when #N is not
-#                                     handed over to splitting under the autopilot or is a part, 5 when the MVP issue
-#                                     refuses the parts (its limit total, its checklist; reasons on stderr): nothing
-#                                     changed by that run
+#                                     (enqueue-plan --mvp --driver with part_of), the decision «🤖 Решение по #N:
+#                                     деление», the lines «Зависит от» of the tasks that depended on #N, its open pull
+#                                     request closed unmerged, #N closed with links to the parts; #N and #E are read
+#                                     again before each step. JSON {issue, mvp, parts, decision, dependents, prs, closed,
+#                                     already_closed}; #N closed by an earlier divide: its parts, nothing changed. Exit 4
+#                                     when #N cannot be split now (as for parts; closed by anyone but the driver too) —
+#                                     before a later step: the steps done stay, nothing more is changed —; 3 when no
+#                                     parts plan is saved for a task that can be split now; 5 when the MVP issue refuses
+#                                     the parts (its limit total, its checklist; reasons on stderr): nothing changed by
+#                                     that run
 #   autopilot summary <mvp-issue>     post the daily summary «🤖 Сводка автопилота MVP #E …» when it is due — 24 hours
 #                                     after the last one, or after #E was created: JSON {mvp, posted, last, next}; exit 4
-#                                     when #E is not under the autopilot
+#                                     when #E is not under the autopilot or is blocked (read again right before posting)
 #   autopilot block <issue> <reason-file|->
 #                                     hand an MVP issue or a task of an MVP over to the owner: the reason as a comment
 #                                     (once), the label agent:blocked, agent:split and agent:in-progress removed; JSON
@@ -50,7 +55,10 @@
 #   autopilot automation              print the command that creates the driver's automation «<project>: автопилот»
 #
 # Every command changes GitHub only under the conditions it names; a failure of gh, git or jq is an error (exit 1; 2 for
-# has-work), never «no work», «not due», «free» or «refused». Formats of the marks, the summary and the comments:
+# has-work), never «no work», «not due», «free» or «refused»: the output of every gh, git or jq call is taken in an
+# assignment of its own and checked before it goes further, never inside an argument of printf or jq or a here-string,
+# where its failure would be lost. Texts that may be long (Fable's answer, a plan, a comment) reach jq through stdin or a
+# file, never an argument (one takes at most 128 KiB). Formats of the marks, the summary and the comments:
 # docs/autopilot.md, «Драйвер».
 
 # How long a lease of the driver holds without being renewed: a Fable run with effort max lasts well below it. The
@@ -97,6 +105,22 @@ def mvp_reason($n; $owner; $labels):
       elif .state != "open" then "the MVP issue #\($n) is closed"
       elif ($ml | index($labels.autopilot)) == null then "the MVP issue #\($n) has no label \($labels.autopilot): the autopilot is off"
       else null end;
+# mvp_reason, or agent:blocked on #E: the driver changes nothing while the owner decides.
+def driver_mvp_problem($n; $owner; $labels):
+    mvp_reason($n; $owner; $labels)
+    // (if ([.labels[]?.name] | index($labels.blocked)) != null
+        then "the MVP issue #\($n) has \($labels.blocked): the driver waits for the owner" else null end);
+# Over driver_task: why the driver may not split the task now, null when it may. $closed_ok: a task closed by the split
+# itself (its closing comment) passes — divide reports such a split as finished.
+def split_problem($closed_ok):
+    if (.autopilot | not) then "\(.reason): the driver does not split #\(.issue)."
+    elif .mvp_blocked then "the MVP issue #\(.mvp) has agent:blocked: the driver waits for the owner and splits nothing."
+    elif .part_of != null then "#\(.issue) is a part of the split task #\(.part_of): a part is never split again — block it (agent-queue autopilot block), the owner decides."
+    elif (.split | not) then "#\(.issue) has no label agent:split: it is not handed over to splitting."
+    elif .open and .blocked then "#\(.issue) has agent:blocked: the owner decides about it, the driver does not split it."
+    elif (.open | not) and ($closed_ok | not) then "#\(.issue) is closed: there is nothing to split."
+    elif (.open | not) and (.closed_by_split | not) then "#\(.issue) was closed, and not by a split of the driver: there is nothing to split."
+    else null end;
 # The last summary of #$n among its comments, null when none.
 def last_summary($owner; $prefix): [.[] | select(.user == $owner and ((.body // "") | startswith($prefix))) | .created_at] | max;
 # Over [MVP issue #$n as `gh api` JSON, its comments, the open issues of the owner (REST_ISSUE_JQ)]; $lease: {owner, age}
@@ -229,7 +253,15 @@ driver_owner_ok() {
     [[ "${1:-}" =~ ^[^[:space:]\(\)]+$ ]] || die "The owner of the lease is one word without spaces or parentheses (orca:\$ORCA_TERMINAL_HANDLE), got '${1:-}'."
 }
 
-driver_lease_file() { printf '%s/agent-autopilot-%s.lock\n' "$(common_dir)" "$1"; }
+# driver_lease_file <E>: the lease file of #E in the git common dir (its mutex lies next to it, driver_mutex_file). A
+# failing git is an error, never a lease file in «/» that reads as free.
+driver_lease_file() {
+    local dir
+    dir="$(common_dir)" || die "Could not read the git common dir (git rev-parse failed): the lease of MVP #$1 is not read."
+    [ -n "$dir" ] || die "git rev-parse printed no git common dir: the lease of MVP #$1 is not read."
+    printf '%s/agent-autopilot-%s.lock\n' "$dir" "$1"
+}
+driver_mutex_file() { printf '%s/agent-autopilot.mutex\n' "${1%/*}"; }
 
 # driver_lease_json <E>: {owner, age} (seconds since the lease was renewed) of the lease of #E, null when it is free; a
 # lease file that cannot be read is an error, never a free lease.
@@ -257,8 +289,9 @@ driver_lease_json() {
 # read-modify-write of it under a short flock, its mtime the lease. Exit 2 (the holder on stdout) while another owner
 # holds a lease renewed within DRIVER_LEASE_MINUTES; an older one is broken. Exit 3 for a lease file that cannot be read.
 driver_lease_try() {
-    local owner="$1" mvp="$2" lock holder mtime now
+    local owner="$1" mvp="$2" lock mutex holder mtime now
     lock="$(driver_lease_file "$mvp")"
+    mutex="$(driver_mutex_file "$lock")"
     (
         flock -w 120 7 || exit 1
         holder="$(read_lock_holder "$lock")" || exit 3
@@ -272,12 +305,13 @@ driver_lease_try() {
             log "Breaking the lease of MVP #$mvp held by '$holder': not renewed for $DRIVER_LEASE_MINUTES min."
         fi
         printf '%s\n' "$owner" >"$lock"
-    ) 7>"$(common_dir)/agent-autopilot.mutex"
+    ) 7>"$mutex"
 }
 
 # driver_lease <owner> <E>: takes or renews the lease; exit 2 (an answer) while another driver holds it.
 driver_lease() {
-    local holder status=0
+    local holder status=0 lock
+    lock="$(driver_lease_file "$2")"
     holder="$(driver_lease_try "$1" "$2")" || status=$?
     case "$status" in
         0) ;;
@@ -285,18 +319,19 @@ driver_lease() {
             log "The lease of MVP #$2 is held by '$holder', renewed within $DRIVER_LEASE_MINUTES min: another driver runs — this one stops here."
             answer 2
             ;;
-        3) die "Cannot read $(driver_lease_file "$2"): an unreadable lease is never taken for a free one." ;;
-        *) die "Could not take $(common_dir)/agent-autopilot.mutex." ;;
+        3) die "Cannot read $lock: an unreadable lease is never taken for a free one." ;;
+        *) die "Could not take the lease $lock (its mutex or the git common dir failed)." ;;
     esac
 }
 
 cmd_autopilot_lease() {
     local usage="usage: agent-queue autopilot lease acquire|release <owner> <mvp-issue>"
-    local action="${1:-}" owner="${2:-}" mvp="${3:-}" lock holder
+    local action="${1:-}" owner="${2:-}" mvp="${3:-}" lock mutex holder
     [ "$#" -eq 3 ] || die "$usage"
     driver_owner_ok "$owner"
     require_issue_number "$mvp"
     lock="$(driver_lease_file "$mvp")"
+    mutex="$(driver_mutex_file "$lock")"
     case "$action" in
         acquire)
             driver_lease "$owner" "$mvp"
@@ -310,7 +345,7 @@ cmd_autopilot_lease() {
                 [ "$holder" = "$owner" ] || die "The lease of MVP #$mvp is held by '$holder', not '$owner'."
                 rm -f "$lock"
                 log "The lease of MVP #$mvp released by $owner."
-            ) 7>"$(common_dir)/agent-autopilot.mutex"
+            ) 7>"$mutex"
             ;;
         *) die "$usage" ;;
     esac
@@ -366,7 +401,7 @@ driver_has_work_failed() {
 }
 
 cmd_autopilot_has_work() {
-    local listing numbers number json blocked lease fresh state work found=no
+    local listing numbers number json blocked lease fresh holder state work found=no
     [ "$#" -eq 0 ] || die "usage: agent-queue autopilot has-work"
     # One read when the project has no MVP issue under the autopilot: the precheck runs every 30 minutes everywhere.
     listing="$(driver_mvps)"
@@ -381,7 +416,8 @@ cmd_autopilot_has_work() {
         lease="$(driver_lease_json "$number")"
         fresh="$(jq -r --argjson s "$((DRIVER_LEASE_MINUTES * 60))" 'if . != null and .age < $s then "yes" else "no" end' <<<"$lease")"
         if [ "$fresh" = yes ]; then
-            log "MVP #$number: a driver holds its lease ($(jq -r .owner <<<"$lease")) — no second one."
+            holder="$(jq -r .owner <<<"$lease")"
+            log "MVP #$number: a driver holds its lease ($holder) — no second one."
             continue
         fi
         driver_open_load
@@ -417,15 +453,16 @@ cmd_autopilot_state() {
     printf '%s\n' "${states[@]}" | jq -c -s .
 }
 
-# driver_reason <E> <issue JSON>: why #E is not an MVP issue under the autopilot, nothing when it is.
+# driver_reason <E> <issue JSON>: why the driver may not act on #E — not an MVP issue under the autopilot, or blocked —,
+# nothing when it may.
 driver_reason() {
     local labels
     labels="$(limit_labels)"
-    driver_jq -r --argjson n "$1" --arg owner "$OWNER" --argjson labels "$labels" 'mvp_reason($n; $owner; $labels) // empty' <<<"$2"
+    driver_jq -r --argjson n "$1" --arg owner "$OWNER" --argjson labels "$labels" 'driver_mvp_problem($n; $owner; $labels) // empty' <<<"$2"
 }
 
-# driver_require_mvp <E> <issue JSON>: refuses (exit 4, the reason on stderr) when #E is not under the autopilot. In the
-# shell of the command: the code is the answer.
+# driver_require_mvp <E> <issue JSON>: refuses (exit 4, the reason on stderr) when #E is not under the autopilot or is
+# blocked. In the shell of the command: the code is the answer.
 driver_require_mvp() {
     local reason
     reason="$(driver_reason "$1" "$2")"
@@ -475,10 +512,16 @@ cmd_autopilot_step() {
     jq -cn --argjson mvp "$mvp" --arg step "$step" --arg mark "$action" '{mvp: $mvp, step: $step, mark: $mark, posted: true}'
 }
 
-# driver_task <issue>: the issue as the driver sees it — ap_state (no comments read) with {title, open, split (has
-# agent:split), deps (the numbers of its dependency lines)}.
+# The first words of the comment with which divide closes a split task (docs/autopilot.md, «Тексты комментариев
+# драйвера»): a closed task with it was closed by its split.
+DRIVER_CLOSED_PREFIX='🤖 Задача разделена драйвером автопилота MVP #'
+
+# driver_task <issue>: the issue as the driver sees it now — ap_state (no comments read) with {title, open, split (has
+# agent:split), blocked (has agent:blocked), mvp_blocked (its MVP issue has agent:blocked), closed_by_split (closed,
+# with the closing comment of divide; its comments are read only when it is closed), deps (the numbers of its
+# dependency lines)}.
 driver_task() {
-    local number="$1" task mvp_ref mvp_json=null
+    local number="$1" task mvp_ref mvp_json=null info open closed=false
     task="$(issue_rest "$number")"
     [ -n "$task" ] || die "#$number is not an issue of $REPO."
     mvp_ref="$(jq -r "$MVP_LINES_JQ"' mvp_ref // ""' <<<"$task")"
@@ -486,24 +529,45 @@ driver_task() {
         mvp_json="$(issue_rest "$mvp_ref")"
         [ -n "$mvp_json" ] || mvp_json=null
     fi
-    printf '%s\n' "$task" "$mvp_json" '[]' false \
+    info="$(printf '%s\n' "$task" "$mvp_json" '[]' false \
         | driver_jq -c -s --arg owner "$OWNER" --arg mvp_label "$LABEL_MVP" --arg autopilot_label "$LABEL_AUTOPILOT" \
-            '.[0] as $t | ap_state($owner; $mvp_label; $autopilot_label)
-             + {title: $t.title, open: ($t.state == "open"), split: (([$t.labels[]?.name] | index($split)) != null), deps: ($t | deps)}'
+            '.[0] as $t | .[1] as $m | ap_state($owner; $mvp_label; $autopilot_label)
+             + {title: $t.title, open: ($t.state == "open"), split: (([$t.labels[]?.name] | index($split)) != null),
+                blocked: (([$t.labels[]?.name] | index($blocked)) != null),
+                mvp_blocked: (($m // {}) | ([.labels[]?.name] | index($blocked)) != null), deps: ($t | deps)}')"
+    open="$(jq -r .open <<<"$info")"
+    if [ "$open" = false ] && [ -n "$mvp_ref" ]; then
+        closed="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate --jq '.[] | {user: .user.login, body}' \
+            | jq -s --arg owner "$OWNER" --arg prefix "$DRIVER_CLOSED_PREFIX$mvp_ref на части:" \
+                'any(.[]; .user == $owner and ((.body // "") | startswith($prefix)))')" \
+            || die "Could not read the comments of #$number (gh api failed)."
+    fi
+    jq -c --argjson closed "$closed" '. + {closed_by_split: $closed}' <<<"$info"
 }
 
-# driver_task_require <driver_task JSON>: refuses (exit 4) unless the issue is handed over to splitting (agent:split) under
-# the autopilot and is no part of a split one. In the shell of the command.
+# driver_task_require <driver_task JSON> <open|closed-ok> [<before what>]: refuses (exit 4) unless the driver may split
+# the issue now (split_problem): handed over to splitting (agent:split, no agent:blocked) under the autopilot of an MVP
+# issue that is not blocked, open (closed-ok: or closed by its split), no part of a split one. With <before what> —
+# divide between its steps — the steps done stay. In the shell of the command.
 driver_task_require() {
-    local problem
-    problem="$(jq -r 'if (.autopilot | not) then "\(.reason): the driver does not split #\(.issue)."
-        elif .part_of != null then "#\(.issue) is a part of the split task #\(.part_of): a part is never split again — block it (agent-queue autopilot block), the owner decides."
-        elif (.split | not) then "#\(.issue) has no label agent:split: it is not handed over to splitting."
-        else empty end' <<<"$1")"
-    if [ -n "$problem" ]; then
+    local problem closed_ok=false
+    [ "$2" != closed-ok ] || closed_ok=true
+    problem="$(driver_jq -r --argjson closed_ok "$closed_ok" 'split_problem($closed_ok) // empty' <<<"$1")"
+    [ -n "$problem" ] || return 0
+    if [ -n "${3:-}" ]; then
+        log "STOPPED before $3: $problem The steps done so far stay; nothing more is changed. Run autopilot divide again once the task can be split: it does only what is missing."
+    else
         log "REFUSED: $problem Nothing was changed."
-        answer 4
     fi
+    answer 4
+}
+
+# divide_allowed <N> <before what>: divide reads #N and its MVP issue again right before each of its changes; the owner
+# may have switched the autopilot off, blocked one of them or taken #N back meanwhile — then the run stops (exit 4).
+divide_allowed() {
+    local info
+    info="$(driver_task "$1")"
+    driver_task_require "$info" open "$2"
 }
 
 # The saved parts plan of a split task: written once, read by every later run (a resumed split never asks Fable again).
@@ -525,12 +589,12 @@ parts_refuse() {
 
 cmd_autopilot_parts() {
     local usage="usage: agent-queue autopilot parts <issue> <answer-file|->"
-    local number="${1:-}" source="${2:-}" info mvp file answer raw parsed others allowed salvage material plan problems
-    local wrapper dir tmp
+    local number="${1:-}" source="${2:-}" info mvp file answer raw parsed error others deps allowed known docs salvage
+    local material plan problems task title wrapper dir tmp
     [ "$#" -eq 2 ] || die "$usage"
     require_issue_number "$number"
     info="$(driver_task "$number")"
-    driver_task_require "$info"
+    driver_task_require "$info" open
     mvp="$(jq -r .mvp <<<"$info")"
     file="$(driver_parts_file "$number")"
     if [ -f "$file" ]; then
@@ -539,14 +603,19 @@ cmd_autopilot_parts() {
         return 0
     fi
     ap_text answer "$source"
-    # Parsed inside a try: invalid JSON is a refused answer, a failing jq an error.
-    raw="$(jq -c -n --arg text "$answer" 'try {plan: ($text | fromjson)} catch {error: (tostring | .[:300])}')"
+    # Parsed inside a try: invalid JSON is a refused answer, a failing jq an error. Through stdin: the answer may be
+    # longer than one argument takes (128 KiB).
+    raw="$(printf '%s' "$answer" | jq -c -R -s 'try {plan: fromjson} catch {error: (tostring | .[:300])}')"
     parsed="$(jq -r 'has("error")' <<<"$raw")"
-    [ "$parsed" = false ] || parts_refuse "the answer is not valid JSON: $(jq -r .error <<<"$raw")"
+    if [ "$parsed" != false ]; then
+        error="$(jq -r .error <<<"$raw")"
+        parts_refuse "the answer is not valid JSON: $error"
+    fi
     answer="$(jq -c .plan <<<"$raw")"
     others="$(driver_tasks_of "$mvp")"
     # A part depends only on closed tasks of the MVP, on those #N depends on and on the other parts.
-    allowed="$(jq -c --argjson deps "$(jq -c .deps <<<"$info")" --argjson n "$number" \
+    deps="$(jq -c .deps <<<"$info")"
+    allowed="$(jq -c --argjson deps "$deps" --argjson n "$number" \
         '[.[] | select(.number != $n and (.state == "CLOSED" or (.number as $x | $deps | index($x) != null))) | .key]' <<<"$others")"
     problems="$(driver_jq -r --argjson n "$number" --argjson min "$DRIVER_PARTS_MIN" --argjson max "$DRIVER_PARTS_MAX" \
         --argjson allowed "$allowed" 'parts_errors($n; $min; $max; $allowed)[]' <<<"$answer")"
@@ -564,16 +633,22 @@ cmd_autopilot_parts() {
         material+="."
     fi
     plan="$(driver_jq -c --argjson n "$number" --arg material "$material" 'parts_plan($n; $material)' <<<"$answer")"
-    problems="$(plan_jq -r --argjson with_mvp true --argjson mvp "$mvp" --argjson known "$(jq -c 'map(.key)' <<<"$others")" \
-        --argjson max "$BODY_MAX" --argjson in_progress "$MVP_IN_PROGRESS" --argjson per_day "$MVP_PER_DAY" --arg docs "$(mvp_docs_url)" \
+    known="$(jq -c 'map(.key)' <<<"$others")"
+    docs="$(mvp_docs_url)"
+    problems="$(plan_jq -r --argjson with_mvp true --argjson mvp "$mvp" --argjson known "$known" \
+        --argjson max "$BODY_MAX" --argjson in_progress "$MVP_IN_PROGRESS" --argjson per_day "$MVP_PER_DAY" --arg docs "$docs" \
         'plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day; $docs)' <<<"$plan")"
     [ -z "$problems" ] || parts_refuse "$problems"
-    problems="$(printf '%s\n' "$(issue_rest "$number")" "$plan" "$others" | plan_jq -r -s --argjson n "$number" --argjson mvp "$mvp" \
+    # #N read again for part_of as enqueue-plan checks it; a failed read is an error, never a refused answer.
+    task="$(issue_rest "$number")"
+    [ -n "$task" ] || die "#$number is not an issue of $REPO (any more): nothing was saved."
+    problems="$(printf '%s\n' "$task" "$plan" "$others" | plan_jq -r -s --argjson n "$number" --argjson mvp "$mvp" \
         --arg owner "$OWNER" '.[0] as $t | .[1] as $plan | .[2] as $others | part_problem($t; $plan; $others; $n; $mvp; $owner)')"
     [ -z "$problems" ] || parts_refuse "$problems"
-    wrapper="$(jq -c -n --argjson issue "$number" --argjson mvp "$mvp" --arg title "$(jq -r .title <<<"$info")" \
-        --argjson reasoning "$(jq -c .reasoning <<<"$answer")" --arg salvage "$salvage" --argjson plan "$plan" \
-        '{issue: $issue, mvp: $mvp, title: $title, reasoning: $reasoning, salvage: ($salvage | select(. != "") // null), plan: $plan}')"
+    title="$(jq -r .title <<<"$info")"
+    wrapper="$(printf '%s\n' "$answer" "$plan" | jq -c -s --argjson issue "$number" --argjson mvp "$mvp" --arg title "$title" \
+        --arg salvage "$salvage" \
+        '{issue: $issue, mvp: $mvp, title: $title, reasoning: .[0].reasoning, salvage: ($salvage | select(. != "") // null), plan: .[1]}')"
     # Written once: a link of a whole file, which fails when another run saved its plan first (that one is kept).
     dir="$(dirname "$file")"
     (umask 077 && mkdir -p "$dir")
@@ -602,10 +677,27 @@ driver_pr_comment_once() {
 
 cmd_autopilot_divide() {
     local usage="usage: agent-queue autopilot divide <issue>"
-    local number="${1:-}" file saved info mvp mvp_json others problem plan_file out status=0 parts body decision
-    local dependent dependents=() waiting current new prs pr closed_prs=() text_file task_state links branch
+    local number="${1:-}" info mvp closed others parts file saved saved_mvp plan branch mvp_json problem plan_file out
+    local status=0 part_list links body decision waiting dependent current old new dependents=() text_file prs
+    local pr closed_prs=() material task_state dependents_json prs_json
     [ "$#" -eq 1 ] || die "$usage"
     require_issue_number "$number"
+    # First whether #N can be split now: a split the owner took back (agent:blocked, agent:split removed, #N closed) or
+    # an MVP issue switched off or blocked is exit 4 — never «no plan», after which the driver would ask Fable again.
+    info="$(driver_task "$number")"
+    driver_task_require "$info" closed-ok
+    mvp="$(jq -r .mvp <<<"$info")"
+    closed="$(jq -r .closed_by_split <<<"$info")"
+    if [ "$closed" = true ]; then
+        # Closed by an earlier divide, which closes #N last: every step is done. Its parts come from the listing.
+        others="$(driver_tasks_of "$mvp")"
+        parts="$(jq -c --argjson n "$number" 'map(select(.part_of == $n) | {key, value: .number}) | from_entries' <<<"$others")"
+        log "#$number was split and closed by an earlier run: nothing is changed."
+        jq -c -n --argjson issue "$number" --argjson mvp "$mvp" --argjson parts "$parts" \
+            '{issue: $issue, mvp: $mvp, parts: $parts, decision: {posted: [], present: []}, dependents: [], prs: [], closed: true,
+              already_closed: true}'
+        return 0
+    fi
     file="$(driver_parts_file "$number")"
     if [ ! -f "$file" ]; then
         log "No parts plan of #$number is saved ($file): ask Fable, then agent-queue autopilot parts $number <answer>."
@@ -614,18 +706,17 @@ cmd_autopilot_divide() {
     saved="$(jq -c --argjson n "$number" 'if .issue == $n and (.mvp | type) == "number" and (.plan.tasks | type) == "array"
         and (.plan.part_of == $n) then . else error("not a parts plan of #\($n)") end' "$file")" \
         || die "$file is not a parts plan of #$number: remove it, and the next split asks Fable again."
-    info="$(driver_task "$number")"
-    driver_task_require "$info"
-    mvp="$(jq -r .mvp <<<"$info")"
-    [ "$(jq -r .mvp <<<"$saved")" = "$mvp" ] \
-        || die "$file names MVP #$(jq -r .mvp <<<"$saved"), #$number is a task of MVP #$mvp: remove the file, and the next split asks Fable again."
+    saved_mvp="$(jq -r .mvp <<<"$saved")"
+    [ "$saved_mvp" = "$mvp" ] \
+        || die "$file names MVP #$saved_mvp, #$number is a task of MVP #$mvp: remove the file, and the next split asks Fable again."
+    plan="$(jq -c .plan <<<"$saved")"
     branch="$(branch_for "$number")"
 
     # 1. The limit total of #E, before anything is created (enqueue-plan refuses it with the same code as a broken plan).
     mvp_json="$(issue_rest "$mvp")"
     [ -n "$mvp_json" ] || die "#$mvp is not an issue of $REPO."
     others="$(driver_tasks_of "$mvp")"
-    problem="$(printf '%s\n' "$mvp_json" "$(jq -c .plan <<<"$saved")" "$others" \
+    problem="$(printf '%s\n' "$mvp_json" "$plan" "$others" \
         | plan_jq -r -s --argjson n "$mvp" --arg label "$LABEL_AUTOPILOT" '.[1] as $plan | .[2] as $others | .[0] | total_problem($plan; $others; $n; $label)')"
     if [ -n "$problem" ]; then
         log "REFUSED: $problem"
@@ -634,21 +725,27 @@ cmd_autopilot_divide() {
     fi
 
     # 2. The parts, by enqueue-plan in a process of its own (its refusal is an exit code, not the end of this command).
+    # --driver: under its lock, right before it creates anything, it reads #E and #N again — the owner may switch the
+    # autopilot off while it waits for the lock.
     plan_file="$(mktemp)"
-    # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
-    trap 'rm -f "$plan_file" "${text_file:-}"; trap - RETURN' RETURN
-    jq .plan <<<"$saved" >"$plan_file"
-    out="$("$BASH" "$0" enqueue-plan --mvp "$mvp" "$plan_file")" || status=$?
+    printf '%s\n' "$plan" >"$plan_file"
+    out="$("$BASH" "$0" enqueue-plan --mvp "$mvp" --driver "$plan_file")" || status=$?
+    rm -f "$plan_file"
     case "$status" in
         0) ;;
         4)
             log "REFUSED: MVP #$mvp refuses the parts of #$number (the lines above): nothing was created; the owner fixes #$mvp."
-            rm -f "$plan_file"
             answer 5
+            ;;
+        5)
+            log "STOPPED before the parts: #$number or MVP #$mvp may no longer be split by the driver (the lines above). The steps done so far stay; nothing more is changed."
+            answer 4
             ;;
         *) die "enqueue-plan --mvp $mvp failed (exit $status): run autopilot divide $number again, it creates only what is missing." ;;
     esac
     parts="$(jq -c '.tasks' <<<"$out")"
+    part_list="$(jq -r '[.[]] | map("#\(.)") | join(", ")' <<<"$parts")"
+    [ -n "$part_list" ] || die "enqueue-plan named no part of #$number."
     links="$(jq -r --argjson parts "$parts" '[.plan.tasks[] | "#\($parts[.key]) «\(.title)»"] | join(", ")' <<<"$saved")"
 
     # 3. Fable's split in the decision log and in #N — the same text on every run.
@@ -656,6 +753,7 @@ cmd_autopilot_divide() {
         '"**Вопрос:** как разделить задачу #\($n) «\(.title)», отданную на деление (комментарий «🤖 Отдано на деление» в ней)?\n"
          + "**Решение:** разделить на \(.plan.tasks | length) части, которые вместе заново покрывают весь её объём: \($links). Задача #\($n) закрывается, зависевшие от неё задачи ждут части.\n"
          + "**Обоснование:** \(.reasoning | sub("\\s+$"; ""))"' <<<"$saved")"
+    divide_allowed "$number" "the decision «🤖 Решение по #$number: деление»"
     decision="$(decision_post "$number" "$mvp" деление "$body")"
 
     # 4. The tasks that depended on #N wait for its parts (while #N is open they wait anyway).
@@ -666,46 +764,62 @@ cmd_autopilot_divide() {
     for dependent in $waiting; do
         current="$(issue_rest "$dependent")"
         [ -n "$current" ] || continue
-        new="$(driver_jq -r --argjson n "$number" --arg parts "$(jq -r '[.[]] | map("#\(.)") | join(", ")' <<<"$parts")" \
-            'deps_rewrite($n; $parts)' <<<"$current")" || die "Could not rewrite the dependencies of #$dependent (jq failed)."
-        [ "$new" != "$(jq -r '.body // ""' <<<"$current")" ] || continue
+        new="$(driver_jq -r --argjson n "$number" --arg parts "$part_list" 'deps_rewrite($n; $parts)' <<<"$current")" \
+            || die "Could not rewrite the dependencies of #$dependent (jq failed)."
+        old="$(jq -r '.body // ""' <<<"$current")"
+        [ "$new" != "$old" ] || continue
+        divide_allowed "$number" "the dependencies of #$dependent"
         printf '%s\n' "$new" | gh issue edit "$dependent" -R "$REPO" --body-file - >/dev/null
         dependents+=("$dependent")
         log "#$dependent now waits for the parts of #$number."
     done
 
     # 5. The pull request of #N: closed without a merge, its branch kept as the material of the parts.
-    text_file="$(mktemp)"
-    printf '🤖 PR закрыт без мержа: задача #%s разделена драйвером автопилота MVP #%s на части %s. Ветка `%s` остаётся — материал частей.\n' \
-        "$number" "$mvp" "$(jq -r '[.[]] | map("#\(.)") | join(", ")' <<<"$parts")" "$branch" >"$text_file"
     prs="$(gh pr list -R "$REPO" --head "$branch" --state open --json number --jq '.[].number')"
     for pr in $prs; do
+        divide_allowed "$number" "closing pull request #$pr"
+        text_file="$(mktemp)"
+        printf '🤖 PR закрыт без мержа: задача #%s разделена драйвером автопилота MVP #%s на части %s. Ветка `%s` остаётся — материал частей.\n' \
+            "$number" "$mvp" "$part_list" "$branch" >"$text_file"
         driver_pr_comment_once "$pr" "$text_file"
+        rm -f "$text_file"
         gh pr close "$pr" -R "$REPO" >/dev/null
         closed_prs+=("$pr")
         log "PR #$pr of #$number closed without a merge; $branch kept."
     done
 
     # 6. #N closed, last, with the links to its parts.
-    printf '🤖 Задача разделена драйвером автопилота MVP #%s на части: %s. Задачи, которые от неё зависели, теперь ждут части. Сделанное здесь — материал частей, не основа: ветка `%s`%s.\n' \
-        "$mvp" "$links" "$branch" "$(jq -r 'if .salvage then " и сохранённая работа worktree — `issue-\(.issue)/\(.salvage)` в каталоге кэша очереди" else "" end' <<<"$saved")" >"$text_file"
+    material="$(jq -r 'if .salvage then " и сохранённая работа worktree — `issue-\(.issue)/\(.salvage)` в каталоге кэша очереди" else "" end' <<<"$saved")"
+    divide_allowed "$number" "closing #$number"
+    text_file="$(mktemp)"
+    printf '%s%s на части: %s. Задачи, которые от неё зависели, теперь ждут части. Сделанное здесь — материал частей, не основа: ветка `%s`%s.\n' \
+        "$DRIVER_CLOSED_PREFIX" "$mvp" "$links" "$branch" "$material" >"$text_file"
     comment_once "$number" "$text_file" >/dev/null
-    task_state="$(jq -r .state <<<"$(issue_rest "$number")")"
-    if [ "$task_state" = open ]; then
-        gh issue close "$number" -R "$REPO" --reason "not planned" >/dev/null
-        log "#$number closed: split into $(jq -r '[.[]] | map("#\(.)") | join(", ")' <<<"$parts")."
-    fi
+    rm -f "$text_file"
+    current="$(issue_rest "$number")"
+    [ -n "$current" ] || die "#$number is gone: it is not closed; run autopilot divide $number again."
+    task_state="$(jq -r .state <<<"$current")"
+    case "$task_state" in
+        open)
+            gh issue close "$number" -R "$REPO" --reason "not planned" >/dev/null
+            log "#$number closed: split into $part_list."
+            ;;
+        closed) ;;
+        *) die "Could not read the state of #$number (got '$task_state'): run autopilot divide $number again." ;;
+    esac
 
+    dependents_json="$(printf '%s\n' "${dependents[@]}" | jq -sc 'map(select(. != null))')"
+    prs_json="$(printf '%s\n' "${closed_prs[@]}" | jq -sc 'map(select(. != null))')"
     jq -c -n --argjson issue "$number" --argjson mvp "$mvp" --argjson parts "$parts" --argjson decision "$decision" \
-        --argjson dependents "$(printf '%s\n' "${dependents[@]}" | jq -sc 'map(select(. != null))')" \
-        --argjson prs "$(printf '%s\n' "${closed_prs[@]}" | jq -sc 'map(select(. != null))')" \
+        --argjson dependents "$dependents_json" --argjson prs "$prs_json" \
         '{issue: $issue, mvp: $mvp, parts: $parts, decision: {posted: $decision.posted, present: $decision.present},
-          dependents: $dependents, prs: $prs, closed: true}'
+          dependents: $dependents, prs: $prs, closed: true, already_closed: false}'
 }
 
 cmd_autopilot_summary() {
     local usage="usage: agent-queue autopilot summary <mvp-issue>"
-    local mvp="${1:-}" json comments now due labels questions='[]' blocked number question text tmp
+    local mvp="${1:-}" json comments now due due_now next labels questions=() questions_json blocked number question
+    local text tmp
     [ "$#" -eq 1 ] || die "$usage"
     require_issue_number "$mvp"
     json="$(issue_rest "$mvp")"
@@ -717,8 +831,11 @@ cmd_autopilot_summary() {
         --argjson s "$DRIVER_SUMMARY_SECONDS" --arg prefix "$DRIVER_SUMMARY_PREFIX" \
         '(.[1] | last_summary($owner; $prefix)) as $last | (($last // .[0].created_at) | fromdateiso8601 + $s) as $next
          | {last: $last, next: ($next | todate), due: ($now >= $next)}')"
-    if [ "$(jq -r .due <<<"$due")" != true ]; then
-        log "The summary of MVP #$mvp is not due before $(jq -r .next <<<"$due"): not posted."
+    # Plain assignments: a failing jq stops the command, never reads as «not due».
+    due_now="$(jq -r .due <<<"$due")"
+    if [ "$due_now" != true ]; then
+        next="$(jq -r .next <<<"$due")"
+        log "The summary of MVP #$mvp is not due before $next: not posted."
         jq -c --argjson mvp "$mvp" '{mvp: $mvp, posted: false, last, next}' <<<"$due"
         return 0
     fi
@@ -728,16 +845,23 @@ cmd_autopilot_summary() {
     blocked="$(plan_jq -r --argjson n "$mvp" --arg owner "$OWNER" --arg b "$LABEL_BLOCKED" \
         '.[] | select(task_of($n; $owner) and ([.labels[]?.name] | index($b)) != null) | .number' <<<"$DRIVER_OPEN")"
     for number in $blocked; do
-        # The question as its coordinator wrote it: the latest comment of the owner that is not a later note about the label.
+        # The question as its coordinator wrote it: the latest comment of the owner that is not a later note about the
+        # label. Kept in JSON from the start: a comment may be longer than one argument of jq takes.
         question="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate \
             --jq ".[] | select(.user.login == \"$OWNER\") | {body: (.body // \"\")}" \
-            | jq -r -s '[.[] | .body | select(startswith("🤖 Стоит метка") or startswith("🤖 Задачу ведёт") or startswith("🤖 Всё ещё в работе") | not)] | last // ""')" \
+            | jq -c -s --argjson n "$number" '{issue: $n, question: ([.[] | .body
+                | select(startswith("🤖 Стоит метка") or startswith("🤖 Задачу ведёт") or startswith("🤖 Всё ещё в работе") | not)] | last // "")}')" \
             || die "Could not read the comments of #$number (gh api failed)."
-        questions="$(jq -c --argjson n "$number" --arg q "$question" '. + [{issue: $n, question: $q}]' <<<"$questions")"
+        questions+=("$question")
     done
-    text="$(printf '%s\n' "$json" "$comments" "$DRIVER_OPEN" "$MVP_STATUS" "$LIMITS_RECENT" "$LIMITS_ACTIVE" "$LIMITS_MERGES" "$questions" \
+    questions_json="$(printf '%s\n' "${questions[@]}" | jq -c -s .)"
+    text="$(printf '%s\n' "$json" "$comments" "$DRIVER_OPEN" "$MVP_STATUS" "$LIMITS_RECENT" "$LIMITS_ACTIVE" "$LIMITS_MERGES" "$questions_json" \
         | driver_jq -r -s --argjson n "$mvp" --arg owner "$OWNER" --argjson labels "$labels" --argjson now "$now" \
             --argjson max "$BODY_MAX" --arg prefix "$DRIVER_SUMMARY_PREFIX" 'summary_text($n; $owner; $labels; $now; $max; $prefix)')"
+    # #E read again right before the post: the owner may have switched the autopilot off or blocked #E meanwhile.
+    json="$(issue_rest "$mvp")"
+    [ -n "$json" ] || die "#$mvp is not an issue of $REPO (any more): no summary posted."
+    driver_require_mvp "$mvp" "$json"
     tmp="$(mktemp)"
     # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
     trap 'rm -f "$tmp"; trap - RETURN' RETURN
@@ -786,10 +910,12 @@ shell_word() {
 }
 
 cmd_autopilot_automation() {
-    local template="$DRIVER_KIT/templates/orca-autopilot.txt"
+    local template="$DRIVER_KIT/templates/orca-autopilot.txt" name trigger main
     [ "$#" -eq 0 ] || die "usage: agent-queue autopilot automation"
     [ -f "$template" ] && [ -r "$template" ] || die "$template is missing or unreadable: the kit copy is incomplete."
-    jq -Rjs --arg name "$(shell_word "$AQ_PROJECT: автопилот")" --arg trigger "$(shell_word "$DRIVER_TRIGGER")" \
-        --arg main "$(shell_word "$AQ_MAIN")" \
+    name="$(shell_word "$AQ_PROJECT: автопилот")"
+    trigger="$(shell_word "$DRIVER_TRIGGER")"
+    main="$(shell_word "$AQ_MAIN")"
+    jq -Rjs --arg name "$name" --arg trigger "$trigger" --arg main "$main" \
         'gsub("\\{\\{name\\}\\}"; $name) | gsub("\\{\\{trigger\\}\\}"; $trigger) | gsub("\\{\\{main\\}\\}"; $main)' "$template"
 }

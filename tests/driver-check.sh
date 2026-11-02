@@ -13,8 +13,14 @@
 # parts, its draft pull request closed unmerged with the branch kept, other issues unchanged; a driver resuming after a
 # crash at any of these steps creates no second set of parts and posts no comment twice; a part is never split
 # again; the limit total refuses the parts with exit 5 and nothing created, and `autopilot block` hands the MVP issue
-# (or a part) to the owner; the daily summary (merged, in progress, blocked with the question, Fable's decisions, what
-# is left per stage, the limits), posted once a day; the command of the driver's automation.
+# (or a part) to the owner; a split the owner took back (agent:split removed, agent:blocked, closed) is exit 4 for
+# parts and divide — never «no plan», so a resumed driver ends the step without asking Fable —, also with a saved plan;
+# the autopilot switched off or #E or #N blocked while enqueue-plan waits for its lock (enqueue-plan --driver) or
+# between the steps of divide: nothing more is written; a valid answer longer than one argument takes; a failure of
+# gh or git where a command read it inside an argument before (the last read of the task in divide, its second read in
+# parts, the git common dir of the lease) is an error, never «closed», «refused» or «free»; the daily summary (merged,
+# in progress, blocked with the question, Fable's decisions, what is left per stage, the limits), posted once a day,
+# not after the autopilot was switched off meanwhile; the command of the driver's automation.
 #
 #   bash tests/driver-check.sh
 set -euo pipefail
@@ -35,12 +41,16 @@ cat >"$T/bin/gh" <<'EOF'
 # forms (`api repos/<repo>/issues/<n>` and its `/comments`, the listings `issues?state=…&labels=…&creator=…` with
 # pull requests, `issues/comments?…`, `pulls?…` from $FAKE/pulls.json) come from the same records; `since` is not
 # applied (a superset). $FAKE/fail is a regex: a matching call fails (exit 1, HTTP 502) and changes nothing.
+# $FAKE/before is sourced before a call is run (it may fail it), $FAKE/after after a call succeeded ($sub, $pos and
+# $body known): the owner acting between two calls of a command.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/calls"
 if [ -f "$FAKE/fail" ] && [[ "$*" =~ $(cat "$FAKE/fail") ]]; then
     echo "HTTP 502: Bad Gateway (fake)" >&2
     exit 1
 fi
+# shellcheck disable=SC1091 # written by the checks
+[ ! -f "$FAKE/before" ] || . "$FAKE/before"
 sub="${1:-} ${2:-}"
 shift 2 || shift "$#"
 jq_expr="" state=open title="" body_file="" body="" head="" reason="" labels=() add_labels=() remove_labels=() pos=()
@@ -156,8 +166,22 @@ case "$sub" in
         exit 99
         ;;
 esac
+# shellcheck disable=SC1091 # written by the checks
+[ ! -f "$FAKE/after" ] || . "$FAKE/after"
 EOF
 chmod +x "$T/bin/gh"
+# git as it is, but $FAKE/git-fail fails reading the git common dir inside lib/queue.sh — after the command started
+# (bin/agent-queue reads it too, to find the project).
+REAL_GIT="$(command -v git)"
+cat >"$T/bin/git" <<EOF
+#!/usr/bin/env bash
+if [ -f "\$FAKE/git-fail" ] && [[ " \$* " == *" --git-common-dir "* ]] && tr '\\0' ' ' <"/proc/\$PPID/cmdline" | grep -q 'lib/queue\\.sh'; then
+    echo "fatal: cannot read the git dir (fake)" >&2
+    exit 128
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$T/bin/git"
 export PATH="$T/bin:$PATH"
 
 CONFIG='{"version": 1, "project": "shop", "repo": "acme/shop", "tests": {"full": "make test"},
@@ -320,6 +344,17 @@ printf '^api repos/acme/shop/issues\\?state=open&creator' >"$FAKE/fail"
 run_aq autopilot has-work
 same 2 "$CODE" "gh fails reading the open issues: exit 2"
 rm -f "$FAKE/fail"
+: >"$FAKE/git-fail"
+run_aq autopilot has-work
+check "git fails reading the common dir of the lease after the start: exit 2, never a free lease in / (exit $CODE)" \
+    eval '[ "$CODE" = 2 ] && contains "$ERR" "git common dir"'
+run_aq autopilot state 41
+same 1 "$CODE" "… autopilot state: exit 1"
+run_aq autopilot lease acquire orca:term_a 41
+same 1 "$CODE" "… lease acquire: exit 1"
+rm -f "$FAKE/git-fail"
+run_aq autopilot has-work
+same 0 "$CODE" "git reads again: the work is seen"
 set_labels 41 agent:mvp,agent:autopilot,agent:blocked
 : >"$FAKE/calls"
 run_aq autopilot has-work
@@ -444,6 +479,30 @@ world
 set_labels 41 agent:mvp
 run_aq autopilot parts 44 "$T/answer.json"
 check "parts without agent:autopilot: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ]'
+world
+set_labels 41 agent:mvp,agent:autopilot,agent:blocked
+run_aq autopilot parts 44 "$T/answer.json"
+check "parts while the MVP issue is blocked: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ] && contains "$ERR" "waits for the owner"'
+world
+set_labels 44 agent,agent:split,agent:blocked
+run_aq autopilot parts 44 "$T/answer.json"
+check "parts for a task on splitting that the owner blocked: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ] && contains "$ERR" "owner decides"'
+world
+# The second read of #44 — parts reads it again for part_of — fails.
+cat >"$FAKE/before" <<'EOF'
+if [ "$*" = "api repos/acme/shop/issues/44" ]; then
+    seen=$(($(cat "$FAKE/seen" 2>/dev/null || echo 0) + 1))
+    echo "$seen" >"$FAKE/seen"
+    if [ "$seen" -ge 2 ]; then
+        echo "HTTP 502: Bad Gateway (fake)" >&2
+        exit 1
+    fi
+fi
+EOF
+run_aq autopilot parts 44 "$T/answer.json"
+check "gh fails reading #44 again: exit 1, an error and not a refused answer, nothing saved (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ ! -e "$PLAN" ] && not contains "$ERR" "REFUSED"'
+rm -f "$FAKE/before"
 
 echo "# divide: the parts, the decision, the dependents, the pull request, the original closed — in this order"
 world
@@ -558,6 +617,153 @@ check "divide without agent:autopilot: exit 4, nothing written" eval '[ "$CODE" 
 run_aq autopilot block 49 "$T/stop.md"
 same 4 "$CODE" "block of an issue that is neither an MVP issue nor its task: exit 4"
 
+echo "# a split taken back before its end mark: the next driver ends the step, never asks Fable again"
+# The driver blocked #44 (autopilot block: agent:blocked instead of agent:split) after Fable failed, and died before
+# its end mark; no parts plan is saved.
+world
+add_comment 41 owner '🤖 Сводка автопилота MVP #41 — вчера' "$(ago 2)"
+add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
+set_labels 44 agent,agent:blocked
+run_aq autopilot has-work
+check "the unfinished step is work (exit $CODE)" eval '[ "$CODE" = 0 ] && contains "$ERR" "unfinished"'
+: >"$FAKE/calls"
+run_aq autopilot divide 44
+check "divide: exit 4, the split taken back — not 3 «no plan» (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "agent:split"'
+run_aq autopilot parts 44 "$T/answer.json"
+check "parts: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ]'
+check "… nothing written" [ -z "$(writes)" ]
+run_aq autopilot state 41
+same 'true false []' "$(jq -c -r '"\(.autopilot) \(.blocked) \(.split)"' <<<"$OUT")" "the state: under the autopilot, not blocked, #44 not on splitting — the step is cancelled"
+printf 'Отменено: задача у владельца.\n' >"$T/end.md"
+run_aq autopilot step end orca:term_b 41 'деление #44' "$T/end.md"
+same '0 true' "$CODE $(jq -r .posted <<<"$OUT")" "the next driver ends the cancelled step"
+run_aq autopilot has-work
+same 1 "$CODE" "… and the step is no work any more"
+rm -f "$COMMON/agent-autopilot-41.lock"
+world
+set_labels 44 agent
+run_aq autopilot divide 44
+same 4 "$CODE" "the owner took the task back (agent:split removed): divide exit 4, not 3"
+world
+set_field 44 '.state = "CLOSED"'
+bash "$AQ" autopilot parts 43 "$T/answer.json" >/dev/null 2>&1 || true
+run_aq autopilot divide 44
+check "a task the owner closed, not the split: divide exit 4 (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "not by a split"'
+
+echo "# the owner blocks a task on splitting after its parts plan was saved: nothing is split"
+world
+bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
+add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
+set_labels 44 agent,agent:split,agent:blocked
+before_45="$(body_of 45)"
+: >"$FAKE/calls"
+run_aq autopilot divide 44
+check "divide of a task with agent:split and agent:blocked: exit 4, nothing written (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ] && [ "$(count_issues)" = 9 ] && contains "$ERR" "owner decides"'
+same "OPEN $before_45" "$(state_of 44) $(body_of 45)" "… #44 open, its dependents unchanged"
+set_labels 44 agent,agent:split
+run_aq autopilot divide 44
+same "0 CLOSED" "$CODE $(state_of 44)" "the owner removes agent:blocked: the same saved plan is divided"
+
+echo "# the autopilot switched off while enqueue-plan waits for its lock: no part is created"
+for change in 'set_labels 41 agent:mvp' 'set_labels 41 agent:mvp,agent:autopilot,agent:blocked' 'set_labels 44 agent,agent:split,agent:blocked'; do
+    world
+    bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
+    : >"$FAKE/calls"
+    : >"$T/hold"
+    flock "$COMMON/agent-enqueue-plan.lock" bash -c 'while [ -e "$0" ]; do sleep 0.1; done' "$T/hold" &
+    holder=$!
+    for _ in $(seq 100); do flock -n "$COMMON/agent-enqueue-plan.lock" true || break; sleep 0.1; done
+    bash "$AQ" autopilot divide 44 >"$T/out" 2>"$T/err" &
+    divider=$!
+    # The enqueue-plan of divide has started (its own login) and waits for the lock.
+    for _ in $(seq 300); do [ "$(grep -c '^api user' "$FAKE/calls")" -lt 2 ] || break; sleep 0.1; done
+    sleep 0.5
+    eval "$change"
+    rm -f "$T/hold"
+    wait "$holder"
+    code=0
+    wait "$divider" || code=$?
+    check "«$change» while enqueue-plan waits: divide exit 4, no part created, nothing written (exit $code; $(grep -m1 REFUSED "$T/err" || true))" \
+        eval '[ "$code" = 4 ] && [ "$(count_issues)" = 9 ] && [ -z "$(writes)" ] && grep -q "enqueues nothing now" "$T/err"'
+done
+world
+printf '{"part_of": 44, "tasks": [{"key": "split-44-1", "title": "t", "what": "w", "acceptance": ["Тест: a"], "stage": 2}]}\n' >"$T/parts.json"
+set_labels 41 agent:mvp
+run_aq enqueue-plan --mvp 41 --driver "$T/parts.json"
+same "5 9" "$CODE $(count_issues)" "enqueue-plan --driver without agent:autopilot on #41: exit 5, nothing created"
+run_aq enqueue-plan --driver "$T/parts.json"
+same "1 9" "$CODE $(count_issues)" "--driver without --mvp: exit 1"
+run_aq enqueue-plan --mvp 41 "$T/parts.json"
+same "0 10" "$CODE $(count_issues)" "without --driver the owner adds the parts as before, the autopilot off"
+
+echo "# the autopilot switched off or the MVP issue blocked between the steps of divide: nothing more is changed"
+world
+bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
+# The owner removes agent:autopilot right after the decision reached #44.
+cat >"$FAKE/after" <<'EOF'
+if [ "$sub" = "issue comment" ] && [ "${pos[0]}" = 44 ] && [[ "$body" == "🤖 Решение по #44"* ]]; then
+    jq 'map(if .number == 41 then .labels = [{name: "agent:mvp"}] else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
+    mv "$FAKE/i.tmp" "$FAKE/issues.json"
+    rm -f "$FAKE/after"
+fi
+EOF
+before_45="$(body_of 45)" before_47="$(body_of 47)"
+run_aq autopilot divide 44
+check "switched off after the decision: exit 4, stopped before the dependents (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && contains "$ERR" "STOPPED before the dependencies of #45"'
+same "$before_45|$before_47|OPEN|OPEN|11" "$(body_of 45)|$(body_of 47)|$(state_of 44)|$(state_of 48)|$(count_issues)" \
+    "… no dependent rewritten, #44 and its pull request open; the parts created before stay"
+set_labels 41 agent:mvp,agent:autopilot
+run_aq autopilot divide 44
+check "switched on again: divide finishes, no second set of parts, each comment once (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(count_issues)" = 11 ] && [ "$(state_of 44)" = CLOSED ] && [ "$(body_of 46 | grep Зависит)" = "Зависит от #50, #51" ] &&
+        [ "$(jq -r ".[] | select(.number == 41) | [.comments[].body | select(startswith(\"🤖 Решение по #44\"))] | length" "$FAKE/issues.json")" = 1 ]'
+world
+bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
+# The owner blocks #41 while the pull request of #44 is being closed.
+cat >"$FAKE/after" <<'EOF'
+if [ "$sub" = "pr comment" ]; then
+    jq 'map(if .number == 41 then .labels += [{name: "agent:blocked"}] else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
+    mv "$FAKE/i.tmp" "$FAKE/issues.json"
+    rm -f "$FAKE/after"
+fi
+EOF
+run_aq autopilot divide 44
+check "the MVP issue blocked meanwhile: exit 4 before #44 is closed, #44 open, no closing comment (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && contains "$ERR" "STOPPED before closing #44" && [ "$(state_of 44)" = OPEN ] && not contains "$(last_comment 44)" "Задача разделена"'
+
+echo "# a failed read of #44 before it is closed is an error, never «closed»"
+world
+bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
+cat >"$FAKE/after" <<'EOF'
+if [ "$sub" = "issue comment" ] && [ "${pos[0]}" = 44 ] && [[ "$body" == "🤖 Задача разделена"* ]]; then
+    printf '^api repos/acme/shop/issues/44$' >"$FAKE/fail"
+    rm -f "$FAKE/after"
+fi
+EOF
+run_aq autopilot divide 44
+check "gh fails on the last read of #44: exit 1, no answer «closed», #44 open (exit $CODE, $OUT)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ "$(state_of 44)" = OPEN ]'
+rm -f "$FAKE/fail"
+run_aq autopilot divide 44
+same "0 CLOSED 2 true false" "$CODE $(state_of 44) $(jq -r '.[] | select(.number == 44) | [.comments[].body | select(startswith("🤖 Решение по #44") or startswith("🤖 Задача разделена"))] | length' "$FAKE/issues.json") $(jq -r .closed <<<"$OUT") $(jq -r .already_closed <<<"$OUT")" \
+    "… the next divide closes it, each comment once"
+run_aq autopilot divide 44
+same '0 true {"split-44-1":50,"split-44-2":51}' "$CODE $(jq -r .already_closed <<<"$OUT") $(jq -c .parts <<<"$OUT")" "divide of #44 closed by its split: its parts, nothing changed"
+
+echo "# a valid answer longer than one argument takes (128 KiB) is saved and divided"
+world
+jq -n '{reasoning: "Три независимые части.", tasks: [range(3) as $i | {title: "Часть \($i + 1)", what: ("x" * 45000),
+    acceptance: ["Тест: часть \($i + 1) работает"], stage: 2}]}' >"$T/big.json"
+check "the answer is longer than 131072 bytes ($(wc -c <"$T/big.json"))" [ "$(wc -c <"$T/big.json")" -gt 131072 ]
+run_aq autopilot parts 44 "$T/big.json"
+check "parts of a big answer: exit 0, saved (exit $CODE, $(grep -m1 -E 'ERROR|REFUSED|long' <<<"$ERR" || true))" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -r .saved <<<"$OUT")" = true ]'
+run_aq autopilot divide 44
+check "divide of the big plan: exit 0, three parts, each body within 60000 characters (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq ".parts | length" <<<"$OUT")" = 3 ] && [ "$(count_issues)" = 12 ] && [ "$(body_of 52 | wc -m)" -le 60000 ] && [ "$(body_of 52 | wc -m)" -gt 45000 ]'
+
 echo "# summary: once a day, what was merged, what is in progress, blocked with the question, Fable, the stages, the limits"
 world
 set_labels 44 agent
@@ -592,6 +798,24 @@ printf '^api repos/acme/shop/pulls' >"$FAKE/fail"
 run_aq autopilot summary 41
 same "1 0" "$CODE $(comments_of 41)" "gh fails reading the merges: exit 1, no summary"
 rm -f "$FAKE/fail"
+world
+# The owner switches the autopilot off while the summary is being read.
+cat >"$FAKE/after" <<'EOF'
+if [[ "$sub" == "api repos/acme/shop/pulls?"* ]]; then
+    jq 'map(if .number == 41 then .labels = [{name: "agent:mvp"}] else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
+    mv "$FAKE/i.tmp" "$FAKE/issues.json"
+    rm -f "$FAKE/after"
+fi
+EOF
+run_aq autopilot summary 41
+same "4 0" "$CODE $(comments_of 41)" "the autopilot switched off while the summary was read: exit 4, not posted"
+world
+set_labels 41 agent:mvp,agent:autopilot,agent:blocked
+run_aq autopilot summary 41
+same "4 0" "$CODE $(comments_of 41)" "summary while the MVP issue is blocked: exit 4"
+run_aq autopilot step start orca:term_a 41 'сводка'
+same "4 0" "$CODE $(comments_of 41)" "step start while the MVP issue is blocked: exit 4, nothing posted"
+rm -f "$COMMON/agent-autopilot-41.lock"
 
 echo "# the command of the driver's automation"
 : >"$FAKE/calls"

@@ -284,7 +284,7 @@ done
 
 echo "# the help of enqueue-plan names its options, the fields of the plan and its exit codes"
 for want in --mvp --autopilot agent:mvp agent:autopilot "MVP: #E" "Зависит от #N, #M" owner_only limits depends_on packages \
-    stage "Код 0" "4 — план или #E отклонены" data_rule docs/autopilot.md part_of "Часть #N"; do
+    stage "Код 0" "4 — план или #E отклонены" data_rule docs/autopilot.md part_of "Часть #N" --driver "5 — с --driver"; do
     check "the help of enqueue-plan names «$want»" contains "${HELP[enqueue-plan]}" "$want"
 done
 
@@ -304,7 +304,8 @@ done
 echo "# the help of autopilot names the driver's subcommands, their codes and the comments they write"
 for want in "«<project>: автопилот»" "references/autopilot-driver.md" "🤖 Драйвер: начат шаг «<step>» (<owner>)." \
     "«деление #<N>», «сводка» или «приёмка <n>»" "🤖 Решение по #N: деление" "split-<N>-<k>" "код 2 сразу, без ожидания" \
-    "2 — GitHub или jq не" "Код 3 — плана" "5 — задача «MVP»" "через 24 часа после прошлой"; do
+    "2 — GitHub или jq не" "Код 3 — плана" "5 — задача «MVP»" "через 24 часа после прошлой" already_closed \
+    "перед каждым шагом #N и #E читаются заново" "--driver с part_of"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
 done
 for want in held:in_progress held:per_day held:limits; do

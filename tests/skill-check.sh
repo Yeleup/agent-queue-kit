@@ -315,7 +315,9 @@ for want in 'Agent tool with `model: fable`, `effort: max` and `subagent_type: g
     '"$Q" salvage <N>' '"$Q" autopilot divide <N>' '"$Q" autopilot parts <N>' 'Fable не отвечал: <причина>' \
     'A malformed plan never blocks the MVP and is never retried a third time' 'orca worktree rm --worktree path:<path> --run-hooks --json' \
     '#N is a part of the split task #P and is never split again' 'Task 7 of the autopilot fills this step' '"$Q" autopilot block <E> -' \
-    'You never write, commit, push or merge code'; do
+    'You never write, commit, push or merge code' \
+    '`"$Q" autopilot divide <N>` first, never Fable' 'and never ask Fable for it' 'Exit 4 → as exit 4 of c' \
+    '`autopilot` false or `blocked` true → stop here and change nothing more'; do
     check "the driver's reference says «$want»" grep -qF -- "$want" "$DRIVER"
 done
 check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks, the split and the summary" \

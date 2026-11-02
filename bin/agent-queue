@@ -202,7 +202,7 @@ agent-queue — очередь агентов проекта (README.md кита
 
   agent-queue setup-labels | enqueue <title> [file|-] | list | has-work | claim <owner> [issue]
               enqueue --kit <title> [file|-] | list --kit       (очередь самого кита)
-              enqueue-plan [--mvp <E>] [--autopilot] <plan-file>   (план MVP в очередь, docs/autopilot.md)
+              enqueue-plan [--mvp <E> [--driver]] [--autopilot] <plan-file>   (план MVP в очередь, docs/autopilot.md)
               owner <issue> [wait] | salvage <issue> | block <issue> <file|-> | release <issue>
               merge-lock acquire|release <owner> [wait] | review-check <file> <SHA> [issue]
               test-result <SHA> | merge <owner> <issue> <SHA> <review.json> <pr-body>
