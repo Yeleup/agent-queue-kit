@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# The local server of `agent-queue review-doc --pages` and `--dir` (lib/review-doc.sh) and the only way out of its review
-# browser.
+# The local server of `agent-queue review-doc --pages` and `--dir` (lib/review-doc.sh) and of `agent-queue review-app`
+# (lib/review-app.sh), and the only way out of their review browser.
 #
-#   python3 -I lib/review-doc-server.py [--idle <seconds>] <directory> [<host>:<port>...]
+#   python3 -I lib/review-doc-server.py [--idle <seconds>] [--forward <host>:<port>] <directory> [<host>:<port>...]
 #
 # Listens on 127.0.0.1 only, on a free port, and prints «Serving HTTP on 127.0.0.1 port <port>» once it does. It serves
 # the files of <directory> and never follows a symbolic link: <directory> is opened once at the start, and each request
@@ -15,6 +15,12 @@
 #   - a request for its own origin http://127.0.0.1:<port>/, in a proxy's absolute form or as a path, gets the file;
 #   - a CONNECT to one of the <host>:<port> given — how a browser sends https and every WebSocket through a proxy — is
 #     tunnelled to it;
+#   - with --forward <host>:<port> — the stand of `review-app`, a loopback address: <host> 127.0.0.1 or localhost — a
+#     request in absolute form for http://127.0.0.1:<port>/… or http://localhost:<port>/… goes on to <host>:<port>, any
+#     method that is an HTTP token (GET, POST, PROPFIND, …; the local copy answers every method but GET and HEAD with
+#     501, as before), as one request with «Connection: close» (the proxy headers dropped, the body of its
+#     Content-Length passed on, a chunked body refused with 411), and its answer comes back as it is; a CONNECT to
+#     either name on <port> (a WebSocket of the stand) is tunnelled to <host>:<port>;
 #   - anything else is answered 403 and goes nowhere: another host, another port of 127.0.0.1, localhost, plain http to
 #     an allowed host, another scheme. A redirect is no exception: the browser asks for its next hop the same way, and
 #     that request is checked like any other.
@@ -26,6 +32,7 @@ import http.server
 import io
 import os
 import posixpath
+import re
 import select
 import socket
 import stat
@@ -36,7 +43,9 @@ from http import HTTPStatus
 
 # Seconds without any data moving before a connection is dropped.
 IDLE = 300.0
-USAGE = "usage: review-doc-server.py [--idle <seconds>] <directory> [<host>:<port>...]"
+# A method of HTTP: a token (RFC 9110, 5.6.2).
+METHOD = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+USAGE = "usage: review-doc-server.py [--idle <seconds>] [--forward <host>:<port>] <directory> [<host>:<port>...]"
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -47,18 +56,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     # The descriptor of the directory served, opened at the start; the limit of a read or write (StreamRequestHandler).
     root = -1
     timeout = IDLE
+    # --forward: the stand (host, port) and the names a request for it may use ({("127.0.0.1", port), ("localhost",
+    # port)}); forwarding — this request goes on to the stand.
+    forward = None
+    stand = frozenset()
+    forwarding = False
 
     def parse_request(self):
+        self.forwarding = False
         if not super().parse_request():
             return False
         if self.command == "CONNECT":
             host, _, port = self.path.rpartition(":")
-            return (host.lower(), port) in self.allowed or self.refuse()
+            return (host.lower(), port) in self.allowed or (host.lower(), port) in self.stand or self.refuse()
         if self.path.startswith("/"):
             return True
         url = urllib.parse.urlsplit(self.path)
         if url.scheme == "http" and url.netloc == self.origin:
             self.path = urllib.parse.urlunsplit(("", "", url.path or "/", url.query, ""))
+            return True
+        host, _, port = url.netloc.lower().rpartition(":")
+        if url.scheme == "http" and (host, port) in self.stand:
+            self.path = urllib.parse.urlunsplit(("", "", url.path or "/", url.query, ""))
+            self.forwarding = True
             return True
         return self.refuse()
 
@@ -112,6 +132,75 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def not_found(self):
         self.send_error(HTTPStatus.NOT_FOUND, "File not found")
 
+    def do_GET(self):
+        if self.forwarding:
+            self.forward_request()
+        else:
+            super().do_GET()
+
+    def do_HEAD(self):
+        if self.forwarding:
+            self.forward_request()
+        else:
+            super().do_HEAD()
+
+    def other_method(self):
+        """Any method but GET, HEAD and CONNECT: the stand gets it; the local copy answers as http.server always did."""
+        if self.forwarding:
+            self.forward_request()
+        else:
+            self.send_error(HTTPStatus.NOT_IMPLEMENTED, f"Unsupported method ({self.command!r})")
+
+    def __getattr__(self, name):
+        """do_<METHOD> of every method that is an HTTP token (RFC 9110: POST, PUT, PATCH, DELETE, OPTIONS, the
+        methods of WebDAV, any other): other_method — http.server calls only the do_ methods it finds. Anything else is
+        not found, and http.server answers 501 as it always did."""
+        if name.startswith("do_") and METHOD.fullmatch(name[3:]):
+            return self.other_method
+        raise AttributeError(name)
+
+    def forward_request(self):
+        """The request to the stand as one request with «Connection: close»: its line in origin form, its headers but
+        those of the proxy hop, its body of Content-Length; then the answer of the stand back to the browser until the
+        stand closes. What the browser sends after the body is never read: it is no part of this request."""
+        if self.headers.get("Transfer-Encoding"):
+            self.send_error(411, "Length Required: agent-queue review-app passes a request body of Content-Length only")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length < 0:
+                raise ValueError(length)
+        except ValueError:
+            self.send_error(400, "Bad Content-Length")
+            return
+        host, port = self.forward
+        try:
+            upstream = socket.create_connection((host, port), timeout=self.timeout)
+        except OSError as error:
+            self.send_error(502, f"Cannot reach the stand {host}:{port}: {error}")
+            return
+        self.close_connection = True
+        with upstream:
+            try:
+                head = [f"{self.command} {self.path} {self.request_version}"]
+                head += [f"{name}: {value}" for name, value in self.headers.items()
+                         if name.lower() not in ("connection", "proxy-connection", "keep-alive", "proxy-authorization")]
+                head.append("Connection: close")
+                upstream.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+                while length > 0:
+                    data = self.rfile.read(min(length, 65536))
+                    if not data:
+                        return
+                    upstream.sendall(data)
+                    length -= len(data)
+                while True:
+                    data = upstream.recv(65536)
+                    if not data:
+                        return
+                    self.connection.sendall(data)
+            except OSError:
+                return
+
     def send_head(self):
         path = self.path.split("#", 1)[0].split("?", 1)[0]
         try:
@@ -154,6 +243,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_CONNECT(self):
         host, _, port = self.path.rpartition(":")
+        if (host.lower(), port) in self.stand and (host.lower(), port) not in self.allowed:
+            host, port = self.forward
         try:
             upstream = socket.create_connection((host.strip("[]"), int(port)), timeout=30)
         except (OSError, ValueError) as error:
@@ -208,13 +299,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 def main():
     args = sys.argv[1:]
     idle = IDLE
-    if args[:1] == ["--idle"]:
-        try:
-            idle = float(args[1])
-        except (IndexError, ValueError):
-            idle = 0
-        if not 0 < idle <= 86400:
-            sys.exit("review-doc-server.py: --idle needs a number of seconds above 0, a day at most.")
+    forward = None
+    while args[:1] in (["--idle"], ["--forward"]):
+        if args[0] == "--idle":
+            try:
+                idle = float(args[1])
+            except (IndexError, ValueError):
+                idle = 0
+            if not 0 < idle <= 86400:
+                sys.exit("review-doc-server.py: --idle needs a number of seconds above 0, a day at most.")
+        else:
+            host, _, port = (args[1] if len(args) > 1 else "").rpartition(":")
+            if host.lower() not in ("127.0.0.1", "localhost") or not port.isdigit() or not 0 < int(port) < 65536:
+                sys.exit("review-doc-server.py: --forward needs <host>:<port> of a stand on 127.0.0.1 or localhost.")
+            forward = (host.lower(), int(port))
         args = args[2:]
     if not args:
         sys.exit(USAGE)
@@ -233,6 +331,9 @@ def main():
     port = server.server_address[1]
     Handler.origin = f"127.0.0.1:{port}"
     Handler.allowed = frozenset(allowed)
+    if forward is not None:
+        Handler.forward = forward
+        Handler.stand = frozenset({("127.0.0.1", str(forward[1])), ("localhost", str(forward[1]))})
     print(f"Serving HTTP on 127.0.0.1 port {port}", flush=True)
     server.serve_forever()
 

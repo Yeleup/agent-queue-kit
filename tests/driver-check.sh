@@ -21,7 +21,23 @@
 # gh or git where a command read it inside an argument before (the last read of the task in divide, its second read in
 # parts, the git common dir of the lease) is an error, never «closed», «refused» or «free»; the daily summary (merged,
 # in progress, blocked with the question, Fable's decisions, what is left per stage, the limits), posted once a day,
-# not after the autopilot was switched off meanwhile; the command of the driver's automation.
+# not after the autopilot was switched off meanwhile; the command of the driver's automation; the acceptance — the
+# driver's worktree at a freshly fetched origin/<base> prepared by autopilot.app.setup (a fresh one each time, a failing
+# setup named, --remove; no GitHub call), `autopilot acceptance` (the running step, its outcome, the rounds of the cycle,
+# the stand and the criteria for review-app), a round of fixes (the answer checked and saved once, the tasks of the
+# same MVP with keys accept-<n>-<k> in the checklist, the round comment once; a resumed driver creates and posts nothing
+# twice, also after a failed comment), a second round, the stop after two (blocked, resume refused until a task is
+# added), the owner's remarks enqueued with --mvp and resume, a new cycle of rounds, ready (the stand and what the owner
+# may do, blocked, posted once) and accept (refused before the ready of the current tasks; agent:autopilot removed before
+# #E is closed, the comment once, a repeat after a failed close finishes, after success changes nothing); refusals —
+# malformed answers, the limit total, a blocked #E, a task open, no autopilot.app, the autopilot switched off between the
+# ready comment and the label, gh failing; a driver that crashed between the ready or stop comment and agent:blocked —
+# the resumed one runs the same command without a text: one comment, #E blocked, the step ended; not once a task was
+# added since; the stand of the ready comment with <main> in its commands — "$M", set by the block itself, which run
+# as published from another checkout of the clone starts and stops the stand in the main checkout, no local path
+# posted; accept — jq failing on the labels to remove is an error before any write; a task added in another clone or
+# reopened between its writes stops it (exit 4) before the comment or the close, #E stays open; it waits for an
+# enqueue-plan of this clone that holds the lock.
 #
 #   bash tests/driver-check.sh
 set -euo pipefail
@@ -858,5 +874,418 @@ for want in "orca automations create --name 'shop: автопилот' --trigger
     check "automation prints «$want»" contains "$OUT" "$want"
 done
 check "the reference the prompt names exists" [ -f "$KIT_ROOT/skill/agent-queue/references/autopilot-driver.md" ]
+
+echo "# acceptance: the driver's worktree at origin/<base>, prepared by autopilot.app.setup"
+world
+APP_CONFIG="$(jq '.autopilot = {app: {setup: "printf ready >prepared.txt", up: "make up", url: "http://127.0.0.1:8080", down: "make down"}}' <<<"$CONFIG")"
+printf '%s\n' "$APP_CONFIG" >"$T/shop/.agent-queue/config.json"
+git commit -qam "the stand of the acceptance"
+git push -q origin master
+TREE="$T/cache/autopilot/acceptance-41"
+: >"$FAKE/calls"
+run_aq autopilot worktree 41
+check "worktree: exit 0, the path, at origin/master (exit $CODE, $ERR)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -r .path <<<"$OUT")" = "$TREE" ] && [ "$(jq -r .sha <<<"$OUT")" = "$(git rev-parse origin/master)" ]'
+check "worktree: detached, prepared by setup, known to git" \
+    eval '[ "$(git -C "$TREE" rev-parse --abbrev-ref HEAD)" = HEAD ] && [ "$(cat "$TREE/prepared.txt")" = ready ] && git worktree list --porcelain | grep -qxF "worktree $TREE"'
+check "worktree reads no GitHub" [ ! -s "$FAKE/calls" ]
+printf 'left\n' >"$TREE/left-over.txt"
+run_aq autopilot worktree 41
+check "worktree again: a fresh one, what the earlier run left is gone (exit $CODE)" eval '[ "$CODE" = 0 ] && [ ! -e "$TREE/left-over.txt" ] && [ -f "$TREE/prepared.txt" ]'
+run_aq autopilot worktree 41 --remove
+same "0 true" "$CODE $(jq -r .removed <<<"$OUT")" "worktree --remove: removed"
+check "… the directory and the worktree are gone" eval '[ ! -e "$TREE" ] && ! git worktree list --porcelain | grep -qxF "worktree $TREE"'
+run_aq autopilot worktree 41 --remove
+same "0 false" "$CODE $(jq -r .removed <<<"$OUT")" "worktree --remove again: nothing to remove"
+printf '%s\n' "$(jq '.autopilot.app.setup = "echo cannot >&2; exit 7"' <<<"$APP_CONFIG")" >"$T/shop/.agent-queue/config.json"
+run_aq autopilot worktree 41
+check "setup fails: exit 1, its code named, the worktree kept for a look (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "autopilot.app.setup failed (exit 7)" && [ -d "$TREE" ]'
+run_aq autopilot worktree 41 --remove
+printf '%s\n' "$APP_CONFIG" >"$T/shop/.agent-queue/config.json"
+
+# sorted_labels <number>: its labels by name (the fake gh sorts them on every edit).
+sorted_labels() { jq -r --argjson n "$1" '.[] | select(.number == $n) | [.labels[].name] | sort | join(",")' "$FAKE/issues.json"; }
+# idle_driver: the driver released its lease, as it does at the end of its run (has-work skips a fresh lease).
+idle_driver() { rm -f "$COMMON/agent-autopilot-41.lock"; }
+# acceptance_world: world with every task of #41 closed — «приёмка 5» due — and the criteria in #41.
+acceptance_world() {
+    world
+    for n in 43 44 45 46; do set_field "$n" '.state = "CLOSED"'; done
+    set_labels 44 agent
+    set_field 41 '.body |= sub("## Только владелец"; "## Критерии приёмки MVP\n\nПокупатель выбирает букет и оформляет заказ.\n\n## Только владелец")'
+    : >"$FAKE/calls"
+}
+cat >"$T/fixes.json" <<'EOF'
+{"summary": "Полные тесты прошли. Приёмка Codex: корзина пустеет после обновления страницы, ошибка оплаты не показана.",
+ "tasks": [
+   {"title": "Корзина после обновления страницы", "what": "Корзина хранится в сессии и переживает обновление страницы.",
+    "acceptance": ["Тест: букет в корзине остаётся после обновления страницы"]},
+   {"title": "Сообщение об ошибке оплаты", "what": "При отказе оплаты страница заказа показывает причину.",
+    "acceptance": ["Тест: отказ оплаты показывает сообщение"], "depends_on": [1], "stage": 2}]}
+EOF
+printf '{"summary": "Тесты прошли; Codex: фильтр каталога.", "tasks": [{"title": "Фильтр каталога", "what": "Фильтр по цене.", "acceptance": ["Тест: фильтр по цене"]}]}\n' >"$T/fixes-1.json"
+
+echo "# acceptance: where it stands, read only"
+acceptance_world
+run_aq autopilot acceptance 41
+same '{"step":"приёмка 5","tasks":5,"all_closed":true,"open":[],"started":false,"ended":false,"rounds":2,"failed":[],"outcome":null,"round":1,"exhausted":false,"saved":null,"url":"http://127.0.0.1:8080"}' \
+    "$(jq -c '{step, tasks, all_closed, open, started, ended, rounds, failed, outcome, round, exhausted, saved, url: .app.url}' <<<"$OUT")" \
+    "acceptance: the step of five tasks, nothing done, round 1 of 2, the stand of the config (exit $CODE)"
+check "acceptance: request holds the criteria and the list «Только владелец» of #41" \
+    eval 'contains "$(jq -r .request <<<"$OUT")" "$(printf "## Критерии приёмки MVP\n\nПокупатель выбирает букет и оформляет заказ.\n\n## Только владелец\n\n- Домен и почта")"'
+check "acceptance changes nothing" [ -z "$(writes)" ]
+
+echo "# acceptance fixes: a round of new tasks, each write once"
+run_aq autopilot acceptance 41 fixes "$T/fixes.json"
+same "4 0 9" "$CODE $(comments_of 41) $(count_issues)" "fixes before the step started: exit 4, nothing written"
+run_aq autopilot step start orca:term_a 41 'приёмка 5'
+: >"$FAKE/calls"
+run_aq autopilot acceptance 41 fixes "$T/fixes.json"
+same '0 {"accept-5-1":50,"accept-5-2":51} 1 posted' "$CODE $(jq -c .tasks <<<"$OUT") $(jq -r .round <<<"$OUT") $(jq -r .comment <<<"$OUT")" \
+    "fixes: the tasks #50 and #51, round 1, the round comment posted (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+check "the tasks are tasks of the MVP: «MVP: #41», their keys, the last stage; the second waits for the first" \
+    eval 'contains "$(body_of 50)" "<!-- agent-queue:mvp-task mvp=41 key=accept-5-1 stage=2 -->" && contains "$(body_of 50)" "MVP: #41" && contains "$(body_of 51)" "Зависит от #50" && [ "$(labels_of 50)" = agent ]'
+check "the checklist of #41 lists #50 and #51" eval 'contains "$(body_of 41)" "- [ ] #50 Корзина после обновления страницы <!-- agent-queue:item key=accept-5-1 -->"'
+same "🤖 Приёмка MVP не прошла: раунд 1 из 2 (шаг «приёмка 5»). Что не прошло, стало задачами этого MVP: #50 «Корзина после обновления страницы», #51 «Сообщение об ошибке оплаты». Когда они закрыты, драйвер проведёт приёмку снова." \
+    "$(last_comment 41 | head -n 1)" "the round comment names the round, the step and the tasks"
+check "… with the summary of what failed" contains "$(last_comment 41)" "ошибка оплаты не показана"
+check "the tasks are saved in the cache" [ -f "$T/cache/autopilot/acceptance-41-5.json" ]
+before="$(comments_of 41)"
+run_aq autopilot acceptance 41 fixes "$T/fixes-1.json"
+same "0 present 51 $before" "$CODE $(jq -r .comment <<<"$OUT") $(jq -r 'map(.number) | max' "$FAKE/issues.json") $(comments_of 41)" \
+    "fixes again with another answer (a resumed driver): the saved tasks, no new issue, no second comment"
+run_aq autopilot acceptance 41
+same 'приёмка 7 приёмка 5 fixes 1 ["accept-5-1","accept-5-2"]' "$(jq -r '"\(.step) \(.running) \(.outcome) \(.round) \(.saved.keys | tojson)"' <<<"$OUT")" \
+    "acceptance: seven tasks now, the running step is still «приёмка 5», its outcome fixes"
+run_aq autopilot acceptance 41 ready -  <<<"Готово."
+same "4 $before" "$CODE $(comments_of 41)" "ready after fixes of the same step: exit 4, nothing posted"
+run_aq autopilot step end orca:term_a 41 'приёмка 5' - <<<"Раунд 1: #50, #51."
+idle_driver
+run_aq autopilot state 41
+same 'false ["summary"]' "$(jq -c '.acceptance.due, .work' <<<"$OUT" | paste -sd ' ')" "the fixes are open: no acceptance due, only the daily summary"
+
+echo "# a second round once the fixes are closed; the third failure stops"
+for n in 50 51; do set_field "$n" '.state = "CLOSED"'; done
+idle_driver
+run_aq autopilot has-work
+check "the fixes closed: the acceptance of seven tasks is due (exit $CODE)" eval '[ "$CODE" = 0 ] && contains "$ERR" acceptance'
+run_aq autopilot acceptance 41
+same 'приёмка 7 2 1 false' "$(jq -r '"\(.step) \(.round) \(.failed | length) \(.exhausted)"' <<<"$OUT")" "acceptance of seven tasks: round 2, one failed round"
+run_aq autopilot step start orca:term_a 41 'приёмка 7'
+run_aq autopilot acceptance 41 fixes "$T/fixes-1.json"
+same '0 {"accept-7-1":52} 2' "$CODE $(jq -c .tasks <<<"$OUT") $(jq -r .round <<<"$OUT")" "round 2: one task (exit $CODE)"
+run_aq autopilot step end orca:term_a 41 'приёмка 7' - <<<"Раунд 2."
+set_field 52 '.state = "CLOSED"'
+run_aq autopilot step start orca:term_a 41 'приёмка 8'
+run_aq autopilot acceptance 41
+same 'true 3' "$(jq -r '"\(.exhausted) \(.round)"' <<<"$OUT")" "the eighth task closed: both rounds used, a failure now stops"
+before="$(count_issues)"
+run_aq autopilot acceptance 41 fixes "$T/fixes-1.json"
+same "4 $before" "$CODE $(count_issues)" "fixes after the two rounds: exit 4, no task"
+run_aq autopilot acceptance 41 stop - <<<"Остаётся: фильтр каталога не работает на телефоне."
+same '0 posted true' "$CODE $(jq -r .comment <<<"$OUT") $(jq -r .blocked <<<"$OUT")" "stop: the comment, #41 blocked (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+check "the stop comment: the rounds, the step, the remainder, what the owner may do" \
+    eval 'contains "$(last_comment 41)" "🤖 Приёмка MVP не прошла за 2 раунда (шаг «приёмка 8»)" && contains "$(last_comment 41)" "фильтр каталога" && contains "$(last_comment 41)" "agent-queue autopilot resume 41"'
+check "#41 has agent:blocked and keeps agent:autopilot" eval '[ "$(sorted_labels 41)" = "agent:autopilot,agent:blocked,agent:mvp" ]'
+before="$(comments_of 41)"
+run_aq autopilot step end orca:term_a 41 'приёмка 8' - <<<"Остановлено: 2 раунда."
+idle_driver
+run_aq autopilot has-work
+same 1 "$CODE" "#41 blocked after the stop: no work"
+run_aq autopilot resume 41
+same "4 agent:autopilot,agent:blocked,agent:mvp" "$CODE $(sorted_labels 41)" "resume with no new task since the stop: exit 4, still blocked"
+
+echo "# the owner's remarks: tasks of the same MVP, resume, a new cycle of rounds, ready, accept"
+printf '{"tasks": [{"key": "owner-filter", "title": "Фильтр каталога на телефоне", "what": "Фильтр помещается в экран 390.", "acceptance": ["Тест: фильтр на 390"], "stage": 2}]}\n' >"$T/remarks.json"
+run_aq enqueue-plan --mvp 41 "$T/remarks.json"
+same "0 53" "$CODE $(jq -r '.tasks["owner-filter"]' <<<"$OUT")" "the session enqueues the remarks: #53"
+run_aq autopilot resume 41
+same '0 true agent:autopilot,agent:mvp' "$CODE $(jq -r .unblocked <<<"$OUT") $(sorted_labels 41)" "resume: agent:blocked removed"
+run_aq autopilot resume 41
+same '0 false' "$CODE $(jq -r .unblocked <<<"$OUT")" "resume again: not blocked, nothing changed"
+set_field 53 '.state = "CLOSED"'
+run_aq autopilot acceptance 41
+same 'приёмка 9 1 0 false' "$(jq -r '"\(.step) \(.round) \(.failed | length) \(.exhausted)"' <<<"$OUT")" "after the stop a new cycle: round 1 again"
+run_aq autopilot accept 41
+same "4 agent:autopilot,agent:mvp" "$CODE $(sorted_labels 41)" "accept before the Codex acceptance passed: exit 4, nothing changed"
+run_aq autopilot acceptance 41 ready - <<<"Тесты и приёмка Codex прошли."
+same 4 "$CODE" "ready before the step started: exit 4"
+run_aq autopilot step start orca:term_a 41 'приёмка 9'
+: >"$FAKE/calls"
+run_aq autopilot acceptance 41 ready - <<<"Полные тесты прошли; Codex прошёл все критерии на 1440 и 390."
+same '0 posted true agent:autopilot,agent:blocked,agent:mvp' "$CODE $(jq -r .comment <<<"$OUT") $(jq -r .blocked <<<"$OUT") $(sorted_labels 41)" \
+    "ready: the comment, #41 blocked for the owner (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+READY="$(last_comment 41)"
+for want in "🤖 MVP готов к вашей приёмке (шаг «приёмка 9»)" "Codex прошёл все критерии" "адрес http://127.0.0.1:8080" \
+    $'```bash\nprintf ready >prepared.txt\n\nmake up\n```' $'```bash\nmake down\n```' "agent-queue autopilot accept 41" "«принимаю»" \
+    "agent-queue enqueue-plan --mvp 41" "agent-queue autopilot resume 41"; do
+    check "the ready comment says «${want//$'\n'/ }»" contains "$READY" "$want"
+done
+before="$(comments_of 41)"
+run_aq autopilot acceptance 41 ready - <<<"Другой текст."
+same "4 $before" "$CODE $(comments_of 41)" "ready again on a blocked #41: exit 4, no second comment"
+run_aq autopilot step end orca:term_a 41 'приёмка 9' - <<<"MVP готов, ждёт владельца."
+idle_driver
+run_aq autopilot has-work
+same 1 "$CODE" "a ready MVP waits for the owner: no work"
+printf '^issue close 41' >"$FAKE/fail"
+: >"$FAKE/calls"
+run_aq autopilot accept 41
+same "1 OPEN agent:mvp" "$CODE $(state_of 41) $(sorted_labels 41)" "accept, gh fails closing #41: exit 1, the labels are gone already"
+rm -f "$FAKE/fail"
+run_aq autopilot accept 41
+same '0 CLOSED agent:mvp false' "$CODE $(state_of 41) $(sorted_labels 41) $(jq -r .already <<<"$OUT")" "accept again: #41 closed (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+same 1 "$(jq -r --argjson n 41 '[.[] | select(.number == $n) | .comments[] | select(.body | startswith("🤖 MVP принят владельцем"))] | length' "$FAKE/issues.json")" \
+    "the accept comment is posted once"
+same "🤖 MVP принят владельцем (\`agent-queue autopilot accept\`, шаг «приёмка 9»): метка \`agent:autopilot\` снята, задача «MVP» закрыта. Дальше проект живёт обычной очередью." \
+    "$(last_comment 41)" "the accept comment"
+check "agent:autopilot went before #41 was closed (the watchdog stays silent)" \
+    eval '[ "$(grep -nE "^issue edit 41 .*--remove-label agent:autopilot" "$FAKE/calls" | head -n 1 | cut -d: -f1)" -lt "$(grep -n "^issue close 41" "$FAKE/calls" | tail -n 1 | cut -d: -f1)" ]'
+: >"$FAKE/calls"
+run_aq autopilot accept 41
+same '0 true' "$CODE $(jq -r .already <<<"$OUT")" "accept after success: exit 0, already"
+check "… and nothing written" [ -z "$(writes)" ]
+
+echo "# acceptance: refusals and stops"
+acceptance_world
+run_aq autopilot step start orca:term_a 41 'приёмка 5'
+for bad in 'not json' '{"summary": "x", "tasks": []}' '{"summary": "x", "tasks": [{"key": "a", "title": "t", "what": "w", "acceptance": ["a"]}]}' \
+    '{"summary": "x", "tasks": [{"title": "t", "what": "Зависит от #42", "acceptance": ["a"]}]}' \
+    '{"summary": "x", "tasks": [{"title": "t", "what": "w", "acceptance": ["a"], "depends_on": ["auth"]}]}'; do
+    printf '%s\n' "$bad" >"$T/bad.json"
+    run_aq autopilot acceptance 41 fixes "$T/bad.json"
+    same "5 9 false" "$CODE $(count_issues) $([ -f "$T/cache/autopilot/acceptance-41-5.json" ] && echo true || echo false)" \
+        "a malformed answer (${bad:0:40}…): exit 5, nothing saved or created"
+done
+jq '.tasks = [range(5) as $i | {title: "Исправление \($i)", what: "w", acceptance: ["Тест: \($i)"]}]' "$T/fixes.json" >"$T/many.json"
+run_aq autopilot acceptance 41 fixes "$T/many.json"
+same "5 9" "$CODE $(count_issues)" "five tasks over the limit total 9: exit 5, nothing created"
+check "… the limit named" contains "$ERR" "total"
+acceptance_world
+run_aq autopilot step start orca:term_a 41 'приёмка 5'
+printf '^issue comment 41' >"$FAKE/fail"
+run_aq autopilot acceptance 41 fixes "$T/fixes.json"
+same "1 11" "$CODE $(count_issues)" "gh fails posting the round comment: exit 1, the tasks are created"
+rm -f "$FAKE/fail"
+run_aq autopilot acceptance 41 fixes "$T/fixes.json"
+same "0 11 posted" "$CODE $(count_issues) $(jq -r .comment <<<"$OUT")" "fixes again: no task twice, the comment posted"
+acceptance_world
+run_aq autopilot step start orca:term_a 41 'приёмка 5'
+cat >"$FAKE/after" <<'EOF'
+if [ "$sub" = "issue comment" ] && [ "${pos[0]}" = 41 ]; then
+    jq 'map(if .number == 41 then .labels = [{name: "agent:mvp"}] else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
+    mv "$FAKE/i.tmp" "$FAKE/issues.json"
+    rm -f "$FAKE/after"
+fi
+EOF
+run_aq autopilot acceptance 41 ready - <<<"Готово."
+same "4 agent:mvp" "$CODE $(sorted_labels 41)" "the autopilot switched off after the ready comment: exit 4, #41 not blocked"
+check "… STOPPED named" contains "$ERR" "STOPPED"
+acceptance_world
+add_comment 41 owner '🤖 Драйвер: начат шаг «приёмка 5» (orca:term_a).'
+set_field 46 '.state = "OPEN"'
+run_aq autopilot acceptance 41 ready - <<<"Готово."
+same "4 0" "$CODE $(jq -r '[.[] | select(.number == 41) | .comments[] | select(.body | startswith("🤖 MVP готов"))] | length' "$FAKE/issues.json")" \
+    "ready while a task of the MVP is open: exit 4, nothing posted"
+set_field 46 '.state = "CLOSED"'
+set_labels 41 agent:mvp,agent:autopilot,agent:blocked
+run_aq autopilot acceptance 41 fixes "$T/fixes.json"
+same "4 9" "$CODE $(count_issues)" "fixes on a blocked #41: exit 4, nothing created"
+set_labels 41 agent:mvp,agent:autopilot
+run_aq autopilot acceptance 41 stop - <<<"Остаётся."
+same 4 "$CODE" "stop before the two rounds are used: exit 4"
+printf '%s\n' "$CONFIG" >"$T/shop/.agent-queue/config.json"
+run_aq autopilot acceptance 41 ready - <<<"Готово."
+same 4 "$CODE" "ready without autopilot.app in the config: exit 4 (no stand for the owner)"
+run_aq autopilot acceptance 41
+same null "$(jq -c .app <<<"$OUT")" "acceptance without autopilot.app: app null"
+printf '%s\n' "$APP_CONFIG" >"$T/shop/.agent-queue/config.json"
+printf '^api repos/acme/shop/issues/41/comments' >"$FAKE/fail"
+run_aq autopilot acceptance 41
+same 1 "$CODE" "gh fails reading the comments: exit 1, never «nothing done»"
+run_aq autopilot accept 41
+same 1 "$CODE" "… accept: exit 1"
+rm -f "$FAKE/fail"
+run_aq autopilot accept 47
+same 4 "$CODE" "accept of an issue that is no MVP issue: exit 4"
+git checkout -q -- .agent-queue/config.json
+rm -f "$COMMON/agent-autopilot-41.lock"
+
+# outcome_count <prefix>: the comments of #41 that start with <prefix>.
+outcome_count() { jq -r --arg p "$1" '[.[] | select(.number == 41) | .comments[] | select(.body | startswith($p))] | length' "$FAKE/issues.json"; }
+
+echo "# a driver that crashed between the outcome comment and agent:blocked: the resumed one sets the label, posts nothing"
+acceptance_world
+run_aq autopilot step start orca:term_a 41 'приёмка 5'
+printf '^issue edit 41 .*--add-label agent:blocked' >"$FAKE/fail"
+run_aq autopilot acceptance 41 ready - <<<"Готово."
+same "1 1 agent:autopilot,agent:mvp" "$CODE $(outcome_count '🤖 MVP готов к вашей приёмке') $(sorted_labels 41)" \
+    "gh fails setting agent:blocked after the ready comment: exit 1, the comment there, #41 not blocked"
+rm -f "$FAKE/fail"
+run_aq autopilot acceptance 41
+same "ready приёмка 5 приёмка 5" "$(jq -r '"\(.outcome) \(.running) \(.step)"' <<<"$OUT")" \
+    "the resumed driver reads the outcome ready of the running step, and no task added since"
+run_aq autopilot acceptance 41 ready - </dev/null
+same '0 present true 1 agent:autopilot,agent:blocked,agent:mvp' \
+    "$CODE $(jq -r .comment <<<"$OUT") $(jq -r .blocked <<<"$OUT") $(outcome_count '🤖 MVP готов к вашей приёмке') $(sorted_labels 41)" \
+    "ready again without a text: exit 0, the comment not posted again, #41 blocked (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+run_aq autopilot step end orca:term_a 41 'приёмка 5' - <<<"MVP готов, ждёт владельца."
+same "0 true" "$CODE $(jq -r .posted <<<"$OUT")" "… and the step ends"
+idle_driver
+run_aq autopilot has-work
+same 1 "$CODE" "… the ready MVP waits for the owner: no work"
+
+acceptance_world
+add_comment 41 owner '🤖 Приёмка MVP не прошла: раунд 1 из 2 (шаг «приёмка 3»). Что не прошло, стало задачами этого MVP: #43 «Каталог».'
+add_comment 41 owner '🤖 Приёмка MVP не прошла: раунд 2 из 2 (шаг «приёмка 4»). Что не прошло, стало задачами этого MVP: #46 «Статус заказа».'
+run_aq autopilot step start orca:term_a 41 'приёмка 5'
+printf '^issue edit 41 .*--add-label agent:blocked' >"$FAKE/fail"
+run_aq autopilot acceptance 41 stop - <<<"Остаётся: статус заказа не меняется."
+same "1 1 agent:autopilot,agent:mvp" "$CODE $(outcome_count '🤖 Приёмка MVP не прошла за') $(sorted_labels 41)" \
+    "gh fails setting agent:blocked after the stop comment: exit 1, the comment there, #41 not blocked"
+rm -f "$FAKE/fail"
+run_aq autopilot acceptance 41
+same "stopped приёмка 5 приёмка 5" "$(jq -r '"\(.outcome) \(.running) \(.step)"' <<<"$OUT")" "the resumed driver reads the outcome stopped"
+run_aq autopilot acceptance 41 stop - </dev/null
+same '0 present true 1 agent:autopilot,agent:blocked,agent:mvp' \
+    "$CODE $(jq -r .comment <<<"$OUT") $(jq -r .blocked <<<"$OUT") $(outcome_count '🤖 Приёмка MVP не прошла за') $(sorted_labels 41)" \
+    "stop again without a text: exit 0, the comment not posted again, #41 blocked (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+run_aq autopilot step end orca:term_a 41 'приёмка 5' - <<<"Остановлено: два раунда приёмки не помогли, решает владелец."
+same "0 true" "$CODE $(jq -r .posted <<<"$OUT")" "… and the step ends"
+
+for kind in ready stop; do
+    acceptance_world
+    if [ "$kind" = stop ]; then
+        add_comment 41 owner '🤖 Приёмка MVP не прошла: раунд 1 из 2 (шаг «приёмка 3»). Что не прошло, стало задачами этого MVP: #43 «Каталог».'
+        add_comment 41 owner '🤖 Приёмка MVP не прошла: раунд 2 из 2 (шаг «приёмка 4»). Что не прошло, стало задачами этого MVP: #46 «Статус заказа».'
+    fi
+    run_aq autopilot step start orca:term_a 41 'приёмка 5'
+    printf '^issue edit 41 .*--add-label agent:blocked' >"$FAKE/fail"
+    run_aq autopilot acceptance 41 "$kind" - <<<"Итог."
+    rm -f "$FAKE/fail"
+    run_aq enqueue-plan --mvp 41 "$T/remarks.json"
+    : >"$FAKE/calls"
+    run_aq autopilot acceptance 41 "$kind" - </dev/null
+    same "4 agent:autopilot,agent:mvp" "$CODE $(sorted_labels 41)" \
+        "$kind to finish after a task was added since its comment (the owner had it): exit 4, agent:blocked not set again"
+    check "… nothing written" [ -z "$(writes)" ]
+done
+idle_driver
+
+echo "# the stand in the ready comment: <main> as \"\$M\", set by the block from any checkout of the project"
+acceptance_world
+printf '%s\n' "$(jq '.autopilot.app = {setup: "printf ready >prepared.txt", up: "printf up > <main>/stand-up.txt",
+    url: "http://127.0.0.1:8080", down: "rm -f <main>/stand-up.txt"}' <<<"$CONFIG")" >"$T/shop/.agent-queue/config.json"
+run_aq autopilot step start orca:term_a 41 'приёмка 5'
+run_aq autopilot acceptance 41 ready - <<<"Готово."
+READY="$(last_comment 41)"
+same 0 "$CODE" "ready with <main> in the commands of the stand (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+check "the ready comment has no <main> and no local path" eval '! contains "$READY" "<main>" && ! contains "$READY" "$T/"'
+check "… <main> is \"\$M\"" eval 'contains "$READY" "printf up > \"\$M\"/stand-up.txt" && contains "$READY" "rm -f \"\$M\"/stand-up.txt"'
+# stand_block <k>: the k-th bash block of the ready comment.
+stand_block() { awk -v k="$1" '/^```bash$/ {n++; on = (n == k); next} /^```$/ {if (on) exit; next} on' <<<"$READY"; }
+git worktree add -q --detach "$T/other" HEAD
+(cd "$T/other" && bash -c "$(stand_block 1)") || true
+check "the published block, run in another checkout of the clone, starts the stand in the main checkout" \
+    eval '[ "$(cat "$T/shop/stand-up.txt" 2>/dev/null)" = up ]'
+(cd "$T/other" && bash -c "$(stand_block 2)") || true
+check "… and the block «Остановить» stops it" [ ! -e "$T/shop/stand-up.txt" ]
+git worktree remove --force "$T/other"
+git checkout -q -- .agent-queue/config.json
+idle_driver
+
+# ready_world: acceptance_world, and the acceptance of its five tasks passed: «🤖 MVP готов к вашей приёмке», #41 blocked.
+ready_world() {
+    acceptance_world
+    run_aq autopilot step start orca:term_a 41 'приёмка 5'
+    run_aq autopilot acceptance 41 ready - <<<"Готово."
+    [ "$CODE" = 0 ] || bad "ready_world: acceptance ready failed (exit $CODE: $ERR)"
+    run_aq autopilot step end orca:term_a 41 'приёмка 5' - <<<"MVP готов, ждёт владельца."
+    idle_driver
+    : >"$FAKE/calls"
+}
+# The task the owner's remarks become in another clone (enqueue-plan there takes another lock): an open task of #41
+# with the next number, in the checklist of #41. Sourced by the fake gh, which knows now().
+cat >"$T/remote-task" <<'EOF'
+n="$(jq '[.[].number] | max + 1' "$FAKE/issues.json")"
+jq --argjson n "$n" --arg at "$(now)" --arg b "$(printf '<!-- agent-queue:mvp-task mvp=41 key=owner-late stage=2 -->\nMVP: #41\n\n## Что сделать\n\nЗамечание владельца.\n')" '
+    map(if .number == 41 then .body |= sub("<!-- /agent-queue:checklist -->"; "- [ ] #\($n) Замечание <!-- agent-queue:item key=owner-late -->\n<!-- /agent-queue:checklist -->") else . end)
+    + [{number: $n, title: "Замечание", body: $b, state: "OPEN", labels: [{name: "agent"}], author: {login: "owner"}, comments: [], createdAt: $at}]' \
+    "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+EOF
+
+echo "# accept: jq fails choosing the labels to remove — an error before any write"
+ready_world
+mkdir -p "$T/jqfail"
+printf '#!/usr/bin/env bash\n# jq that fails on a program holding $JQ_FAIL_ON and works otherwise.\ncase "$*" in *"$JQ_FAIL_ON"*) echo "jq: broken" >&2; exit 5 ;; esac\nexec %s "$@"\n' \
+    "$(command -v jq)" >"$T/jqfail/jq"
+chmod +x "$T/jqfail/jq"
+# shellcheck disable=SC2016 # the program text, not an expansion
+JQ_FAIL_ON='select(. == $autopilot or . == $blocked)' PATH="$T/jqfail:$PATH" run_aq autopilot accept 41
+same "1 OPEN 0 agent:autopilot,agent:blocked,agent:mvp" "$CODE $(state_of 41) $(outcome_count '🤖 MVP принят') $(sorted_labels 41)" \
+    "accept, jq fails reading the labels: exit 1, #41 open with its labels, no accept comment"
+check "… nothing written, nothing on stdout" eval '[ -z "$(writes)" ] && [ -z "$OUT" ]'
+
+echo "# accept: the owner's remarks enqueued elsewhere between its writes — #E is not closed"
+ready_world
+cat >"$FAKE/after" <<EOF
+if [ "\$sub" = "issue edit" ] && [ "\${pos[0]}" = 41 ] && [ "\${#remove_labels[@]}" -gt 0 ]; then
+    rm -f "\$FAKE/after"
+    . "$T/remote-task"
+fi
+EOF
+run_aq autopilot accept 41
+same "4 OPEN 0 agent:mvp" "$CODE $(state_of 41) $(outcome_count '🤖 MVP принят') $(sorted_labels 41)" \
+    "a task added right after accept removed the labels: exit 4, no accept comment, #41 open"
+check "… STOPPED before the comment, the added tasks and what stays named" \
+    eval 'contains "$ERR" "STOPPED before the accept comment" && contains "$ERR" "tasks were added" && contains "$ERR" "removed agent:autopilot and agent:blocked"'
+ready_world
+cat >"$FAKE/after" <<'EOF'
+if [ "$sub" = "issue comment" ] && [ "${pos[0]}" = 41 ]; then
+    rm -f "$FAKE/after"
+    jq 'map(if .number == 46 then .state = "OPEN" else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+fi
+EOF
+run_aq autopilot accept 41
+same "4 OPEN 1" "$CODE $(state_of 41) $(outcome_count '🤖 MVP принят')" "a task of #41 reopened right after the accept comment: exit 4, #41 not closed"
+check "… STOPPED before the close, the open task named" eval 'contains "$ERR" "STOPPED before the close of #41" && contains "$ERR" "#46"'
+check "… no close" not grep -q '^issue close 41' "$FAKE/calls"
+ready_world
+cat >"$FAKE/after" <<EOF
+if [ "\$sub" = "issue comment" ] && [ "\${pos[0]}" = 41 ]; then
+    rm -f "\$FAKE/after"
+    . "$T/remote-task"
+fi
+EOF
+run_aq autopilot accept 41
+same "4 OPEN" "$CODE $(state_of 41)" "a task added right after the accept comment: exit 4, #41 not closed"
+run_aq autopilot accept 41
+same "4 OPEN" "$CODE $(state_of 41)" "accept again with the new task open: refused, #41 stays open"
+
+echo "# accept waits for an enqueue-plan of this clone (its lock), then reads its tasks"
+ready_world
+rm -f "$T/held" "$T/released" "$T/edit-order"
+(
+    flock 9
+    touch "$T/held"
+    sleep 1
+    touch "$T/released"
+) 9>"$COMMON/agent-enqueue-plan.lock" &
+holder=$!
+for _ in $(seq 50); do
+    [ ! -e "$T/held" ] || break
+    sleep 0.1
+done
+cat >"$FAKE/before" <<EOF
+if [ "\$1 \$2" = "issue edit" ]; then
+    if [ -e "$T/released" ]; then echo after >>"$T/edit-order"; else echo before >>"$T/edit-order"; fi
+fi
+EOF
+run_aq autopilot accept 41
+wait "$holder"
+same "0 CLOSED after" "$CODE $(state_of 41) $(paste -sd ' ' "$T/edit-order")" \
+    "accept while an enqueue-plan holds its lock: it waits, then accepts (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+rm -f "$COMMON/agent-autopilot-41.lock"
 
 finish

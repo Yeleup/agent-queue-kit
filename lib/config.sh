@@ -95,10 +95,12 @@ def unknown_paths:
     if type != "object" then empty
     else
         (extra(["version", "project", "repo", "base_branch", "cache_dir", "history_dirs", "tests", "data_rule",
-            "worktree_cleanup", "rebase_ignore", "automation", "after_merge", "entry_rule", "worktree_dependencies"])[] | [.]),
+            "worktree_cleanup", "rebase_ignore", "automation", "after_merge", "entry_rule", "worktree_dependencies", "autopilot"])[] | [.]),
         (.tests | objects | extra(["full", "filtered", "recorder"])[] | ["tests", .]),
         (.worktree_cleanup | objects | extra(["run", "report_if", "hint"])[] | ["worktree_cleanup", .]),
         (.automation | objects | extra(["name", "trigger"])[] | ["automation", .]),
+        (.autopilot | objects | extra(["app"])[] | ["autopilot", .]),
+        (.autopilot | objects | .app | objects | extra(["setup", "up", "url", "down"])[] | ["autopilot", "app", .]),
         (.after_merge | arrays | to_entries[] | .key as $i | .value | objects
             | extra(["run", "note", "if_changed", "if_running"])[] | ["after_merge", $i, .])
     end;
@@ -108,7 +110,8 @@ def unknown_paths:
 # characters, as it goes into paths and pathspecs.
 def control_problems:
     def multiline($p): ($p[-1] | IN("note", "hint")) or $p == ["data_rule"] or ($p[0:1] == ["tests"] and ($p[1] | IN("full", "filtered")))
-        or $p == ["worktree_cleanup", "run"] or ($p[0] == "after_merge" and ($p | length) == 4 and $p[2] == "run");
+        or $p == ["worktree_cleanup", "run"] or ($p[0] == "after_merge" and ($p | length) == 4 and $p[2] == "run")
+        or ($p[0:2] == ["autopilot", "app"] and ($p[2] | IN("setup", "up", "down")));
     def nul: any(explode[]; . == 0);
     if type != "object" then empty
     else
@@ -176,7 +179,18 @@ def problems:
          elif (.after_merge | type) != "array" then "after_merge: a list of steps expected"
          else .after_merge | to_entries[] | .key as $i | .value | step_problems("after_merge[\($i)]") end),
         opt("entry_rule"; . == "boost" or . == "files"; "boost or files expected"),
-        opt("worktree_dependencies"; . == "own" or . == "shared"; "own or shared expected")
+        opt("worktree_dependencies"; . == "own" or . == "shared"; "own or shared expected"),
+        (if has("autopilot") | not then empty
+         elif (.autopilot | type) != "object" then "autopilot: an object expected (with app: the stand of the acceptance)"
+         elif (.autopilot | has("app") | not) then empty
+         elif (.autopilot.app | type) != "object" then "autopilot.app: an object {up, url, down} expected (setup optional)"
+         else .autopilot.app
+            | (if .up | text then empty else "autopilot.app.up: the command that starts the stand expected" end),
+              (if .url | text and test("\\Ahttp://(127\\.0\\.0\\.1|localhost):[0-9]{1,5}(/[^\\s]*)?\\z") and (capture(":(?<p>[0-9]+)") | .p | tonumber | . >= 1 and . <= 65535)
+                then empty else "autopilot.app.url: the address of the stand, http://127.0.0.1:<port> or http://localhost:<port> (a path may follow), expected" end),
+              (if .down | text then empty else "autopilot.app.down: the command that stops the stand expected" end),
+              (if has("setup") | not then empty elif .setup | text then empty else "autopilot.app.setup: a command expected" end)
+         end)
     end;
 def unknown: unknown_paths | path_name;
 '
@@ -290,7 +304,9 @@ aq_config_resolve() {
             | (if has("run") then {run: (.run | map(cmd))} else {note} end)
               + (if has("if_changed") then {if_changed} else {} end) + (if has("if_running") then {if_running} else {} end)],
          entry_rule: (.entry_rule // (if $boost then "boost" else "files" end)),
-         worktree_dependencies: (.worktree_dependencies // "shared")}
+         worktree_dependencies: (.worktree_dependencies // "shared"),
+         autopilot: {app: (.autopilot.app | if . == null then null
+            else {setup: (.setup | if . == null then null else cmd end), up: (.up | cmd), url, down: (.down | cmd)} end)}}
         | .test_results_dir = .cache_dir + "/test-results"' "$file")" || return 1
     # The queue's files inside the main checkout would make it dirty, and sync-main would never update it. Both paths are
     # compared canonical — symlinks of existing parts resolved, ./ and ../ gone — so that no alias slips through.

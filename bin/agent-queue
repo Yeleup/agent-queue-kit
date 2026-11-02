@@ -24,6 +24,11 @@
 #                                        --dir the .md files and the mock-up of a folder of the project, in a headless
 #                                        browser of the run (npx @playwright/mcp) on a local copy served by python3;
 #                                        needs no config
+#   agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>
+#                                        the Codex acceptance of an MVP (lib/review-app.sh): the stand of autopilot.app
+#                                        of the config started in <checkout>, codex exec read-only there with the review
+#                                        browser of review-doc --pages, which reaches the stand, the mock-up and the
+#                                        specification of docs/mvp/; the stand and the browser stopped at the end
 #   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
 #                                        replaced (JSON); with a dotted key such as tests.full only that value
 #   agent-queue version                  the kit version this command runs and its directory
@@ -211,6 +216,7 @@ agent-queue — очередь агентов проекта (README.md кита
               autopilot split <issue> <file|-> | autopilot defer <issue> [minutes]   (координатор под автопилотом)
               autopilot limits <E> | autopilot has-work | autopilot state [<E>] | autopilot automation
               autopilot lease|step|parts|divide|summary|block …                      (драйвер автопилота)
+              autopilot worktree|acceptance … | autopilot accept <E> | autopilot resume <E>   (приёмка MVP)
   agent-queue install | init | doctor [--all]
   agent-queue watchdog <main checkout>
   agent-queue rules [--check]
@@ -220,6 +226,8 @@ agent-queue — очередь агентов проекта (README.md кита
                                                          макет (холст Design, страница-артефакт) — Codex в браузере
   agent-queue review-doc --request <file> --dir <folder> [те же опции] [<document> [image...]]
                                                          .md папки проекта и её макет maket/ (docs/mvp) — Codex в браузере
+  agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>
+                                                         приёмка MVP Codex в браузере на стенде (autopilot.app конфига)
   agent-queue config [<key>]
   agent-queue version
   agent-queue <команда> --help    справка команды (или -h, на любом месте); команда при этом ничего не делает
@@ -336,6 +344,19 @@ case "$COMMAND" in
         shopt -s execfail
         exec "$BASH" "$KIT/lib/review-doc.sh" "${@:2}"
         fail "could not start $KIT/lib/review-doc.sh."
+        ;;
+    review-app)
+        answer_help "$@"
+        require_tools git codex timeout npx python3 jq
+        # The files are found from where the command started: no cd. The stand comes from the project's config.
+        load_project
+        export_project
+        [ -f "$KIT/lib/review-app.sh" ] && [ -r "$KIT/lib/review-app.sh" ] \
+            || fail "$KIT/lib/review-app.sh is missing or unreadable: the kit copy is incomplete."
+        set +e
+        shopt -s execfail
+        exec "$BASH" "$KIT/lib/review-app.sh" "${@:2}"
+        fail "could not start $KIT/lib/review-app.sh."
         ;;
     config)
         answer_help "$@"
