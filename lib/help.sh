@@ -274,9 +274,10 @@ EOF
             cat <<'EOF'
 agent-queue install
 
-Ставит включённую версию кита (bin/activate): ссылки ~/.local/bin/agent-queue и ~/.claude/skills/agent-queue на
+Ставит включённую версию кита (bin/activate): ссылки ~/.local/bin/agent-queue и навыков Claude Code
+~/.claude/skills/agent-queue (координатор) и ~/.claude/skills/agent-queue-start (старт MVP нового проекта) на
 ~/.local/share/agent-queue-kit/current, юниты сторожа в ~/.config/systemd/user (daemon-reload, если они
-изменились). Повтор ничего не меняет.
+изменились). Повтор ничего не меняет; на месте ссылки не ссылка — отказ, её не перезаписывает.
 
 Код 0, ошибка — 1.
 Меняет: эти ссылки и юниты.

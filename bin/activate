@@ -6,8 +6,8 @@
 #   bin/activate --status    the active and the previous version, the prepared ones
 #
 # Versions live in ~/.local/share/agent-queue-kit/<sha>/ (git archive of the commit, its tests/run.sh green there);
-# `current` and `previous` are links to them, and ~/.local/bin/agent-queue and ~/.claude/skills/agent-queue point
-# through `current` (agent-queue install). The whole command runs under flock on ~/.local/share/agent-queue-kit/.activate.lock.
+# `current` and `previous` are links to them, and ~/.local/bin/agent-queue, ~/.claude/skills/agent-queue and
+# ~/.claude/skills/agent-queue-start point through `current` (agent-queue install). The whole command runs under flock on ~/.local/share/agent-queue-kit/.activate.lock.
 #
 # The switch itself sits inside a barrier of at most 30 seconds over every project of ~/.config/agent-queue-kit/projects
 # (the ones still on their own copy of the queue too): the claim lock agent-queue.lock and the merge mutex
@@ -109,7 +109,7 @@ prepare() {
 # preflight: what install writes after the switch must be writable now, so that a switch never ends half installed.
 preflight() {
     local path
-    for path in "$HOME/.local/bin/agent-queue" "$HOME/.claude/skills/agent-queue"; do
+    for path in "$HOME/.local/bin/agent-queue" "$HOME/.claude/skills/agent-queue" "$HOME/.claude/skills/agent-queue-start"; do
         [ ! -e "$path" ] || [ -L "$path" ] || refuse "$1" install "$path exists and is not a link: agent-queue install would refuse it"
     done
     mkdir -p "$HOME/.local/bin" "$HOME/.claude/skills" "$HOME/.config/systemd/user" 2>/dev/null \
