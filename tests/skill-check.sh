@@ -17,8 +17,8 @@
 # artifacts in step 1 («ok» and not the list; a headless Orca server named, no Orca CLI an error, the bare orca never
 # run), publish only the commit the last review saw, with no edit after it (share, then update of the same path; an
 # edit, HEAD or a failing git publish nothing; the refusals artifact_sharing_disabled and sharing_unavailable_on_host
-# named) and take the links down after the launch question and before the worktree goes (a link left public named and
-# kept on record); the Bash block
+# named) and take the links down right after the answer to the launch question, before the push, enqueue-plan and the
+# removal of the worktree (a link left public named and kept on record); the Bash block
 # of its step 8, run as written with the kit's merge-lock and a git that fails where told, writes, commits and pushes
 # the line only from a main checkout it read without an error (a failing fetch, branch, status, rev-parse or ls-tree:
 # exit 1, nothing written, no commit, push or reset, the lock released), refuses a checkout off the base branch, dirty
@@ -212,8 +212,10 @@ for want in "\`O\` is the Orca executable — \`ORCA_CLI_COMMAND\` when it is se
     "the skill gives it to the owner in the chat, never writes it into \`docs/mvp/\`, an issue or a commit" \
     "Take the links down: after the answer to the launch question and before the worktree goes — Orca finds an artifact by the path of its file." \
     "tell the owner which links are still open: they can delete them in Orca's artifacts panel" \
-    'Again: first take down the links of the earlier start (the block of step 7, item 4), then `git -C "$M" worktree remove --force "$W"`' \
-    'commit, the links taken down (item 4), then `git -C "$M" worktree remove "$W"`'; do
+    "an update that finds no record of the path (it was shared from another Orca profile, or the record is gone): remove its line from \`\$R/shared\` and run the block again" \
+    'Again: first take down the links of the earlier start (the block of step 7, item 2), then `git -C "$M" worktree remove --force "$W"`' \
+    'commit, the links taken down (item 2), then `git -C "$M" worktree remove "$W"`' \
+    "2. Take the links down: after the answer to the launch question" '3. `git -C "$W" push origin mvp/spec`, never forced.'; do
     check "the start skill says «$want»" grep -qF -- "$want" "$START"
 done
 mapfile -t ORCA_CALLS < <(grep -oE '[^ (]+ artifacts (share|update|unshare|list|delete)' "$START")
@@ -246,11 +248,12 @@ lines_of() { { grep -nF -- "$1" <<<"$STEP7" || true; } | cut -d: -f1 | paste -sd
 DOWN_LINES="$(lines_of 'Take the links down' | cut -d' ' -f1) $(lines_of '"$O" artifacts unshare' | cut -d' ' -f1)"
 ASK_LINE="$(lines_of "«Запустить MVP без остановки?»" | cut -d' ' -f1)"
 REMOVE_LINES="$(lines_of 'git -C "$M" worktree remove "$W"')"
+PUSH_LINE="$(lines_of 'git -C "$W" push origin mvp/spec' | cut -d' ' -f1)" ENQUEUE_LINE="$(lines_of '"$Q" enqueue-plan --autopilot' | cut -d' ' -f1)"
 # after <a> <b>...: every line number after the first is greater than it.
 after() { local first="$1" n; shift; [ "$#" -gt 0 ] || return 1; for n in "$@"; do [ "$first" -lt "$n" ] || return 1; done; }
 # shellcheck disable=SC2086 # the lists of line numbers are split on purpose
-check "the links taken down after the launch question and before each removal of the worktree (question $ASK_LINE, take-down $DOWN_LINES, removals $REMOVE_LINES)" \
-    eval '[ "$(wc -w <<<"$ASK_LINE $DOWN_LINES")" = 3 ] && after $ASK_LINE $DOWN_LINES && after ${DOWN_LINES##* } $REMOVE_LINES'
+check "the links taken down right after the launch question, before the push, enqueue-plan and each removal of the worktree (question $ASK_LINE, take-down $DOWN_LINES, push $PUSH_LINE, enqueue-plan $ENQUEUE_LINE, removals $REMOVE_LINES)" \
+    eval '[ "$(wc -w <<<"$ASK_LINE $DOWN_LINES $PUSH_LINE $ENQUEUE_LINE")" = 5 ] && after $ASK_LINE $DOWN_LINES && after ${DOWN_LINES##* } $PUSH_LINE $ENQUEUE_LINE $REMOVE_LINES'
 
 echo "# the start skill: its Orca blocks run as written, with fake Orca CLIs"
 # block_with <text>: the first ```bash block of the start skill holding the text, de-indented.
@@ -385,7 +388,7 @@ if [ "$(id -u)" != 0 ]; then
 fi
 chmod 644 "$T/no-git/mvp-start/shared"
 
-# Taking the links down: the block of step 7, item 4.
+# Taking the links down: the block of step 7, item 2.
 DOWN_BLOCK="$(block_with '"$O" artifacts unshare')"
 check "step 7 has the block that takes the links down" contains "$DOWN_BLOCK" "$O_LINE"
 DOWN_BLOCK="${DOWN_BLOCK//<cache>/$SC}"

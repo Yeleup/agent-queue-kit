@@ -52,7 +52,7 @@ W="<cache>/mvp-spec"; R="<cache>/mvp-start"
 
 `W` is the skill's worktree on the branch `mvp/spec`, `R` its directory for the review inputs, the reports, the plan file and `$R/shared` — the files of `docs/mvp/` published as Orca artifacts (step 4); both outside every checkout. `<cache>` inside `$M` (a `cache_dir` pointing into the repository): tell the owner and stop.
 
-- `git -C "$M" worktree list --porcelain` names `W`, or the branch `mvp/spec` exists (`git -C "$M" rev-parse -q --verify refs/heads/mvp/spec`, or `origin/mvp/spec` after `git -C "$M" fetch -q origin`): an earlier start was interrupted. Read `decisions.md` and `git -C "$M" log --oneline origin/<base>..mvp/spec` (`origin/mvp/spec` when only it is left), tell the owner where it stopped, and AskUserQuestion: continue from it, or start again. Again: first take down the links of the earlier start (the block of step 7, item 4), then `git -C "$M" worktree remove --force "$W"` and `git -C "$M" branch -D mvp/spec` — all only after the owner chose it, since they drop that work; a pushed `origin/mvp/spec` is the owner's to delete. Continue: `git -C "$M" worktree add "$W" mvp/spec` when there is no worktree yet, and go on from the step where it stopped; a file `$R/shared` names is shown again by `update`, at the link the owner already has.
+- `git -C "$M" worktree list --porcelain` names `W`, or the branch `mvp/spec` exists (`git -C "$M" rev-parse -q --verify refs/heads/mvp/spec`, or `origin/mvp/spec` after `git -C "$M" fetch -q origin`): an earlier start was interrupted. Read `decisions.md` and `git -C "$M" log --oneline origin/<base>..mvp/spec` (`origin/mvp/spec` when only it is left), tell the owner where it stopped, and AskUserQuestion: continue from it, or start again. Again: first take down the links of the earlier start (the block of step 7, item 2), then `git -C "$M" worktree remove --force "$W"` and `git -C "$M" branch -D mvp/spec` — all only after the owner chose it, since they drop that work; a pushed `origin/mvp/spec` is the owner's to delete. Continue: `git -C "$M" worktree add "$W" mvp/spec` when there is no worktree yet, and go on from the step where it stopped; a file `$R/shared` names is shown again by `update`, at the link the owner already has.
 - New: `git -C "$M" worktree add --no-track -b mvp/spec "$W" origin/<base>` (no upstream: a bare `git push` must never reach `<base>`), `mkdir -p "$W/docs/mvp" "$R"`, `cp -n "$K/templates/mvp/tz.md" "$K/templates/mvp/decisions.md" "$W/docs/mvp/"` (`-n`: documents already there stay). No `maket/` yet: the design comes in step 5, the plan in step 6.
 - Every round ends with a commit in `W` — `git -C "$W" add docs/mvp && git -C "$W" commit -q -m "<по-русски: что изменилось — показ N, раунд k>"` — so the review sees, and the owner is shown, a commit. Nothing is pushed before step 7.
 
@@ -122,6 +122,7 @@ fi
   - `artifact_sharing_disabled`: publishing is off in this Orca, and only the owner turns it on — tell them to enable Settings → Artifacts → «Allow publishing public artifact links» and wait for their word; then run the block once more. Never retry it in a loop.
   - `sharing_unavailable_on_host`: a headless Orca server — tell the owner to run the start from the Orca desktop app, and stop; it continues from here (step 2).
   - the file is too large for the CLI (the error names an upload page in the browser): make the page smaller — drawings as inline SVG or CSS, no embedded photos —, review it again and publish that round's commit. Never upload it past the CLI: `update` and `unshare` find only what `share` recorded.
+  - an update that finds no record of the path (it was shared from another Orca profile, or the record is gone): remove its line from `$R/shared` and run the block again — it shares the file anew; tell the owner that the old link stays public until they delete it in Orca's artifacts panel.
   - anything else: tell the owner the error, and stop.
 - `ERROR:` — tell the owner the error, and stop.
 
@@ -179,12 +180,7 @@ First show the plan: the showing of step 4 with `<file>` `plan.md`, a Markdown a
 «Да» and «В обычную очередь»:
 
 1. The answer verbatim into `decisions.md`, commit; `git -C "$W" status --porcelain` is empty. That commit adds only the owner's answer to what the plan review saw: set `<SHA>` of `mvp-docs` in the plan file to `git -C "$W" rev-parse HEAD`.
-2. `git -C "$W" push origin mvp/spec`, never forced. Refused (the branch on `origin` has other commits): stop and tell the owner.
-3. In `$M`: `"$Q" enqueue-plan --autopilot "$R/plan.json"` for «Да», `"$Q" enqueue-plan "$R/plan.json"` for «В обычную очередь».
-   - Exit 0: the JSON names the «MVP» issue (`mvp`) and the tasks — give the owner `https://github.com/<repo>/issues/<mvp>` and the number of tasks created.
-   - Exit 4: refused, nothing created (`REFUSED: …` on stderr): fix the plan file and `plan.md` together, commit, review the change (step 6), push, show the plan again (step 4), and ask the launch question again.
-   - Exit 1: run the same command once more — it delivers only what is missing and creates nothing twice. Failing again: tell the owner the error and the command; keep `W` and the links — the start continues from here (step 2).
-4. Take the links down: after the answer to the launch question and before the worktree goes — Orca finds an artifact by the path of its file. In one Bash call:
+2. Take the links down: after the answer to the launch question and before the worktree goes — Orca finds an artifact by the path of its file. In one Bash call:
    ```bash
    W="<cache>/mvp-spec"; R="<cache>/mvp-start"; O="${ORCA_CLI_COMMAND:-orca-ide}"
    if [ ! -e "$R/shared" ]; then echo "nothing published"
@@ -198,9 +194,14 @@ First show the plan: the showing of step 4 with `<file>` `plan.md`, a Markdown a
    fi
    ```
    `STILL PUBLIC:` — tell the owner which links are still open: they can delete them in Orca's artifacts panel. `ERROR:` — tell the owner the error and the links it left open. The files stay in `docs/mvp/` either way.
+3. `git -C "$W" push origin mvp/spec`, never forced. Refused (the branch on `origin` has other commits): stop and tell the owner.
+4. In `$M`: `"$Q" enqueue-plan --autopilot "$R/plan.json"` for «Да», `"$Q" enqueue-plan "$R/plan.json"` for «В обычную очередь».
+   - Exit 0: the JSON names the «MVP» issue (`mvp`) and the tasks — give the owner `https://github.com/<repo>/issues/<mvp>` and the number of tasks created.
+   - Exit 4: refused, nothing created (`REFUSED: …` on stderr): fix the plan file and `plan.md` together, commit, review the change (step 6), push, show the plan again (step 4: it is shared anew), and ask the launch question again.
+   - Exit 1: run the same command once more — it delivers only what is missing and creates nothing twice. Failing again: tell the owner the error and the command; keep `W` — the start continues from here (step 2).
 5. `git -C "$M" worktree remove "$W"`. The branch `mvp/spec` stays: the first task carries `docs/mvp/` from it. `R` stays as the record of the reviews.
 
-«Нет»: nothing is enqueued or pushed. The answer into `decisions.md`, commit, the links taken down (item 4), then `git -C "$M" worktree remove "$W"`; the branch `mvp/spec` keeps every round. Tell the owner: `/agent-queue-start` continues from it (the showings are shared anew), `git branch -D mvp/spec` drops it.
+«Нет»: nothing is enqueued or pushed. The answer into `decisions.md`, commit, the links taken down (item 2), then `git -C "$M" worktree remove "$W"`; the branch `mvp/spec` keeps every round. Tell the owner: `/agent-queue-start` continues from it (the showings are shared anew), `git branch -D mvp/spec` drops it.
 
 After the launch the implementers, the task reviews and the acceptance read `docs/mvp/` from their worktrees, once `mvp-docs` is merged. A change of the ТЗ after the start is a task of the same MVP (`agent-queue enqueue-plan --mvp <E>`), never a new start.
 
