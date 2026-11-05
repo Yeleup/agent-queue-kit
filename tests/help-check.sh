@@ -5,7 +5,8 @@
 # how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
 # install both skills it links, of autopilot its subcommands (limits too) and the comments they write, of list and claim
 # the holds of the limits of an MVP, of enqueue-plan the limit total, of review-doc each of its
-# options (--dir too), of review-app its options, the stand and its codes, of autopilot the subcommands of the acceptance; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# options (--dir too, with a Design canvas or the HTML mock-up of an MVP started before in maket/), of review-app its
+# options, the stand, the two kinds of its mock-up and its codes, of autopilot the subcommands of the acceptance; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
@@ -334,7 +335,11 @@ for want in "agent-queue review-doc --request <file>" --changed --previous --ans
     "npx, python3 и jq" "127.0.0.1" "ширину 390" "скриншоты вручную не нужны" "запросы браузера идут через локальный сервер" \
     "перенаправление и WebSocket туда получают отказ" "agent-queue review-doc --request <file> --dir <folder>" \
     "  --dir <folder>  " "все .md" "все .html в maket/" "на 1440 и 390" "ничего туда не пишет" \
-    "без просмотра макета approve не бывает" "С --pages и --dir нужны ещё npx, python3 и jq"; do
+    "без просмотра макета approve не бывает" "С --pages и --dir нужны ещё npx, python3 и jq" \
+    "maket/ — утверждённый холст Design" "(maket/project/canvas.json, его экраны .dc.html и" \
+    "maket/artifact-type/dc-runtime.js): экраны — по canvas.json, каждый своего размера" "support.js, как с --pages" \
+    "файлы самого типа в maket/artifact-type/ — не" "Или HTML-макет MVP, начатого раньше" \
+    "у холста в maket/ нет artifact-type/dc-runtime.js"; do
     check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
 done
 
@@ -342,7 +347,8 @@ echo "# the help of review-app names its options, the stand and its exit codes"
 for want in "agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>" \
     autopilot.app "  --request <file>  " "  --output <file>  " "  --timeout <seconds>  " "  --wait <seconds>  " "docs/mvp/" \
     "tz.md" "VERDICT: approve" "VERDICT: changes" "по адресу уже кто-то отвечает" "Codex ни разу не открыл стенд" \
-    "выполняет down" "по 127.0.0.1 и localhost"; do
+    "выполняет down" "по 127.0.0.1 и localhost" "макет maket/: утверждённый холст" "maket/project/canvas.json" \
+    "рантайм рядом с ними — support.js" "HTML-макет MVP," "у холста в maket/ нет"; do
     check "the help of review-app names «$want»" contains "${HELP[review-app]}" "$want"
 done
 

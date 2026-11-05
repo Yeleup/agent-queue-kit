@@ -12,8 +12,13 @@
 # success, changes, an error, --timeout and a signal: `down` ran once in the checkout, no process of the stand or the
 # browser remains (a stand that keeps its command in the foreground and ignores `down`, too), the address answers no
 # more, the local server is gone and the temporary directory is empty; refusals before anything starts — no
-# autopilot.app in the config, no request, no checkout, no tz.md, no screen, a symbolic link in maket/, --output or a
-# TMPDIR inside a checkout, a TMPDIR too long, something answering at the address already (`up` never runs) —; `up`
+# autopilot.app in the config, no request, no checkout, no tz.md, no screen, a symbolic link in maket/, a canvas in
+# maket/ without its runtime, with a canvas.json that is no object with boards or without a screen (an index.html next
+# to it does not make it an HTML mock-up), --output or a TMPDIR inside a checkout, a TMPDIR too long, something
+# answering at the address already (`up` never runs) —; a checkout whose docs/mvp/maket/ is the approved Design canvas
+# (the old HTML pages gone): the prompt lists the screens of maket/project/canvas.json in its order with their URLs,
+# sizes and the notes (no component of ds/) and the words of the canvas, and the browser gets each screen from the copy
+# with the support.js next to it, the runtime of the canvas, while the stand is used and stopped as before; `up`
 # failing or the stand never answering within --wait: exit 1, `down` ran, nothing left; `up` failing after the stand
 # answered — at once, or while codex runs —: exit 1, nothing on stdout or in --output, `down` ran, nothing left; `down`
 # failing after the review: exit 1, the report not used; no npx or python3: exit 1 before anything.
@@ -203,10 +208,18 @@ if [ "$mode" != maket-only ] && [ "$mode" != silent-browser ]; then
     event browser_navigate "http://127.0.0.1:$port/catalog" completed
 fi
 if [ "$mode" != silent-browser ]; then
+    # Every screen of THE MOCK-UP, and next to a screen of a canvas (.dc.html) the support.js it loads; each body under
+    # $FAKE/got/<its path>.
     sed -n '/^===== BEGIN THE MOCK-UP =====$/,/^===== END THE MOCK-UP =====$/p' "$FAKE/stdin" \
         | grep -oE "$origin/[^ ]*" | while IFS= read -r url; do
-        code="$(ask "$proxy" "GET $url HTTP/1.1\r\nHost: ${origin#http://}\r\n\r\n" "$FAKE/got/screen")"
-        printf '%s %s\n' "$code" "${url#"$origin"/}" >>"$FAKE/screens-fetched"
+        targets=("$url")
+        [[ "$url" != *.dc.html ]] || targets+=("${url%/*}/support.js")
+        for target in "${targets[@]}"; do
+            path="${target#"$origin"/}"
+            mkdir -p "$FAKE/got/$(dirname "$path")"
+            code="$(ask "$proxy" "GET $target HTTP/1.1\r\nHost: ${origin#http://}\r\n\r\n" "$FAKE/got/$path")"
+            printf '%s %s\n' "$code" "$path" >>"$FAKE/screens-fetched"
+        done
         event browser_navigate "$url" completed
     done
 fi
@@ -281,6 +294,28 @@ git -C "$P" commit -qm "docs/mvp"
 git -C "$P" push -q origin master
 W="$T/accept-41"
 git -C "$P" worktree add -q --detach "$W" master
+# A second revision under acceptance: docs/mvp/maket/ is the approved Design canvas the start skill copies there — its
+# boards in order (a page that fills, a Cyrillic name in a directory), a component of a design system, the runtime and
+# the reference of the type —, the old HTML pages gone.
+git -C "$P" checkout -q -b canvas
+git -C "$P" rm -rq docs/mvp/maket
+mkdir -p "$P/docs/mvp/maket/project/экраны" "$P/docs/mvp/maket/project/ds" "$P/docs/mvp/maket/artifact-type/reference"
+printf 'window.inventedRuntime = 7;\n' >"$P/docs/mvp/maket/artifact-type/dc-runtime.js"
+printf '# Format\n' >"$P/docs/mvp/maket/artifact-type/reference/format.md"
+printf '<!doctype html><script src="./support.js"></script><x-dc>Каталог</x-dc>\n' >"$P/docs/mvp/maket/project/Catalog.dc.html"
+printf '<!doctype html><script src="./support.js"></script><x-dc>Корзина</x-dc>\n' \
+    >"$P/docs/mvp/maket/project/экраны/корзина.dc.html"
+printf '<!doctype html><x-dc>Кнопка</x-dc>\n' >"$P/docs/mvp/maket/project/ds/Button.dc.html"
+cat >"$P/docs/mvp/maket/project/canvas.json" <<'JSON'
+{"title": "Магазин цветов", "boards": {"Catalog.dc.html": {"w": 390, "h": 844, "title": "Каталог"},
+ "экраны/корзина.dc.html": {"w": 1440, "h": 900, "title": "Корзина", "expand": "fill"}},
+ "order": ["экраны/корзина.dc.html", "Catalog.dc.html"], "notes": {"n1": {"text": "Покупка букета", "kind": "title1"}}}
+JSON
+git -C "$P" add -A
+git -C "$P" commit -qm "docs/mvp: canvas"
+git -C "$P" checkout -q master
+W2="$T/accept-42"
+git -C "$P" worktree add -q --detach "$W2" canvas
 printf '## Критерии приёмки MVP\n\nПокупатель выбирает букет и оформляет заказ.\n\n## Только владелец\n\n- Ключи оплаты\n' >"$T/in/request.md"
 # The forbidden target: a second local server the browser may not reach.
 FORBIDDEN_PORT="$(free_port)"
@@ -329,8 +364,39 @@ for want in "$(cat "$T/in/request.md")" "$(cat "$P/docs/mvp/tz.md")" "The stand:
     check "the prompt has «$(head -n 1 <<<"$want")»" contains "$PROMPT_TEXT" "$want"
 done
 check "the prompt has no other document of docs/mvp than tz.md" not contains "$PROMPT_TEXT" "# План"
+check "the HTML mock-up has no words of a canvas" not contains "$PROMPT_TEXT" "Design canvas"
 check "nothing is left: no stand, no browser, the stand silent, the temporary directory empty" all_gone
 check "the checkout is unchanged" eval '[ -z "$(git -C "$W" status --porcelain --untracked-files=all)" ]'
+
+echo "# a Design canvas in docs/mvp/maket/: its screens from canvas.json, its runtime as support.js"
+fresh background
+mode browse
+run_aq review-app --request "$T/in/request.md" --output "$T/elsewhere/canvas.md" "$W2"
+check "exit 0, the report on stdout and in --output (exit $CODE${ERR:+, stderr: $(head -n 3 <<<"$ERR" | tr '\n' ' ')})" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "К1.1: прошёл.\n\nVERDICT: approve")" ] && [ "$(cat "$T/elsewhere/canvas.md")" = "$OUT" ]'
+same "up $W2|down $W2" "$(paste -sd '|' "$FAKE/updown")" "up and down ran once each, in the checkout with the canvas"
+same "200 stand|200 alias|200 post" "$(head -n 3 "$FAKE/codes" | paste -sd '|')" "the browser reaches the stand as with the HTML mock-up"
+CART="maket/project/$(jq -rn '"экраны" | @uri')/$(jq -rn '"корзина.dc.html" | @uri')"
+same "200 $CART|200 ${CART%/*}/support.js|200 maket/project/Catalog.dc.html|200 maket/project/support.js" \
+    "$(paste -sd '|' "$FAKE/screens-fetched")" \
+    "the screens of the canvas, in the order of canvas.json, are served from the copy, each with the support.js it loads"
+check "the screens are served as committed, support.js next to each is the runtime of the canvas" \
+    eval 'cmp -s "$FAKE/got/$CART" "$W2/docs/mvp/maket/project/экраны/корзина.dc.html" && cmp -s "$FAKE/got/maket/project/Catalog.dc.html" "$W2/docs/mvp/maket/project/Catalog.dc.html" && cmp -s "$FAKE/got/${CART%/*}/support.js" "$W2/docs/mvp/maket/artifact-type/dc-runtime.js" && cmp -s "$FAKE/got/maket/project/support.js" "$W2/docs/mvp/maket/artifact-type/dc-runtime.js"'
+PROMPT_TEXT="$(cat "$FAKE/stdin")"
+COPY_ORIGIN="$(cut -d';' -f1 "$FAKE/allowed")"
+for want in "The approved mock-up docs/mvp/maket/: a Design canvas «Магазин цветов», 2 screens in the order of maket/project/canvas.json (back to front):" \
+    "1. экраны/корзина.dc.html — «Корзина», 1440×900, expand: fill (a page: 1440 wide, as tall as it grows) — $COPY_ORIGIN/$CART" \
+    "2. Catalog.dc.html — «Каталог», 390×844 — $COPY_ORIGIN/maket/project/Catalog.dc.html" \
+    "$(printf 'The notes of the canvas:\n- title: Покупка букета\n===== END THE MOCK-UP =====')" \
+    "The mock-up maket/ is a Design canvas: maket/project/canvas.json is the canvas" \
+    "maket/artifact-type/dc-runtime.js under the name the screens load" "relative to the canvas root, maket/project/" \
+    "compare each screen of the app with its screen of THE MOCK-UP" "$(cat "$T/in/request.md")" "$(cat "$W2/docs/mvp/tz.md")"; do
+    check "the prompt has «$(head -n 1 <<<"$want")»" contains "$PROMPT_TEXT" "$want"
+done
+check "no component of ds/ and no words of the HTML mock-up in the prompt" \
+    eval 'not contains "$PROMPT_TEXT" "Button.dc.html" && not contains "$PROMPT_TEXT" "maket/index.html first"'
+check "nothing is left: no stand, no browser, the stand silent, the temporary directory empty" all_gone
+check "the checkout with the canvas is unchanged" eval '[ -z "$(git -C "$W2" status --porcelain --untracked-files=all)" ]'
 
 echo "# changes: exit 4; a stand that stays in the foreground and ignores down is stopped by its mark"
 fresh foreground
@@ -462,6 +528,22 @@ printf '<html></html>\n' >"$T/bare/docs/mvp/maket/index.html"
 ln -s /etc/hostname "$T/bare/docs/mvp/maket/link.html"
 refused "a symbolic link in maket/" "neither a file nor a directory" review-app --request "$T/in/request.md" "$T/bare"
 rm "$T/bare/docs/mvp/maket/link.html"
+# A canvas in maket/ — next to the index.html left there: canvas.json makes it a canvas — that cannot be shown.
+mkdir -p "$T/bare/docs/mvp/maket/project"
+printf '{"boards": {"A.dc.html": {"w": 390, "h": 844}}}\n' >"$T/bare/docs/mvp/maket/project/canvas.json"
+printf '<x-dc>A</x-dc>\n' >"$T/bare/docs/mvp/maket/project/A.dc.html"
+refused "a canvas without its runtime" "the mock-up $T/bare/docs/mvp/maket is a Design canvas (project/canvas.json) without artifact-type/dc-runtime.js" \
+    review-app --request "$T/in/request.md" "$T/bare"
+mkdir -p "$T/bare/docs/mvp/maket/artifact-type"
+printf 'window.inventedRuntime = 1;\n' >"$T/bare/docs/mvp/maket/artifact-type/dc-runtime.js"
+printf '[1]\n' >"$T/bare/docs/mvp/maket/project/canvas.json"
+refused "a canvas index that is no object with boards" "is not a canvas index (a JSON object with boards)" \
+    review-app --request "$T/in/request.md" "$T/bare"
+printf '{"boards": {}}\n' >"$T/bare/docs/mvp/maket/project/canvas.json"
+rm "$T/bare/docs/mvp/maket/project/A.dc.html"
+refused "a canvas without a screen" "has no screen in docs/mvp/maket/ (no board in maket/project/canvas.json" \
+    review-app --request "$T/in/request.md" "$T/bare"
+rm -r "$T/bare/docs/mvp/maket/project" "$T/bare/docs/mvp/maket/artifact-type"
 refused "--output inside a checkout" "is inside the checkout" review-app --request "$T/in/request.md" --output "$W/report.md" "$W"
 mkdir -p "$P/tmp-inside"
 TMPDIR="$P/tmp-inside" run_aq review-app --request "$T/in/request.md" "$W"

@@ -6,10 +6,19 @@
 # takeovers, the comments lib/queue.sh counts — blocked with the history of its attempts; worktrees kept for the
 # driver); the start skill
 # agent-queue-start says when to use it, runs only commands of bin/agent-queue with options their help
-# knows (review-doc --dir, enqueue-plan with and without --autopilot), names the repository in every gh call, holds the
-# rules of its issue (nothing enqueued before «да», the worktree of mvp/spec, the question blocks, the review with Fable,
-# the first and the last task, the four answers of the launch question, the task-rules line under the merge lock) and
-# pushes only mvp/spec and that line, and its templates templates/mvp/ exist with the sections it names; the Bash block
+# knows (review-doc of the ТЗ as a document, --pages, --dir, enqueue-plan with and without --autopilot), names the
+# repository in every gh call, holds the rules of its issue (nothing enqueued before «да», the worktree of mvp/spec, the
+# question blocks, the review with Fable, the first and the last task, the four answers of the launch question, the
+# task-rules line under the merge lock) and pushes only mvp/spec and that line, and its templates templates/mvp/ exist
+# with the sections it names; the ТЗ with its screens in words comes first and no HTML mock-up before the design (no
+# maket/ in step 2, no .html of a mock-up in the skill or the templates), then «ТЗ: утверждаю», the design on a canvas
+# artifact of the Design type (its address in «Холст» of decisions.md, its boards at 390 and 1440) reviewed with
+# review-doc --pages of the whole export and the ТЗ, «Дизайн: утверждаю», the plan naming the boards — five times the
+# owner, no «Claude Design»; the Bash block of «Дизайн: утверждаю», run as written, copies into docs/mvp/maket/ exactly
+# the files of the last review when a fresh export is the same (an earlier HTML maket/ gone, the commit holding just
+# them), copies nothing when the canvas changed after the review or the export is missing, says when the copy failed
+# (the undo it names takes docs/mvp/ back to the commit), and the check it names finds a file the project ignores; the
+# Bash block
 # of its step 8, run as written with the kit's merge-lock and a git that fails where told, writes, commits and pushes
 # the line only from a main checkout it read without an error (a failing fetch, branch, status, rev-parse or ls-tree:
 # exit 1, nothing written, no commit, push or reset, the lock released), refuses a checkout off the base branch, dirty
@@ -117,12 +126,132 @@ for want in "tz.md|## Функции и критерии приёмки" "tz.md|
     "plan.md|### \`mvp-docs\` — Утверждённые документы MVP" "plan.md|### \`acceptance-tests\` — Приёмочные тесты MVP"; do
     check "templates/mvp/${want%%|*} has «${want#*|}»" grep -qF -- "${want#*|}" "$MVP_TEMPLATES/${want%%|*}"
 done
-for section in "Функции и критерии приёмки" "Решения владельца" "Вне MVP" "Только владелец" "Ответы на замечания ревью"; do
+for section in "Функции и критерии приёмки" "Решения владельца" "Вне MVP" "Только владелец" "Ответы на замечания ревью" \
+    "Экраны" "Дизайн" "Холст"; do
     check "the section «$section» the start skill names is a heading of a template" \
         eval 'grep -qF "«$section»" "$START" && grep -qxF "## $section" "$MVP_TEMPLATES/tz.md" "$MVP_TEMPLATES/decisions.md"'
 done
 check "«Файл плана», which the start skill names, is a section of docs/autopilot.md" \
     eval 'grep -qF "«Файл плана»" "$START" && grep -qx "### Файл плана" "$KIT_ROOT/docs/autopilot.md"'
+
+echo "# the start skill: the ТЗ with its screens in words first, then the design on a canvas — two «утверждаю»"
+# The lines of the steps and of the two questions, in the order the owner meets them.
+line_of() { grep -nF -- "$1" "$START" | head -n 1 | cut -d: -f1; }
+STEPS="$(line_of "## 3. The specification") $(line_of "«ТЗ: утверждаю?»") $(line_of "## 5. The design") $(line_of "«Дизайн: утверждаю?»") $(line_of "## 6. The plan") $(line_of "«Запустить MVP без остановки?»")"
+check "the ТЗ, «ТЗ: утверждаю?», the design, «Дизайн: утверждаю?», the plan, the launch question — in this order (lines $STEPS)" \
+    eval '[ "$(wc -w <<<"$STEPS")" = 6 ] && [ "$(tr " " "\n" <<<"$STEPS" | sort -n | paste -sd " ")" = "$STEPS" ]'
+check "no single «утверждаю» of the ТЗ and the mock-up together any more" not grep -qF "«ТЗ и макет: утверждаю?»" "$START"
+for want in "The owner is needed five times in all: to prepare the project, to approve the ТЗ («ТЗ: утверждаю»), to approve the design («Дизайн: утверждаю»), to say «да» to the plan (the launch question), and to accept the MVP at the end." \
+    "«Экраны» — every screen in words, under its title: what is on it, its states — with data, empty, loading, error" \
+    "The main scenarios and the functions name the screens by these titles." \
+    "No HTML and no mock-up here: the design is drawn from this section once the owner approved the ТЗ (step 5)" \
+    'TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" "$W/docs/mvp/tz.md" --output "$R/s<n>-r1.md"' \
+    '`Artifact` with `action: "quickstart"` and `intent: "design"` names the Design type' \
+    "Publish with that type's \`type_url\`, a \`title\` (the name of the MVP) and no files: that creates a private artifact" \
+    'Write its address under «Холст» of `decisions.md` and commit, so an interrupted start continues the same canvas' \
+    "each at the phone width 390 and at the desktop width 1440" "the transitions between the boards, clickable" \
+    "every screen of «Экраны» on the canvas, and every board named in the ТЗ" \
+    'An MVP without screens (an API, a bot): a board per main scenario with its requests and answers or messages.' \
+    '`Artifact` with `action: "list"`, its `url` and `scope: "files"`, then `action: "read"` with the `url`, `paths` (every file of that list' \
+    'TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" --pages "$R/s<n>-r<k>-canvas" "$W/docs/mvp/tz.md" --output "$R/s<n>-r<k>.md"' \
+    'The showing is the canvas itself' "exactly the files of Codex's last review — that round's \`--pages\` directory" \
+    "first a fresh export of the artifact into \`\$R/s<n>-final-canvas\`" \
+    'A later change of `tz.md` needs «ТЗ: утверждаю» again (step 4), and then the canvas is checked against it' \
+    "any later change of the canvas — needs «Дизайн: утверждаю» again" \
+    "the boards of the canvas: the file in \`maket/\` and the title of the board"; do
+    check "the start skill says «$want»" grep -qF -- "$want" "$START"
+done
+check "the start skill names no separate product «Claude Design»" not grep -qF "Claude Design" "$START"
+# shellcheck disable=SC2034 # read by the check below (eval)
+BEFORE_DESIGN="$(sed -n '1,/^## 5\. The design$/p' "$START")"
+check "no HTML mock-up before the design: step 2 makes no maket/, no screen of maket/ named before step 5" \
+    eval 'contains "$BEFORE_DESIGN" "mkdir -p \"\$W/docs/mvp\" \"\$R\"" && not contains "$BEFORE_DESIGN" "docs/mvp/maket\"" && not grep -qE "maket/[^ \`]*\.html" <<<"$BEFORE_DESIGN"'
+html="$(grep -oE '[^ `(]*\.html' "$START" "$MVP_TEMPLATES"/*.md | grep -v '\.dc\.html$' || true)"
+check "no .html file of a mock-up in the skill and the templates, only the screens of a canvas${html:+: $(head -n 1 <<<"$html")}" [ -z "$html" ]
+for want in "tz.md|## Экраны" "tz.md|- Состояния: с данными — <…>; пусто — <…>; загрузка — <…>; ошибка — <…>" \
+    "tz.md|- Переходы: <элемент> → «<экран>»." "tz.md|Экраны: «<экран>». Функции: Ф<n>." "tz.md|## Дизайн" \
+    "tz.md|- Холст: <ссылка на холст> — утверждён владельцем <ГГГГ-ММ-ДД>." "decisions.md|## Холст" \
+    "plan.md|Доски холста: \`maket/project/<файл>.dc.html\` «<название доски>»."; do
+    check "templates/mvp/${want%%|*} has «${want#*|}»" grep -qF -- "${want#*|}" "$MVP_TEMPLATES/${want%%|*}"
+done
+check "templates/mvp/tz.md has no section «Макет» of HTML pages" not grep -qx "## Макет" "$MVP_TEMPLATES/tz.md"
+
+echo "# the start skill, «Дизайн: утверждаю»: exactly the files of the last review go into docs/mvp/maket/"
+# The Bash block after «Дизайн: утверждаю?», the placeholders filled, run as a Claude Code Bash call does (bash -c, no
+# errexit) in a worktree whose docs/mvp/ is committed with an earlier HTML mock-up in maket/.
+DESIGN_BLOCK="$(awk '/«Дизайн: утверждаю\?»/ { s = 1 } s && /^ *```bash$/ { f = 1; next } f && /^ *```$/ { exit } f { sub(/^   /, ""); print }' "$START")"
+check "the design approval has its Bash block" contains "$DESIGN_BLOCK" 'L="$R/s<n>-r<k>-canvas"; F="$R/s<n>-final-canvas"'
+DC="$T/design-cache"
+DESIGN_BLOCK="$(sed -e "s|<cache>|$DC|g" -e 's|<n>|3|g' -e 's|<k>|2|g' <<<"$DESIGN_BLOCK")"
+DW="$DC/mvp-spec" DR="$DC/mvp-start"
+mkdir -p "$DW/docs/mvp/maket" "$DR"
+git init -q -b mvp/spec "$DW"
+printf '# ТЗ MVP: Запись в кофейню\n' >"$DW/docs/mvp/tz.md"
+printf '<!doctype html><title>Старый макет</title>\n' >"$DW/docs/mvp/maket/index.html"
+printf '<!doctype html><title>Старый экран</title>\n' >"$DW/docs/mvp/maket/orders.html"
+git -C "$DW" add docs
+git -C "$DW" commit -q -m "docs/mvp"
+# The export of the last round: an invented canvas, whole.
+DL="$DR/s3-r2-canvas"
+mkdir -p "$DL/project/flows" "$DL/artifact-type/reference"
+printf '{"title": "Запись", "boards": {"Main.dc.html": {"w": 390, "h": 844, "title": "Главный"}}}\n' >"$DL/project/canvas.json"
+printf '<x-dc>Главный</x-dc>\n' >"$DL/project/Main.dc.html"
+printf '<x-dc>Оплата</x-dc>\n' >"$DL/project/flows/Pay.dc.html"
+printf 'window.inventedRuntime = 2;\n' >"$DL/artifact-type/dc-runtime.js"
+printf '# Format\n' >"$DL/artifact-type/reference/format.md"
+# tree <dir>: the paths and contents of the files under it.
+tree() { (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$f" "$(md5sum <"$f")"; done); }
+# shellcheck disable=SC2034 # read by the checks below (eval)
+DL_TREE="$(tree "$DL")"
+design() { bash -c "$DESIGN_BLOCK" 2>&1; }
+cp -R "$DL" "$DR/s3-final-canvas"
+DESIGN_OUT="$(design)"
+same copied "$DESIGN_OUT" "the fresh export is the reviewed one: copied"
+check "docs/mvp/maket/ holds exactly the files of the last review, the HTML pages of the earlier maket/ gone" \
+    eval '[ "$(tree "$DW/docs/mvp/maket")" = "$DL_TREE" ] && [ ! -e "$DW/docs/mvp/maket/index.html" ] && [ ! -e "$DW/docs/mvp/maket/orders.html" ]'
+check "the reviewed export is unchanged" eval '[ "$(tree "$DL")" = "$DL_TREE" ]'
+git -C "$DW" add docs/mvp
+git -C "$DW" commit -q -m "дизайн утверждён" || true
+same "$(cd "$DL" && find . -type f | sed 's|^\./|docs/mvp/maket/|' | LC_ALL=C sort | paste -sd ' ')" \
+    "$(git -C "$DW" ls-files docs/mvp/maket | LC_ALL=C sort | paste -sd ' ')" \
+    "git add docs/mvp, as the skill commits: the commit holds the files of the canvas and none of the HTML pages"
+check "nothing left uncommitted or ignored in docs/mvp/: git status --porcelain --ignored prints nothing" \
+    eval '[ -z "$(git -C "$DW" status --porcelain --ignored -- docs/mvp)" ]'
+# shellcheck disable=SC2034 # read by the checks below (eval)
+COMMITTED_MAKET="$(tree "$DW/docs/mvp/maket")"
+printf '<x-dc>Главный, после ревью</x-dc>\n' >"$DR/s3-final-canvas/project/Main.dc.html"
+DESIGN_OUT="$(design)"
+same "changed: $DR/s3-final.diff" "$DESIGN_OUT" "a canvas changed after the review: «changed», the diff named"
+check "a changed canvas: nothing copied, the diff names the changed board" \
+    eval '[ "$(tree "$DW/docs/mvp/maket")" = "$COMMITTED_MAKET" ] && grep -q "project/Main.dc.html" "$DR/s3-final.diff"'
+rm -r "$DR/s3-final-canvas"
+DESIGN_OUT="$(design)"
+check "no fresh export: «ERROR: diff … failed: nothing copied», docs/mvp/maket/ untouched ($DESIGN_OUT)" \
+    eval 'contains "$DESIGN_OUT" "ERROR: diff of $DL and $DR/s3-final-canvas failed: nothing copied" && [ "$(tree "$DW/docs/mvp/maket")" = "$COMMITTED_MAKET" ]'
+if [ "$(id -u)" != 0 ]; then
+    cp -R "$DL" "$DR/s3-final-canvas"
+    chmod a-w "$DW/docs/mvp"
+    DESIGN_OUT="$(design)"
+    chmod u+w "$DW/docs/mvp"
+    check "a copy that fails: «ERROR: the copy into docs/mvp/maket/ failed» ($DESIGN_OUT)" \
+        contains "$DESIGN_OUT" "ERROR: the copy into docs/mvp/maket/ failed"
+    git -C "$DW" checkout -- docs/mvp && git -C "$DW" clean -fdq -- docs/mvp
+    check "the undo the skill names takes docs/mvp/ back to the last commit" \
+        eval '[ "$(tree "$DW/docs/mvp/maket")" = "$COMMITTED_MAKET" ] && [ -z "$(git -C "$DW" status --porcelain --ignored -- docs/mvp)" ]'
+fi
+check "the skill names the undo and the check of an ignored file it relies on" \
+    eval 'grep -qF "\`git -C \"\$W\" checkout -- docs/mvp && git -C \"\$W\" clean -fdq -- docs/mvp\` takes \`docs/mvp/\` back to the last commit" "$START" && grep -qF "\`git -C \"\$W\" status --porcelain --ignored -- docs/mvp\` prints nothing" "$START"'
+printf '*.js\n' >"$DW/.gitignore"
+git -C "$DW" add .gitignore
+git -C "$DW" commit -q -m gitignore
+git -C "$DW" rm -rq docs/mvp/maket
+git -C "$DW" commit -q -m "без макета"
+cp -R "$DL" "$DR/s3-final-canvas-2"
+DESIGN_OUT="$(bash -c "${DESIGN_BLOCK//s3-final-canvas/s3-final-canvas-2}" 2>&1)"
+git -C "$DW" add docs/mvp
+git -C "$DW" commit -q -m "дизайн утверждён" || true
+check "a project that ignores *.js: copied, and git status --porcelain --ignored names the runtime the commit lacks" \
+    eval '[ "$DESIGN_OUT" = copied ] && [ "$(git -C "$DW" status --porcelain --ignored -- docs/mvp)" = "!! docs/mvp/maket/artifact-type/dc-runtime.js" ]'
 
 echo "# the start skill, step 8: the task-rules line only from a main checkout read without an error"
 # The Bash block of step 8 as the skill gives it, the placeholders filled; it runs as a Claude Code Bash call does (bash

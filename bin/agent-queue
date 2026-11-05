@@ -21,9 +21,9 @@
 #   agent-queue review-doc --request <file> --dir <folder> [options] [<document> [image...]]
 #                                        a Codex review of a document before the owner sees it (lib/review-doc.sh):
 #                                        codex exec, read-only, in the main checkout; with --pages a mock-up too, with
-#                                        --dir the .md files and the mock-up of a folder of the project, in a headless
-#                                        browser of the run (npx @playwright/mcp) on a local copy served by python3;
-#                                        needs no config
+#                                        --dir the .md files and the mock-up of a folder of the project (a canvas or
+#                                        HTML pages), in a headless browser of the run (npx @playwright/mcp) on a local
+#                                        copy served by python3; needs no config
 #   agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>
 #                                        the Codex acceptance of an MVP (lib/review-app.sh): the stand of autopilot.app
 #                                        of the config started in <checkout>, codex exec read-only there with the review
@@ -225,7 +225,8 @@ agent-queue — очередь агентов проекта (README.md кита
   agent-queue review-doc --request <file> --pages <dir> [те же опции] [<document> [image...]]
                                                          макет (холст Design, страница-артефакт) — Codex в браузере
   agent-queue review-doc --request <file> --dir <folder> [те же опции] [<document> [image...]]
-                                                         .md папки проекта и её макет maket/ (docs/mvp) — Codex в браузере
+                                                         .md папки проекта и её макет maket/ (docs/mvp: холст или
+                                                         HTML) — Codex в браузере
   agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>
                                                          приёмка MVP Codex в браузере на стенде (autopilot.app конфига)
   agent-queue config [<key>]

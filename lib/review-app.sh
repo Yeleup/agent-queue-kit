@@ -9,8 +9,11 @@
 #
 #   <checkout>            the checkout of the app at the revision under acceptance — the driver's worktree at
 #                         origin/<base> (`agent-queue autopilot worktree <E>`): the stand starts there, Codex reads it
-#                         (-C, read-only), and its docs/mvp/ gives the mock-up maket/ (at least one .html file, only
-#                         readable files and directories) and the specification tz.md (a non-empty text file)
+#                         (-C, read-only), and its docs/mvp/ gives the mock-up maket/ (only readable files and
+#                         directories) and the specification tz.md (a non-empty text file). maket/ is the approved
+#                         Design canvas the start skill copies there — maket/project/canvas.json with a screen at
+#                         least, its .dc.html screens, maket/artifact-type/dc-runtime.js — or, for an MVP started
+#                         before the canvas, an HTML mock-up: at least one .html file
 #   --request <file>      required: the acceptance criteria of the MVP issue and its list «Только владелец»
 #                         (`agent-queue autopilot acceptance <E>` prints them as `request`)
 #   --output <file>       the report is also written to <file>, which must lie outside every checkout of the clone
@@ -31,9 +34,13 @@
 # The mock-up maket/ and tz.md are copied to a temporary directory and the copy is served by `python3 -I
 # lib/review-doc-server.py --forward <host>:<port>` on 127.0.0.1, which is the browser's proxy as for `review-doc
 # --pages`: it lets through the local copy, a CONNECT to the font and CDN hosts of ORIGINS on 443 and — --forward — the
-# stand, by the names 127.0.0.1 and localhost on its port; anything else gets 403. Codex runs as `codex exec --json -s
-# read-only --ephemeral -C <checkout> -o <report> -c mcp_servers.agent_queue_browser.… -- -` with the browser of
-# lib/review-browser.sh (the allowed origins: the copy, the stand under both names, ORIGINS). The prompt (stdin) asks
+# stand, by the names 127.0.0.1 and localhost on its port; anything else gets 403. A canvas is served as `review-doc
+# --dir` serves one: in the copy maket/project/ and every directory of it with a .dc.html screen get
+# maket/artifact-type/dc-runtime.js as support.js. Codex runs as `codex exec --json -s read-only --ephemeral -C
+# <checkout> -o <report> -c mcp_servers.agent_queue_browser.… -- -` with the browser of lib/review-browser.sh (the
+# allowed origins: the copy, the stand under both names, ORIGINS). The prompt (stdin) lists the screens of the mock-up
+# with their URLs — a canvas: those of maket/project/canvas.json in its order, with its notes, and what the canvas and
+# its runtime are; an HTML mock-up: maket/index.html first, then the other .html files by their paths — and asks
 # Codex to go through every criterion of the request and of the specification in the app on the stand at 1440 and at
 # 390, to compare its screens with the mock-up, to report each criterion as passed or failed — a failure with its
 # severity, where, how to reproduce it, what is expected and a fix, and the failures at the end as tasks — and to end
@@ -44,8 +51,9 @@
 # address must stop answering within 10 seconds; otherwise exit 1, the report not used. Exit 0: VERDICT: approve, 4:
 # VERDICT: changes — the report on stdout (and in --output). 1: an error, the reason on stderr and nothing on stdout — a
 # usage error, no autopilot.app in the config, an input missing, unreadable or empty, the checkout without docs/mvp/
-# tz.md or a screen in docs/mvp/maket/ (or with a symbolic link or an unreadable entry in maket/), --output or TMPDIR
-# inside a checkout of the clone, TMPDIR longer than 46 characters (the browser keeps a socket in it), something
+# tz.md or a screen in docs/mvp/maket/ (or with a symbolic link or an unreadable entry in maket/, or a canvas there
+# without maket/artifact-type/dc-runtime.js or with a canvas.json that is not a JSON object with boards), --output or
+# TMPDIR inside a checkout of the clone, TMPDIR longer than 46 characters (the browser keeps a socket in it), something
 # answering at the address before `up`, `up` failing before the stand is stopped (also after the address answered) or
 # the stand not answering within --wait, the local server not answering, codex failing, stopped at the time limit or
 # interrupted, no completed browser_navigate to the stand, no report or a report whose last non-blank line is no
@@ -136,8 +144,18 @@ odd="$(find "$DOCS/maket" -mindepth 0 ! -type f ! -type d -print -quit 2>/dev/nu
 unreadable="$(find "$DOCS/maket" \( ! -readable -o -type d ! -executable \) -print -quit 2>/dev/null)" \
     || die "$CHECKOUT/docs/mvp/maket cannot be read."
 [ -z "$unreadable" ] || die "$CHECKOUT/docs/mvp/maket has ${unreadable#"$DOCS"/}, which cannot be read."
-screen="$(cd "$DOCS/maket" && find . -type f -name '*.html' -print -quit)" || die "$CHECKOUT/docs/mvp/maket cannot be read."
-[ -n "$screen" ] || die "$CHECKOUT has no screen in docs/mvp/maket/ (no .html file): the approved mock-up is part of the acceptance."
+# MAKET: canvas (maket/project/canvas.json, the approved Design canvas) or pages (the HTML mock-up of an MVP started
+# before the canvas).
+if [ -f "$DOCS/maket/project/canvas.json" ]; then
+    MAKET=canvas
+    canvas_check "$DOCS/maket" "the mock-up $CHECKOUT/docs/mvp/maket" "the approved canvas goes into docs/mvp/maket/ whole"
+    canvas_screens "$DOCS/maket" "" maket/project/canvas.json >/dev/null \
+        || die "$CHECKOUT has no screen in docs/mvp/maket/ (no board in maket/project/canvas.json and no .dc.html file under maket/project/): the approved mock-up is part of the acceptance."
+else
+    MAKET=pages
+    screen="$(cd "$DOCS/maket" && find . -type f -name '*.html' -print -quit)" || die "$CHECKOUT/docs/mvp/maket cannot be read."
+    [ -n "$screen" ] || die "$CHECKOUT has no screen in docs/mvp/maket/ (no .html file): the approved mock-up is part of the acceptance."
+fi
 
 # Nothing of this run lands in a checkout of the clone: neither --output nor the temporary directory.
 review_checkouts "$AQ_MAIN"
@@ -233,6 +251,12 @@ odd="$(find "$COPY" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" |
 [ -z "$odd" ] || die "$CHECKOUT/docs/mvp changed while it was copied: ${odd#"$COPY"/} is neither a file nor a directory (a symbolic link?)."
 chmod -R u+rwX -- "$COPY" || die "cannot copy $CHECKOUT/docs/mvp."
 check_text "the copy of the specification" "$COPY/tz.md"
+# A canvas: its runtime next to its screens in the copy, as review-doc serves one.
+if [ "$MAKET" = canvas ]; then
+    [ -f "$COPY/maket/project/canvas.json" ] && [ -f "$COPY/maket/artifact-type/dc-runtime.js" ] \
+        || die "$CHECKOUT/docs/mvp changed while it was copied: the copy has no maket/project/canvas.json or maket/artifact-type/dc-runtime.js."
+    canvas_runtime "$COPY/maket"
+fi
 
 # The stand, started in the checkout with its mark; ready once its address answers. The subshell writes the status of
 # `up` to up.status when it ends — read by up_check, never by polling the process, so that an `up` that started the
@@ -299,17 +323,15 @@ if [ -z "$ORIGIN" ]; then
     exit 1
 fi
 
-# The screens of the mock-up: maket/index.html first, then the other .html files under maket/ by their paths.
-(cd "$COPY/maket" && find . -type f -name '*.html' -printf '%P\0') >"$TMP/screens" || die "cannot read the copy of docs/mvp/maket."
-jq -Rrs --arg base "$ORIGIN/maket/" '
-    def line: gsub("[\r\n]+"; " ");
-    def url($file): $base + ($file | split("/") | map(@uri) | join("/"));
-    split("\u0000") | map(select(length > 0)) | sort as $files
-    | (($files | map(select(. == "index.html"))) + ($files | map(select(. != "index.html")))) as $screens
-    | if ($screens | length) == 0 then error("no screen") else . end
-    | "The approved mock-up docs/mvp/maket/, \($screens | length) screens (maket/index.html first, then by their paths):",
-      ($screens | to_entries[] | "\(.key + 1). maket/\(.value | line) — \(url(.value))")
-' "$TMP/screens" >"$TMP/screens.md" 2>/dev/null || die "$CHECKOUT/docs/mvp changed while it was copied: no .html file under maket/ in the copy."
+# The screens of the mock-up: those of the canvas in the order of its canvas.json, with its notes; an HTML mock-up:
+# maket/index.html first, then the other .html files under maket/ by their paths.
+if [ "$MAKET" = canvas ]; then
+    canvas_screens "$COPY/maket" "$ORIGIN/maket/project/" maket/project/canvas.json "The approved mock-up docs/mvp/maket/" \
+        >"$TMP/screens.md" || die "$CHECKOUT/docs/mvp changed while it was copied: no screen in the canvas of maket/ in the copy."
+else
+    html_screens "$COPY/maket" "$ORIGIN/maket/" "The approved mock-up docs/mvp/maket/" ":" >"$TMP/screens.md" \
+        || die "$CHECKOUT/docs/mvp changed while it was copied: no .html file under maket/ in the copy."
+fi
 
 PROMPT="$TMP/prompt.md"
 hosts="$(printf '%s, ' "${ORIGINS[@]#https://}")"
@@ -331,6 +353,12 @@ Every request of the browser goes through the local server, which lets nothing e
 host or port, a redirect to one and a WebSocket to one fail (net::ERR_BLOCKED_BY_CLIENT,
 net::ERR_TUNNEL_CONNECTION_FAILED or 403 «Blocked by agent-queue review-doc»), and WebRTC sends no UDP. Use no other
 browser: not the owner's Chrome, not claude.ai, not computer use. Whatever you enter on the stand is invented test data.
+EOF
+    if [ "$MAKET" = canvas ]; then
+        printf '\n'
+        maket_canvas_words "The approved mock-up"
+    fi
+    cat <<'EOF'
 
 Do this:
 - go through every criterion of THE MVP'S ACCEPTANCE CRITERIA and every function and criterion of THE SPECIFICATION in

@@ -7,7 +7,26 @@
 # of the browser — found by an entry of its environment — at the end, also on an error or a signal. Each script defines
 # die and its own traps before it sources this file.
 #
+# A mock-up they show Codex is a Design canvas — project/canvas.json, its screens project/**/*.dc.html (project/ds/
+# holds the components of a design system, no screens), the type's runtime artifact-type/dc-runtime.js and its
+# reference artifact-type/reference/, as `Artifact read` exports a canvas artifact —, or HTML pages: a page artifact
+# (review-doc --pages) or the HTML mock-up maket/ of an MVP started before the canvas (index.html, a page per
+# screen). A canvas is the artifact export of --pages, or maket/ of a folder of the project (review-doc --dir, the
+# docs/mvp/ of review-app): the approved canvas the start skill copies there.
+#
 #   check_text <what> <file>       a readable, non-empty text file (no NUL byte), or die
+#   canvas_check <dir> <what> <hint>
+#                                  the canvas in <dir> can be served: its runtime is there and project/canvas.json is a
+#                                  JSON object with boards, or die naming <what> (<hint>: how to get the runtime)
+#   canvas_runtime <copy>          in a copy of a canvas the runtime as support.js in project/ and next to every screen,
+#                                  the name the screens load; REPLACED := the support.js of the copy it replaced
+#   canvas_screens <dir> <base> <index> [<intro>]
+#                                  the screens of the canvas in <dir> for a prompt (stdout), in the order of
+#                                  project/canvas.json, their URLs under <base>, and its notes; status 1: no screen
+#   html_screens <dir> <base> <intro> <tail>
+#                                  the .html screens of the HTML mock-up <dir> for a prompt (stdout), index.html first,
+#                                  their URLs under <base>; status 1: no screen
+#   maket_canvas_words <whose>     the words of a prompt on a canvas in maket/ of the local copy (stdout)
 #   review_checkouts <main>        TREES := every checkout of the clone (the main one and its worktrees), canonical
 #   checkout_of <canonical path>   the checkout the path lies in (stdout), status 1 when it lies in none
 #   marked <mark>                  the ids of the processes whose environment has the entry <mark>, equal to it as a whole
@@ -158,4 +177,116 @@ browser_calls() {
         fromjson? | select(type == "object" and .type == "item.completed") | .item | objects
         | select(.type == "mcp_tool_call" and .server == $server)
         | if viewed then "viewed" else "other" end' "$@" <"$events"
+}
+
+# canvas_check <dir> <what> <hint>: the Design canvas in <dir> (its project/canvas.json) can be served — the runtime its
+# screens load, artifact-type/dc-runtime.js, is there, and project/canvas.json is a JSON object with boards —, or the
+# reason, naming <what>, and exit 1; <hint> says how to get the runtime.
+canvas_check() {
+    [ -f "$1/artifact-type/dc-runtime.js" ] \
+        || die "$2 is a Design canvas (project/canvas.json) without artifact-type/dc-runtime.js, the runtime its screens load: $3."
+    jq -e 'type == "object" and (.boards | type) == "object"' "$1/project/canvas.json" >/dev/null 2>&1 \
+        || die "project/canvas.json of $2 is not a canvas index (a JSON object with boards)."
+}
+
+# canvas_runtime <copy>: in <copy>, a copy of a canvas, the runtime artifact-type/dc-runtime.js as support.js in
+# project/ and in every directory under it with a .dc.html file — the name the screens load; a support.js of the
+# export is replaced, since the canvas serves the runtime there. REPLACED := the files it replaced that differed from
+# the runtime, their paths relative to <copy>.
+REPLACED=()
+canvas_runtime() {
+    local copy="$1" dir dirs=()
+    mapfile -d '' dirs < <(find "$copy/project" -type f -name '*.dc.html' -printf '%h\0' | LC_ALL=C sort -zu) \
+        || die "cannot read the copy of the canvas $copy."
+    REPLACED=()
+    for dir in "$copy/project" "${dirs[@]}"; do
+        if [ -e "$dir/support.js" ] && ! cmp -s -- "$dir/support.js" "$copy/artifact-type/dc-runtime.js"; then
+            REPLACED+=("${dir#"$copy"/}/support.js")
+        fi
+        cp -f -- "$copy/artifact-type/dc-runtime.js" "$dir/support.js" || die "cannot put the runtime in $dir."
+    done
+}
+
+# canvas_screens <dir> <base> <index> [<intro>]: the screens of the canvas in <dir> for a prompt, on stdout. First the
+# line «A Design canvas «<title>», <n> screens in the order of <index> (back to front):» (with <intro>: «<intro>: a
+# Design canvas …»); then a line per screen — those of order, then the other boards, then the .dc.html files under
+# project/ the index does not list, outside project/ds/, as the canvas shows them — with its title, size, page, expand
+# and interactive and its URL under <base> (a board whose file is missing: it answers 404); then the notes of the
+# canvas. Status 1 when the canvas has no screen or cannot be read.
+canvas_screens() {
+    local dir="$1" base="$2" index="$3" intro="${4:-}" files
+    files="$(cd "$dir/project" && find . -type f -name '*.dc.html' ! -path './ds/*' -printf '%P\0' | LC_ALL=C sort -z \
+        | jq -Rsc 'split("\u0000") | map(select(length > 0))')" || return 1
+    jq -r --arg base "$base" --arg index "$index" --arg intro "$intro" --argjson files "$files" '
+        def line: tostring | gsub("[\r\n]+"; " ");
+        def url($file): $base + ($file | split("/") | map(@uri) | join("/"));
+        (if (.pages | type) == "array" then .pages else [] end) as $pages
+        | def page($id): ($id // ($pages[0].id // null)) as $id
+            | if $id == null then null
+              else ($pages | map(select(type == "object" and .id == $id)) | .[0]) as $p
+                | "page «\(($p.name // $id) | line)»" end;
+        .boards as $boards
+        | ((if (.order | type) == "array" then .order else [] end) + ($boards | keys_unsorted) + $files
+            | map(select(type == "string"))
+            | reduce .[] as $file ([]; if any(.[]; . == $file) then . else . + [$file] end)) as $screens
+        | if ($screens | length) == 0 then error("no screen") else . end
+        | "\(if $intro == "" then "A" else $intro + ": a" end) Design canvas «\((.title // "") | line)», \($screens | length) screens in the order of \($index) (back to front):",
+          ($screens | to_entries[] | .key as $n | .value as $file | $boards[$file] as $board
+            | [ "\($n + 1). \($file)",
+                ( if ($board | type) == "object" then
+                    ([ ("«\($board.title | line)»" | select($board.title != null)),
+                       ("\($board.w)×\($board.h)" | select($board.w != null and $board.h != null)),
+                       page($board.page),
+                       ("expand: fill (a page: \($board.w) wide, as tall as it grows)" | select($board.expand == "fill")),
+                       ("interactive" | select($board.is_interactive == true)) ]
+                     | map(select(. != null)) | join(", "))
+                  else "not in \($index) (the canvas shows it anyway; its size is the $preview of its data-props)" end ),
+                ( if any($files[]; . == $file) then url($file)
+                  else "no such file in the copy: \(url($file)) answers 404" end ) ]
+            | map(select(. != "")) | join(" — ")),
+          "",
+          "The notes of the canvas:",
+          ( [ (if (.notes | type) == "object" then .notes[] elif (.notes | type) == "array" then .notes[] else empty end)
+              | select(type == "object" and (.text | type) == "string" and (.text | length) > 0)
+              | "- " + ([ (if .kind == null then "sticky" elif .kind == "title1" then "title" else (.kind | line) end),
+                          page(.page) ] | map(select(. != null)) | join(", "))
+                + ": " + (.text | gsub("\r"; "") | gsub("\n"; "\n  ")) ]
+            | if length == 0 then "(none)" else .[] end )
+    ' "$dir/project/canvas.json" 2>/dev/null
+}
+
+# html_screens <dir> <base> <intro> <tail>: the screens of the HTML mock-up <dir> — its .html files — for a prompt, on
+# stdout: «<intro>, <n> screens (maket/index.html first, then by their paths)<tail>», then a line per screen,
+# «<k>. maket/<path> — <its URL under <base>>», index.html first, then the others in the order of their paths. Status 1
+# when it has no .html file or cannot be read.
+html_screens() {
+    (cd "$1" && find . -type f -name '*.html' -printf '%P\0') | jq -Rrs --arg base "$2" --arg intro "$3" --arg tail "$4" '
+        def line: gsub("[\r\n]+"; " ");
+        def url($file): $base + ($file | split("/") | map(@uri) | join("/"));
+        split("\u0000") | map(select(length > 0)) | sort as $files
+        | (($files | map(select(. == "index.html"))) + ($files | map(select(. != "index.html")))) as $screens
+        | if ($screens | length) == 0 then error("no screen") else . end
+        | "\($intro), \($screens | length) screens (maket/index.html first, then by their paths)\($tail)",
+          ($screens | to_entries[] | "\(.key + 1). maket/\(.value | line) — \(url(.value))")
+    ' 2>/dev/null
+}
+
+# maket_canvas_words <whose>: the words of a prompt on a Design canvas in maket/ of the local copy, on stdout; <whose>
+# names the mock-up when the runtime replaced a support.js of its own (REPLACED of canvas_runtime on maket/ of the
+# copy).
+maket_canvas_words() {
+    cat <<'WORDS'
+The mock-up maket/ is a Design canvas: maket/project/canvas.json is the canvas — its boards, order, pages and notes —
+and the screens are its .dc.html files; support.js next to them is the Design type's runtime
+maket/artifact-type/dc-runtime.js under the name the screens load. maket/artifact-type/ holds the Design type's own
+files, no document of the project: its reference/ (format.md: the format of the screens) says how a screen is made. A
+link between screens whose href starts with / is relative to the canvas root, maket/project/: open it under
+/maket/project/ of the local copy, the 404 at the server root is not a finding. URLs that start with /_blob/ are files
+uploaded to the artifact, which the copy does not have: an image or font missing from /_blob/ is not a finding; name
+the screens that use them.
+WORDS
+    if [ "${#REPLACED[@]}" -gt 0 ]; then
+        printf '%s had its own %s, which the runtime replaced, as the canvas serves the runtime there.\n' "$1" \
+            "${REPLACED[*]/#/maket/}"
+    fi
 }

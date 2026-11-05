@@ -22,14 +22,20 @@
 #                         (index.html). It must lie outside every checkout of the clone, like --output, and hold only
 #                         readable files and directories (no symbolic link)
 #   --dir <folder>        the documents of an MVP and its mock-up as files of the project, such as docs/mvp/ of the
-#                         worktree of the start skill (skill/agent-queue-start): every .md file of the folder — the whole
-#                         tree, maket/ too, in the order of their paths — is the document, and every .html file under
-#                         maket/ is a screen, which Codex views and clicks through in the review browser of --pages, at
-#                         the width 1440 and at the phone width 390. Unlike --pages the folder may lie inside a checkout
-#                         of the clone, the main one or a worktree: it is copied, and nothing is written into it. It
-#                         must have maket/ with at least one screen and at least one .md file, each a non-empty text
-#                         file, and hold only readable files and directories (no symbolic link); a folder without a
-#                         screen is refused, never reviewed without the browser. Not with --pages
+#                         worktree of the start skill (skill/agent-queue-start): every .md file of the folder — the
+#                         whole tree, maket/ too, in the order of their paths — is the document, and the screens of
+#                         maket/ are what Codex views and clicks through in the review browser of --pages. maket/ is a
+#                         Design canvas — the files of the approved canvas artifact the start skill copies there,
+#                         maket/project/canvas.json with its .dc.html screens and maket/artifact-type/dc-runtime.js;
+#                         the screens are those of canvas.json in its order, each at its size, and the Design type's
+#                         own files under maket/artifact-type/ are no document — or, for an MVP started before the
+#                         canvas, an HTML mock-up: every .html file under maket/ is a screen, at the width 1440 and at
+#                         the phone width 390. Unlike --pages the folder may lie inside a checkout of the clone, the
+#                         main one or a worktree: it is copied, and nothing is written into it. It must have maket/
+#                         with at least one screen and at least one .md file of its own, each a non-empty text file,
+#                         and hold only readable files and directories (no symbolic link); a canvas in maket/ also its
+#                         runtime and a canvas.json with boards. A folder without a screen is refused, never reviewed
+#                         without the browser. Not with --pages
 #   --changed <file>      a review of a document already reviewed and then edited: the changed sections and diagrams
 #                         (a list or a diff), with --pages the changed screens too, with --dir the changed files and
 #                         screens (such as git diff of the folder since the last review); Codex checks only them and
@@ -74,10 +80,14 @@
 # or Codex did not use it.
 #
 # --dir works as --pages on a copy of the folder, served whole by the same local server, with the same browser and the
-# same check of the events. The prompt lists the screens — maket/index.html first, then the other .html files under
-# maket/ in the order of their paths — with their URLs, each to be viewed at 1440 and 390, and holds every .md file of
-# the folder, those under maket/ too (the copy's, checked again), as THE FOLDER'S FILE <path>; the copy is named for the
-# other files.
+# same check of the events. A canvas in maket/ is served as --pages serves one: in the copy maket/project/ and every
+# directory of it with a .dc.html screen get maket/artifact-type/dc-runtime.js as support.js, and the prompt lists the
+# screens of maket/project/canvas.json in its order (file, title, size, page, expand) with their URLs under
+# /maket/project/ and the notes of the canvas, and says what the canvas, the runtime and maket/artifact-type/ are. An
+# HTML mock-up: the prompt lists maket/index.html first, then the other .html files under maket/ in the order of their
+# paths, with their URLs, each to be viewed at 1440 and 390. The prompt holds every .md file of the folder, those under
+# maket/ too but not those of a canvas's maket/artifact-type/ (the copy's, checked again), as THE FOLDER'S FILE <path>;
+# the copy is named for the other files.
 #
 # Exit 0: VERDICT: approve, 4: VERDICT: changes — the report on stdout (and in --output). 1: an error, the reason on
 # stderr and nothing on stdout — a usage error, an input file missing, unreadable, empty or not a text file (an image:
@@ -90,9 +100,11 @@
 # while it was copied (the copy has an entry that is neither a file nor a directory); the local server
 # (lib/review-doc-server.py) missing or not answering; and after it: no completed browser_navigate to the local copy.
 # With --dir likewise: the folder missing, not a directory, unreadable, given with --pages, with an entry that is
-# neither a readable file nor a directory, without maket/, without a .html file under it or without a .md file, a .md
-# file (maket/ too) empty or not text, TMPDIR too long, changed while it was copied, the server not answering, no
-# completed browser_navigate to the local copy.
+# neither a readable file nor a directory, without maket/, without a screen in it (a canvas: no board and no .dc.html
+# file; an HTML mock-up: no .html file), a canvas in maket/ without maket/artifact-type/dc-runtime.js or with a
+# maket/project/canvas.json that is not a JSON object with boards, without a .md file (those of a canvas's
+# maket/artifact-type/ aside), a .md file (maket/ too) empty or not text, TMPDIR too long, changed while it was copied,
+# the server not answering, no completed browser_navigate to the local copy.
 # -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
 # Changes nothing but the --output file: the prompt, the image copies, the copy of --pages or --dir, the report and
@@ -110,8 +122,8 @@ die() {
 [ -n "${AQ_MAIN:-}" ] || die "Run through agent-queue review-doc: it finds the main checkout."
 
 # The review browser of --pages and --dir — its MCP server, the pinned package, the hosts a page may load besides the
-# local copy (ORIGINS), the switches of the browser, its tools — and the helpers it shares with review-app:
-# lib/review-browser.sh.
+# local copy (ORIGINS), the switches of the browser, its tools — and the helpers it shares with review-app, those of a
+# canvas and of the screens of a mock-up among them: lib/review-browser.sh.
 LIB="$(readlink -f -- "${BASH_SOURCE[0]}")" || die "cannot resolve ${BASH_SOURCE[0]}."
 LIB="${LIB%/*}"
 [ -f "$LIB/review-browser.sh" ] && [ -r "$LIB/review-browser.sh" ] \
@@ -212,8 +224,12 @@ fi
 
 # --pages: the files of an artifact, outside the checkouts, only readable files and directories; KIND is canvas or page.
 # --dir: a folder of the project, anywhere, only readable files and directories, with maket/ and its screens and a .md
-# file anywhere in it; KIND is folder.
+# file anywhere in it; KIND is folder, MAKET canvas (maket/project/canvas.json: a Design canvas, served as --pages
+# serves one) or pages (the HTML mock-up of an MVP started before the canvas). OWN: the find arguments that leave out
+# the files of the folder that are no document of it — those of the Design type of a canvas, maket/artifact-type/.
 KIND=""
+MAKET=""
+OWN=()
 SERVER_PY=""
 if [ -n "$BROWSE" ]; then
     SERVER_PY="$(readlink -f -- "${BASH_SOURCE[0]}")" || die "cannot resolve ${BASH_SOURCE[0]}."
@@ -234,11 +250,22 @@ if [ -n "$DIR" ]; then
     [ -z "$unreadable" ] || die "--dir $DIR has ${unreadable#"$real_dir"/}, which cannot be read."
     [ -d "$real_dir/maket" ] \
         || die "--dir $DIR has no maket/: the mock-up is part of the review, and a folder whose mock-up nobody viewed is never approved."
-    screen="$(cd "$real_dir/maket" && find . -type f -name '*.html' -print -quit)" || die "the --dir folder $DIR cannot be read."
-    [ -n "$screen" ] \
-        || die "--dir $DIR has no screen: no .html file under maket/, and a folder whose mock-up nobody viewed is never approved."
-    doc="$(cd "$real_dir" && find . -type f -name '*.md' -print -quit)" || die "the --dir folder $DIR cannot be read."
-    [ -n "$doc" ] || die "--dir $DIR has no document: no .md file in it (pass the folder of the documents and the mock-up, such as docs/mvp)."
+    if [ -f "$real_dir/maket/project/canvas.json" ]; then
+        MAKET=canvas
+        canvas_check "$real_dir/maket" "the mock-up $DIR/maket" "copy the whole exported canvas artifact into maket/"
+        canvas_screens "$real_dir/maket" "" maket/project/canvas.json >/dev/null \
+            || die "--dir $DIR has no screen: no board in maket/project/canvas.json and no .dc.html file under maket/project/, and a folder whose mock-up nobody viewed is never approved."
+        OWN=(! -path './maket/artifact-type/*')
+    else
+        MAKET=pages
+        screen="$(cd "$real_dir/maket" && find . -type f -name '*.html' -print -quit)" || die "the --dir folder $DIR cannot be read."
+        [ -n "$screen" ] \
+            || die "--dir $DIR has no screen: no .html file under maket/, and a folder whose mock-up nobody viewed is never approved."
+    fi
+    doc="$(cd "$real_dir" && find . -type f -name '*.md' "${OWN[@]}" -print -quit)" || die "the --dir folder $DIR cannot be read."
+    others=""
+    [ "$MAKET" != canvas ] || others=" but the Design type's own under maket/artifact-type/"
+    [ -n "$doc" ] || die "--dir $DIR has no document: no .md file in it$others (pass the folder of the documents and the mock-up, such as docs/mvp)."
     KIND=folder
 fi
 if [ -n "$PAGES" ]; then
@@ -259,10 +286,9 @@ if [ -n "$PAGES" ]; then
     [ -z "$unreadable" ] || die "--pages $PAGES has ${unreadable#"$real_pages"/}, which cannot be read."
     if [ -f "$real_pages/project/canvas.json" ]; then
         KIND=canvas
-        [ -f "$real_pages/artifact-type/dc-runtime.js" ] \
-            || die "--pages $PAGES is a Design canvas (project/canvas.json) without artifact-type/dc-runtime.js, the runtime its screens load: export the whole artifact directory."
-        jq -e 'type == "object" and (.boards | type) == "object"' "$real_pages/project/canvas.json" >/dev/null 2>&1 \
-            || die "project/canvas.json of --pages $PAGES is not a canvas index (a JSON object with boards)."
+        canvas_check "$real_pages" "--pages $PAGES" "export the whole artifact directory"
+        canvas_screens "$real_pages" "" project/canvas.json >/dev/null \
+            || die "project/canvas.json of --pages $PAGES has no screen: no board in it and no .dc.html file under project/."
     elif [ -f "$real_pages/index.html" ]; then
         KIND=page
     else
@@ -322,13 +348,13 @@ for i in "${!IMAGES[@]}"; do
     cp -- "${IMAGES[$i]}" "${COPIES[$i]}" || die "cannot copy the image ${IMAGES[$i]}."
 done
 
-# The copy of --pages or --dir, the runtime of a canvas as support.js, and the local server; SCREENS lists the screens
-# for the prompt, DOCS the .md files of --dir (their paths in the copy). ORIGIN is the local copy's origin.
+# The copy of --pages or --dir, the runtime of a canvas as support.js (REPLACED: canvas_runtime), and the local server;
+# SCREENS lists the screens for the prompt, DOCS the .md files of --dir (their paths in the copy). ORIGIN is the local
+# copy's origin.
 COPY="$TMP/pages"
 [ -z "$DIR" ] || COPY="$TMP/folder"
 SCREENS="$TMP/screens.md"
 ORIGIN=""
-REPLACED=()
 DOCS=()
 # check_copied <shown name> <file>: a .md file of the copy of --dir, a part of the prompt: not empty, no NUL byte.
 check_copied() {
@@ -347,14 +373,9 @@ if [ -n "$PAGES" ]; then
     [ -z "$odd" ] || die "--pages $PAGES changed while it was copied: ${odd#"$COPY"/} is neither a file nor a directory (a symbolic link?)."
     chmod -R u+rwX -- "$COPY" || die "cannot copy --pages $PAGES."
     if [ "$KIND" = canvas ]; then
-        mapfile -d '' dirs < <(find "$COPY/project" -type f -name '*.dc.html' -printf '%h\0' | sort -zu) \
-            || die "cannot read the copy of --pages."
-        for dir in "$COPY/project" "${dirs[@]}"; do
-            if [ -e "$dir/support.js" ] && ! cmp -s -- "$dir/support.js" "$COPY/artifact-type/dc-runtime.js"; then
-                REPLACED+=("${dir#"$COPY"/}/support.js")
-            fi
-            cp -f -- "$COPY/artifact-type/dc-runtime.js" "$dir/support.js" || die "cannot put the runtime in $dir."
-        done
+        [ -f "$COPY/project/canvas.json" ] && [ -f "$COPY/artifact-type/dc-runtime.js" ] \
+            || die "--pages $PAGES changed while it was copied: the copy has no project/canvas.json or artifact-type/dc-runtime.js."
+        canvas_runtime "$COPY"
     fi
 elif [ -n "$DIR" ]; then
     # The folder may lie in a checkout: only its copy, outside every checkout, is read from here on — by this command,
@@ -363,9 +384,16 @@ elif [ -n "$DIR" ]; then
     odd="$(find "$COPY" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" || die "cannot read the copy of --dir $DIR."
     [ -z "$odd" ] || die "--dir $DIR changed while it was copied: ${odd#"$COPY"/} is neither a file nor a directory (a symbolic link?)."
     chmod -R u+rwX -- "$COPY" || die "cannot copy --dir $DIR."
-    # The documents — every .md file of the folder, those under maket/ too — in the order of their paths (bytes, as for
-    # the screens), each checked again in the copy.
-    (cd "$COPY" && find . -type f -name '*.md' -printf '%P\0') >"$TMP/documents" || die "cannot read the copy of --dir $DIR."
+    # A canvas in maket/: its runtime next to its screens in the copy, as with --pages.
+    if [ "$MAKET" = canvas ]; then
+        [ -f "$COPY/maket/project/canvas.json" ] && [ -f "$COPY/maket/artifact-type/dc-runtime.js" ] \
+            || die "--dir $DIR changed while it was copied: the copy has no maket/project/canvas.json or maket/artifact-type/dc-runtime.js."
+        canvas_runtime "$COPY/maket"
+    fi
+    # The documents — every .md file of the folder, those under maket/ too but the Design type's own (OWN) — in the
+    # order of their paths (bytes, as for the screens), each checked again in the copy.
+    (cd "$COPY" && find . -type f -name '*.md' "${OWN[@]}" -printf '%P\0') >"$TMP/documents" \
+        || die "cannot read the copy of --dir $DIR."
     LC_ALL=C sort -z -o "$TMP/documents" "$TMP/documents" || die "cannot read the copy of --dir $DIR."
     mapfile -d '' DOCS <"$TMP/documents" || die "cannot read the copy of --dir $DIR."
     [ "${#DOCS[@]}" -gt 0 ] || die "--dir $DIR changed while it was copied: no .md file in the copy."
@@ -400,61 +428,19 @@ if [ -n "$BROWSE" ]; then
     if [ "$KIND" = canvas ]; then
         # The screens: those of order, then the other boards, then the .dc.html files the index does not list (outside
         # project/ds/, as the canvas shows them); each with its title, size, page and expand, and its URL.
-        files="$(cd "$COPY/project" && find . -type f -name '*.dc.html' ! -path './ds/*' -printf '%P\0' | sort -z \
-            | jq -Rsc 'split("\u0000") | map(select(length > 0))')" || die "cannot read the copy of --pages."
-        jq -r --arg base "$ORIGIN/project/" --argjson files "$files" '
-            def line: tostring | gsub("[\r\n]+"; " ");
-            def url($file): $base + ($file | split("/") | map(@uri) | join("/"));
-            (if (.pages | type) == "array" then .pages else [] end) as $pages
-            | def page($id): ($id // ($pages[0].id // null)) as $id
-                | if $id == null then null
-                  else ($pages | map(select(type == "object" and .id == $id)) | .[0]) as $p
-                    | "page «\(($p.name // $id) | line)»" end;
-            .boards as $boards
-            | ((if (.order | type) == "array" then .order else [] end) + ($boards | keys_unsorted) + $files
-                | map(select(type == "string"))
-                | reduce .[] as $file ([]; if any(.[]; . == $file) then . else . + [$file] end)) as $screens
-            | if ($screens | length) == 0 then error("no screen") else . end
-            | "A Design canvas «\((.title // "") | line)», \($screens | length) screens in the order of project/canvas.json (back to front):",
-              ($screens | to_entries[] | .key as $n | .value as $file | $boards[$file] as $board
-                | [ "\($n + 1). \($file)",
-                    ( if ($board | type) == "object" then
-                        ([ ("«\($board.title | line)»" | select($board.title != null)),
-                           ("\($board.w)×\($board.h)" | select($board.w != null and $board.h != null)),
-                           page($board.page),
-                           ("expand: fill (a page: \($board.w) wide, as tall as it grows)" | select($board.expand == "fill")),
-                           ("interactive" | select($board.is_interactive == true)) ]
-                         | map(select(. != null)) | join(", "))
-                      else "not in project/canvas.json (the canvas shows it anyway; its size is the $preview of its data-props)" end ),
-                    ( if any($files[]; . == $file) then url($file)
-                      else "no such file in the copy: \(url($file)) answers 404" end ) ]
-                | map(select(. != "")) | join(" — ")),
-              "",
-              "The notes of the canvas:",
-              ( [ (if (.notes | type) == "object" then .notes[] elif (.notes | type) == "array" then .notes[] else empty end)
-                  | select(type == "object" and (.text | type) == "string" and (.text | length) > 0)
-                  | "- " + ([ (if .kind == null then "sticky" elif .kind == "title1" then "title" else (.kind | line) end),
-                              page(.page) ] | map(select(. != null)) | join(", "))
-                    + ": " + (.text | gsub("\r"; "") | gsub("\n"; "\n  ")) ]
-                | if length == 0 then "(none)" else .[] end )
-        ' "$COPY/project/canvas.json" >"$SCREENS" 2>/dev/null \
+        canvas_screens "$COPY" "$ORIGIN/project/" project/canvas.json >"$SCREENS" \
             || die "project/canvas.json of --pages $PAGES has no screen: no board in it and no .dc.html file under project/."
     elif [ "$KIND" = page ]; then
         printf 'A page artifact: index.html at %s/index.html — view it at the width 1440 and at the phone width 390.\n' \
             "$ORIGIN" >"$SCREENS"
+    elif [ "$MAKET" = canvas ]; then
+        # The screens of the canvas in maket/, as with --pages, their URLs under /maket/project/.
+        canvas_screens "$COPY/maket" "$ORIGIN/maket/project/" maket/project/canvas.json "The mock-up maket/ of the folder" \
+            >"$SCREENS" || die "--dir $DIR changed while it was copied: no screen in the canvas of maket/ in the copy."
     else
         # The screens of the folder: maket/index.html first, then the other .html files under maket/ by their paths.
-        (cd "$COPY/maket" 2>/dev/null && find . -type f -name '*.html' -printf '%P\0') >"$TMP/screens" \
-            || die "--dir $DIR changed while it was copied: no maket/ in the copy."
-        jq -Rrs --arg base "$ORIGIN/maket/" '
-            def line: gsub("[\r\n]+"; " ");
-            def url($file): $base + ($file | split("/") | map(@uri) | join("/"));
-            split("\u0000") | map(select(length > 0)) | sort as $files
-            | (($files | map(select(. == "index.html"))) + ($files | map(select(. != "index.html")))) as $screens
-            | if ($screens | length) == 0 then error("no screen") else . end
-            | "The mock-up maket/ of the folder, \($screens | length) screens (maket/index.html first, then by their paths); view each at the width 1440 and at the phone width 390:",
-              ($screens | to_entries[] | "\(.key + 1). maket/\(.value | line) — \(url(.value))")
-        ' "$TMP/screens" >"$SCREENS" 2>/dev/null \
+        html_screens "$COPY/maket" "$ORIGIN/maket/" "The mock-up maket/ of the folder" \
+            "; view each at the width 1440 and at the phone width 390:" >"$SCREENS" \
             || die "--dir $DIR changed while it was copied: no .html file under maket/ in the copy."
     fi
 fi
@@ -553,11 +539,23 @@ The working directory is the main checkout of the project, read-only: read its c
 documents and the mock-up against them, and change nothing. The rules of the repository's AGENTS.md for entry sessions
 (the queue for changes, the review of documents) are not for you: do not enqueue anything and do not start another
 review.
+EOF
+        if [ "$MAKET" = canvas ]; then
+            cat <<'EOF'
+
+The .md files of the folder, those under maket/ too but the Design type's own under maket/artifact-type/, are below,
+in the order of their paths, each between the lines BEGIN THE FOLDER'S FILE <path> and END THE FOLDER'S FILE <path>:
+together they are the document. THE DOCUMENT, when there is one, goes with them (such as the plan file made from the
+folder's plan): it must agree with them.
+EOF
+        else
+            cat <<'EOF'
 
 The .md files of the folder, those under maket/ too, are below, in the order of their paths, each between the lines
 BEGIN THE FOLDER'S FILE <path> and END THE FOLDER'S FILE <path>: together they are the document. THE DOCUMENT, when
 there is one, goes with them (such as the plan file made from the folder's plan): it must agree with them.
 EOF
+        fi
         hosts="$(printf '%s, ' "${ORIGINS[@]#https://}")"
         printf '\nReview the mock-up itself in the browser of the MCP server %s: a separate headless browser of this\n' "$BROWSER"
         printf 'run with an empty profile. It reaches only the local copy of the folder at %s/ and, over https,\n' "$ORIGIN"
@@ -570,7 +568,14 @@ mock-up may load only from these hosts. Use no other browser: not the owner's Ch
 For each screen of THE SCREENS below:
 - open it with browser_navigate at its URL and look at it (browser_take_screenshot, browser_snapshot);
 - click through its states and transitions: buttons, tabs, menus, fields, links to other screens;
-- view it at the width 1440 and at the phone width 390 (browser_resize);
+EOF
+        if [ "$MAKET" = canvas ]; then
+            printf -- '- view it at its size (browser_resize), and every page — a screen with expand: fill, any screen whose\n'
+            printf '  layout adapts — also at the phone width 390;\n'
+        else
+            printf -- '- view it at the width 1440 and at the phone width 390 (browser_resize);\n'
+        fi
+        cat <<'EOF'
 - compare it with the neighbouring screens, with what the documents say about it and with its source in the copy below.
 A screen you have to review and could not open or view is a finding of severity high, and then your verdict is
 changes: never approve a screen you have not viewed.
@@ -578,6 +583,7 @@ EOF
         printf '\nThe copy of the folder is in %s: its .md files are the documents below, maket/ holds the screens and\n' "$COPY"
         printf 'their sources, and the other files are there for the documents that name them. Read them, and change nothing\n'
         printf 'there.\n'
+        [ "$MAKET" != canvas ] || maket_canvas_words "The folder's mock-up"
         cat <<'EOF'
 
 Look for:

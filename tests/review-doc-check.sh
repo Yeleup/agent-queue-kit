@@ -50,7 +50,14 @@
 # no maket/ (maket/ itself passed too), no .html screen under it (.htm is none), no .md file in it, an empty or binary
 # .md file (under maket/ too), a symbolic link in it (maket/ itself too), an unreadable file, --dir twice, --dir with
 # --pages, no value, a folder changed while it is copied, a TMPDIR too long, no npx, python3 or jq (--dir after other
-# arguments too).
+# arguments too). A Design canvas in maket/ — the whole exported canvas the start skill copies there — is served as
+# --pages serves one: the screens of maket/project/canvas.json in its order with their URLs under /maket/project/,
+# sizes, pages, expand and the notes (a board without its file: 404; no component of ds/), support.js next to them the
+# runtime (a stale one replaced), the prompt with the words of the canvas and each board at its size; the documents are
+# the .md files of the folder and of maket/project/, never the Design type's own under maket/artifact-type/ (an empty
+# one there is no refused document); a next round with --changed, and no approve without viewing, as with HTML pages;
+# refused before codex runs — a canvas without maket/artifact-type/dc-runtime.js (an index.html next to it does not
+# make it an HTML mock-up), a canvas.json that is no object with boards, no screen, no .md file but the type's.
 #
 #   bash tests/review-doc-check.sh
 set -euo pipefail
@@ -1282,6 +1289,125 @@ PATH="$T/path-no-npx" run_aq review-doc docs/mvp/tz.md --timeout 30 --dir docs/m
 check "--dir after a document and other options, no npx: exit 1, «missing tools: npx» (exit $CODE: $ERR)" \
     eval '[ "$CODE" = 1 ] && contains "$ERR" "missing tools: npx" && [ "$(calls)" = "$before" ]'
 check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
+
+# --- --dir: a Design canvas in maket/, the approved canvas the start skill copies there -------------------------------
+# An invented MVP folder, committed in the worktree, whose maket/ is the canvas exported above, whole: its boards in
+# order, a board without its file, a screen the index does not list, a component of a design system, notes, a stale
+# support.js of its own, the runtime and the reference of the type — and in it an empty .md of the type, which would be
+# refused as a document. A note of the project under maket/project/ is a document.
+CANVAS_FOLDER="$T/wt/docs/canvas-mvp"
+mkdir -p "$CANVAS_FOLDER"
+printf '# ТЗ MVP: Запись в кофейню\n\n## Экраны\n\n### Главный\n\n- Состояния: с данными, пусто.\n' >"$CANVAS_FOLDER/tz.md"
+printf '# Решения по MVP\n\n> Дизайн: утверждаю.\n' >"$CANVAS_FOLDER/decisions.md"
+cp -R "$CANVAS" "$CANVAS_FOLDER/maket"
+printf '# Заметки холста\n\nДоски по порядку.\n' >"$CANVAS_FOLDER/maket/project/notes.md"
+: >"$CANVAS_FOLDER/maket/artifact-type/reference/empty.md"
+git -C "$T/wt" add docs
+git -C "$T/wt" commit -q -m "docs/canvas-mvp"
+# shellcheck disable=SC2034 # read by the checks below (eval)
+CANVAS_FOLDER_PRINT="$(fingerprint "$CANVAS_FOLDER")"
+
+echo "# --dir: a Design canvas in maket/ — the screens of canvas.json, the runtime as support.js, the type's files no document"
+cd "$T/wt"
+mode browse
+fresh
+run_aq review-doc --request ../in/request.md --dir docs/canvas-mvp ../in/plan.json
+check "exit 0, the report on stdout, nothing on stderr (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 0 ] && [ -z "$ERR" ] && [ "$OUT" = "$(printf "Экраны просмотрены.\n\nVERDICT: approve")" ]'
+same "exec --json -s read-only --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5 6 7)-- -" "$(pages_shape)" \
+    "codex exec --json in the main checkout with the seven -c of the review browser, as with an HTML mock-up"
+ORIGIN="$(cat "$FAKE/origin" 2>/dev/null)" || ORIGIN=""
+RUN="$(run_dir)"
+same "python3 -I -u $KIT_ROOT/lib/review-doc-server.py $RUN/folder fonts.googleapis.com:443 fonts.gstatic.com:443 cdnjs.cloudflare.com:443 cdn.jsdelivr.net:443 unpkg.com:443 cdn.tailwindcss.com:443 code.jquery.com:443" \
+    "$(paste -sd ' ' "$FAKE/server-cmdline")" "the local server serves the copy of the folder, as with an HTML mock-up"
+check "the screens are served from maket/project/ of the copy as exported: $(paste -sd ',' "$FAKE/fetched")" \
+    eval 'served 200 maket/project/Main.dc.html && cmp -s "$FAKE/served/maket/project/Main.dc.html" "$CANVAS/project/Main.dc.html" && served 200 maket/project/flows/Pay.dc.html && served 200 maket/project/Extra.dc.html'
+check "a board without its file answers 404" served 404 maket/project/Gone.dc.html
+check "support.js next to the screens is the runtime (maket/project/ and maket/project/flows/), the stale one replaced" \
+    eval 'served 200 maket/project/support.js && cmp -s "$FAKE/served/maket/project/support.js" "$CANVAS/artifact-type/dc-runtime.js" && served 200 maket/project/flows/support.js && cmp -s "$FAKE/served/maket/project/flows/support.js" "$CANVAS/artifact-type/dc-runtime.js"'
+prompt
+for want in "The mock-up maket/ of the folder: a Design canvas «Запись в кофейню», 4 screens in the order of maket/project/canvas.json (back to front):" \
+    "1. flows/Pay.dc.html — «Оплата», 1440×900, page «Оплата», expand: fill (a page: 1440 wide, as tall as it grows), interactive — $ORIGIN/maket/project/flows/Pay.dc.html" \
+    "2. Main.dc.html — «Главный», 390×844, page «Поток» — $ORIGIN/maket/project/Main.dc.html" \
+    "3. Gone.dc.html — «Удалённый», 390×844, page «Поток» — no such file in the copy: $ORIGIN/maket/project/Gone.dc.html answers 404" \
+    "4. Extra.dc.html — not in maket/project/canvas.json" \
+    "$(printf 'The notes of the canvas:\n- title, page «Поток»: Запись\n- sticky, page «Оплата»: Оплата картой\n  или наличными\n===== END THE SCREENS =====')" \
+    "The mock-up maket/ is a Design canvas: maket/project/canvas.json is the canvas" \
+    "support.js next to them is the Design type's runtime" "maket/artifact-type/dc-runtime.js under the name the screens load" \
+    "maket/artifact-type/ holds the Design type's own" "relative to the canvas root, maket/project/: open it under" \
+    "/maket/project/ of the local copy" "The folder's mock-up had its own maket/project/support.js, which the runtime replaced" \
+    "/_blob/" "view it at its size (browser_resize), and every page — a screen with expand: fill" \
+    "those under maket/ too but the Design type's own under maket/artifact-type/" "The copy of the folder is in $RUN/folder" \
+    "$(printf '===== BEGIN THE DOCUMENT (plan.json) =====\n%s\n===== END' "$(cat "$T/in/plan.json")")"; do
+    check "the prompt says «${want//$'\n'/ | }»" contains "$PROMPT_TEXT" "$want"
+done
+same "decisions.md maket/project/notes.md tz.md" \
+    "$(sed -n "s/^===== BEGIN THE FOLDER'S FILE \(.*\) =====$/\1/p" <<<"$PROMPT_TEXT" | paste -sd ' ' -)" \
+    "the documents: the .md files of the folder and of maket/project/, none of the Design type's maket/artifact-type/"
+check "the screens come in the order of canvas.json, then the files it does not order; no component of ds/, no reference of the type" \
+    eval '[ "$(sed -n "/BEGIN THE SCREENS/,/END THE SCREENS/p" <<<"$PROMPT_TEXT" | grep -oE "^[0-9]+\. [^ ]+" | paste -sd " " -)" = "1. flows/Pay.dc.html 2. Main.dc.html 3. Gone.dc.html 4. Extra.dc.html" ] && not contains "$PROMPT_TEXT" "Button.dc.html" && not contains "$PROMPT_TEXT" "# Format"'
+check "no words of the HTML mock-up: no maket/index.html, no fixed widths for each screen" \
+    eval 'not contains "$PROMPT_TEXT" "maket/index.html first" && not contains "$PROMPT_TEXT" "view it at the width 1440 and at the phone width 390"'
+check "both checkouts are clean while codex runs: nothing is written into the folder's worktree" clean_during
+check "the folder is unchanged" eval '[ "$(fingerprint "$CANVAS_FOLDER")" = "$CANVAS_FOLDER_PRINT" ]'
+check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
+
+echo "# --dir: a Design canvas in maket/, a next round with --changed, codex not viewing it"
+mode browse-changes
+fresh
+printf -- '--- a/maket/project/Main.dc.html\n+++ b/maket/project/Main.dc.html\n@@ -1 +1 @@\n-Главный\n+Главный экран\n' >"$T/in/canvas.diff"
+run_aq review-doc --request ../in/request.md --dir docs/canvas-mvp --changed ../in/canvas.diff --previous ../in/previous.md \
+    --answers ../in/answers.md
+check "exit 4, the report on stdout (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 4 ] && [ -z "$ERR" ] && contains "$OUT" "VERDICT: changes"'
+prompt
+for want in "CHANGED FILES, SECTIONS AND SCREENS" "Review only the changed files, sections and screens" \
+    "$(cat "$T/in/canvas.diff")" "Check every previous finding" "The mock-up maket/ of the folder: a Design canvas"; do
+    check "the prompt has «${want//$'\n'/ | }»" contains "$PROMPT_TEXT" "$want"
+done
+check "after exit 4: the browser and the local server stopped, the port closed, nothing left" stopped
+for case in "no-browser|made no call of the review browser agent_queue_browser: the browser did not start" \
+    "elsewhere|opened the local copy (3 calls, none a completed browser_navigate to http://127.0.0.1:"; do
+    mode "${case%%|*}"
+    fresh
+    run_aq review-doc --request ../in/request.md --dir docs/canvas-mvp --output "$T/elsewhere/unseen-canvas.md"
+    check "${case%%|*}: a canvas not viewed: exit 1, though the report says approve; nothing on stdout or in --output (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen-canvas.md" ] && contains "$ERR" "${case#*|}" && tmp_clean'
+done
+
+echo "# --dir: a wrong canvas in maket/, codex not run"
+mode browse
+# canvas_folder <name>: a folder under $T/in with tz.md and a copy of the canvas in maket/, to be broken by the caller.
+canvas_folder() {
+    mkdir -p "$T/in/$1"
+    printf '# ТЗ\n' >"$T/in/$1/tz.md"
+    cp -R "$CANVAS" "$T/in/$1/maket"
+}
+canvas_folder canvas-no-runtime
+rm "$T/in/canvas-no-runtime/maket/artifact-type/dc-runtime.js"
+canvas_folder canvas-bad-index
+printf '{"title": "Запись", "screens": []}\n' >"$T/in/canvas-bad-index/maket/project/canvas.json"
+canvas_folder canvas-blank
+rm -r "$T/in/canvas-blank/maket/project"
+mkdir -p "$T/in/canvas-blank/maket/project/ds"
+cp "$CANVAS/project/ds/brand/Button.dc.html" "$T/in/canvas-blank/maket/project/ds/"
+printf '{"boards": {}, "order": []}\n' >"$T/in/canvas-blank/maket/project/canvas.json"
+canvas_folder canvas-no-doc
+rm "$T/in/canvas-no-doc/tz.md"
+canvas_folder canvas-and-pages
+printf '<!doctype html><title>Старый экран</title>\n' >"$T/in/canvas-and-pages/maket/index.html"
+rm "$T/in/canvas-and-pages/maket/artifact-type/dc-runtime.js"
+refused "the mock-up ../in/canvas-no-runtime/maket is a Design canvas (project/canvas.json) without artifact-type/dc-runtime.js, the runtime its screens load" \
+    --request ../in/request.md --dir ../in/canvas-no-runtime
+refused "project/canvas.json of the mock-up ../in/canvas-bad-index/maket is not a canvas index (a JSON object with boards)" \
+    --request ../in/request.md --dir ../in/canvas-bad-index
+refused "--dir ../in/canvas-blank has no screen: no board in maket/project/canvas.json and no .dc.html file under maket/project/" \
+    --request ../in/request.md --dir ../in/canvas-blank
+refused "--dir ../in/canvas-no-doc has no document: no .md file in it but the Design type's own under maket/artifact-type/" \
+    --request ../in/request.md --dir ../in/canvas-no-doc
+refused "the mock-up ../in/canvas-and-pages/maket is a Design canvas (project/canvas.json) without artifact-type/dc-runtime.js" \
+    --request ../in/request.md --dir ../in/canvas-and-pages
+check "the canvas folder is unchanged" eval '[ "$(fingerprint "$CANVAS_FOLDER")" = "$CANVAS_FOLDER_PRINT" ]'
 
 echo "# nothing left in the repository"
 for tree in "$P" "$T/wt"; do
