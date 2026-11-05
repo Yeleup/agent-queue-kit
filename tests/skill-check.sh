@@ -4,12 +4,21 @@
 # task under the autopilot of an MVP goes to references/autopilot.md before every block (Fable with effort max asked by
 # the coordinator only, as a new sub-agent; a part never split again; a task started anew twice — new attempts and
 # takeovers, the comments lib/queue.sh counts — blocked with the history of its attempts; worktrees kept for the
-# driver); the start skill
-# agent-queue-start says when to use it, runs only commands of bin/agent-queue with options their help
-# knows (review-doc --dir, enqueue-plan with and without --autopilot), names the repository in every gh call, holds the
-# rules of its issue (nothing enqueued before «да», the worktree of mvp/spec, the question blocks, the review with Fable,
-# the first and the last task, the four answers of the launch question, the task-rules line under the merge lock) and
-# pushes only mvp/spec and that line, and its templates templates/mvp/ exist with the sections it names; the Bash block
+# driver); the start skill agent-queue-start says when to use it, runs only commands of bin/agent-queue with options
+# their help knows (review-doc of the ТЗ as a document and --dir, enqueue-plan with and without --autopilot), names the
+# repository in every gh call, holds the rules of its issue (nothing enqueued before «да», the worktree of mvp/spec, the
+# question blocks, the review with Fable, the first and the last task, the four answers of the launch question, the
+# task-rules line under the merge lock) and pushes only mvp/spec and that line, and its templates templates/mvp/ exist
+# with the sections it names; the ТЗ with its screens in words comes first and no HTML mock-up before the design, then
+# «ТЗ: утверждаю», the design — one board page maket/index.html, the only file of maket/, loading only from the hosts
+# the review browser lets through — reviewed with --dir, «Дизайн: утверждаю», the plan naming its frames: five times the
+# owner, no Claude page, Artifact read or Claude Design; every showing is an Orca artifact run by "$O"
+# (ORCA_CLI_COMMAND, else orca-ide), and its Bash blocks, run as written with fake Orca CLIs first in PATH, list the
+# artifacts in step 1 («ok» and not the list; a headless Orca server named, no Orca CLI an error, the bare orca never
+# run), publish only the commit the last review saw, with no edit after it (share, then update of the same path; an
+# edit, HEAD or a failing git publish nothing; the refusals artifact_sharing_disabled and sharing_unavailable_on_host
+# named) and take the links down after the launch question and before the worktree goes (a link left public named and
+# kept on record); the Bash block
 # of its step 8, run as written with the kit's merge-lock and a git that fails where told, writes, commits and pushes
 # the line only from a main checkout it read without an error (a failing fetch, branch, status, rev-parse or ls-tree:
 # exit 1, nothing written, no commit, push or reset, the lock released), refuses a checkout off the base branch, dirty
@@ -67,7 +76,8 @@ check "the start skill is called agent-queue-start" grep -qx 'name: agent-queue-
 START_DESCRIPTION="$(sed -n 's/^description: //p' "$START")"
 check "its description fits the 1024 characters of a skill's frontmatter (${#START_DESCRIPTION})" \
     eval '[ "${#START_DESCRIPTION}" -gt 100 ] && [ "${#START_DESCRIPTION}" -le 1024 ]'
-for want in "/agent-queue-start" "main checkout" ".agent-queue/config.json" "docs/mvp/" "mvp/spec" "enqueue-plan" "Not for coordinators"; do
+for want in "/agent-queue-start" "main checkout" ".agent-queue/config.json" "docs/mvp/" "mvp/spec" "enqueue-plan" "Not for coordinators" \
+    "in Orca" "as an Orca artifact" "docs/mvp/maket/index.html" "«утверждаю» to the design" "the owner is needed five times"; do
     check "its description says when to use it: «$want»" contains "$START_DESCRIPTION" "$want"
 done
 # Every command of bin/agent-queue: its dispatch, as tests/help-check.sh reads it.
@@ -117,12 +127,277 @@ for want in "tz.md|## Функции и критерии приёмки" "tz.md|
     "plan.md|### \`mvp-docs\` — Утверждённые документы MVP" "plan.md|### \`acceptance-tests\` — Приёмочные тесты MVP"; do
     check "templates/mvp/${want%%|*} has «${want#*|}»" grep -qF -- "${want#*|}" "$MVP_TEMPLATES/${want%%|*}"
 done
-for section in "Функции и критерии приёмки" "Решения владельца" "Вне MVP" "Только владелец" "Ответы на замечания ревью"; do
+for section in "Функции и критерии приёмки" "Решения владельца" "Вне MVP" "Только владелец" "Ответы на замечания ревью" \
+    "Экраны"; do
     check "the section «$section» the start skill names is a heading of a template" \
         eval 'grep -qF "«$section»" "$START" && grep -qxF "## $section" "$MVP_TEMPLATES/tz.md" "$MVP_TEMPLATES/decisions.md"'
 done
+# «<section>» of `<template>`: every section the skill names in a template is a heading of that template.
+mapfile -t NAMED_SECTIONS < <(grep -oE '«[^»]+» of `(tz|plan|decisions)\.md`' "$START" | sort -u)
+check "the start skill names sections of its templates (${#NAMED_SECTIONS[*]}: ${NAMED_SECTIONS[*]})" [ "${#NAMED_SECTIONS[@]}" -ge 3 ]
+for named in "${NAMED_SECTIONS[@]}"; do
+    section="${named#«}"
+    section="${section%%»*}"
+    template="${named%\`}"
+    template="${template##*\`}"
+    check "$named: templates/mvp/$template has the heading «## $section»" grep -qxF -- "## $section" "$MVP_TEMPLATES/$template"
+done
 check "«Файл плана», which the start skill names, is a section of docs/autopilot.md" \
     eval 'grep -qF "«Файл плана»" "$START" && grep -qx "### Файл плана" "$KIT_ROOT/docs/autopilot.md"'
+
+echo "# the start skill: the ТЗ with its screens in words first, then the design — two «утверждаю»"
+# The lines of the steps and of the two questions, in the order the owner meets them.
+line_of() { grep -nF -- "$1" "$START" | head -n 1 | cut -d: -f1; }
+STEPS="$(line_of "## 3. The specification") $(line_of "«ТЗ: утверждаю?»") $(line_of "## 5. The design") $(line_of "«Дизайн: утверждаю?»") $(line_of "## 6. The plan") $(line_of "«Запустить MVP без остановки?»")"
+check "the ТЗ, «ТЗ: утверждаю?», the design, «Дизайн: утверждаю?», the plan, the launch question — in this order (lines $STEPS)" \
+    eval '[ "$(wc -w <<<"$STEPS")" = 6 ] && [ "$(tr " " "\n" <<<"$STEPS" | sort -n | paste -sd " ")" = "$STEPS" ]'
+check "no single «утверждаю» of the ТЗ and the mock-up together any more" not grep -qF "«ТЗ и макет: утверждаю?»" "$START"
+for want in "The owner is needed five times in all: to prepare the project, to approve the ТЗ («ТЗ: утверждаю»), to approve the design («Дизайн: утверждаю»), to say «да» to the plan (the launch question), and to accept the MVP at the end." \
+    "«Экраны» — every screen in words, under its title: what is on it, its states — with data, empty, loading, error" \
+    "The main scenarios and the functions name the screens by these titles." \
+    "No HTML and no mock-up here: the design is drawn from this section once the owner approved the ТЗ (step 5)" \
+    'TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" "$W/docs/mvp/tz.md" --output "$R/s<n>-r1.md"' \
+    "the screens of «Экраны» drawn on one board page, as on a Figma board — \`docs/mvp/maket/index.html\`, the only file of \`maket/\`." \
+    '`maket/` holds `index.html` only: the files of an earlier mock-up there go first (`git -C "$W" rm -rq --ignore-unmatch -- docs/mvp/maket`).' \
+    "Self-contained: CSS, scripts and pictures inside the page" \
+    "each at the phone width 390 and at the desktop width 1440, labelled with the title of the screen, the state and the width" \
+    "The transitions between the frames clickable" "Every screen of «Экраны» on the board, and every frame named in the ТЗ." \
+    "invented data (\`data_rule\`: the link is public)" "The board reads at both widths Codex views it at, 1440 and 390" \
+    "An MVP without screens (an API, a bot): a frame per main scenario with its requests and answers or messages." \
+    'TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" --changed "$R/s<n>-r1.diff" --output "$R/s<n>-r1.md"' \
+    'A later change of `tz.md` needs «ТЗ: утверждаю» again (step 4), and then the design is checked against it' \
+    "any later change of \`maket/index.html\` — needs «Дизайн: утверждаю» again" \
+    "the screens as frames of the design: \`maket/index.html\` and the title of the frame" \
+    "a Figma file or another mock-up is the source of the step «Дизайн» (step 5)"; do
+    check "the start skill says «$want»" grep -qF -- "$want" "$START"
+done
+# shellcheck disable=SC2034 # read by the checks below (eval)
+STEP2="$(awk '/^## 2\. / { f = 1 } /^## 3\. / { f = 0 } f' "$START")" STEP3="$(awk '/^## 3\. / { f = 1 } /^## 4\. / { f = 0 } f' "$START")"
+# shellcheck disable=SC2034
+STEP4="$(awk '/^## 4\. / { f = 1 } /^## 5\. / { f = 0 } f' "$START")"
+check "no HTML mock-up before the design: step 2 makes no maket/, step 3 names none, step 4 reviews the ТЗ as a document" \
+    eval 'contains "$STEP2" "mkdir -p \"\$W/docs/mvp\" \"\$R\"" && not contains "$STEP2" "docs/mvp/maket" && not contains "$STEP3" "maket/" &&
+        contains "$STEP4" "review-doc --request \"\$R/request.md\" \"\$W/docs/mvp/tz.md\"" && not grep -qE "\"\\\$Q\" review-doc [^\`]*--dir" <<<"$STEP4"'
+others="$(grep -ohE 'maket/[^ `"»),;:]+' "$START" "$MVP_TEMPLATES"/*.md | grep -vx 'maket/index.html' || true)"
+check "maket/ is one page: the skill and the templates name no file of maket/ but index.html${others:+: $(head -n 1 <<<"$others")}" [ -z "$others" ]
+html="$(grep -ohE '[^ `(]*\.html' "$START" "$MVP_TEMPLATES"/*.md | grep -vxE 'index\.html|(.*/)?maket/index\.html' || true)"
+check "no other .html page of a mock-up in the skill and the templates${html:+: $(head -n 1 <<<"$html")}" [ -z "$html" ]
+SKILL_HOSTS="$(grep -oE 'the hosts the review browser lets through \([^)]*\)' "$START" | head -n 1 | sed -E 's/.*\((.*)\)/\1/' | tr -d ' ' | tr ',' '\n' | sort | paste -sd ' ')"
+# shellcheck disable=SC2034 # read by the check below (eval)
+REVIEW_HOSTS="$(sed -n '/^ORIGINS=(/,/)/p' "$KIT_ROOT/lib/review-browser.sh" | grep -oE 'https://[a-z0-9.-]+' | sed 's|^https://||' | sort | paste -sd ' ')"
+check "the design loads only from the hosts the review browser lets through, the list of lib/review-browser.sh ($SKILL_HOSTS)" \
+    eval '[ -n "$SKILL_HOSTS" ] && [ "$SKILL_HOSTS" = "$REVIEW_HOSTS" ]'
+for gone in "Claude Design" "Artifact read" "Claude page" "canvas" "Artifact tool"; do
+    check "the start skill names no «$gone»" not grep -qiF -- "$gone" "$START"
+done
+check "no Artifact tool of Claude in the start skill: «Artifact» only as Orca's «Settings → Artifacts»" \
+    eval '[ -z "$(grep -oE "\bArtifact\b" "$START")" ]'
+for want in "tz.md|## Экраны" "tz.md|- Состояния: с данными — <…>; пусто — <…>; загрузка — <…>; ошибка — <…>" \
+    "tz.md|- Переходы: <элемент> → «<экран>»." "tz.md|Экраны: «<экран>». Функции: Ф<n>." "tz.md|доска \`maket/index.html\`" \
+    "plan.md|Кадры дизайна: \`maket/index.html\` «<название кадра>»." "decisions.md|«утверждаю» ТЗ или дизайну"; do
+    check "templates/mvp/${want%%|*} has «${want#*|}»" grep -qF -- "${want#*|}" "$MVP_TEMPLATES/${want%%|*}"
+done
+check "templates/mvp/tz.md has no section «Макет» of HTML pages" not grep -qx "## Макет" "$MVP_TEMPLATES/tz.md"
+check "templates/mvp/ hold no link: the links of Orca artifacts are public and never go into docs/mvp/" \
+    not grep -qiE "https?://" "$MVP_TEMPLATES/tz.md" "$MVP_TEMPLATES/plan.md" "$MVP_TEMPLATES/decisions.md"
+
+echo "# the start skill: every showing an Orca artifact, run by the Orca executable"
+for want in "\`O\` is the Orca executable — \`ORCA_CLI_COMMAND\` when it is set (Orca sets it in its terminals), otherwise \`orca-ide\`; never a bare \`orca\`: on Linux outside an Orca terminal that is GNOME's screen reader." \
+    "the first \`share\` meets its refusal (step 4)" \
+    "\`Orca FAILED:\` naming \`sharing_unavailable_on_host\`: a headless Orca server, with no Orca account to publish from — tell the owner to run \`/agent-queue-start\` from the Orca desktop app, and stop." \
+    "Only the commit the last review saw is published, with no edit between that review and the publishing; the owner's answer refers to that commit." \
+    "The first showing of a file shares it, every later one updates the same path, so the link stays the same." \
+    "\`artifact_sharing_disabled\`: publishing is off in this Orca, and only the owner turns it on — tell them to enable Settings → Artifacts → «Allow publishing public artifact links» and wait for their word; then run the block once more. Never retry it in a loop." \
+    "\`sharing_unavailable_on_host\`: a headless Orca server — tell the owner to run the start from the Orca desktop app, and stop" \
+    "the skill gives it to the owner in the chat, never writes it into \`docs/mvp/\`, an issue or a commit" \
+    "Take the links down: after the answer to the launch question and before the worktree goes — Orca finds an artifact by the path of its file." \
+    "tell the owner which links are still open: they can delete them in Orca's artifacts panel" \
+    'Again: first take down the links of the earlier start (the block of step 7, item 4), then `git -C "$M" worktree remove --force "$W"`' \
+    'commit, the links taken down (item 4), then `git -C "$M" worktree remove "$W"`'; do
+    check "the start skill says «$want»" grep -qF -- "$want" "$START"
+done
+mapfile -t ORCA_CALLS < <(grep -oE '[^ (]+ artifacts (share|update|unshare|list|delete)' "$START")
+check "the start skill runs artifacts list, share, update and unshare, each as \"\$O\" (${ORCA_CALLS[*]})" \
+    eval '[ -z "$(printf "%s\n" "${ORCA_CALLS[@]}" | grep -v "^\"\$O\" artifacts ")" ] && [ "$(printf "%s\n" "${ORCA_CALLS[@]}" | sed "s/.* //" | sort -u | paste -sd " ")" = "list share unshare update" ]'
+bare="$(grep -nE '(^|[^-a-zA-Z_./])orca ' "$START" || true)"
+check "no bare orca command in the start skill${bare:+: $(head -n 1 <<<"$bare")}" [ -z "$bare" ]
+# The ```bash blocks of the start skill, de-indented, each followed by a line «@@END@@».
+blocks() {
+    awk '/^ *```bash$/ { f = 1; match($0, /^ */); ind = RLENGTH; next } f && /^ *```$/ { f = 0; print "@@END@@"; next }
+        f { print substr($0, ind + 1) }' "$START"
+}
+O_LINE='O="${ORCA_CLI_COMMAND:-orca-ide}"'
+using=0 missing=0 block=""
+while IFS= read -r line; do
+    if [ "$line" != "@@END@@" ]; then block+="$line"$'\n'; continue; fi
+    if contains "$block" '"$O"'; then
+        using=$((using + 1))
+        contains "$block" "$O_LINE" || missing=$((missing + 1))
+    fi
+    block=""
+done < <(blocks)
+check "every Bash block that runs \"\$O\" sets $O_LINE itself ($using blocks, $missing without)" eval '[ "$using" = 3 ] && [ "$missing" = 0 ]'
+check "both refusals of publishing named: sharing_unavailable_on_host in the checks and at the showing, artifact_sharing_disabled at the showing" \
+    eval 'contains "$(awk "/^## 1\\. /{f=1} /^## 2\\. /{f=0} f" "$START")" sharing_unavailable_on_host && contains "$STEP4" sharing_unavailable_on_host && contains "$STEP4" artifact_sharing_disabled'
+# shellcheck disable=SC2034 # read by the checks below (eval)
+STEP7="$(awk '/^## 7\. / { f = 1 } /^## 8\. / { f = 0 } f' "$START")"
+# lines_of <text>: the numbers of the lines of step 7 that hold the text.
+lines_of() { { grep -nF -- "$1" <<<"$STEP7" || true; } | cut -d: -f1 | paste -sd ' '; }
+DOWN_LINES="$(lines_of 'Take the links down' | cut -d' ' -f1) $(lines_of '"$O" artifacts unshare' | cut -d' ' -f1)"
+ASK_LINE="$(lines_of "«Запустить MVP без остановки?»" | cut -d' ' -f1)"
+REMOVE_LINES="$(lines_of 'git -C "$M" worktree remove "$W"')"
+# after <a> <b>...: every line number after the first is greater than it.
+after() { local first="$1" n; shift; [ "$#" -gt 0 ] || return 1; for n in "$@"; do [ "$first" -lt "$n" ] || return 1; done; }
+# shellcheck disable=SC2086 # the lists of line numbers are split on purpose
+check "the links taken down after the launch question and before each removal of the worktree (question $ASK_LINE, take-down $DOWN_LINES, removals $REMOVE_LINES)" \
+    eval '[ "$(wc -w <<<"$ASK_LINE $DOWN_LINES")" = 3 ] && after $ASK_LINE $DOWN_LINES && after ${DOWN_LINES##* } $REMOVE_LINES'
+
+echo "# the start skill: its Orca blocks run as written, with fake Orca CLIs"
+# block_with <text>: the first ```bash block of the start skill holding the text, de-indented.
+block_with() {
+    awk -v want="$1" '/^ *```bash$/ { f = 1; match($0, /^ */); ind = RLENGTH; body = ""; next }
+        f && /^ *```$/ { f = 0; if (index(body, want)) { printf "%s", body; exit } next }
+        f { body = body substr($0, ind + 1) "\n" }' "$START"
+}
+OB="$T/orca"
+mkdir -p "$OB/bin" "$OB/shim" "$OB/bare"
+# A fake Orca CLI: logs «<its path>: <arguments>» to FAKE_ORCA_CALLS and answers as `orca artifacts … --json` does;
+# arguments matching the glob FAKE_ORCA_FAIL fail with the error code FAKE_ORCA_CODE.
+cat >"$OB/fake-orca" <<'STUB'
+#!/usr/bin/env bash
+printf '%s: %s\n' "$0" "$*" >>"$FAKE_ORCA_CALLS"
+# the pattern is a glob, unquoted
+if [ -n "${FAKE_ORCA_FAIL:-}" ] && [[ "$*" == $FAKE_ORCA_FAIL ]]; then
+    printf '{"ok":false,"error":{"code":"%s","message":"refused on purpose"}}\n' "${FAKE_ORCA_CODE:-runtime_error}"
+    exit 1
+fi
+case "$1 ${2:-}" in
+    "artifacts list") echo '{"ok":true,"result":{"artifacts":[]}}' ;;
+    "artifacts share" | "artifacts update") printf '{"ok":true,"result":{"url":"https://artifacts.example.invalid/%s"}}\n' "$(basename "$3")" ;;
+    "artifacts unshare") echo '{"ok":true,"result":{}}' ;;
+    *) echo '{"ok":false,"error":{"code":"unknown_command"}}'; exit 1 ;;
+esac
+STUB
+# GNOME's screen reader, where a bare `orca` lands outside an Orca terminal: it must never run.
+printf '#!/bin/sh\nprintf "%%s: %%s\\n" "$0" "$*" >>"$FAKE_ORCA_CALLS"\nexit 1\n' >"$OB/bare/orca"
+chmod +x "$OB/fake-orca" "$OB/bare/orca"
+cp "$OB/fake-orca" "$OB/shim/orca"
+cp "$OB/fake-orca" "$OB/bin/orca-ide"
+cp "$OB/bare/orca" "$OB/bin/orca"
+# The system part of the PATH of these runs; an orca-ide of its own there (a real Orca) is never run: the run without a
+# fake orca-ide is skipped then.
+SYSTEM_PATH=/usr/local/bin:/usr/bin:/bin
+SYSTEM_ORCA_IDE="$(PATH="$SYSTEM_PATH" command -v orca-ide || true)"
+check "the system part of the PATH of these runs has no orca-ide of its own${SYSTEM_ORCA_IDE:+: $SYSTEM_ORCA_IDE}" [ -z "$SYSTEM_ORCA_IDE" ]
+# orca_run <block> [<variable>=<value>...]: the block as a Claude Code Bash call runs it (bash -c, no errexit), the fake
+# Orca CLIs of $ORCA_BIN (default $OB/bin) first in PATH and no ORCA_CLI_COMMAND unless given; OUT (stdout and
+# stderr), CODE and CALLS (the calls of every Orca CLI), and SAID: both on one line, for the names of the checks.
+orca_run() {
+    local block="$1"
+    shift
+    : >"$OB/calls"
+    CODE=0
+    OUT="$(env -u ORCA_CLI_COMMAND -u FAKE_ORCA_FAIL -u FAKE_ORCA_CODE PATH="${ORCA_BIN:-$OB/bin}:$SYSTEM_PATH" \
+        FAKE_ORCA_CALLS="$OB/calls" GIT_CEILING_DIRECTORIES="$T" "$@" bash -c "$block" 2>&1)" || CODE=$?
+    CALLS="$(cat "$OB/calls")"
+    SAID="$(printf '%s | %s' "$CALLS" "$OUT" | tr '\n' ' ')"
+}
+LIST_BLOCK="$(block_with '"$O" artifacts list --json')"
+check "step 1 has the block that lists the artifacts" contains "$LIST_BLOCK" "$O_LINE"
+orca_run "$LIST_BLOCK" ORCA_CLI_COMMAND="$OB/shim/orca"
+check "step 1 in an Orca terminal: ORCA_CLI_COMMAND lists the artifacts, «Orca: ok» and not the list, no other Orca CLI run ($SAID)" \
+    eval '[ "$OUT" = "Orca: ok" ] && [ "$CALLS" = "$OB/shim/orca: artifacts list --json" ]'
+orca_run "$LIST_BLOCK"
+check "step 1 without ORCA_CLI_COMMAND: orca-ide lists them, the bare orca first in PATH never runs ($SAID)" \
+    eval '[ "$OUT" = "Orca: ok" ] && [ "$CALLS" = "$OB/bin/orca-ide: artifacts list --json" ]'
+orca_run "$LIST_BLOCK" ORCA_CLI_COMMAND="$OB/shim/orca" FAKE_ORCA_FAIL="artifacts list*" FAKE_ORCA_CODE=sharing_unavailable_on_host
+check "step 1 on a headless Orca server: «Orca FAILED:» names sharing_unavailable_on_host ($SAID)" \
+    eval 'contains "$OUT" "Orca FAILED: {\"ok\":false,\"error\":{\"code\":\"sharing_unavailable_on_host\""'
+if [ -z "$SYSTEM_ORCA_IDE" ]; then
+    ORCA_BIN="$OB/bare" orca_run "$LIST_BLOCK"
+    check "step 1 with no Orca CLI: «Orca FAILED:», and the bare orca is not run in its place ($SAID)" \
+        eval 'contains "$OUT" "Orca FAILED: " && contains "$OUT" "orca-ide" && [ -z "$CALLS" ]'
+fi
+
+# The showing: the block of step 4, its placeholders filled, in a worktree of mvp/spec with docs/mvp/ committed.
+SHOW_BLOCK="$(block_with '"$O" artifacts share')"
+check "step 4 has the showing block" eval 'contains "$SHOW_BLOCK" "$O_LINE; F=\"<file>\"; C=\"<commit>\"" && contains "$SHOW_BLOCK" "W=\"<cache>/mvp-spec\"; R=\"<cache>/mvp-start\""'
+SC="$T/start-cache" SW="$T/start-cache/mvp-spec" SR="$T/start-cache/mvp-start"
+mkdir -p "$SW/docs/mvp" "$SR"
+git init -q -b mvp/spec "$SW"
+printf '# ТЗ MVP: Запись в кофейню\n\nСтатус: черновик\n' >"$SW/docs/mvp/tz.md"
+git -C "$SW" add docs
+git -C "$SW" commit -q -m "ТЗ — показ 1, раунд 1"
+REVIEWED1="$(git -C "$SW" rev-parse HEAD)"
+# show <file> <commit> [<cache>]: the showing block filled for them.
+show() { local b="${SHOW_BLOCK//<cache>/${3:-$SC}}"; b="${b//<file>/$1}"; printf '%s' "${b//<commit>/$2}"; }
+orca_run "$(show tz.md "$REVIEWED1")" ORCA_CLI_COMMAND="$OB/shim/orca"
+check "the first showing of tz.md: shared by ORCA_CLI_COMMAND, its link in the output, tz.md recorded ($SAID)" \
+    eval '[ "$CALLS" = "$OB/shim/orca: artifacts share $SW/docs/mvp/tz.md --json" ] && contains "$OUT" "https://artifacts.example.invalid/tz.md" && contains "$OUT" "shared: docs/mvp/tz.md" && [ "$(cat "$SR/shared")" = tz.md ]'
+orca_run "$(show tz.md "$REVIEWED1")" ORCA_CLI_COMMAND="$OB/shim/orca"
+check "the next showing of tz.md: an update of the same path, nothing shared anew ($SAID)" \
+    eval '[ "$CALLS" = "$OB/shim/orca: artifacts update $SW/docs/mvp/tz.md --json" ] && contains "$OUT" "updated: docs/mvp/tz.md" && [ "$(cat "$SR/shared")" = tz.md ]'
+printf '\nПравка после ревью.\n' >>"$SW/docs/mvp/tz.md"
+orca_run "$(show tz.md "$REVIEWED1")" ORCA_CLI_COMMAND="$OB/shim/orca"
+check "an edit after the review, not committed: «NOT REVIEWED», nothing published ($SAID)" \
+    eval 'contains "$OUT" "NOT REVIEWED: docs/mvp/ is not the commit $REVIEWED1 of the last review: nothing published" && [ -z "$CALLS" ]'
+git -C "$SW" commit -q -am "правка без ревью"
+orca_run "$(show tz.md "$REVIEWED1")" ORCA_CLI_COMMAND="$OB/shim/orca"
+check "an edit after the review, committed: «NOT REVIEWED», nothing published ($SAID)" eval 'contains "$OUT" "NOT REVIEWED" && [ -z "$CALLS" ]'
+for commit in HEAD "<commit>" mvp/spec; do
+    orca_run "$(show tz.md "$commit")" ORCA_CLI_COMMAND="$OB/shim/orca"
+    check "«$commit» in place of the SHA the review saw: «NOT REVIEWED», nothing published ($SAID)" eval 'contains "$OUT" "NOT REVIEWED" && [ -z "$CALLS" ]'
+done
+REVIEWED2="$(git -C "$SW" rev-parse HEAD)"
+orca_run "$(show tz.md "${REVIEWED2:0:12}")" ORCA_CLI_COMMAND="$OB/shim/orca"
+check "the edit reviewed (a short SHA of its commit): updated at the same link ($SAID)" \
+    eval '[ "$CALLS" = "$OB/shim/orca: artifacts update $SW/docs/mvp/tz.md --json" ] && contains "$OUT" "updated: docs/mvp/tz.md"'
+mkdir -p "$SW/docs/mvp/maket"
+printf '<!doctype html><title>Доска: Запись в кофейню</title>\n' >"$SW/docs/mvp/maket/index.html"
+git -C "$SW" add docs
+git -C "$SW" commit -q -m "дизайн — показ 3, раунд 1"
+REVIEWED3="$(git -C "$SW" rev-parse HEAD)"
+orca_run "$(show maket/index.html "$REVIEWED3")" ORCA_CLI_COMMAND="$OB/shim/orca" FAKE_ORCA_FAIL="artifacts share *" FAKE_ORCA_CODE=artifact_sharing_disabled
+check "publishing off in Orca: «FAILED», the output names artifact_sharing_disabled, nothing recorded ($SAID)" \
+    eval 'contains "$OUT" "FAILED: share of docs/mvp/maket/index.html" && contains "$OUT" artifact_sharing_disabled && [ "$(cat "$SR/shared")" = tz.md ]'
+orca_run "$(show maket/index.html "$REVIEWED3")"
+check "the owner turned publishing on, outside an Orca terminal: orca-ide shares the design, the bare orca never runs ($SAID)" \
+    eval '[ "$CALLS" = "$OB/bin/orca-ide: artifacts share $SW/docs/mvp/maket/index.html --json" ] && contains "$OUT" "shared: docs/mvp/maket/index.html" && [ "$(cat "$SR/shared")" = "$(printf "tz.md\nmaket/index.html")" ]'
+orca_run "$(show maket/index.html "$REVIEWED3")" ORCA_CLI_COMMAND="$OB/shim/orca" FAKE_ORCA_FAIL="artifacts update *" FAKE_ORCA_CODE=sharing_unavailable_on_host
+check "a headless Orca server at an update: «FAILED», the output names sharing_unavailable_on_host ($SAID)" \
+    eval 'contains "$OUT" "FAILED: update of docs/mvp/maket/index.html" && contains "$OUT" sharing_unavailable_on_host'
+mkdir -p "$T/no-git/mvp-spec/docs/mvp" "$T/no-git/mvp-start"
+orca_run "$(show tz.md "$REVIEWED1" "$T/no-git")" ORCA_CLI_COMMAND="$OB/shim/orca"
+check "a failing git: «ERROR», nothing published ($SAID)" \
+    eval 'contains "$OUT" "ERROR: git failed in $T/no-git/mvp-spec: nothing published" && [ -z "$CALLS" ]'
+printf 'tz.md\n' >"$T/no-git/mvp-start/shared"
+chmod 000 "$T/no-git/mvp-start/shared"
+if [ "$(id -u)" != 0 ]; then
+    rm -rf "$T/no-git/mvp-spec"
+    git init -q -b mvp/spec "$T/no-git/mvp-spec"
+    mkdir -p "$T/no-git/mvp-spec/docs/mvp"
+    printf '# ТЗ\n' >"$T/no-git/mvp-spec/docs/mvp/tz.md"
+    git -C "$T/no-git/mvp-spec" add docs
+    git -C "$T/no-git/mvp-spec" commit -q -m "ТЗ"
+    orca_run "$(show tz.md "$(git -C "$T/no-git/mvp-spec" rev-parse HEAD)" "$T/no-git")" ORCA_CLI_COMMAND="$OB/shim/orca"
+    check "an unreadable record of the shared files: «ERROR», nothing shared twice ($SAID)" \
+        eval 'contains "$OUT" "ERROR: $T/no-git/mvp-start/shared not read: nothing published" && [ -z "$CALLS" ]'
+fi
+chmod 644 "$T/no-git/mvp-start/shared"
+
+# Taking the links down: the block of step 7, item 4.
+DOWN_BLOCK="$(block_with '"$O" artifacts unshare')"
+check "step 7 has the block that takes the links down" contains "$DOWN_BLOCK" "$O_LINE"
+DOWN_BLOCK="${DOWN_BLOCK//<cache>/$SC}"
+printf 'plan.md\n' >>"$SR/shared"
+orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$OB/shim/orca" FAKE_ORCA_FAIL="artifacts unshare *maket/index.html *"
+check "an unshare that fails: «STILL PUBLIC» names it, the others are taken down, only it stays on record ($SAID)" \
+    eval '[ "$(grep -c "^$OB/shim/orca: artifacts unshare $SW/docs/mvp/[a-z/.]* --json$" <<<"$CALLS")" = 3 ] && contains "$OUT" "STILL PUBLIC: maket/index.html" && [ "$(cat "$SR/shared")" = maket/index.html ]'
+orca_run "$DOWN_BLOCK"
+check "taken down by orca-ide outside an Orca terminal: the record gone, the bare orca never run ($SAID)" \
+    eval '[ "$CALLS" = "$OB/bin/orca-ide: artifacts unshare $SW/docs/mvp/maket/index.html --json" ] && contains "$OUT" "taken down: maket/index.html" && [ ! -e "$SR/shared" ]'
+orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$OB/shim/orca"
+check "nothing published: «nothing published», no Orca CLI run ($SAID)" eval '[ "$OUT" = "nothing published" ] && [ -z "$CALLS" ]'
 
 echo "# the start skill, step 8: the task-rules line only from a main checkout read without an error"
 # The Bash block of step 8 as the skill gives it, the placeholders filled; it runs as a Claude Code Bash call does (bash
