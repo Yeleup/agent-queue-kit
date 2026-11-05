@@ -13,12 +13,17 @@
 # «ТЗ: утверждаю», the design — one board page maket/index.html, the only file of maket/, loading only from the hosts
 # the review browser lets through — reviewed with --dir, «Дизайн: утверждаю», the plan naming its frames: five times the
 # owner, no Claude page, Artifact read or Claude Design; every showing is an Orca artifact run by "$O"
-# (ORCA_CLI_COMMAND, else orca-ide), and its Bash blocks, run as written with fake Orca CLIs first in PATH, list the
-# artifacts in step 1 («ok» and not the list; a headless Orca server named, no Orca CLI an error, the bare orca never
-# run), publish only the commit the last review saw, with no edit after it (share, then update of the same path; an
-# edit, HEAD or a failing git publish nothing; the refusals artifact_sharing_disabled and sharing_unavailable_on_host
-# named) and take the links down right after the answer to the launch question, before the push, enqueue-plan and the
-# removal of the worktree (a link left public named and kept on record); the Bash block
+# (ORCA_CLI_COMMAND, else orca-ide), and its Bash blocks, run as written with fake Orca CLIs first in PATH (one that
+# keeps the records of shared paths as Orca does: a share always makes a new artifact, an update or unshare needs the
+# path's record), exit with the codes the skill names: step 1 lists the artifacts («ok» and not the list; a headless
+# Orca server and no Orca CLI at all — a PATH without any real Orca — exit 1, the bare orca never run); the showing
+# publishes only the file of the commit the last review saw, byte for byte (an edit after it, one git status hides, an
+# untracked or ignored file in docs/mvp/, a symbolic link, HEAD or another name in place of the SHA: exit 4, nothing
+# published; a failing git exit 1), updates what Orca has a record of and shares only what it has none of, so a showing
+# again after an interrupted one makes no second artifact (Orca's refusals artifact_sharing_disabled and
+# sharing_unavailable_on_host and a failing share: exit 2); the take-down, right after the answer to the launch question
+# and before the push, enqueue-plan and the removal of the worktree, unshares all three paths, also without the worktree
+# (one still public named, exit 2); the Bash block
 # of its step 8, run as written with the kit's merge-lock and a git that fails where told, writes, commits and pushes
 # the line only from a main checkout it read without an error (a failing fetch, branch, status, rev-parse or ls-tree:
 # exit 1, nothing written, no commit, push or reset, the lock released), refuses a checkout off the base branch, dirty
@@ -203,22 +208,26 @@ check "templates/mvp/ hold no link: the links of Orca artifacts are public and n
 
 echo "# the start skill: every showing an Orca artifact, run by the Orca executable"
 for want in "\`O\` is the Orca executable — \`ORCA_CLI_COMMAND\` when it is set (Orca sets it in its terminals), otherwise \`orca-ide\`; never a bare \`orca\`: on Linux outside an Orca terminal that is GNOME's screen reader." \
-    "the first \`share\` meets its refusal (step 4)" \
-    "\`Orca FAILED:\` naming \`sharing_unavailable_on_host\`: a headless Orca server, with no Orca account to publish from — tell the owner to run \`/agent-queue-start\` from the Orca desktop app, and stop." \
+    "the first showing meets its refusal (step 4)" \
+    "Exit 1, \`Orca FAILED\` under Orca's answer: naming \`sharing_unavailable_on_host\` — a headless Orca server, with no Orca account to publish from: tell the owner to run \`/agent-queue-start\` from the Orca desktop app, and stop." \
     "Only the commit the last review saw is published, with no edit between that review and the publishing; the owner's answer refers to that commit." \
-    "The first showing of a file shares it, every later one updates the same path, so the link stays the same." \
+    "Orca records a shared file by its path: a showing updates the artifact Orca has a record of, and shares the file only when Orca has none — so the link stays the same, and a showing repeated after an interruption makes no second artifact." \
+    "Exit 0, \`updated:\` or \`shared:\` — Orca's JSON above it names the public link (\`result.shareUrl\`)" \
+    "Exit 4, \`NOT REVIEWED:\` — nothing goes out unreviewed" "such a file goes in with \`git -C \"\$W\" add -f\`" \
+    "Exit 2, \`FAILED:\` — Orca's error above it names the reason" "Exit 1, \`ERROR:\` — git failed" \
     "\`artifact_sharing_disabled\`: publishing is off in this Orca, and only the owner turns it on — tell them to enable Settings → Artifacts → «Allow publishing public artifact links» and wait for their word; then run the block once more. Never retry it in a loop." \
     "\`sharing_unavailable_on_host\`: a headless Orca server — tell the owner to run the start from the Orca desktop app, and stop" \
+    "an update that finds the artifact gone (the owner deleted it in Orca's artifacts panel)" \
     "the skill gives it to the owner in the chat, never writes it into \`docs/mvp/\`, an issue or a commit" \
-    "Take the links down: after the answer to the launch question and before the worktree goes — Orca finds an artifact by the path of its file." \
-    "tell the owner which links are still open: they can delete them in Orca's artifacts panel" \
-    "an update that finds no record of the path (it was shared from another Orca profile, or the record is gone): remove its line from \`\$R/shared\` and run the block again" \
-    'Again: first take down the links of the earlier start (the block of step 7, item 2), then `git -C "$M" worktree remove --force "$W"`' \
+    "Take the links down: after the answer to the launch question and before the worktree goes. Orca finds an artifact by the path of its file, so every path of a showing is taken down, whatever was published." \
+    "Exit 2: tell the owner which links are \`STILL PUBLIC\` (Orca's error above each): they can delete them in Orca's artifacts panel" \
+    'Again: first take down the links of the earlier start (the block of step 7, item 2 — it needs the paths only, so it works without `W` too), then `git -C "$M" worktree remove --force "$W"`' \
     'commit, the links taken down (item 2), then `git -C "$M" worktree remove "$W"`' \
     "2. Take the links down: after the answer to the launch question" '3. `git -C "$W" push origin mvp/spec`, never forced.'; do
     check "the start skill says «$want»" grep -qF -- "$want" "$START"
 done
-mapfile -t ORCA_CALLS < <(grep -oE '[^ (]+ artifacts (share|update|unshare|list|delete)' "$START")
+check "no record of the shared files of its own: Orca's record of the path decides" not grep -qF 'R/shared' "$START"
+mapfile -t ORCA_CALLS < <(grep -oE '[^ (`]+ artifacts (share|update|unshare|list|delete)' "$START")
 check "the start skill runs artifacts list, share, update and unshare, each as \"\$O\" (${ORCA_CALLS[*]})" \
     eval '[ -z "$(printf "%s\n" "${ORCA_CALLS[@]}" | grep -v "^\"\$O\" artifacts ")" ] && [ "$(printf "%s\n" "${ORCA_CALLS[@]}" | sed "s/.* //" | sort -u | paste -sd " ")" = "list share unshare update" ]'
 bare="$(grep -nE '(^|[^-a-zA-Z_./])orca ' "$START" || true)"
@@ -263,22 +272,43 @@ block_with() {
         f { body = body substr($0, ind + 1) "\n" }' "$START"
 }
 OB="$T/orca"
-mkdir -p "$OB/bin" "$OB/shim" "$OB/bare"
-# A fake Orca CLI: logs «<its path>: <arguments>» to FAKE_ORCA_CALLS and answers as `orca artifacts … --json` does;
-# arguments matching the glob FAKE_ORCA_FAIL fail with the error code FAKE_ORCA_CODE.
+mkdir -p "$OB/bin" "$OB/shim" "$OB/bare" "$OB/tools" "$OB/state/records" "$OB/state/content"
+echo 0 >"$OB/state/created"
+# A fake Orca CLI answering `artifacts … --json` as Orca does (its CLI handlers and artifact service): it logs «<its
+# path>: <arguments>» to FAKE_ORCA_CALLS and keeps in FAKE_ORCA_STATE the record of every shared path, as Orca keeps it
+# in its profile — a share always makes a new artifact and points the path at it, an update or unshare needs the
+# path's record («This file has not been shared from the active Orca profile.»), an unshare never reads the file; what
+# a share or update published goes to content/<slug>. Arguments matching the glob FAKE_ORCA_FAIL fail with the code
+# FAKE_ORCA_CODE before anything changes. Errors are printed as the CLI prints them: indented JSON on stdout, exit 1.
 cat >"$OB/fake-orca" <<'STUB'
 #!/usr/bin/env bash
 printf '%s: %s\n' "$0" "$*" >>"$FAKE_ORCA_CALLS"
+fail() { printf '{\n  "id": "local",\n  "ok": false,\n  "error": {\n    "code": "%s",\n    "message": "%s"\n  }\n}\n' "$1" "$2"; exit 1; }
+# published <slug> <file>: the file kept as what the artifact shows, and the JSON of a share or update.
+published() {
+    cp -- "$2" "$FAKE_ORCA_STATE/content/$1"
+    printf '{\n  "id": "local",\n  "ok": true,\n  "result": {\n    "artifact": {\n      "slug": "%s"\n    },\n    "shareUrl": "https://artifacts.example.invalid/%s"\n  }\n}\n' "$1" "$1"
+}
 # the pattern is a glob, unquoted
-if [ -n "${FAKE_ORCA_FAIL:-}" ] && [[ "$*" == $FAKE_ORCA_FAIL ]]; then
-    printf '{"ok":false,"error":{"code":"%s","message":"refused on purpose"}}\n' "${FAKE_ORCA_CODE:-runtime_error}"
-    exit 1
-fi
+if [ -n "${FAKE_ORCA_FAIL:-}" ] && [[ "$*" == $FAKE_ORCA_FAIL ]]; then fail "${FAKE_ORCA_CODE:-runtime_error}" "Refused on purpose."; fi
+record="$FAKE_ORCA_STATE/records/$(printf '%s' "${3:-}" | md5sum | cut -d' ' -f1)"
 case "$1 ${2:-}" in
-    "artifacts list") echo '{"ok":true,"result":{"artifacts":[]}}' ;;
-    "artifacts share" | "artifacts update") printf '{"ok":true,"result":{"url":"https://artifacts.example.invalid/%s"}}\n' "$(basename "$3")" ;;
-    "artifacts unshare") echo '{"ok":true,"result":{}}' ;;
-    *) echo '{"ok":false,"error":{"code":"unknown_command"}}'; exit 1 ;;
+    "artifacts list") echo '{"id":"local","ok":true,"result":{"artifacts":[],"nextCursor":null}}' ;;
+    "artifacts share")
+        [ -f "$3" ] || fail invalid_argument "Artifact file was not found or is not a file."
+        n=$(($(cat "$FAKE_ORCA_STATE/created") + 1))
+        echo "$n" >"$FAKE_ORCA_STATE/created"
+        echo "a$n" >"$record"
+        published "a$n" "$3" ;;
+    "artifacts update")
+        [ -f "$3" ] || fail invalid_argument "Artifact file was not found or is not a file."
+        [ -f "$record" ] || fail runtime_error "This file has not been shared from the active Orca profile."
+        published "$(cat "$record")" "$3" ;;
+    "artifacts unshare")
+        [ -f "$record" ] || fail runtime_error "This file has not been shared from the active Orca profile."
+        rm -- "$record"
+        echo '{"id":"local","ok":true,"result":{"deleted":true}}' ;;
+    *) fail invalid_argument "Unknown command." ;;
 esac
 STUB
 # GNOME's screen reader, where a bare `orca` lands outside an Orca terminal: it must never run.
@@ -287,120 +317,156 @@ chmod +x "$OB/fake-orca" "$OB/bare/orca"
 cp "$OB/fake-orca" "$OB/shim/orca"
 cp "$OB/fake-orca" "$OB/bin/orca-ide"
 cp "$OB/bare/orca" "$OB/bin/orca"
-# The system part of the PATH of these runs; an orca-ide of its own there (a real Orca) is never run: the run without a
-# fake orca-ide is skipped then.
-SYSTEM_PATH=/usr/local/bin:/usr/bin:/bin
-SYSTEM_ORCA_IDE="$(PATH="$SYSTEM_PATH" command -v orca-ide || true)"
-check "the system part of the PATH of these runs has no orca-ide of its own${SYSTEM_ORCA_IDE:+: $SYSTEM_ORCA_IDE}" [ -z "$SYSTEM_ORCA_IDE" ]
+ln -s "$(command -v bash)" "$OB/tools/bash"
 # orca_run <block> [<variable>=<value>...]: the block as a Claude Code Bash call runs it (bash -c, no errexit), the fake
-# Orca CLIs of $ORCA_BIN (default $OB/bin) first in PATH and no ORCA_CLI_COMMAND unless given; OUT (stdout and
-# stderr), CODE and CALLS (the calls of every Orca CLI), and SAID: both on one line, for the names of the checks.
+# Orca CLIs of $OB/bin first in PATH (ORCA_PATH replaces the whole PATH) and no ORCA_CLI_COMMAND unless given; OUT
+# (stdout and stderr), CODE, CALLS (the calls of every Orca CLI) and SAID: the calls and the output on one line, for the
+# names of the checks.
 orca_run() {
     local block="$1"
     shift
     : >"$OB/calls"
     CODE=0
-    OUT="$(env -u ORCA_CLI_COMMAND -u FAKE_ORCA_FAIL -u FAKE_ORCA_CODE PATH="${ORCA_BIN:-$OB/bin}:$SYSTEM_PATH" \
-        FAKE_ORCA_CALLS="$OB/calls" GIT_CEILING_DIRECTORIES="$T" "$@" bash -c "$block" 2>&1)" || CODE=$?
+    OUT="$(env -u ORCA_CLI_COMMAND -u FAKE_ORCA_FAIL -u FAKE_ORCA_CODE PATH="${ORCA_PATH:-$OB/bin:/usr/local/bin:/usr/bin:/bin}" \
+        FAKE_ORCA_CALLS="$OB/calls" FAKE_ORCA_STATE="$OB/state" GIT_CEILING_DIRECTORIES="$T" "$@" bash -c "$block" 2>&1)" || CODE=$?
     CALLS="$(cat "$OB/calls")"
     SAID="$(printf '%s | %s' "$CALLS" "$OUT" | tr '\n' ' ')"
 }
+# records: how many paths Orca has a record of; created: how many artifacts it made in all.
+records() { find "$OB/state/records" -type f | wc -l; }
+created() { cat "$OB/state/created"; }
+SHIM="$OB/shim/orca"
 LIST_BLOCK="$(block_with '"$O" artifacts list --json')"
 check "step 1 has the block that lists the artifacts" contains "$LIST_BLOCK" "$O_LINE"
-orca_run "$LIST_BLOCK" ORCA_CLI_COMMAND="$OB/shim/orca"
-check "step 1 in an Orca terminal: ORCA_CLI_COMMAND lists the artifacts, «Orca: ok» and not the list, no other Orca CLI run ($SAID)" \
-    eval '[ "$OUT" = "Orca: ok" ] && [ "$CALLS" = "$OB/shim/orca: artifacts list --json" ]'
+orca_run "$LIST_BLOCK" ORCA_CLI_COMMAND="$SHIM"
+check "step 1 in an Orca terminal: ORCA_CLI_COMMAND lists the artifacts — exit 0, «Orca: ok» and not the list, no other Orca CLI run ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "Orca: ok" ] && [ "$CALLS" = "$SHIM: artifacts list --json" ]'
 orca_run "$LIST_BLOCK"
-check "step 1 without ORCA_CLI_COMMAND: orca-ide lists them, the bare orca first in PATH never runs ($SAID)" \
-    eval '[ "$OUT" = "Orca: ok" ] && [ "$CALLS" = "$OB/bin/orca-ide: artifacts list --json" ]'
-orca_run "$LIST_BLOCK" ORCA_CLI_COMMAND="$OB/shim/orca" FAKE_ORCA_FAIL="artifacts list*" FAKE_ORCA_CODE=sharing_unavailable_on_host
-check "step 1 on a headless Orca server: «Orca FAILED:» names sharing_unavailable_on_host ($SAID)" \
-    eval 'contains "$OUT" "Orca FAILED: {\"ok\":false,\"error\":{\"code\":\"sharing_unavailable_on_host\""'
-if [ -z "$SYSTEM_ORCA_IDE" ]; then
-    ORCA_BIN="$OB/bare" orca_run "$LIST_BLOCK"
-    check "step 1 with no Orca CLI: «Orca FAILED:», and the bare orca is not run in its place ($SAID)" \
-        eval 'contains "$OUT" "Orca FAILED: " && contains "$OUT" "orca-ide" && [ -z "$CALLS" ]'
-fi
+check "step 1 without ORCA_CLI_COMMAND: orca-ide lists them — exit 0, the bare orca first in PATH never runs ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "Orca: ok" ] && [ "$CALLS" = "$OB/bin/orca-ide: artifacts list --json" ]'
+orca_run "$LIST_BLOCK" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts list*" FAKE_ORCA_CODE=sharing_unavailable_on_host
+check "step 1 on a headless Orca server: exit 1, Orca's error naming sharing_unavailable_on_host, then «Orca FAILED» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "\"code\": \"sharing_unavailable_on_host\"" && [ "$(tail -n 1 <<<"$OUT")" = "Orca FAILED" ]'
+# No Orca CLI at all: a PATH of the fake bare orca and bash only, so that no real Orca on the machine is ever reached.
+ORCA_PATH="$OB/bare:$OB/tools" orca_run "$LIST_BLOCK"
+check "step 1 with no Orca CLI: exit 1, «Orca FAILED», and the bare orca is not run in its place ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "orca-ide: command not found" && [ "$(tail -n 1 <<<"$OUT")" = "Orca FAILED" ] && [ -z "$CALLS" ]'
 
 # The showing: the block of step 4, its placeholders filled, in a worktree of mvp/spec with docs/mvp/ committed.
 SHOW_BLOCK="$(block_with '"$O" artifacts share')"
-check "step 4 has the showing block" eval 'contains "$SHOW_BLOCK" "$O_LINE; F=\"<file>\"; C=\"<commit>\"" && contains "$SHOW_BLOCK" "W=\"<cache>/mvp-spec\"; R=\"<cache>/mvp-start\""'
-SC="$T/start-cache" SW="$T/start-cache/mvp-spec" SR="$T/start-cache/mvp-start"
-mkdir -p "$SW/docs/mvp" "$SR"
+check "step 4 has the showing block" eval 'contains "$SHOW_BLOCK" "W=\"<cache>/mvp-spec\"; $O_LINE; F=\"<file>\"; C=\"<commit>\"; P=\"docs/mvp/\$F\""'
+SC="$T/start-cache" SW="$T/start-cache/mvp-spec"
+mkdir -p "$SW/docs/mvp"
 git init -q -b mvp/spec "$SW"
 printf '# ТЗ MVP: Запись в кофейню\n\nСтатус: черновик\n' >"$SW/docs/mvp/tz.md"
 git -C "$SW" add docs
 git -C "$SW" commit -q -m "ТЗ — показ 1, раунд 1"
-REVIEWED1="$(git -C "$SW" rev-parse HEAD)"
 # show <file> <commit> [<cache>]: the showing block filled for them.
 show() { local b="${SHOW_BLOCK//<cache>/${3:-$SC}}"; b="${b//<file>/$1}"; printf '%s' "${b//<commit>/$2}"; }
-orca_run "$(show tz.md "$REVIEWED1")" ORCA_CLI_COMMAND="$OB/shim/orca"
-check "the first showing of tz.md: shared by ORCA_CLI_COMMAND, its link in the output, tz.md recorded ($SAID)" \
-    eval '[ "$CALLS" = "$OB/shim/orca: artifacts share $SW/docs/mvp/tz.md --json" ] && contains "$OUT" "https://artifacts.example.invalid/tz.md" && contains "$OUT" "shared: docs/mvp/tz.md" && [ "$(cat "$SR/shared")" = tz.md ]'
-orca_run "$(show tz.md "$REVIEWED1")" ORCA_CLI_COMMAND="$OB/shim/orca"
-check "the next showing of tz.md: an update of the same path, nothing shared anew ($SAID)" \
-    eval '[ "$CALLS" = "$OB/shim/orca: artifacts update $SW/docs/mvp/tz.md --json" ] && contains "$OUT" "updated: docs/mvp/tz.md" && [ "$(cat "$SR/shared")" = tz.md ]'
+# reviewed_as <slug> <commit> <file>: what Orca published under the slug is the file of the commit, byte for byte.
+reviewed_as() { cmp -s "$OB/state/content/$1" <(git -C "$SW" show "$2:docs/mvp/$3"); }
+R1="$(git -C "$SW" rev-parse HEAD)"
+orca_run "$(show tz.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
+check "the first showing of tz.md: exit 0, an update Orca has no record for, then a share; the link in the output; the reviewed file published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$(printf "%s\n" "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" "$SHIM: artifacts share $SW/docs/mvp/tz.md --json")" ] && contains "$OUT" "\"shareUrl\": \"https://artifacts.example.invalid/a1\"" && [ "$(tail -n 1 <<<"$OUT")" = "shared: docs/mvp/tz.md" ] && reviewed_as a1 "$R1" tz.md'
+orca_run "$(show tz.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
+check "the next showing of tz.md: exit 0, an update of the same artifact, no second one ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" ] && contains "$OUT" "artifacts.example.invalid/a1" && [ "$(tail -n 1 <<<"$OUT")" = "updated: docs/mvp/tz.md" ] && [ "$(created)" = 1 ]'
 printf '\nПравка после ревью.\n' >>"$SW/docs/mvp/tz.md"
-orca_run "$(show tz.md "$REVIEWED1")" ORCA_CLI_COMMAND="$OB/shim/orca"
-check "an edit after the review, not committed: «NOT REVIEWED», nothing published ($SAID)" \
-    eval 'contains "$OUT" "NOT REVIEWED: docs/mvp/ is not the commit $REVIEWED1 of the last review: nothing published" && [ -z "$CALLS" ]'
+orca_run "$(show tz.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
+check "an edit after the review, not committed: exit 4, «NOT REVIEWED», nothing published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "NOT REVIEWED: docs/mvp/tz.md is not the file of $R1, the commit of the last review: nothing published" && [ -z "$CALLS" ]'
 git -C "$SW" commit -q -am "правка без ревью"
-orca_run "$(show tz.md "$REVIEWED1")" ORCA_CLI_COMMAND="$OB/shim/orca"
-check "an edit after the review, committed: «NOT REVIEWED», nothing published ($SAID)" eval 'contains "$OUT" "NOT REVIEWED" && [ -z "$CALLS" ]'
+orca_run "$(show tz.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
+check "an edit after the review, committed: exit 4, nothing published ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
 for commit in HEAD "<commit>" mvp/spec; do
-    orca_run "$(show tz.md "$commit")" ORCA_CLI_COMMAND="$OB/shim/orca"
-    check "«$commit» in place of the SHA the review saw: «NOT REVIEWED», nothing published ($SAID)" eval 'contains "$OUT" "NOT REVIEWED" && [ -z "$CALLS" ]'
+    orca_run "$(show tz.md "$commit")" ORCA_CLI_COMMAND="$SHIM"
+    check "«$commit» in place of the SHA the review saw: exit 4, nothing published ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
 done
-REVIEWED2="$(git -C "$SW" rev-parse HEAD)"
-orca_run "$(show tz.md "${REVIEWED2:0:12}")" ORCA_CLI_COMMAND="$OB/shim/orca"
-check "the edit reviewed (a short SHA of its commit): updated at the same link ($SAID)" \
-    eval '[ "$CALLS" = "$OB/shim/orca: artifacts update $SW/docs/mvp/tz.md --json" ] && contains "$OUT" "updated: docs/mvp/tz.md"'
+R2="$(git -C "$SW" rev-parse HEAD)"
+orca_run "$(show tz.md "${R2:0:12}")" ORCA_CLI_COMMAND="$SHIM"
+check "the edit reviewed (a short SHA of its commit): exit 0, updated at the same link, the new version published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" ] && [ "$(tail -n 1 <<<"$OUT")" = "updated: docs/mvp/tz.md" ] && reviewed_as a1 "$R2" tz.md'
+# The design in a project that ignores *.html: `git add docs/mvp` leaves the page out, the review read it from the disk.
+printf '*.html\n' >"$SW/.gitignore"
 mkdir -p "$SW/docs/mvp/maket"
 printf '<!doctype html><title>Доска: Запись в кофейню</title>\n' >"$SW/docs/mvp/maket/index.html"
-git -C "$SW" add docs
+printf '\nЭкраны: «Запись».\n' >>"$SW/docs/mvp/tz.md"
+git -C "$SW" add .gitignore docs/mvp
 git -C "$SW" commit -q -m "дизайн — показ 3, раунд 1"
-REVIEWED3="$(git -C "$SW" rev-parse HEAD)"
-orca_run "$(show maket/index.html "$REVIEWED3")" ORCA_CLI_COMMAND="$OB/shim/orca" FAKE_ORCA_FAIL="artifacts share *" FAKE_ORCA_CODE=artifact_sharing_disabled
-check "publishing off in Orca: «FAILED», the output names artifact_sharing_disabled, nothing recorded ($SAID)" \
-    eval 'contains "$OUT" "FAILED: share of docs/mvp/maket/index.html" && contains "$OUT" artifact_sharing_disabled && [ "$(cat "$SR/shared")" = tz.md ]'
-orca_run "$(show maket/index.html "$REVIEWED3")"
-check "the owner turned publishing on, outside an Orca terminal: orca-ide shares the design, the bare orca never runs ($SAID)" \
-    eval '[ "$CALLS" = "$OB/bin/orca-ide: artifacts share $SW/docs/mvp/maket/index.html --json" ] && contains "$OUT" "shared: docs/mvp/maket/index.html" && [ "$(cat "$SR/shared")" = "$(printf "tz.md\nmaket/index.html")" ]'
-orca_run "$(show maket/index.html "$REVIEWED3")" ORCA_CLI_COMMAND="$OB/shim/orca" FAKE_ORCA_FAIL="artifacts update *" FAKE_ORCA_CODE=sharing_unavailable_on_host
-check "a headless Orca server at an update: «FAILED», the output names sharing_unavailable_on_host ($SAID)" \
-    eval 'contains "$OUT" "FAILED: update of docs/mvp/maket/index.html" && contains "$OUT" sharing_unavailable_on_host'
-mkdir -p "$T/no-git/mvp-spec/docs/mvp" "$T/no-git/mvp-start"
-orca_run "$(show tz.md "$REVIEWED1" "$T/no-git")" ORCA_CLI_COMMAND="$OB/shim/orca"
-check "a failing git: «ERROR», nothing published ($SAID)" \
-    eval 'contains "$OUT" "ERROR: git failed in $T/no-git/mvp-spec: nothing published" && [ -z "$CALLS" ]'
-printf 'tz.md\n' >"$T/no-git/mvp-start/shared"
-chmod 000 "$T/no-git/mvp-start/shared"
-if [ "$(id -u)" != 0 ]; then
-    rm -rf "$T/no-git/mvp-spec"
-    git init -q -b mvp/spec "$T/no-git/mvp-spec"
-    mkdir -p "$T/no-git/mvp-spec/docs/mvp"
-    printf '# ТЗ\n' >"$T/no-git/mvp-spec/docs/mvp/tz.md"
-    git -C "$T/no-git/mvp-spec" add docs
-    git -C "$T/no-git/mvp-spec" commit -q -m "ТЗ"
-    orca_run "$(show tz.md "$(git -C "$T/no-git/mvp-spec" rev-parse HEAD)" "$T/no-git")" ORCA_CLI_COMMAND="$OB/shim/orca"
-    check "an unreadable record of the shared files: «ERROR», nothing shared twice ($SAID)" \
-        eval 'contains "$OUT" "ERROR: $T/no-git/mvp-start/shared not read: nothing published" && [ -z "$CALLS" ]'
-fi
-chmod 644 "$T/no-git/mvp-start/shared"
+R3="$(git -C "$SW" rev-parse HEAD)"
+orca_run "$(show maket/index.html "$R3")" ORCA_CLI_COMMAND="$SHIM"
+check "a design page the project ignores, so not in the reviewed commit: exit 4, nothing published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && [ "$(git -C "$SW" status --porcelain --untracked-files=all --ignored -- docs/mvp)" = "!! docs/mvp/maket/index.html" ]'
+orca_run "$(show tz.md "$R3")" ORCA_CLI_COMMAND="$SHIM"
+check "tz.md of that commit either: exit 4 — the review read a file of docs/mvp/ the commit lacks ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
+git -C "$SW" add -f docs/mvp/maket/index.html
+git -C "$SW" commit -q -m "дизайн — показ 3, раунд 2"
+R4="$(git -C "$SW" rev-parse HEAD)"
+orca_run "$(show maket/index.html "$R4")" ORCA_CLI_COMMAND="$SHIM"
+check "the page added with git add -f and reviewed: exit 0, shared, the reviewed page published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(tail -n 1 <<<"$OUT")" = "shared: docs/mvp/maket/index.html" ] && reviewed_as a2 "$R4" maket/index.html'
+git -C "$SW" update-index --assume-unchanged docs/mvp/maket/index.html
+printf '<!doctype html><title>Доска, правка после ревью</title>\n' >"$SW/docs/mvp/maket/index.html"
+orca_run "$(show maket/index.html "$R4")" ORCA_CLI_COMMAND="$SHIM"
+check "an edit after the review that git status does not show (assume-unchanged): exit 4, nothing published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && [ -z "$(git -C "$SW" status --porcelain -- docs/mvp)" ]'
+git -C "$SW" update-index --no-assume-unchanged docs/mvp/maket/index.html
+git -C "$SW" checkout -q -- docs/mvp/maket/index.html
+git -C "$SW" config status.showUntrackedFiles no
+printf 'черновик\n' >"$SW/docs/mvp/notes.md"
+orca_run "$(show tz.md "$R4")" ORCA_CLI_COMMAND="$SHIM"
+check "an untracked file git status hides (status.showUntrackedFiles=no): exit 4, nothing published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && [ -z "$(git -C "$SW" status --porcelain -- docs/mvp)" ]'
+rm "$SW/docs/mvp/notes.md"
+git -C "$SW" config --unset status.showUntrackedFiles
+ln -s tz.md "$SW/docs/mvp/plan.md"
+git -C "$SW" add docs/mvp/plan.md
+git -C "$SW" commit -q -m "план — ссылка"
+orca_run "$(show plan.md "$(git -C "$SW" rev-parse HEAD)")" ORCA_CLI_COMMAND="$SHIM"
+check "a symbolic link committed in place of the file: exit 4, nothing published ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
+git -C "$SW" rm -q docs/mvp/plan.md
+printf '# План MVP: Запись в кофейню\n' >"$SW/docs/mvp/plan.md"
+git -C "$SW" add docs/mvp/plan.md
+git -C "$SW" commit -q -m "план — показ 4, раунд 1"
+R5="$(git -C "$SW" rev-parse HEAD)"
+orca_run "$(show tz.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts update *" FAKE_ORCA_CODE=artifact_sharing_disabled
+check "publishing off in Orca: exit 2, «FAILED» under Orca's error naming artifact_sharing_disabled, no share tried ($CODE: $SAID)" \
+    eval '[ "$CODE" = 2 ] && contains "$OUT" "\"code\": \"artifact_sharing_disabled\"" && [ "$(tail -n 1 <<<"$OUT")" = "FAILED: update of docs/mvp/tz.md" ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" ]'
+orca_run "$(show tz.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts update *" FAKE_ORCA_CODE=sharing_unavailable_on_host
+check "a headless Orca server: exit 2, Orca's error names sharing_unavailable_on_host ($CODE: $SAID)" \
+    eval '[ "$CODE" = 2 ] && contains "$OUT" "\"code\": \"sharing_unavailable_on_host\""'
+orca_run "$(show plan.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts share *" FAKE_ORCA_CODE=runtime_error
+check "a share that fails: exit 2, «FAILED: share of …», no artifact made ($CODE: $SAID)" \
+    eval '[ "$CODE" = 2 ] && [ "$(tail -n 1 <<<"$OUT")" = "FAILED: share of docs/mvp/plan.md" ] && [ "$(created)" = 2 ]'
+# A showing interrupted after Orca shared the plan and before the session saw the link: a showing again keeps that link.
+FAKE_ORCA_CALLS="$OB/calls" FAKE_ORCA_STATE="$OB/state" "$OB/fake-orca" artifacts share "$SW/docs/mvp/plan.md" --json >/dev/null
+orca_run "$(show plan.md "$R5")"
+check "a showing again after an interrupted one, outside an Orca terminal: exit 0, orca-ide updates the plan's artifact, no second artifact, the bare orca never run ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$OB/bin/orca-ide: artifacts update $SW/docs/mvp/plan.md --json" ] && contains "$OUT" "artifacts.example.invalid/a3" && [ "$(created)" = 3 ] && reviewed_as a3 "$R5" plan.md'
+mkdir -p "$T/no-git/mvp-spec/docs/mvp"
+printf '# ТЗ\n' >"$T/no-git/mvp-spec/docs/mvp/tz.md"
+orca_run "$(show tz.md "$R1" "$T/no-git")" ORCA_CLI_COMMAND="$SHIM"
+check "a failing git: exit 1, «ERROR», nothing published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && [ "$(tail -n 1 <<<"$OUT")" = "ERROR: git failed in $T/no-git/mvp-spec: nothing published" ] && [ -z "$CALLS" ]'
 
-# Taking the links down: the block of step 7, item 2.
+# Taking the links down: the block of step 7, item 2 — Orca has records of tz.md, maket/index.html and plan.md now.
 DOWN_BLOCK="$(block_with '"$O" artifacts unshare')"
 check "step 7 has the block that takes the links down" contains "$DOWN_BLOCK" "$O_LINE"
 DOWN_BLOCK="${DOWN_BLOCK//<cache>/$SC}"
-printf 'plan.md\n' >>"$SR/shared"
-orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$OB/shim/orca" FAKE_ORCA_FAIL="artifacts unshare *maket/index.html *"
-check "an unshare that fails: «STILL PUBLIC» names it, the others are taken down, only it stays on record ($SAID)" \
-    eval '[ "$(grep -c "^$OB/shim/orca: artifacts unshare $SW/docs/mvp/[a-z/.]* --json$" <<<"$CALLS")" = 3 ] && contains "$OUT" "STILL PUBLIC: maket/index.html" && [ "$(cat "$SR/shared")" = maket/index.html ]'
+check "Orca has records of the three files of the showings" [ "$(records)" = 3 ]
+orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts unshare *maket/index.html *"
+check "an unshare that fails: exit 2, «STILL PUBLIC» under Orca's error, the other two taken down ($CODE: $SAID)" \
+    eval '[ "$CODE" = 2 ] && [ "$(grep -v "^ \|^[{}]" <<<"$OUT")" = "$(printf "%s\n" "taken down: docs/mvp/tz.md" "STILL PUBLIC: docs/mvp/maket/index.html" "taken down: docs/mvp/plan.md")" ] && [ "$(records)" = 1 ]'
+mv "$SW" "$SW.gone"
 orca_run "$DOWN_BLOCK"
-check "taken down by orca-ide outside an Orca terminal: the record gone, the bare orca never run ($SAID)" \
-    eval '[ "$CALLS" = "$OB/bin/orca-ide: artifacts unshare $SW/docs/mvp/maket/index.html --json" ] && contains "$OUT" "taken down: maket/index.html" && [ ! -e "$SR/shared" ]'
-orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$OB/shim/orca"
-check "nothing published: «nothing published», no Orca CLI run ($SAID)" eval '[ "$OUT" = "nothing published" ] && [ -z "$CALLS" ]'
+check "again without the worktree, outside an Orca terminal: exit 0, orca-ide takes the design down, the two others were not published any more ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "not published: docs/mvp/tz.md" "taken down: docs/mvp/maket/index.html" "not published: docs/mvp/plan.md")" ] && [ "$(records)" = 0 ] && [ "$(grep -c "^$OB/bin/orca-ide: artifacts unshare " <<<"$CALLS")" = 3 ]'
+mv "$SW.gone" "$SW"
+orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM"
+check "nothing published: exit 0, every path «not published» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(grep -c "^not published: " <<<"$OUT")" = 3 ]'
 
 echo "# the start skill, step 8: the task-rules line only from a main checkout read without an error"
 # The Bash block of step 8 as the skill gives it, the placeholders filled; it runs as a Claude Code Bash call does (bash

@@ -33,10 +33,11 @@ Orca: the start runs in Orca, since every showing is an Orca artifact. `O` is th
 
 ```bash
 O="${ORCA_CLI_COMMAND:-orca-ide}"
-if out="$("$O" artifacts list --json 2>&1)"; then echo "Orca: ok"; else printf 'Orca FAILED: %s\n' "$out"; fi
+if out="$("$O" artifacts list --json 2>&1)"; then echo "Orca: ok"; else printf '%s\nOrca FAILED\n' "$out"; exit 1; fi
 ```
 
-`Orca: ok` — go on; the list itself is not needed, so it is not printed. The publish setting is not checked here: `list` is never gated by it, and no command checks it without publishing — the first `share` meets its refusal (step 4). `Orca FAILED:` naming `sharing_unavailable_on_host`: a headless Orca server, with no Orca account to publish from — tell the owner to run `/agent-queue-start` from the Orca desktop app, and stop. Any other `Orca FAILED:` (no such command, Orca not running, no Orca account signed in): show the owner the error, tell them that the start runs in the Orca desktop app signed in to their Orca account, and stop.
+- Exit 0, `Orca: ok`: go on; the list itself is not needed, so it is not printed. The publish setting is not checked here: `list` is never gated by it, and no command checks it without publishing — the first showing meets its refusal (step 4).
+- Exit 1, `Orca FAILED` under Orca's answer: naming `sharing_unavailable_on_host` — a headless Orca server, with no Orca account to publish from: tell the owner to run `/agent-queue-start` from the Orca desktop app, and stop. Anything else (no such command, Orca not running, no Orca account signed in): show the owner the error, tell them that the start runs in the Orca desktop app signed in to their Orca account, and stop.
 
 1. `"$Q" doctor`. Exit 0: go on. Exit 4: show the owner the lines with «!!» — the project is not ready (README of the kit, «Установка»; the steps `agent-queue init` printed) — and stop. Any other exit: an error, stop.
 2. `gh issue list --repo <repo> --label agent:mvp --state open --json number,title,url`. An issue there: the MVP has started already — tell the owner its link and stop: changes to it are tasks of that MVP (`agent-queue enqueue-plan --mvp <E>`, `docs/autopilot.md`), not a new start. A failing `gh` is an error, never «no MVP»: stop.
@@ -50,9 +51,9 @@ if out="$("$O" artifacts list --json 2>&1)"; then echo "Orca: ok"; else printf '
 W="<cache>/mvp-spec"; R="<cache>/mvp-start"
 ```
 
-`W` is the skill's worktree on the branch `mvp/spec`, `R` its directory for the review inputs, the reports, the plan file and `$R/shared` — the files of `docs/mvp/` published as Orca artifacts (step 4); both outside every checkout. `<cache>` inside `$M` (a `cache_dir` pointing into the repository): tell the owner and stop.
+`W` is the skill's worktree on the branch `mvp/spec`, `R` its directory for the review inputs, the reports and the plan file; both outside every checkout. Which files are published, Orca itself records, by their paths (step 4). `<cache>` inside `$M` (a `cache_dir` pointing into the repository): tell the owner and stop.
 
-- `git -C "$M" worktree list --porcelain` names `W`, or the branch `mvp/spec` exists (`git -C "$M" rev-parse -q --verify refs/heads/mvp/spec`, or `origin/mvp/spec` after `git -C "$M" fetch -q origin`): an earlier start was interrupted. Read `decisions.md` and `git -C "$M" log --oneline origin/<base>..mvp/spec` (`origin/mvp/spec` when only it is left), tell the owner where it stopped, and AskUserQuestion: continue from it, or start again. Again: first take down the links of the earlier start (the block of step 7, item 2), then `git -C "$M" worktree remove --force "$W"` and `git -C "$M" branch -D mvp/spec` — all only after the owner chose it, since they drop that work; a pushed `origin/mvp/spec` is the owner's to delete. Continue: `git -C "$M" worktree add "$W" mvp/spec` when there is no worktree yet, and go on from the step where it stopped; a file `$R/shared` names is shown again by `update`, at the link the owner already has.
+- `git -C "$M" worktree list --porcelain` names `W`, or the branch `mvp/spec` exists (`git -C "$M" rev-parse -q --verify refs/heads/mvp/spec`, or `origin/mvp/spec` after `git -C "$M" fetch -q origin`): an earlier start was interrupted. Read `decisions.md` and `git -C "$M" log --oneline origin/<base>..mvp/spec` (`origin/mvp/spec` when only it is left), tell the owner where it stopped, and AskUserQuestion: continue from it, or start again. Again: first take down the links of the earlier start (the block of step 7, item 2 — it needs the paths only, so it works without `W` too), then `git -C "$M" worktree remove --force "$W"` and `git -C "$M" branch -D mvp/spec` — all only after the owner chose it, since they drop that work; a pushed `origin/mvp/spec` is the owner's to delete. Continue: `git -C "$M" worktree add "$W" mvp/spec` when there is no worktree yet, and go on from the step where it stopped; a file shown before is shown again at the link the owner already has (the showing block updates what Orca has a record of).
 - New: `git -C "$M" worktree add --no-track -b mvp/spec "$W" origin/<base>` (no upstream: a bare `git push` must never reach `<base>`), `mkdir -p "$W/docs/mvp" "$R"`, `cp -n "$K/templates/mvp/tz.md" "$K/templates/mvp/decisions.md" "$W/docs/mvp/"` (`-n`: documents already there stay). No `maket/` yet: the design comes in step 5, the plan in step 6.
 - Every round ends with a commit in `W` — `git -C "$W" add docs/mvp && git -C "$W" commit -q -m "<по-русски: что изменилось — показ N, раунд k>"` — so the review sees, and the owner is shown, a commit. Nothing is pushed before step 7.
 
@@ -92,39 +93,43 @@ Before every showing Codex reviews what is shown — the entry rule's «Codex re
 
 ### The showing: an Orca artifact
 
-The owner is shown the file itself, published by Orca: `tz.md` and `plan.md` as Markdown artifacts, `maket/index.html` as an HTML artifact. Only the commit the last review saw is published, with no edit between that review and the publishing; the owner's answer refers to that commit. The first showing of a file shares it, every later one updates the same path, so the link stays the same. In one Bash call, `<file>` the file under `docs/mvp/` — `tz.md`, `maket/index.html` or `plan.md` — and `<commit>` the SHA of the commit the last review of this showing saw, as noted (when Codex could not review, the commit it was run on), never `HEAD`:
+The owner is shown the file itself, published by Orca: `tz.md` and `plan.md` as Markdown artifacts, `maket/index.html` as an HTML artifact. Only the commit the last review saw is published, with no edit between that review and the publishing; the owner's answer refers to that commit. Orca records a shared file by its path: a showing updates the artifact Orca has a record of, and shares the file only when Orca has none — so the link stays the same, and a showing repeated after an interruption makes no second artifact. In one Bash call, `<file>` the file under `docs/mvp/` — `tz.md`, `maket/index.html` or `plan.md` — and `<commit>` the SHA of the commit the last review of this showing saw, as noted (when Codex could not review, the commit it was run on), never `HEAD`:
 
 ```bash
-W="<cache>/mvp-spec"; R="<cache>/mvp-start"; O="${ORCA_CLI_COMMAND:-orca-ide}"; F="<file>"; C="<commit>"
-seen=1
-[ ! -e "$R/shared" ] || { grep -qxF -- "$F" "$R/shared"; seen=$?; }
-if ! head="$(git -C "$W" rev-parse --verify HEAD)" || ! dirty="$(git -C "$W" status --porcelain -- docs/mvp)"; then
-    echo "ERROR: git failed in $W: nothing published"
-elif ! [[ "$C" =~ ^[0-9a-f]{7,64}$ ]] || ! reviewed="$(git -C "$W" rev-parse --verify -q "$C^{commit}")" \
-    || [ "$head" != "$reviewed" ] || [ -n "$dirty" ]; then
-    echo "NOT REVIEWED: docs/mvp/ is not the commit $C of the last review: nothing published"
-elif [ "$seen" -gt 1 ]; then
-    echo "ERROR: $R/shared not read: nothing published"
-elif [ "$seen" = 0 ]; then
-    if "$O" artifacts update "$W/docs/mvp/$F" --json; then echo "updated: docs/mvp/$F"; else echo "FAILED: update of docs/mvp/$F"; fi
-elif ! "$O" artifacts share "$W/docs/mvp/$F" --json; then
-    echo "FAILED: share of docs/mvp/$F"
-elif ! printf '%s\n' "$F" >>"$R/shared"; then
-    echo "ERROR: docs/mvp/$F shared, but not written into $R/shared: its next showing is an update"
-else
-    echo "shared: docs/mvp/$F"
+W="<cache>/mvp-spec"; O="${ORCA_CLI_COMMAND:-orca-ide}"; F="<file>"; C="<commit>"; P="docs/mvp/$F"
+# reviewed: 0 — what goes out is the commit C of the last review: HEAD is C, docs/mvp/ holds nothing beside it
+# (untracked and ignored files too, whatever the git settings), and P is a regular file of C with the content on disk;
+# 4 — it is not; 1 — git failed.
+reviewed() {
+    local head others entry blob
+    head="$(git -C "$W" rev-parse --verify HEAD)" || return 1
+    others="$(git -C "$W" status --porcelain --untracked-files=all --ignored -- docs/mvp)" || return 1
+    entry="$(git -C "$W" ls-tree "$head" -- "$P")" || return 1
+    [[ "$C" =~ ^[0-9a-f]{7,64}$ ]] && [ "$(git -C "$W" rev-parse --verify -q "$C^{commit}")" = "$head" ] \
+        && [ -z "$others" ] && [ -f "$W/$P" ] && [ ! -L "$W/$P" ] || return 4
+    blob="$(git -C "$W" hash-object -- "$P")" || return 1
+    [ "$entry" = "100644 blob $blob"$'\t'"$P" ] || [ "$entry" = "100755 blob $blob"$'\t'"$P" ] || return 4
+}
+reviewed; r=$?
+if [ "$r" = 1 ]; then echo "ERROR: git failed in $W: nothing published"; exit 1; fi
+if [ "$r" != 0 ]; then echo "NOT REVIEWED: $P is not the file of $C, the commit of the last review: nothing published"; exit 4; fi
+if out="$("$O" artifacts update "$W/$P" --json 2>&1)"; then printf '%s\nupdated: %s\n' "$out" "$P"; exit 0; fi
+if ! grep -qF 'has not been shared from the active Orca profile' <<<"$out"; then
+    printf '%s\nFAILED: update of %s\n' "$out" "$P"; exit 2
 fi
+if out="$("$O" artifacts share "$W/$P" --json 2>&1)"; then printf '%s\nshared: %s\n' "$out" "$P"; exit 0; fi
+printf '%s\nFAILED: share of %s\n' "$out" "$P"; exit 2
 ```
 
-- `shared:` or `updated:` — the JSON above it names the public link: give it to the owner in the chat. An update keeps the link the owner already has.
-- `NOT REVIEWED:` — `docs/mvp/` changed after that review (or `<commit>` is not the commit it saw): nothing goes out unreviewed. Commit the change, review it (the next round), then run the block with that round's commit.
-- `FAILED:` — the JSON above it names the reason:
+- Exit 0, `updated:` or `shared:` — Orca's JSON above it names the public link (`result.shareUrl`): give it to the owner in the chat. An update keeps the link the owner already has. A share of a file shown before (Orca has no record of its path any more — another Orca profile, or the record was dropped) makes a new link: tell the owner the old one may still be open, to delete in Orca's artifacts panel.
+- Exit 4, `NOT REVIEWED:` — nothing goes out unreviewed: `HEAD` is not `<commit>`, the file is not a regular file of that commit with the content on disk, or `docs/mvp/` holds a file beside the commit (`git -C "$W" status --porcelain --untracked-files=all --ignored -- docs/mvp` names it: untracked, changed, or one the project's `.gitignore` drops — such a file goes in with `git -C "$W" add -f`). Commit the change, review it (the next round), then run the block with that round's commit.
+- Exit 2, `FAILED:` — Orca's error above it names the reason:
   - `artifact_sharing_disabled`: publishing is off in this Orca, and only the owner turns it on — tell them to enable Settings → Artifacts → «Allow publishing public artifact links» and wait for their word; then run the block once more. Never retry it in a loop.
   - `sharing_unavailable_on_host`: a headless Orca server — tell the owner to run the start from the Orca desktop app, and stop; it continues from here (step 2).
-  - the file is too large for the CLI (the error names an upload page in the browser): make the page smaller — drawings as inline SVG or CSS, no embedded photos —, review it again and publish that round's commit. Never upload it past the CLI: `update` and `unshare` find only what `share` recorded.
-  - an update that finds no record of the path (it was shared from another Orca profile, or the record is gone): remove its line from `$R/shared` and run the block again — it shares the file anew; tell the owner that the old link stays public until they delete it in Orca's artifacts panel.
+  - the file is too large for the CLI (the error names an upload page in the browser): make the page smaller — drawings as inline SVG or CSS, no embedded photos —, review it again and publish that round's commit. Never upload it past the CLI: Orca keeps the record of what its `share` published only.
+  - an update that finds the artifact gone (the owner deleted it in Orca's artifacts panel): `"$O" artifacts unshare "$W/docs/mvp/<file>" --json` drops Orca's stale record of the path; then run the block again — it shares the file anew.
   - anything else: tell the owner the error, and stop.
-- `ERROR:` — tell the owner the error, and stop.
+- Exit 1, `ERROR:` — git failed: tell the owner the error, and stop.
 
 With the link, in the chat: the summary of the entry rule (in which round Codex approved, what was fixed, whether Fable was asked and what it decided; without approval after the last round: the findings left and why, Fable's position — the owner decides, as the entry rule says). The link never goes into `docs/mvp/`: an interrupted start shows the same files again by `update` (step 2).
 
@@ -180,24 +185,21 @@ First show the plan: the showing of step 4 with `<file>` `plan.md`, a Markdown a
 «Да» and «В обычную очередь»:
 
 1. The answer verbatim into `decisions.md`, commit; `git -C "$W" status --porcelain` is empty. That commit adds only the owner's answer to what the plan review saw: set `<SHA>` of `mvp-docs` in the plan file to `git -C "$W" rev-parse HEAD`.
-2. Take the links down: after the answer to the launch question and before the worktree goes — Orca finds an artifact by the path of its file. In one Bash call:
+2. Take the links down: after the answer to the launch question and before the worktree goes. Orca finds an artifact by the path of its file, so every path of a showing is taken down, whatever was published. In one Bash call:
    ```bash
-   W="<cache>/mvp-spec"; R="<cache>/mvp-start"; O="${ORCA_CLI_COMMAND:-orca-ide}"
-   if [ ! -e "$R/shared" ]; then echo "nothing published"
-   elif ! mapfile -t shared <"$R/shared"; then echo "ERROR: $R/shared not read: nothing taken down"
-   else
-       left=()
-       for f in "${shared[@]}"; do "$O" artifacts unshare "$W/docs/mvp/$f" --json || left+=("$f"); done
-       if [ "${#left[@]}" -gt 0 ]; then printf '%s\n' "${left[@]}" >"$R/shared"; echo "STILL PUBLIC: ${left[*]}"
-       elif rm -f -- "$R/shared"; then echo "taken down: ${shared[*]}"
-       else echo "ERROR: taken down: ${shared[*]}, but $R/shared not removed"; fi
-   fi
+   W="<cache>/mvp-spec"; O="${ORCA_CLI_COMMAND:-orca-ide}"; status=0
+   for P in docs/mvp/tz.md docs/mvp/maket/index.html docs/mvp/plan.md; do
+       if out="$("$O" artifacts unshare "$W/$P" --json 2>&1)"; then echo "taken down: $P"
+       elif grep -qF 'has not been shared from the active Orca profile' <<<"$out"; then echo "not published: $P"
+       else printf '%s\nSTILL PUBLIC: %s\n' "$out" "$P"; status=2; fi
+   done
+   exit "$status"
    ```
-   `STILL PUBLIC:` — tell the owner which links are still open: they can delete them in Orca's artifacts panel. `ERROR:` — tell the owner the error and the links it left open. The files stay in `docs/mvp/` either way.
+   Exit 0: no link of the start is open any more (`not published:` — Orca of this profile has no record of that file). Exit 2: tell the owner which links are `STILL PUBLIC` (Orca's error above each): they can delete them in Orca's artifacts panel; so too a link the owner saw for a file shared from another Orca profile. The files stay in `docs/mvp/` either way.
 3. `git -C "$W" push origin mvp/spec`, never forced. Refused (the branch on `origin` has other commits): stop and tell the owner.
 4. In `$M`: `"$Q" enqueue-plan --autopilot "$R/plan.json"` for «Да», `"$Q" enqueue-plan "$R/plan.json"` for «В обычную очередь».
    - Exit 0: the JSON names the «MVP» issue (`mvp`) and the tasks — give the owner `https://github.com/<repo>/issues/<mvp>` and the number of tasks created.
-   - Exit 4: refused, nothing created (`REFUSED: …` on stderr): fix the plan file and `plan.md` together, commit, review the change (step 6), push, show the plan again (step 4: it is shared anew), and ask the launch question again.
+   - Exit 4: refused, nothing created (`REFUSED: …` on stderr): fix the plan file and `plan.md` together, commit, review the change (step 6), push, show the plan again (step 4: its link was taken down, so it is shared anew), and ask the launch question again.
    - Exit 1: run the same command once more — it delivers only what is missing and creates nothing twice. Failing again: tell the owner the error and the command; keep `W` — the start continues from here (step 2).
 5. `git -C "$M" worktree remove "$W"`. The branch `mvp/spec` stays: the first task carries `docs/mvp/` from it. `R` stays as the record of the reviews.
 
