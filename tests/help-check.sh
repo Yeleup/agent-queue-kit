@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Check of `agent-queue <command> -h|--help`: every command of the dispatch prints its own help on stdout, exits 0 and
-# does nothing else — no gh, git, flock, orca, systemctl, notify-send, docker or codex call, no lock, link, label, config
-# or cache file — with -h or --help in any position, in a project and outside any git checkout; the help of enqueue says
+# does nothing else — no gh, git, flock, orca (the Orca CLI shim in ~/.config/orca/linux-orca-cli-shim, which the kit
+# runs, or one on PATH), systemctl, notify-send, docker or codex call, no lock, link, label, config or cache file — with
+# -h or --help in any position, in a project and outside any git checkout; the help of enqueue says
 # how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
 # install both skills it links, of autopilot its subcommands (limits too) and the comments they write, of list and claim
 # the holds of the limits of an MVP, of enqueue-plan the limit total, of review-doc each of its
@@ -51,7 +52,12 @@ EOF
 for tool in orca systemctl notify-send docker codex; do
     printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >>"$FAKE/calls"\n' "$tool" >"$T/bin/$tool"
 done
-chmod +x "$T/bin"/*
+# The Orca CLI the kit runs (lib/setup.sh, the watchdog) is the shim Orca puts into ~/.config/orca/linux-orca-cli-shim,
+# never an `orca` on PATH: the same logging fake there, so that a help running Orca is seen too.
+SHIM="$HOME/.config/orca/linux-orca-cli-shim/orca"
+mkdir -p "$(dirname "$SHIM")"
+cp "$T/bin/orca" "$SHIM"
+chmod +x "$T/bin"/* "$SHIM"
 export PATH="$T/bin:$PATH"
 
 # --- the world: a project, the kit's own queue in the projects file, an activated kit, a repository without a config --

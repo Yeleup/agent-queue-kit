@@ -72,7 +72,8 @@ cat >"$SHIM" <<'EOF'
 # first); $FAKE/orca-list-fail makes the listing fail. create (only with --json) adds one in Orca's shape, id auto-<n>;
 # with $FAKE/orca-create-fail it answers Orca's error with the message in that file and exit 1, with
 # $FAKE/orca-create-lost it answers ok and keeps nothing, with $FAKE/orca-create-notok it answers ok false with exit 0.
-# edit <id> --enabled|--disabled --json switches it.
+# edit <id> --enabled|--disabled --json switches it; with $FAKE/orca-edit-fail it answers Orca's error with the message in
+# that file and exit 1, changing nothing.
 set -euo pipefail
 { printf '%q ' "$@"; printf '\n'; } >>"$FAKE/orca.calls"
 store="$FAKE/automations.json"
@@ -129,6 +130,7 @@ case "${1:-} ${2:-}" in
     "automations edit")
         [ "$#" = 5 ] && [ "$5" = --json ] && { [ "$4" = --enabled ] || [ "$4" = --disabled ]; } \
             || { echo "fake orca: unexpected $*" >&2; exit 99; }
+        [ ! -f "$FAKE/orca-edit-fail" ] || error runtime_error "$(cat "$FAKE/orca-edit-fail")"
         jq -e --arg id "$3" '.result.automations | any(.id == $id)' "$store" >/dev/null || error not_found "No automation $3"
         jq --arg id "$3" --argjson on "$([ "$4" = --enabled ] && echo true || echo false)" \
             '.result.automations |= map(if .id == $id then .enabled = $on else . end)' "$store" >"$store.tmp"
@@ -486,6 +488,15 @@ check "init again: both automations already there, the coordinators' still waiti
 
 mkdir -p "$P/docker"
 cp "$KIT_ROOT/reference/test-result.sh" "$P/docker/test-result.sh"
+# Orca refuses the enable: exit 1 with its message, the automation still disabled and still init's own (the repeat below
+# enables it).
+printf 'Automation store is busy\n' >"$FAKE/orca-edit-fail"
+init_in "$P"
+same "1 0 1 false" "$CODE $(orca_calls create) $(lines "$FAKE/orca.calls" "$(printf '%q ' automations edit "$COORD_P" --enabled --json)") $(auto "shop-p: очередь агентов" '.[0].enabled')" \
+    "the recorder in place, but Orca refuses the enable: exit 1, nothing created, the automation still disabled ($(said))"
+check "… named with Orca's message and the repeat to run" \
+    contains "$OUT" "orca       «shop-p: очередь агентов» — не включена: Automation store is busy; повторите agent-queue init"
+rm "$FAKE/orca-edit-fail"
 init_in "$P"
 same "0 0 1 1" "$CODE $(orca_calls create) $(orca_calls edit) $(lines "$FAKE/orca.calls" "$(printf '%q ' automations edit "$COORD_P" --enabled --json)")" \
     "the recorder in place: init enables the automation it created disabled — one edit of that id, nothing created ($(said))"
