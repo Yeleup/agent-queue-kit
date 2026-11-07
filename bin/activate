@@ -8,6 +8,8 @@
 # Versions live in ~/.local/share/agent-queue-kit/<sha>/ (git archive of the commit, its tests/run.sh green there);
 # `current` and `previous` are links to them, and ~/.local/bin/agent-queue, ~/.claude/skills/agent-queue and
 # ~/.claude/skills/agent-queue-start point through `current` (agent-queue install). The whole command runs under flock on ~/.local/share/agent-queue-kit/.activate.lock.
+# Before the check of a copy runs, tests/tools.sh of that copy names every tool the check needs and this machine lacks:
+# all of them at once, in a refusal of check tests (a copy of a commit without that file goes straight to its check).
 #
 # The switch itself sits inside a barrier of at most 30 seconds over every project of ~/.config/agent-queue-kit/projects
 # (the ones still on their own copy of the queue too): the claim lock agent-queue.lock and the merge mutex
@@ -23,8 +25,8 @@
 #
 # Environment for tests: AGENT_QUEUE_KIT_HOME (instead of ~/.local/share/agent-queue-kit), AGENT_QUEUE_PROJECTS (the
 # projects file), AGENT_QUEUE_BARRIER_SECONDS (30), AGENT_QUEUE_ACTIVATE_TEST_CMD (the check of a prepared copy,
-# default `bash tests/run.sh`), AGENT_QUEUE_ACTIVATE_PAUSE (seconds to wait inside the barrier, with the file
-# <kit home>/.barrier-held written: lets a test start a claim while the barrier holds).
+# default `bash tests/run.sh`; the tool check before it stays), AGENT_QUEUE_ACTIVATE_PAUSE (seconds to wait inside the
+# barrier, with the file <kit home>/.barrier-held written: lets a test start a claim while the barrier holds).
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -92,11 +94,21 @@ relink() {
 # prepare <sha>: KIT_HOME/<sha> holds git archive of the commit and its tests are green there; a copy already in place
 # was checked when it was put there. A failed check leaves its log next to it and refuses.
 prepare() {
-    local sha="$1" tmp log status=0
+    local sha="$1" tmp log status=0 missing
     [ ! -d "$KIT_HOME/$sha" ] || return 0
     tmp="$(mktemp -d "$KIT_HOME/.prepare-$sha.XXXXXXXX")"
     log="$KIT_HOME/$sha.tests.log"
     git -C "$REPO_DIR" archive "$sha" | tar -x -C "$tmp"
+    # Every tool the check needs that this machine lacks, named at once before the check runs (tests/tools.sh of the copy;
+    # a copy of a commit before it has none and goes straight to its check).
+    if [ -f "$tmp/tests/tools.sh" ]; then
+        missing="$(cd "$tmp" && bash tests/tools.sh 2>/dev/null)" || status=$?
+        if [ "$status" -ne 0 ]; then
+            rm -rf "$tmp"
+            [ -n "$missing" ] || refuse "$sha" tests "the check of the tools of $sha failed in its copy (tests/tools.sh, exit $status)"
+            refuse "$sha" tests "the check of $sha needs tools this machine lacks: ${missing//$'\n'/, } — install them and run bin/activate again"
+        fi
+    fi
     log "Checking $sha in $tmp: $TEST_CMD (log: $log)"
     (cd "$tmp" && eval "$TEST_CMD") >"$log" 2>&1 || status=$?
     if [ "$status" -ne 0 ]; then

@@ -24,7 +24,8 @@
 # claim or list), reached and held, read only; `autopilot task` counts the new
 # attempts and the takeovers of the owner as returns with their history, and `autopilot split` refuses a task with two
 # returns; the lines of the autopilot in `doctor` (every open MVP issue, its label, limits and counts, a broken block,
-# a label agent, the driver's automation «shop: автопилот» only while one has the label, one «--» line without an open
+# a label agent, the driver's automation «shop: автопилот» — missing, disabled or with settings other than its template's
+# — only while one has the label, one «--» line without an open
 # MVP issue, «!!» for a failed read — also of the answer of `autopilot limits` or of the automations by the local jq).
 #
 #   bash tests/autopilot-check.sh
@@ -859,7 +860,10 @@ run_aq autopilot decide 42 question "$T/decision.md"
 same 0 "$CODE" "decide stays as it is for such a task"
 
 echo "# doctor: the lines of the autopilot"
-cat >"$T/bin/orca" <<'EOF'
+# The Orca CLI of the kit: the shim Orca puts into ~/.config/orca/linux-orca-cli-shim (HOME is the check's own).
+SHIM="$HOME/.config/orca/linux-orca-cli-shim/orca"
+mkdir -p "$(dirname "$SHIM")"
+cat >"$SHIM" <<'EOF'
 #!/usr/bin/env bash
 # Fake Orca CLI: automations list from $FAKE/automations.json (none by default); $FAKE/orca-fail makes it fail.
 [ ! -f "$FAKE/orca-fail" ] || exit 1
@@ -869,12 +873,17 @@ case "$*" in
 esac
 EOF
 printf '#!/usr/bin/env bash\nexit 3\n' >"$T/bin/systemctl"
-chmod +x "$T/bin/orca" "$T/bin/systemctl"
+chmod +x "$SHIM" "$T/bin/systemctl"
 # doctor_autopilot: the autopilot lines of `agent-queue doctor` (the other checks fail in this throw-away project).
 doctor_autopilot() { bash "$AQ" doctor 2>&1 | grep -E 'автопилот|автоматизация драйвера' || true; }
-driver() { # driver <enabled>: the automation of the driver, «shop: автопилот»
-    jq -n --argjson on "$1" '{ok: true, result: {automations: [{id: "auto-1", name: "shop: очередь агентов", enabled: true},
-        {id: "auto-2", name: "shop: автопилот", enabled: $on}]}}' >"$FAKE/automations.json"
+driver() { # driver <enabled> [<schedule>]: the automations of the project in Orca's shape; the driver's «shop: автопилот» as init creates it
+    jq -n --argjson on "$1" --arg rrule "${2:-*/30 * * * *}" --arg main "$T/shop" '
+        def auto($id; $name; $on; $rrule; $pre): {id: $id, name: $name, prompt: "…", precheck: {command: $pre, timeoutSeconds: 60},
+            agentId: "claude", runContext: {kind: "workspace-run", path: $main}, workspaceMode: "existing",
+            workspaceId: "repo-1::\($main)", reuseSession: false, rrule: $rrule, enabled: $on};
+        {ok: true, result: {automations: [auto("auto-1"; "shop: очередь агентов"; true; "*/5 * * * *"; "\"$HOME/.local/bin/agent-queue\" has-work"),
+            auto("auto-2"; "shop: автопилот"; $on; $rrule; "\"$HOME/.local/bin/agent-queue\" autopilot has-work")],
+            items: [], orphanCount: 0}}' >"$FAKE/automations.json"
 }
 world
 only_open 42 44 45
@@ -885,10 +894,10 @@ same "$(sort <<'EOF'
   ок   автопилот: задача «MVP» #46 «Задача 46» — метки agent:autopilot нет, задачи идут обычной очередью
   ок   автопилот #46: в работе 0 из 3, взято за сутки 0 из 20, всего задач 1 из 8
   !!   автопилот: в конфиге нет autopilot.app — стенда приёмки: когда закроются все задачи MVP, драйвер заблокирует задачу «MVP», приёмка Codex не начнётся (ключ — README кита, «Настройки проекта»)
-  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; команду создания печатает agent-queue autopilot automation
+  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; её создаёт agent-queue init (повторите его в основном чекауте)
 EOF
 )" "$(sort <<<"$OUT")" "doctor: every open MVP issue of the owner (not the stranger's #49), its label, limits and counts; no stand of the acceptance and the driver missing are «!!»"
-same "  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; команду создания печатает agent-queue autopilot automation" \
+same "  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; её создаёт agent-queue init (повторите его в основном чекауте)" \
     "$(tail -n 1 <<<"$OUT")" "doctor: the driver's line comes after the MVP issues"
 jq '.autopilot = {app: {up: "make up", url: "http://127.0.0.1:8080", down: "make down"}}' .agent-queue/config.json >"$T/config.json"
 cp .agent-queue/config.json "$T/config.saved"
@@ -898,6 +907,9 @@ check "doctor: the stand of the acceptance in the config is «ок» with its ad
 mv "$T/config.saved" .agent-queue/config.json
 driver true
 check "doctor: the driver enabled is «ок»" contains "$(doctor_autopilot)" "  ок   автоматизация драйвера «shop: автопилот»: включена"
+driver true '*/10 * * * *'
+check "doctor: the driver's settings differ from its template — «!!» naming them, as for the coordinators' automation" \
+    contains "$(doctor_autopilot)" "  !!   автоматизация драйвера «shop: автопилот»: расписание */10 * * * *, в шаблоне */30 * * * *"
 driver false
 check "doctor: the driver disabled is «!!» with the command to enable it" \
     contains "$(doctor_autopilot)" "  !!   автоматизация драйвера «shop: автопилот» выключена — orca automations edit auto-2 --enabled"
@@ -950,7 +962,7 @@ OUT="$(doctor_jq_failing 'взято за сутки')"
 check "doctor: autopilot limits answers, but jq fails reading its limits and counts — «!!» naming the read, never «ок» without numbers" \
     eval 'contains "$OUT" "  !!   автопилот #41: ответ agent-queue autopilot limits 41 не прочитан (jq, код 5)" && ! grep -q "автопилот #41: в работе\|ок   автопилот #41:" <<<"$OUT"'
 driver true
-OUT="$(doctor_jq_failing 'disabled\t')"
+OUT="$(doctor_jq_failing 'shop: автопилот')"
 check "doctor: jq fails reading the driver's automation — «!!», never «включена»" \
     eval 'contains "$OUT" "  !!   автоматизация драйвера «shop: автопилот» не прочитана" && ! grep -q "включена" <<<"$OUT"'
 cp .agent-queue/config.json "$T/config.saved"

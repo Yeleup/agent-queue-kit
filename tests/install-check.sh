@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Check of install (the command, the coordinator skill and the start skill), bin/activate (switch, rollback, status,
-# the barrier over the projects, the refusal of a non-link where install puts a link), init and doctor (a project
-# without an open MVP issue: one «--» line of the autopilot), in a fake HOME with fake gh, orca and systemctl. The kit is committed into a throw-away repository with its own `origin`, so
-# that bin/activate archives and switches real commits; the check of a prepared copy is replaced by
-# AGENT_QUEUE_ACTIVATE_TEST_CMD (the full suite would run this check inside itself).
+# Check of install (the command, the coordinator skill and the start skill; «Не хватает:» — what the machine lacks, read
+# from the tool lists of bin/agent-queue), bin/activate (switch, rollback, status, the barrier over the projects, the
+# refusal of a non-link where install puts a link, every missing tool of the check of a copy named at once), init (the
+# config, the labels, the projects file, the Orca automations of the coordinators and of the driver from their
+# templates, the watchdog timer, never twice, a partial failure finished by a repeat) and doctor (a project without an
+# open MVP issue: one «--» line of the autopilot; the machine), in a fake HOME with fake gh, orca (the shim Orca puts
+# into ~/.config/orca/linux-orca-cli-shim), systemctl, systemd-escape, codex, claude, npx and notify-send. The kit is
+# committed into a throw-away repository with its own `origin`, so that bin/activate archives and switches real
+# commits; the check of a prepared copy is replaced by AGENT_QUEUE_ACTIVATE_TEST_CMD (the full suite would run this
+# check inside itself), its tool check (tests/tools.sh) is not.
 #
 #   bash tests/install-check.sh
 set -euo pipefail
@@ -23,7 +28,7 @@ cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh. repo view: $FAKE/repo-<dir name> or acme/<dir name>; issues in progress of a repository: $FAKE/inprogress/<owner>_<name>;
 # labels: $FAKE/labels (one per line); $FAKE/labels-fail makes label create fail; issue create: the repository and a copy of
-# the body in $FAKE/created-repo and $FAKE/created-body.
+# the body in $FAKE/created-repo and $FAKE/created-body; auth status: logged in unless $FAKE/gh-auth-fail.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/gh.calls"
 jq_expr="" args=() repo=""
@@ -45,6 +50,7 @@ case "${args[0]} ${args[1]}" in
         f="$FAKE/inprogress/${repo/\//_}"
         if [ -f "$f" ]; then jq -R '{number: tonumber}' "$f" | jq -s . | out; else echo '[]' | out; fi ;;
     "pr list") echo '[]' | out ;;
+    "auth status") [ ! -f "$FAKE/gh-auth-fail" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; } ;;
     "issue create")
         for ((i = 2; i < ${#args[@]}; i++)); do [ "${args[$i]}" != --body-file ] || cp "${args[$((i + 1))]}" "$FAKE/created-body"; done
         printf '%s\n' "$repo" >"$FAKE/created-repo"
@@ -56,23 +62,110 @@ case "${args[0]} ${args[1]}" in
     *) echo "fake gh: unexpected ${args[*]}" >&2; exit 99 ;;
 esac
 EOF
-cat >"$T/bin/orca" <<'EOF'
+# The Orca CLI is the shim Orca puts into ~/.config/orca/linux-orca-cli-shim: the kit runs no other `orca`.
+SHIM="$HOME/.config/orca/linux-orca-cli-shim/orca"
+mkdir -p "$(dirname "$SHIM")"
+cat >"$SHIM" <<'EOF'
 #!/usr/bin/env bash
-case "$*" in
-    "automations list --json") cat "$FAKE/automations.json" 2>/dev/null || echo '{"ok":true,"result":{"automations":[]}}' ;;
+# Fake Orca CLI. Every call: its arguments, shell-quoted, as one line of $FAKE/orca.calls. status: reachable unless
+# $FAKE/orca-down. The automations live in $FAKE/automations.json, as `automations list --json` prints them (none at
+# first); $FAKE/orca-list-fail makes the listing fail. create (only with --json) adds one in Orca's shape, id auto-<n>;
+# with $FAKE/orca-create-fail it answers Orca's error with the message in that file and exit 1, with
+# $FAKE/orca-create-lost it answers ok and keeps nothing, with $FAKE/orca-create-notok it answers ok false with exit 0.
+# edit <id> --enabled|--disabled --json switches it.
+set -euo pipefail
+{ printf '%q ' "$@"; printf '\n'; } >>"$FAKE/orca.calls"
+store="$FAKE/automations.json"
+[ -f "$store" ] || echo '{"ok":true,"result":{"automations":[],"items":[],"orphanCount":0}}' >"$store"
+error() { jq -nc --arg c "$1" --arg m "$2" '{ok: false, error: {code: $c, message: $m}}'; exit 1; }
+case "${1:-} ${2:-}" in
+    "status --json")
+        if [ -f "$FAKE/orca-down" ]; then
+            echo '{"ok":true,"result":{"runtime":{"state":"unavailable","reachable":false}}}'
+        else
+            echo '{"ok":true,"result":{"runtime":{"state":"ready","reachable":true}}}'
+        fi ;;
+    "automations list")
+        [ "$*" = "automations list --json" ] || { echo "fake orca: unexpected $*" >&2; exit 99; }
+        [ ! -f "$FAKE/orca-list-fail" ] || error runtime_unavailable "Orca is not running"
+        cat "$store" ;;
+    "automations create")
+        shift 2
+        name="" trigger="" provider="" workspace="" mode="" fresh=false on=true precheck="" prompt="" json=no
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --name) name="$2"; shift 2 ;;
+                --trigger) trigger="$2"; shift 2 ;;
+                --provider) provider="$2"; shift 2 ;;
+                --workspace) workspace="$2"; shift 2 ;;
+                --workspace-mode) mode="$2"; shift 2 ;;
+                --precheck) precheck="$2"; shift 2 ;;
+                --prompt) prompt="$2"; shift 2 ;;
+                --fresh-session) fresh=true; shift ;;
+                --enabled) on=true; shift ;;
+                --disabled) on=false; shift ;;
+                --json) json=yes; shift ;;
+                *) echo "fake orca: unexpected create argument $1" >&2; exit 99 ;;
+            esac
+        done
+        [ "$json" = yes ] || { echo "fake orca: create without --json" >&2; exit 99; }
+        [ ! -f "$FAKE/orca-create-fail" ] || error repo_not_found "$(cat "$FAKE/orca-create-fail")"
+        if [ -f "$FAKE/orca-create-notok" ]; then
+            echo '{"ok":false,"error":{"code":"invalid_argument","message":"Trigger is not supported"}}'
+            exit 0
+        fi
+        n=$(($(cat "$FAKE/orca-ids" 2>/dev/null || echo 0) + 1))
+        echo "$n" >"$FAKE/orca-ids"
+        auto="$(jq -nc --arg id "auto-$n" --arg name "$name" --arg prompt "$prompt" --arg pre "$precheck" --arg agent "$provider" \
+            --arg path "${workspace#path:}" --arg mode "$mode" --argjson fresh "$fresh" --arg rrule "$trigger" --argjson on "$on" '
+            {id: $id, name: $name, prompt: $prompt, precheck: {command: $pre, timeoutSeconds: 60}, agentId: $agent,
+             runContext: {kind: "workspace-run", path: $path}, workspaceMode: $mode, workspaceId: "repo-1::\($path)",
+             reuseSession: ($fresh | not), rrule: $rrule, enabled: $on}')"
+        if [ ! -f "$FAKE/orca-create-lost" ]; then
+            jq --argjson a "$auto" '.result.automations += [$a]' "$store" >"$store.tmp"
+            mv "$store.tmp" "$store"
+        fi
+        jq -nc --argjson a "$auto" '{ok: true, result: {automation: $a}}' ;;
+    "automations edit")
+        [ "$#" = 5 ] && [ "$5" = --json ] && { [ "$4" = --enabled ] || [ "$4" = --disabled ]; } \
+            || { echo "fake orca: unexpected $*" >&2; exit 99; }
+        jq -e --arg id "$3" '.result.automations | any(.id == $id)' "$store" >/dev/null || error not_found "No automation $3"
+        jq --arg id "$3" --argjson on "$([ "$4" = --enabled ] && echo true || echo false)" \
+            '.result.automations |= map(if .id == $id then .enabled = $on else . end)' "$store" >"$store.tmp"
+        mv "$store.tmp" "$store"
+        jq -c --arg id "$3" '{ok: true, result: {automation: (.result.automations[] | select(.id == $id))}}' "$store" ;;
     *) echo "fake orca: unexpected $*" >&2; exit 99 ;;
 esac
 EOF
 cat >"$T/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$FAKE/systemctl.calls"
-case "$*" in
-    "--user daemon-reload") exit 0 ;;
-    "--user is-active --quiet "*) grep -qxF -- "${*: -1}" "$FAKE/active-units" 2>/dev/null ;;
+# Fake systemctl --user. Every call: its arguments, shell-quoted, as one line of $FAKE/systemctl.calls. The enabled and the
+# active units are the lines of $FAKE/enabled-units and $FAKE/active-units; enable --now adds a unit to both. With
+# $FAKE/systemctl-down every call but daemon-reload fails, like a user manager that cannot be reached.
+{ printf '%q ' "$@"; printf '\n'; } >>"$FAKE/systemctl.calls"
+[ "$*" = "--user daemon-reload" ] && exit 0
+[ ! -f "$FAKE/systemctl-down" ] || { echo "Failed to connect to bus: No medium found" >&2; exit 1; }
+case "$1 $2 ${3:-}" in
+    "--user is-active --quiet") grep -qxF -- "$4" "$FAKE/active-units" 2>/dev/null ;;
+    "--user is-enabled --quiet") grep -qxF -- "$4" "$FAKE/enabled-units" 2>/dev/null ;;
+    "--user enable --now")
+        [ "$#" = 4 ] || { echo "fake systemctl: unexpected $*" >&2; exit 99; }
+        grep -qxF -- "$4" "$FAKE/enabled-units" 2>/dev/null || printf '%s\n' "$4" >>"$FAKE/enabled-units"
+        grep -qxF -- "$4" "$FAKE/active-units" 2>/dev/null || printf '%s\n' "$4" >>"$FAKE/active-units" ;;
     *) exit 0 ;;
 esac
 EOF
-chmod +x "$T/bin/gh" "$T/bin/orca" "$T/bin/systemctl"
+# Fake systemd-escape: --path <path> prints the path with / turned into -, its blanks, quotes and $ kept: a unit name
+# passed on unquoted reaches systemctl as more than one argument.
+cat >"$T/bin/systemd-escape" <<'EOF'
+#!/usr/bin/env bash
+[ "$#" = 2 ] && [ "$1" = --path ] || { echo "fake systemd-escape: unexpected $*" >&2; exit 99; }
+path="${2#/}"
+printf '%s\n' "${path//\//-}"
+EOF
+# The agents and the tools of the commands a machine may lack: here they are there.
+for tool in codex claude npx notify-send; do printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/$tool"; done
+chmod +x "$T/bin"/* "$SHIM"
 export PATH="$T/bin:$PATH"
 
 # The kit as a repository with an origin: a copy of the working tree of the kit under test.
@@ -293,9 +386,8 @@ same "new-shop acme/new-shop master new-shop: очередь агентов" \
 check "task-rules.md from the template, the project's name in it" grep -q '(new-shop)' "$N/.agent-queue/task-rules.md"
 same 1 "$(grep -cxF "$N" "$PROJECTS")" "the project is in the projects file once"
 check "the entry without a line end before it was not joined" grep -qxF -- "$A" "$PROJECTS"
-check "init prints the automation command with the project's values" \
-    eval 'contains "$OUT" "orca automations create --name '"'"'new-shop: очередь агентов'"'"' --trigger '"'"'*/5 * * * *'"'"'" && contains "$OUT" "--workspace path:'"'"'$N'"'"'"'
-check "init prints the watchdog command and doctor" eval 'contains "$OUT" "agent-queue-watchdog@" && contains "$OUT" "agent-queue doctor"'
+check "«Дальше вручную» has only the owner's steps: no command creating an automation or enabling the timer, a repeated init for the automation created disabled, doctor last" \
+    eval '! contains "$OUT" "orca automations create" && ! contains "$OUT" "systemctl --user enable" && contains "$OUT" "  4. после записи итога — agent-queue init ещё раз: он включит автоматизацию «new-shop: очередь агентов», созданную выключенной" && [ "$(tail -n 1 <<<"$OUT")" = "  5. agent-queue doctor" ]'
 check "init committed nothing" [ "$(git -C "$N" rev-list --count HEAD)" = 1 ]
 git -C "$N" switch -q -c feature
 CODE=0
@@ -313,6 +405,251 @@ git -C "$N" worktree add -q "$T/new-shop-wt" -b wt
 CODE=0
 (cd "$T/new-shop-wt" && "$AQI" init) >/dev/null 2>"$T/err" || CODE=$?
 check "init in a worktree: exit 1" eval '[ "$CODE" = 1 ] && grep -q "not in a worktree" "$T/err"'
+
+echo "# init: the Orca automations and the watchdog timer"
+# What init must give the Orca CLI, as the fake records it: the command of the template with the project's values, by
+# hand — coord_args <name> <trigger> <main> <enabled|disabled>, driver_args <project> <main> — then --json.
+PROMPT_COORD="Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди."
+PROMPT_DRIVER="Ты драйвер автопилота MVP этого проекта. Прочитай ~/.claude/skills/agent-queue/references/autopilot-driver.md навыка agent-queue и сделай по нему один проход драйвера; шагов координатора из SKILL.md не выполняй."
+coord_args() {
+    printf '%q ' automations create --name "$1" --trigger "$2" --provider claude --workspace "path:$3" --workspace-mode existing \
+        --fresh-session "--$4" --precheck '"$HOME/.local/bin/agent-queue" has-work' --prompt "$PROMPT_COORD"
+}
+driver_args() {
+    printf '%q ' automations create --name "$1: автопилот" --trigger '*/30 * * * *' --provider claude --workspace "path:$2" \
+        --workspace-mode existing --fresh-session --enabled --precheck '"$HOME/.local/bin/agent-queue" autopilot has-work' \
+        --prompt "$PROMPT_DRIVER"
+}
+timer_args() { printf '%q ' --user enable --now "agent-queue-watchdog@$(systemd-escape --path "$1").timer"; }
+# lines <file> <line>: how many lines of the file are exactly <line>.
+lines() {
+    local n
+    n="$(grep -cxF -- "$2" "$1" 2>/dev/null)" || true
+    echo "${n:-0}"
+}
+creates() { lines "$FAKE/orca.calls" "$1--json "; }
+# enables: the calls enabling a unit (systemctl --user enable) since init_in.
+enables() {
+    local n
+    n="$(grep -c '^--user enable ' "$FAKE/systemctl.calls" 2>/dev/null)" || true
+    echo "${n:-0}"
+}
+# orca_calls [<verb>]: the calls of the Orca CLI's automations (create, edit, list) since init_in.
+orca_calls() {
+    local n
+    n="$(grep -c "^automations ${1:-}" "$FAKE/orca.calls" 2>/dev/null)" || true
+    echo "${n:-0}"
+}
+# auto <name> <jq filter>: the filter over the automations of that name in the fake Orca, as an array.
+auto() {
+    { cat "$FAKE/automations.json" 2>/dev/null || echo '{"result": {"automations": []}}'; } \
+        | jq -r --arg n "$1" "[.result.automations[] | select(.name == \$n)] | $2"
+}
+# fresh_project <dir> <owner/name>: a main checkout on master, origin/HEAD known, origin's URL on GitHub.
+fresh_project() {
+    git init -q -b master --bare "$1.origin.git"
+    git init -q -b master "$1"
+    git -C "$1" commit -q --allow-empty -m init
+    git -C "$1" remote add origin "$1.origin.git"
+    git -C "$1" push -q origin master
+    git -C "$1" remote set-head origin master
+    git -C "$1" remote set-url origin "git@github.com:$2.git"
+}
+init_in() {
+    : >"$FAKE/orca.calls"
+    : >"$FAKE/systemctl.calls"
+    CODE=0
+    OUT="$(cd "$1" && "$AQI" init 2>&1)" || CODE=$?
+}
+said() { tail -n 12 <<<"$OUT" | tr '\n' '|'; }
+
+P="$T/shop-p"
+fresh_project "$P" acme/shop-p
+init_in "$P"
+same 0 "$CODE" "fresh init without the test recorder: exit 0 ($(said))"
+same "1 1 2" "$(creates "$(coord_args "shop-p: очередь агентов" "*/5 * * * *" "$P" disabled)") $(creates "$(driver_args shop-p "$P")") $(orca_calls create)" \
+    "fresh init: both automations created once, with the arguments of their templates — the coordinators' disabled while the test recorder is missing"
+same "false true" "$(auto "shop-p: очередь агентов" '.[0].enabled') $(auto "shop-p: автопилот" '.[0].enabled')" \
+    "… in Orca: the coordinators' automation disabled, the driver's enabled"
+check "fresh init names both automations and why the coordinators' one is disabled" \
+    eval 'contains "$OUT" "orca       «shop-p: очередь агентов» — создана выключенной: нет записи итога тестов docker/test-result.sh" && contains "$OUT" "orca       «shop-p: автопилот» — создана, включена"'
+same 1 "$(lines "$FAKE/systemctl.calls" "$(timer_args "$P")")" "fresh init: the watchdog timer of the project enabled and started, the unit one argument"
+check "fresh init says the timer is on and keeps the repeated init in «Дальше вручную»" \
+    eval 'contains "$OUT" "сторож     agent-queue-watchdog@$(systemd-escape --path "$P").timer — включён" && contains "$OUT" "agent-queue init ещё раз: он включит автоматизацию «shop-p: очередь агентов»"'
+COORD_P="$(auto "shop-p: очередь агентов" '.[0].id')"
+
+init_in "$P"
+same "0 0 0" "$CODE $(orca_calls create) $(orca_calls edit)" "init again: exit 0, nothing created or changed in Orca ($(said))"
+same 0 "$(enables)" "init again: the timer already on — not enabled again"
+check "init again: both automations already there, the coordinators' still waiting for the recorder, the timer working" \
+    eval 'contains "$OUT" "«shop-p: очередь агентов» — уже есть, выключена до записи итога тестов docker/test-result.sh (её создал выключенной init)" && contains "$OUT" "«shop-p: автопилот» — уже есть" && contains "$OUT" "— уже включён и работает"'
+
+mkdir -p "$P/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$P/docker/test-result.sh"
+init_in "$P"
+same "0 0 1 1" "$CODE $(orca_calls create) $(orca_calls edit) $(lines "$FAKE/orca.calls" "$(printf '%q ' automations edit "$COORD_P" --enabled --json)")" \
+    "the recorder in place: init enables the automation it created disabled — one edit of that id, nothing created ($(said))"
+same "true true" "$(auto "shop-p: очередь агентов" '.[0].enabled') $(auto "shop-p: автопилот" '.[0].enabled')" "… both automations enabled now"
+check "… and says so, without the repeated init in «Дальше вручную»" \
+    eval 'contains "$OUT" "«shop-p: очередь агентов» — включена: запись итога тестов docker/test-result.sh есть" && ! contains "$OUT" "agent-queue init ещё раз: он включит"'
+init_in "$P"
+same "0 0 0" "$CODE $(orca_calls create) $(orca_calls edit)" "init once more: nothing to do in Orca"
+
+# The owner stops the queue and the autopilot by disabling the automations: init never undoes that.
+"$SHIM" automations edit "$COORD_P" --disabled --json >/dev/null || true
+"$SHIM" automations edit "$(auto "shop-p: автопилот" '.[0].id')" --disabled --json >/dev/null || true
+init_in "$P"
+same "0 0 0 false false" "$CODE $(orca_calls create) $(orca_calls edit) $(auto "shop-p: очередь агентов" '.[0].enabled') $(auto "shop-p: автопилот" '.[0].enabled')" \
+    "automations the owner disabled: init leaves them disabled, exit 0 ($(said))"
+check "… and names each with the command that enables it" \
+    eval 'contains "$OUT" "«shop-p: очередь агентов» — уже есть, выключена — init её не включает; включить: orca automations edit $COORD_P --enabled" && contains "$OUT" "«shop-p: автопилот» — уже есть, выключена — init её не включает; включить: orca automations edit"'
+
+# The mark is of that very automation: one the owner made by hand under the same name after deleting it is not enabled.
+R="$T/shop-r"
+fresh_project "$R" acme/shop-r
+init_in "$R"
+same "0 false" "$CODE $(auto "shop-r: очередь агентов" '.[0].enabled')" "another project without its recorder: created disabled"
+jq --arg main "$R" '.result.automations |= (map(select(.name != "shop-r: очередь агентов")) + [{id: "hand-1", name: "shop-r: очередь агентов",
+    prompt: "мой промпт", precheck: {command: "\"$HOME/.local/bin/agent-queue\" has-work", timeoutSeconds: 60}, agentId: "claude",
+    runContext: {kind: "workspace-run", path: $main}, workspaceMode: "existing", workspaceId: "repo-1::\($main)", reuseSession: false,
+    rrule: "*/5 * * * *", enabled: false}])' "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+mkdir -p "$R/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$R/docker/test-result.sh"
+init_in "$R"
+same "0 0 false" "$CODE $(orca_calls edit) $(auto "shop-r: очередь агентов" '.[0].enabled')" \
+    "the recorder in place, but the automation of that name is one made by hand since: not enabled ($(said))"
+check "… named with its enable command" contains "$OUT" "«shop-r: очередь агентов» — уже есть, выключена — init её не включает; включить: orca automations edit hand-1 --enabled"
+
+# Automations and a timer made by hand before the first init: nothing twice, nothing changed; settings that differ
+# from the template are named, as doctor names them, and do not change the exit code.
+H="$T/shop-h"
+fresh_project "$H" acme/shop-h
+mkdir -p "$H/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$H/docker/test-result.sh"
+jq --arg main "$H" '.result.automations += [{id: "hand-2", name: "shop-h: очередь агентов", prompt: "старый промпт",
+    precheck: {command: "bash .ai/skills/implement-review/queue.sh has-work", timeoutSeconds: 60}, agentId: "claude",
+    runContext: {kind: "workspace-run", path: $main}, workspaceMode: "existing", workspaceId: "repo-1::\($main)", reuseSession: false,
+    rrule: "*/10 * * * *", enabled: true}]' "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+HAND_BEFORE="$(auto "shop-h: очередь агентов" .)"
+printf 'agent-queue-watchdog@%s.timer\n' "$(systemd-escape --path "$H")" | tee -a "$FAKE/enabled-units" >>"$FAKE/active-units"
+init_in "$H"
+same "0 1 1 0" "$CODE $(orca_calls create) $(creates "$(driver_args shop-h "$H")") $(orca_calls edit)" \
+    "a hand-made automation of that name: exit 0, only the missing driver's created ($(said))"
+same "$HAND_BEFORE" "$(auto "shop-h: очередь агентов" .)" "… the hand-made one unchanged"
+check "… its settings that differ from the template named, as doctor does" \
+    contains "$OUT" "«shop-h: очередь агентов» — расходится с шаблоном: расписание */10 * * * *, в конфиге */5 * * * *; проверка «bash .ai/skills/implement-review/queue.sh has-work» — init её не меняет"
+same "0 1" "$(enables) $(grep -c "уже включён и работает" <<<"$OUT")" \
+    "a timer enabled by hand: not enabled again, said so"
+
+# Orca not running: everything else done and named, exit 1; a repeat finishes it.
+D="$T/shop-d"
+fresh_project "$D" acme/shop-d
+touch "$FAKE/orca-down"
+init_in "$D"
+same "1 0 1" "$CODE $(orca_calls) $(lines "$FAKE/systemctl.calls" "$(timer_args "$D")")" \
+    "Orca unreachable: exit 1, no automation call, the timer enabled all the same ($(said))"
+check "… the config, the labels and the projects file done, the automations named as not created" \
+    eval '[ -f "$D/.agent-queue/config.json" ] && grep -qxF -- "$D" "$PROJECTS" && contains "$OUT" "готовы" && contains "$OUT" "orca       автоматизации «shop-d: очередь агентов» и «shop-d: автопилот» не созданы и не проверены: Orca недоступна (orca status) — запустите приложение Orca и повторите agent-queue init"'
+rm "$FAKE/orca-down"
+init_in "$D"
+same "0 2" "$CODE $(orca_calls create)" "Orca back: a repeated init creates both, exit 0 ($(said))"
+
+# Orca refuses the create (a main checkout it does not know): exit 1 with its message; a repeat finishes it.
+F="$T/shop-f"
+fresh_project "$F" acme/shop-f
+printf 'No Orca repository contains %s\n' "$F" >"$FAKE/orca-create-fail"
+init_in "$F"
+same "1 2 0 1" "$CODE $(orca_calls create) $(auto "shop-f: очередь агентов" length) $(lines "$FAKE/systemctl.calls" "$(timer_args "$F")")" \
+    "a create Orca refuses: exit 1, nothing kept, the timer enabled all the same ($(said))"
+check "… Orca's message named" contains "$OUT" "«shop-f: очередь агентов» — не создана: No Orca repository contains $F"
+rm "$FAKE/orca-create-fail"
+touch "$FAKE/orca-create-notok"
+init_in "$F"
+same "1 2 0" "$CODE $(orca_calls create) $(auto "shop-f: очередь агентов" length)" "a create answered ok false with exit 0: not taken for a success, exit 1 ($(said))"
+check "… Orca's message named" contains "$OUT" "«shop-f: очередь агентов» — не создана: Trigger is not supported"
+rm "$FAKE/orca-create-notok"
+touch "$FAKE/orca-create-lost"
+init_in "$F"
+same "1 0" "$CODE $(auto "shop-f: очередь агентов" length)" "a create answered ok that the listing does not show: exit 1 ($(said))"
+check "… named as not confirmed" contains "$OUT" "«shop-f: очередь агентов» — не создана: Orca ответила ok, но в orca automations list её нет"
+rm "$FAKE/orca-create-lost"
+touch "$FAKE/orca-list-fail"
+init_in "$F"
+same "1 0" "$CODE $(orca_calls create)" "the automations cannot be listed: exit 1, nothing created (no duplicate risked)"
+rm "$FAKE/orca-list-fail"
+init_in "$F"
+same "0 2" "$CODE $(orca_calls create)" "then a repeated init creates both ($(said))"
+
+# A create Orca refused leaves no mark behind: one the owner then makes by hand under that name, disabled, stays disabled.
+G="$T/shop-g"
+fresh_project "$G" acme/shop-g
+printf 'Orca is busy\n' >"$FAKE/orca-create-fail"
+init_in "$G"
+rm "$FAKE/orca-create-fail"
+jq --arg main "$G" '.result.automations += [{id: "hand-3", name: "shop-g: очередь агентов", prompt: "мой промпт",
+    precheck: {command: "\"$HOME/.local/bin/agent-queue\" has-work", timeoutSeconds: 60}, agentId: "claude",
+    runContext: {kind: "workspace-run", path: $main}, workspaceMode: "existing", workspaceId: "repo-1::\($main)", reuseSession: false,
+    rrule: "*/5 * * * *", enabled: false}]' "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+mkdir -p "$G/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$G/docker/test-result.sh"
+init_in "$G"
+same "0 0 false" "$CODE $(orca_calls edit) $(auto "shop-g: очередь агентов" '.[0].enabled')" \
+    "a refused create, then the owner's own disabled automation of that name and the recorder: not enabled ($(said))"
+
+# systemd: a user manager that cannot be reached, and units that are not installed.
+S="$T/shop-s"
+fresh_project "$S" acme/shop-s
+touch "$FAKE/systemctl-down"
+init_in "$S"
+same "1 2" "$CODE $(orca_calls create)" "systemctl --user not working: exit 1, the automations created all the same ($(said))"
+check "… the timer named as not enabled, with systemctl's message" \
+    contains "$OUT" "сторож     agent-queue-watchdog@$(systemd-escape --path "$S").timer — не включён: systemctl --user enable --now не прошёл (Failed to connect to bus: No medium found)"
+rm "$FAKE/systemctl-down"
+mkdir -p "$T/units.away"
+mv "$HOME/.config/systemd/user/agent-queue-watchdog@.service" "$HOME/.config/systemd/user/agent-queue-watchdog@.timer" "$T/units.away/"
+init_in "$S"
+same "1 0" "$CODE $(enables)" "the watchdog units not installed: exit 1, nothing enabled ($(said))"
+check "… names agent-queue install" contains "$OUT" "сторож     не включён: юнитов сторожа нет в ~/.config/systemd/user — agent-queue install, затем agent-queue init ещё раз"
+mv "$T/units.away"/* "$HOME/.config/systemd/user/"
+init_in "$S"
+same "0 1" "$CODE $(lines "$FAKE/systemctl.calls" "$(timer_args "$S")")" "the units back: a repeated init enables the timer, exit 0"
+
+# No Orca CLI (Orca never started): nothing run but the shim — a bare `orca` on PATH is GNOME's screen reader.
+mv "$SHIM" "$T/shim.away"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$FAKE/bare-orca"\n' >"$T/bin/orca"
+chmod +x "$T/bin/orca"
+init_in "$S"
+same "1 no" "$CODE $([ -e "$FAKE/bare-orca" ] && echo yes || echo no)" "no Orca CLI: exit 1, and a bare orca on PATH is never run ($(said))"
+check "… named, with what to do" \
+    contains "$OUT" "orca       автоматизации «shop-s: очередь агентов» и «shop-s: автопилот» не созданы и не проверены: нет CLI Orca ~/.config/orca/linux-orca-cli-shim/orca — установите и запустите приложение Orca, затем повторите agent-queue init"
+rm "$T/bin/orca"
+mv "$T/shim.away" "$SHIM"
+
+# A path and an automation name with blanks, quotes, $ and a backslash: one argument each, nothing expanded; the command
+# `autopilot automation` prints is, read by a shell, exactly what init ran.
+Q="$T/it's a \"q\" \$HOME \\ shop"
+fresh_project "$Q" acme/quoted-shop
+QNAME="it's \"q\" \$HOME \\ shop: очередь"
+mkdir -p "$Q/.agent-queue" "$Q/docker"
+jq -n --arg name "$QNAME" '{version: 1, project: "quoted-shop", repo: "acme/quoted-shop", base_branch: "master",
+    tests: {full: "make test"}, data_rule: "No real data.", automation: {name: $name, trigger: "*/5 * * * *"}}' >"$Q/.agent-queue/config.json"
+cp "$KIT_ROOT/reference/test-result.sh" "$Q/docker/test-result.sh"
+init_in "$Q"
+same "0 1 1 2" "$CODE $(creates "$(coord_args "$QNAME" "*/5 * * * *" "$Q" enabled)") $(creates "$(driver_args quoted-shop "$Q")") $(orca_calls create)" \
+    "blanks, quotes, \$ and \\ in the path and the name: each one argument — the coordinators' enabled, the recorder being there ($(said))"
+same 1 "$(lines "$FAKE/systemctl.calls" "$(timer_args "$Q")")" "… the timer's unit one argument"
+OUT="$(cd "$Q" && "$AQI" autopilot automation)"
+# shellcheck disable=SC2329 # orca is called by the printed command
+printed="$(orca() { printf '%q ' "$@"; }; eval "$OUT")"
+same "$(driver_args quoted-shop "$Q")" "$printed" "autopilot automation prints, as a shell command, exactly what init ran"
+# The projects of this section leave the projects file: the checks below go over every project in it.
+for p in "$P" "$R" "$H" "$D" "$F" "$G" "$S" "$Q"; do
+    grep -vxF -- "$p" "$PROJECTS" >"$PROJECTS.tmp" || true
+    mv "$PROJECTS.tmp" "$PROJECTS"
+done
 
 echo "# doctor"
 cd "$N"
@@ -337,7 +674,9 @@ touch -d '+30 seconds' "$HOME/.cache/agent-queue-kit/new-shop/test-results/$(git
 CODE=0
 OUT="$("$AQI" doctor 2>&1)" || CODE=$?
 check "doctor takes a last result file of format 3 (exit $CODE)" eval '[ "$CODE" = 0 ] && contains "$OUT" "— версия 3"'
-same 9 "$(grep -c '^  ок' <<<"$OUT")" "doctor: nine checks ok (kit, gh, config, rule, orca.yaml, automation, watchdog, test results, recorder)"
+same 10 "$(grep -c '^  ок' <<<"$OUT")" "doctor: ten checks ok (kit, machine, gh, config, rule, orca.yaml, automation, watchdog, test results, recorder)"
+check "doctor: the machine line — nothing missing" \
+    grep -qxF "  ок   машина: инструменты команд, вход gh, codex, claude и Orca на месте" <<<"$OUT"
 same "  --   автопилот: нет открытой задачи «MVP»" "$(grep -E 'автопилот|автоматизация драйвера' <<<"$OUT")" \
     "doctor: a project without an open MVP issue — one «--» line of the autopilot, no «!!» of it"
 CODE=0
@@ -419,6 +758,77 @@ mv "$T/SKILL.md.away" "$KH/current/skill/agent-queue/SKILL.md"
 check "doctor --all with only a project on its own copy still checks the kit: a skill without SKILL.md is «!!» (exit $CODE)" \
     eval '[ "$CODE" = 4 ] && contains "$OUT" "!!   кит" && contains "$OUT" "ещё на своей копии"'
 
+echo "# install and doctor: what the machine lacks"
+REAL_TOOLS=(bash env readlink dirname basename mkdir ln mv cp cmp rm cat sed tr grep sort head tail cut paste wc uniq realpath
+    mktemp date find chmod touch sleep tee xargs awk git jq timeout flock tar python3)
+# machine <dir> [<tool>...]: a PATH of its own — links to the real tools above and to the fakes, the named ones left out —
+# so that a tool left out is missing for real.
+machine() {
+    local dir="$1" tool
+    shift
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    for tool in "${REAL_TOOLS[@]}"; do ln -s "$(command -v "$tool")" "$dir/$tool"; done
+    for tool in gh systemctl systemd-escape codex claude npx notify-send; do ln -s "$T/bin/$tool" "$dir/$tool"; done
+    for tool in "$@"; do rm -f "$dir/$tool"; done
+}
+machine "$T/m"
+CODE=0
+OUT="$(PATH="$T/m" "$AQI" install 2>&1)" || CODE=$?
+same "0 Не хватает: ничего — инструменты команд, вход gh, codex, claude и Orca на месте" "$CODE $(tail -n 1 <<<"$OUT")" \
+    "install on a machine with everything: exit 0, one line saying nothing is missing"
+machine "$T/m" notify-send claude
+touch "$FAKE/gh-auth-fail" "$FAKE/orca-down"
+CODE=0
+OUT="$(PATH="$T/m" "$AQI" install 2>&1)" || CODE=$?
+MISSING="$(sed -n '/^Не хватает:$/,$p' <<<"$OUT")"
+same "0 5" "$CODE $(wc -l <<<"$MISSING")" "install on a machine that lacks four things: exit 0 all the same, «Не хватает:» and four lines ($MISSING)"
+for want in "  notify-send — нет в PATH, нужен для: сторож (agent-queue watchdog)" \
+    "  claude — нет в PATH, нужен для: координаторы и исполнители очереди (их запускает Orca)" \
+    "  gh auth status — gh не вошёл в GitHub (или GitHub не ответил): gh auth login" \
+    "  Orca — недоступна (orca status): запустите приложение Orca"; do
+    check "install names «${want#  }»" grep -qxF -- "$want" <<<"$MISSING"
+done
+CODE=0
+OUT="$(PATH="$T/m" "$AQI" doctor 2>&1)" || CODE=$?
+check "doctor on that machine: exit 4, the same four as «!!» lines (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && [ "$(grep -c "^  !!   машина: " <<<"$OUT")" = 4 ] && grep -qxF "  !!   машина: notify-send — нет в PATH, нужен для: сторож (agent-queue watchdog)" <<<"$OUT" && grep -qxF "  !!   машина: Orca — недоступна (orca status): запустите приложение Orca" <<<"$OUT"'
+OUT="$(PATH="$T/m" "$AQI" doctor --all 2>&1)" || true
+same 4 "$(grep -c "^  !!   машина: " <<<"$OUT")" "doctor --all: the machine once, whatever the projects ($(grep -c "^[^ ].*  /" <<<"$OUT") of them)"
+rm "$FAKE/gh-auth-fail" "$FAKE/orca-down"
+mv "$SHIM" "$T/shim.away"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$FAKE/bare-orca"\n' >"$T/m/orca"
+chmod +x "$T/m/orca"
+OUT="$(PATH="$T/m" "$AQI" install 2>&1)" || true
+check "install without the Orca CLI: names it, and a bare orca on PATH is never run" \
+    eval 'grep -qxF "  Orca — нет CLI Orca ~/.config/orca/linux-orca-cli-shim/orca: установите и запустите приложение Orca" <<<"$OUT" && [ ! -e "$FAKE/bare-orca" ]'
+mv "$T/shim.away" "$SHIM"
+
+echo "# the tools of each command: one list, which the commands check and install names"
+# On a machine with git and jq only of those tools, install names the others; with only bash, readlink and dirname every
+# command stops at its tool check and names its whole list.
+machine "$T/bare" gh flock tar timeout notify-send codex claude npx python3
+OUT="$(PATH="$T/bare" "$AQI" install 2>&1)" || true
+REPORTED="$(sed -n 's/^  \([^ ]*\) — нет в PATH, нужен для: .*/\1/p' <<<"$OUT" | { grep -vx claude || true; } | sort -u)"
+mkdir -p "$T/none"
+for tool in bash readlink dirname; do ln -s "$(command -v "$tool")" "$T/none/$tool"; done
+mapfile -t COMMANDS < <(sed -n '/^case "\$COMMAND" in$/,/^esac$/p' "$AQI" | sed -z 's/\\\n */ /g' \
+    | sed -nE 's/^    ([^ ][^)]*)\).*$/\1/p' | tr '|' '\n' | tr -d " '" | sed '/^$/d' | grep -vxE 'help|-h|--help|\*')
+NEEDED=""
+read_lists=0
+for cmd in "${COMMANDS[@]}" "review-doc --pages $T"; do
+    read -ra args <<<"$cmd"
+    [ "$cmd" != watchdog ] || args+=("$N")
+    err="$(cd "$T" && PATH="$T/none" bash "$AQI" "${args[@]}" 2>&1 >/dev/null)" || true
+    tools="$(sed -n 's/.*(this command needs: \(.*\))\.$/\1/p' <<<"$err")"
+    [ -n "$tools" ] || continue
+    read_lists=$((read_lists + 1))
+    NEEDED+="$(tr ' ' '\n' <<<"$tools")"$'\n'
+done
+NEEDED="$(sed '/^$/d' <<<"$NEEDED" | { grep -vxE 'git|jq' || true; } | sort -u)"
+check "the tool lists of $read_lists commands read (each but version, review-doc twice)" [ "$read_lists" -ge "${#COMMANDS[@]}" ]
+same "$NEEDED" "$REPORTED" "install names exactly the tools the commands check (git and jq there)"
+
 echo "# enqueue --kit"
 KQ="$T/agent-queue-kit"
 new_project "$KQ" '{"version": 1, "project": "agent-queue-kit", "repo": "acme/agent-queue-kit", "tests": {"full": "tests/full.sh"},
@@ -471,5 +881,21 @@ before="$(grep -c daemon-reload "$FAKE/systemctl.calls")"
 out="$("$AQI" install 2>&1)"
 check "the next install reloads again although the units are in place" \
     eval '[ "$(grep -c daemon-reload "$FAKE/systemctl.calls")" = $((before + 1)) ] && contains "$out" "systemd    daemon-reload"'
+
+echo "# bin/activate: every tool the check of a copy lacks, named at once"
+# A machine without make, script, python3, shellcheck and docker: tools of the check (tests/tools.sh), not of activate.
+machine "$T/act" python3
+echo "tools" >>"$KW/README.md"
+git -C "$KW" commit -qam "tools"
+git -C "$KW" push -q origin master
+SHA5="$(git -C "$KW" rev-parse HEAD)"
+before_switch="$(current)"
+CODE=0
+OUT="$(PATH="$T/act" bash "$KW/bin/activate" 2>"$T/err")" || CODE=$?
+same "4 refused tests $before_switch no" "$CODE $(f .outcome) $(f .check) $(current) $([ -d "$KH/$SHA5" ] && echo yes || echo no)" \
+    "tools of the check missing: refused before the check, nothing switched, no copy left"
+for tool in make script python3 "shellcheck or docker"; do
+    check "… the reason names «$tool» ($(f .reason))" contains "$(f .reason)" "$tool"
+done
 
 finish

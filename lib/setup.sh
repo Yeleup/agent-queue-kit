@@ -1,26 +1,45 @@
 #!/usr/bin/env bash
 # agent-queue install | init | doctor [--all] — setting up the kit and a project, and checking both. Run through
-# bin/agent-queue (it sets PATH and passes AQ_KIT, the kit this command runs from). None of them needs a project's
-# config to start; init creates one, doctor reports a missing one. -h or --help never reaches this script:
-# bin/agent-queue prints the command's help (lib/help.sh) and runs nothing.
+# bin/agent-queue (it sets PATH and passes AQ_KIT, the kit this command runs from, and AQ_COMMAND_TOOLS, the tool lists
+# of its commands). None of them needs a project's config to start; init creates one, doctor reports a missing one. -h
+# or --help never reaches this script: bin/agent-queue prints the command's help (lib/help.sh) and runs nothing.
 #
 #   install        links ~/.local/bin/agent-queue → current/bin/agent-queue and each skill of SKILLS,
 #                  ~/.claude/skills/<skill> → current/skill/<skill>, of the activated version (bin/activate): the
 #                  coordinator skill agent-queue and the start skill agent-queue-start; copies the watchdog units into
 #                  ~/.config/systemd/user/ (daemon-reload when they changed). The global CLAUDE.md and AGENTS.md are not
-#                  touched. A repeat changes nothing. Exit 0 or 1.
+#                  touched. A repeat changes nothing. Then «Не хватает:» — what the machine lacks (machine_missing): the
+#                  tools of every command (the lists require_tools of bin/agent-queue checks), codex and claude on PATH,
+#                  the login of gh (gh auth status), a reachable Orca (orca status); one line when nothing. Exit 0 or 1,
+#                  whatever the machine lacks.
 #   init           in the main checkout of a project, on its base branch: creates what is missing and never overwrites
 #                  the owner's files — .agent-queue/config.json and task-rules.md from the templates (repo and
-#                  base_branch from gh and git), the labels, the path in ~/.config/agent-queue-kit/projects — then prints
-#                  the commands for the owner. It commits nothing and creates nothing in Orca or systemd; a repeat
-#                  finishes an interrupted run. Exit 0 or 1.
+#                  base_branch from gh and git), the labels, the path in ~/.config/agent-queue-kit/projects —, then the
+#                  Orca automations of the project and the watchdog timer, and prints the steps left to the owner. The
+#                  automations come from their templates (lib/automation.sh): the coordinators' (`automation` of the
+#                  config, templates/orca-automation.txt) and the driver's of the autopilot «<project>: автопилот»
+#                  (templates/orca-autopilot.txt), created only after `orca status` finds Orca reachable and
+#                  `orca automations list` has no automation of that name, and counted only once the listing shows them.
+#                  The coordinators' one is created disabled while tests.recorder of the config is missing from the main
+#                  checkout, with the mark <cache_dir>/automation-disabled-by-init ({"name", "id"}); a later init enables
+#                  it — that very one, never another disabled automation — once the recorder is there. An automation of
+#                  that name stays as it is: a disabled one is named with its enable command, settings that differ from
+#                  the template are named as doctor names them (a warning, not a failure). The timer
+#                  agent-queue-watchdog@<escaped main>.timer is enabled and started (systemctl --user enable --now) after
+#                  the automations, from the units install copied; one enabled and active already is left alone. It
+#                  commits nothing. What it could not do — the labels, Orca unreachable or without its CLI, a create or
+#                  enable that failed or was not confirmed, systemctl --user not working, no units — is named, the rest
+#                  is done, and it exits 1; a repeat finishes it. Exit 0 or 1.
 #   doctor [--all] changes nothing; one line per check: «ок», «!!» (to fix) or «--» (not applicable). --all: every project
-#                  of the projects file, one line «ещё на своей копии» for a project without a config. The autopilot of
-#                  an MVP (doctor_autopilot): every open MVP issue, its label agent:autopilot, its limits and counts
-#                  (`agent-queue autopilot limits`) and, while one has the label, the stand of the acceptance
-#                  (autopilot.app of the config; jq failing on it is an error) and the driver's automation; a project
-#                  without an open MVP issue gets one «--» line. Exit 0: all is well, 4: something to fix, 1: an error.
+#                  of the projects file, one line «ещё на своей копии» for a project without a config; the kit and the
+#                  machine (what install names under «Не хватает:», a «!!» line each) once. The automations are
+#                  compared with their templates as init creates them. The autopilot of an MVP (doctor_autopilot): every
+#                  open MVP issue, its label agent:autopilot, its limits and counts (`agent-queue autopilot limits`) and,
+#                  while one has the label, the stand of the acceptance (autopilot.app of the config; jq failing on it is
+#                  an error) and the driver's automation; a project without an open MVP issue gets one «--» line. Exit
+#                  0: all is well, 4: something to fix, 1: an error.
 #
+# The Orca CLI is the shim Orca puts into ~/.config/orca/linux-orca-cli-shim, never another `orca` (GNOME's screen reader).
 # Environment for tests: AGENT_QUEUE_KIT_HOME (~/.local/share/agent-queue-kit), AGENT_QUEUE_PROJECTS (the projects file).
 set -euo pipefail
 shopt -s inherit_errexit
@@ -28,6 +47,8 @@ shopt -s inherit_errexit
 KIT="${AQ_KIT:?run through agent-queue}"
 # shellcheck source=lib/config.sh
 . "$KIT/lib/config.sh"
+# shellcheck source=lib/automation.sh
+. "$KIT/lib/automation.sh"
 KIT_HOME="${AGENT_QUEUE_KIT_HOME:-$HOME/.local/share/agent-queue-kit}"
 PROJECTS="${AGENT_QUEUE_PROJECTS:-$HOME/.config/agent-queue-kit/projects}"
 BIN_LINK="$HOME/.local/bin/agent-queue"
@@ -37,13 +58,135 @@ SKILLS=(agent-queue agent-queue-start)
 UNIT_DIR="$HOME/.config/systemd/user"
 UNITS=(agent-queue-watchdog@.service agent-queue-watchdog@.timer)
 LABELS=(agent agent:in-progress agent:blocked)
-PRECHECK='"$HOME/.local/bin/agent-queue" has-work'
+# The Orca CLI: the shim Orca puts into ~/.config/orca/linux-orca-cli-shim (bin/agent-queue puts that directory first on
+# PATH). No other `orca` is ever run: on Linux the system's one is GNOME's screen reader, which takes any arguments and
+# starts speaking.
+ORCA_CLI="$HOME/.config/orca/linux-orca-cli-shim/orca"
+# The mark of the coordinators' automation init created disabled for a missing test recorder, in the project's cache_dir.
+DISABLED_MARK=automation-disabled-by-init
+# The agents of the queue, which no command of the kit runs itself — Orca starts claude for the coordinators and the
+# workers, the coordinators have Codex review: «<tool>|<what needs it>».
+AGENTS=("codex|ревью задач очереди" "claude|координаторы и исполнители очереди (их запускает Orca)")
 
 die() {
     printf '[agent-queue] ERROR: %s\n' "$*" >&2
     exit 1
 }
 tilde() { printf '%s' "${1/#"$HOME"/\~}"; }
+
+# --- Orca and the machine (install, init, doctor) --------------------------------------------------------------------
+
+# limited <seconds> <command...>: the command with a time limit (timeout), or as it is on a machine without timeout.
+limited() {
+    local seconds="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi
+}
+
+# orca_call <seconds> <arguments...>: the Orca CLI with a time limit. Status 0 only when it exits 0 with JSON whose ok is
+# true; ORCA_OUT holds its answer, ORCA_ERR the reason of a failure in one line — Orca's own message when it gives one.
+ORCA_OUT=""
+ORCA_ERR=""
+orca_call() {
+    local seconds="$1" status=0 err
+    shift
+    ORCA_OUT="" ORCA_ERR=""
+    if [ ! -x "$ORCA_CLI" ]; then
+        ORCA_ERR="нет CLI Orca $(tilde "$ORCA_CLI")"
+        return 1
+    fi
+    err="$(mktemp)" || die "Cannot create a temporary file."
+    ORCA_OUT="$(limited "$seconds" "$ORCA_CLI" "$@" 2>"$err")" || status=$?
+    if [ "$status" = 0 ] && jq -e '.ok == true' >/dev/null 2>&1 <<<"$ORCA_OUT"; then
+        rm -f "$err"
+        return 0
+    fi
+    ORCA_ERR="$(jq -r '.error.message // empty | tostring' 2>/dev/null <<<"$ORCA_OUT" | head -n 1)" || ORCA_ERR=""
+    [ -n "$ORCA_ERR" ] || ORCA_ERR="$(grep -m 1 -v '^[[:space:]]*$' "$err")" || ORCA_ERR=""
+    rm -f "$err"
+    [ "$status" != 124 ] || ORCA_ERR="Orca не ответила за $seconds с"
+    [ -n "$ORCA_ERR" ] || ORCA_ERR="orca: код $status"
+    ORCA_ERR="${ORCA_ERR:0:200}"
+    return 1
+}
+
+# orca_list: `orca automations list --json` into ORCA_OUT; status 1 (ORCA_ERR) when it fails or has no list.
+orca_list() {
+    orca_call 20 automations list --json || return 1
+    jq -e '.result.automations | type == "array"' >/dev/null 2>&1 <<<"$ORCA_OUT" && return 0
+    ORCA_ERR="в ответе нет списка автоматизаций"
+    return 1
+}
+
+# orca_state: «ok» when the Orca CLI is there and `orca status --json` finds the runtime reachable, «missing» without the
+# CLI, «down» otherwise.
+orca_state() {
+    if [ ! -x "$ORCA_CLI" ]; then
+        echo missing
+    elif orca_call 20 status --json && [ "$(jq -r '.result.runtime.reachable' 2>/dev/null <<<"$ORCA_OUT")" = true ]; then
+        echo ok
+    else
+        echo down
+    fi
+}
+
+# automation_named <list> <name>: the first automation of that name in a listing (orca_list), one JSON line; nothing when
+# there is none; status 1 when the listing cannot be read.
+automation_named() {
+    jq -c --arg n "$2" '[.result.automations[] | select(.name == $n)] | first // empty' <<<"$1"
+}
+
+# automation_settings <kind> <main> <name> <trigger>: the settings of the template of that automation (coordinators |
+# driver), as aq_automation_settings gives them. A template that cannot be read is a broken kit copy: an error.
+automation_settings() {
+    local -a words=()
+    if ! aq_automation_words words "$KIT" "$@" || ! aq_automation_settings "${words[@]}"; then
+        die "Cannot read the template of the $1 automation in $KIT/templates: the kit copy is broken."
+    fi
+}
+
+# command_label <key>: the commands a key of the tool lists of bin/agent-queue stands for, as the owner reads them.
+command_label() {
+    case "$1" in
+        queue) echo "команды очереди" ;;
+        watchdog) echo "сторож (agent-queue watchdog)" ;;
+        setup) echo "install, init, doctor" ;;
+        review-doc-browser) echo "review-doc --pages и --dir" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# machine_missing: what this machine lacks for the kit and the queue, one «<what><TAB><why>» line each, nothing when all
+# is there: the tools of every command (the lists of bin/agent-queue in AQ_COMMAND_TOOLS — the lists its require_tools
+# checks, never a list of its own), the agents codex and claude, the login of gh and a reachable Orca. install prints it
+# under «Не хватает:», doctor as «!!» lines.
+machine_missing() {
+    local lists="${AQ_COMMAND_TOOLS:?run through agent-queue}" key tools tool agent
+    local -A uses=()
+    local -a order=()
+    while read -r key tools; do
+        [ -n "$key" ] || continue
+        for tool in $tools; do
+            [ -n "${uses[$tool]+set}" ] || order+=("$tool")
+            uses[$tool]+="${uses[$tool]:+, }$(command_label "$key")"
+        done
+    done <<<"$lists"
+    for agent in "${AGENTS[@]}"; do
+        tool="${agent%%|*}"
+        [ -n "${uses[$tool]+set}" ] || order+=("$tool")
+        uses[$tool]+="${uses[$tool]:+, }${agent#*|}"
+    done
+    for tool in "${order[@]}"; do
+        command -v "$tool" >/dev/null 2>&1 || printf '%s\tнет в PATH, нужен для: %s\n' "$tool" "${uses[$tool]}"
+    done
+    if command -v gh >/dev/null 2>&1 && ! limited 30 gh auth status >/dev/null 2>&1; then
+        printf 'gh auth status\tgh не вошёл в GitHub (или GitHub не ответил): gh auth login\n'
+    fi
+    case "$(orca_state)" in
+        missing) printf 'Orca\tнет CLI Orca %s: установите и запустите приложение Orca\n' "$(tilde "$ORCA_CLI")" ;;
+        down) printf 'Orca\tнедоступна (orca status): запустите приложение Orca\n' ;;
+    esac
+}
 
 # --- install ---------------------------------------------------------------------------------------------------------
 
@@ -62,7 +205,8 @@ link() {
 }
 
 cmd_install() {
-    local current="$KIT_HOME/current" unit skill changed=0 pending="$UNIT_DIR/.agent-queue-reload-pending"
+    local current="$KIT_HOME/current" unit skill changed=0 pending="$UNIT_DIR/.agent-queue-reload-pending" reloaded=yes
+    local missing what why
     [ -L "$current" ] && [ -x "$current/bin/agent-queue" ] \
         || die "No activated version in $KIT_HOME: run bin/activate from the kit's working copy first."
     link "$BIN_LINK" "$current/bin/agent-queue"
@@ -87,9 +231,19 @@ cmd_install() {
             echo "systemd    daemon-reload"
         else
             : >"$pending"
-            die "systemctl --user daemon-reload failed: run agent-queue install again in the graphical session (or the reload by hand)."
+            reloaded=no
         fi
     fi
+    # What the machine lacks never changes the exit code: bin/activate reads it.
+    missing="$(machine_missing)"
+    if [ -z "$missing" ]; then
+        printf '\nНе хватает: ничего — инструменты команд, вход gh, codex, claude и Orca на месте\n'
+    else
+        printf '\nНе хватает:\n'
+        while IFS=$'\t' read -r what why; do printf '  %s — %s\n' "$what" "$why"; done <<<"$missing"
+    fi
+    [ "$reloaded" = yes ] \
+        || die "systemctl --user daemon-reload failed: run agent-queue install again in the graphical session (or the reload by hand)."
 }
 
 # --- init ------------------------------------------------------------------------------------------------------------
@@ -112,22 +266,196 @@ publish() {
     return 1
 }
 
-# fill <template> <key=value>...: the template with {{key}} replaced by value, in one pass (a value is inserted as
-# written, never read as a placeholder); a placeholder without a value is an error.
-fill() {
-    local template="$1" pair values='{}'
-    shift
-    for pair in "$@"; do
-        values="$(jq -c --arg k "${pair%%=*}" --arg v "${pair#*=}" '. + {($k): $v}' <<<"$values")"
+# What init could not do (a line naming it each): init exits 1, and a repeat finishes it. INIT_WAITS: the name of the
+# coordinators' automation that stays disabled until the test recorder is there.
+INIT_FAILED=0
+INIT_WAITS=""
+not_done() {
+    printf '%s\n' "$*"
+    INIT_FAILED=1
+}
+
+# The mark of the coordinators' automation that init created disabled because the test recorder was missing:
+# <cache_dir>/automation-disabled-by-init, {"name", "id"} of that automation, written before the create (id null) and
+# completed with the id the listing shows after it; a create that fails takes it away again. A later init enables that
+# automation — only that one: the one with the id, or with the name while the id is still null (Orca answered ok, the
+# listing did not show it yet) — once the recorder is there, and removes the mark; any other disabled automation (the
+# owner stops the queue so) stays disabled. A mark that cannot be read marks nothing.
+MARK_NAME=""
+MARK_ID=""
+mark_read() {
+    MARK_NAME="" MARK_ID=""
+    [ -f "$1" ] || return 1
+    if ! MARK_NAME="$(jq -r 'if (.name | type) == "string" and (.id == null or (.id | type) == "string") then .name else error("bad mark") end' "$1" 2>/dev/null)" \
+        || ! MARK_ID="$(jq -r '.id // "null"' "$1" 2>/dev/null)"; then
+        MARK_NAME="" MARK_ID=""
+        return 1
+    fi
+}
+# mark_write <file> <name> [<id>]: the whole mark at once (a temporary file, then mv).
+mark_write() {
+    mkdir -p "$(dirname "$1")" 2>/dev/null \
+        && jq -nc --arg name "$2" --arg id "${3:-}" '{name: $name, id: (if $id == "" then null else $id end)}' >"$1.tmp" 2>/dev/null \
+        && mv -f "$1.tmp" "$1"
+}
+
+# init_automation <kind> <main> <name> <trigger> <where> [<recorder> <mark>]: the automation <kind> of the project in Orca,
+# from its template, never twice — on the listing in ORCA_LIST. An automation of that name stays as it is (only the one
+# of the mark is enabled once the recorder <recorder> is there); its settings that differ from the template are named, as
+# doctor names them, and change nothing else. A missing one is created — the coordinators' (with <recorder> and <mark>)
+# disabled while the recorder is missing — and counts only once the listing shows it.
+init_automation() {
+    local kind="$1" main="$2" name="$3" trigger="$4" where="$5" recorder="${6:-}" mark="${7:-}"
+    local settings auto id enabled problems ours=no i switched=0
+    local -a words=()
+    if ! aq_automation_words words "$KIT" "$kind" "$main" "$name" "$trigger" || ! settings="$(aq_automation_settings "${words[@]}")"; then
+        die "Cannot read the template of the $kind automation in $KIT/templates: the kit copy is broken."
+    fi
+    auto="$(automation_named "$ORCA_LIST" "$name")" || die "Cannot read the listing of the Orca automations (jq failed)."
+    if [ -n "$auto" ]; then
+        if ! id="$(jq -r '.id // ""' <<<"$auto")" || ! enabled="$(jq -r '.enabled == true' <<<"$auto")" \
+            || ! problems="$(aq_automation_problems "$auto" "$settings" "$where")"; then
+            die "Cannot read the automation «$name» (jq failed)."
+        fi
+        if [ -n "$mark" ] && mark_read "$mark" && { [ "$MARK_ID" = "$id" ] || { [ "$MARK_ID" = null ] && [ "$MARK_NAME" = "$name" ]; }; }; then
+            ours=yes
+            # Someone enabled it since: nothing of init's is left to do.
+            if [ "$enabled" = true ]; then
+                rm -f "$mark"
+                ours=no
+            elif [ "$MARK_ID" = null ]; then
+                mark_write "$mark" "$name" "$id" || true
+            fi
+        fi
+        if [ "$ours" = no ] && [ "$enabled" = true ]; then
+            printf 'orca       «%s» — уже есть\n' "$name"
+        elif [ "$ours" = no ]; then
+            printf 'orca       «%s» — уже есть, выключена — init её не включает; включить: orca automations edit %s --enabled\n' "$name" "$id"
+        elif [ ! -f "$main/$recorder" ]; then
+            printf 'orca       «%s» — уже есть, выключена до записи итога тестов %s (её создал выключенной init)\n' "$name" "$recorder"
+            INIT_WAITS="$name"
+        elif orca_call 30 automations edit "$id" --enabled --json && orca_list \
+            && [ "$(jq -r --arg id "$id" '[.result.automations[] | select(.id == $id)] | first | .enabled == true' <<<"$ORCA_OUT")" = true ]; then
+            ORCA_LIST="$ORCA_OUT"
+            rm -f "$mark"
+            printf 'orca       «%s» — включена: запись итога тестов %s есть (её создал выключенной init)\n' "$name" "$recorder"
+        else
+            not_done "orca       «$name» — не включена: ${ORCA_ERR:-orca automations list не показывает её включённой}; повторите agent-queue init"
+        fi
+        [ -z "$problems" ] || printf 'orca       «%s» — расходится с шаблоном: %s — init её не меняет\n' "$name" "$problems"
+        return 0
+    fi
+    if [ "$kind" = coordinators ] && [ ! -f "$main/$recorder" ]; then
+        for i in "${!words[@]}"; do
+            if [ "${words[i]}" = --enabled ]; then
+                words[i]=--disabled
+                switched=$((switched + 1))
+            fi
+        done
+        [ "$switched" = 1 ] || die "The template of the $kind automation has no single --enabled: the kit copy is broken."
+        # The mark comes first: an automation init creates disabled is never without it.
+        if ! mark_write "$mark" "$name"; then
+            not_done "orca       «$name» — не создана: не записана отметка $(tilde "$mark"); повторите agent-queue init"
+            return 0
+        fi
+    fi
+    # A create Orca refused (or that did not answer) leaves no mark: an automation init cannot show it created stays the
+    # owner's to enable. One Orca answered ok keeps it until the listing shows the id.
+    if ! orca_call 60 "${words[@]:1}" --json; then
+        [ "$switched" = 0 ] || rm -f "$mark"
+        not_done "orca       «$name» — не создана: $ORCA_ERR; повторите agent-queue init"
+        return 0
+    fi
+    if ! orca_list; then
+        not_done "orca       «$name» — создание не подтверждено: orca automations list не прочитан ($ORCA_ERR); повторите agent-queue init"
+        return 0
+    fi
+    ORCA_LIST="$ORCA_OUT"
+    auto="$(automation_named "$ORCA_LIST" "$name")" || die "Cannot read the listing of the Orca automations (jq failed)."
+    if [ -z "$auto" ]; then
+        [ "$switched" = 0 ] || rm -f "$mark"
+        not_done "orca       «$name» — не создана: Orca ответила ok, но в orca automations list её нет; повторите agent-queue init"
+    elif [ "$switched" = 1 ]; then
+        id="$(jq -r '.id // ""' <<<"$auto")" || die "Cannot read the automation «$name» (jq failed)."
+        mark_write "$mark" "$name" "$id" \
+            || not_done "orca       «$name» — отметка $(tilde "$mark") не дописана; повторите agent-queue init"
+        printf 'orca       «%s» — создана выключенной: нет записи итога тестов %s; после неё — agent-queue init ещё раз, он её включит\n' \
+            "$name" "$recorder"
+        INIT_WAITS="$name"
+    else
+        printf 'orca       «%s» — создана, включена\n' "$name"
+    fi
+}
+
+# init_automations <main>: both automations of the project — the coordinators' and the driver's of the autopilot.
+init_automations() {
+    local main="$1" resolved name trigger project recorder cache driver mark
+    if ! resolved="$(aq_config_resolve "$main" 2>/dev/null)"; then
+        not_done "orca       автоматизации не созданы и не проверены: .agent-queue/config.json не разобран — исправьте его (agent-queue doctor) и повторите agent-queue init"
+        return 0
+    fi
+    if ! name="$(jq -r .automation.name <<<"$resolved")" || ! trigger="$(jq -r .automation.trigger <<<"$resolved")" \
+        || ! project="$(jq -r .project <<<"$resolved")" || ! recorder="$(jq -r .tests.recorder <<<"$resolved")" \
+        || ! cache="$(jq -r .cache_dir <<<"$resolved")"; then
+        die "Cannot read the config of $main (jq failed)."
+    fi
+    driver="$(aq_driver_name "$project")"
+    mark="$cache/$DISABLED_MARK"
+    case "$(orca_state)" in
+        missing)
+            not_done "orca       автоматизации «$name» и «$driver» не созданы и не проверены: нет CLI Orca $(tilde "$ORCA_CLI") — установите и запустите приложение Orca, затем повторите agent-queue init"
+            return 0
+            ;;
+        down)
+            not_done "orca       автоматизации «$name» и «$driver» не созданы и не проверены: Orca недоступна (orca status) — запустите приложение Orca и повторите agent-queue init"
+            return 0
+            ;;
+    esac
+    if ! orca_list; then
+        not_done "orca       автоматизации «$name» и «$driver» не созданы и не проверены: orca automations list не прочитан ($ORCA_ERR) — повторите agent-queue init"
+        return 0
+    fi
+    ORCA_LIST="$ORCA_OUT"
+    # A mark of an automation that is gone marks nothing any more.
+    if mark_read "$mark" && [ "$MARK_ID" != null ] \
+        && ! jq -e --arg id "$MARK_ID" '.result.automations | any(.id == $id)' >/dev/null <<<"$ORCA_LIST"; then
+        rm -f "$mark"
+    fi
+    init_automation coordinators "$main" "$name" "$trigger" "в конфиге" "$recorder" "$mark"
+    init_automation driver "$main" "$driver" "$AQ_DRIVER_TRIGGER" "в шаблоне"
+}
+
+# init_watchdog <main>: the watchdog timer of the project enabled and started; its units are installed by
+# `agent-queue install`. A timer enabled and working already is left alone.
+init_watchdog() {
+    local main="$1" unit escaped err status=0
+    for unit in "${UNITS[@]}"; do
+        if [ ! -f "$UNIT_DIR/$unit" ]; then
+            not_done "сторож     не включён: юнитов сторожа нет в $(tilde "$UNIT_DIR") — agent-queue install, затем agent-queue init ещё раз"
+            return 0
+        fi
     done
-    jq -Rjs --argjson v "$values" '
-        ([match("\\{\\{([a-z_.]+)\\}\\}"; "g").captures[0].string] - ($v | keys)) as $missing
-        | if ($missing | length) > 0 then error("no value for {{\($missing | unique | join("}}, {{"))}}") else . end
-        | gsub("\\{\\{(?<key>[a-z_.]+)\\}\\}"; $v[.key])' "$template"
+    if ! escaped="$(systemd-escape --path "$main" 2>/dev/null)" || [ -z "$escaped" ]; then
+        not_done "сторож     не включён: systemd-escape --path не сработал; повторите agent-queue init"
+        return 0
+    fi
+    unit="agent-queue-watchdog@$escaped.timer"
+    if systemctl --user is-enabled --quiet "$unit" 2>/dev/null && systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+        printf 'сторож     %s — уже включён и работает\n' "$unit"
+        return 0
+    fi
+    err="$(systemctl --user enable --now "$unit" 2>&1 >/dev/null)" || status=$?
+    if [ "$status" != 0 ]; then
+        not_done "сторож     $unit — не включён: systemctl --user enable --now не прошёл ($(head -n 1 <<<"${err:-код $status}")); повторите agent-queue init в графической сессии"
+    elif ! systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+        not_done "сторож     $unit — включён, но не работает (systemctl --user is-active); повторите agent-queue init"
+    else
+        printf 'сторож     %s — включён\n' "$unit"
+    fi
 }
 
 cmd_init() {
-    local main top branch base repo project config rules labels_ok tmp listed
+    local main top branch base repo project config rules labels_ok tmp listed step
     main="$(aq_find_main)" || die "agent-queue init runs in the main checkout of a project."
     top="$(git rev-parse --show-toplevel)"
     [ "$top" = "$main" ] || die "agent-queue init runs in the main checkout ($main), not in a worktree."
@@ -173,7 +501,7 @@ cmd_init() {
         printf 'уже было   .agent-queue/task-rules.md\n'
     else
         tmp="$(mktemp "$main/.agent-queue/.task-rules.XXXXXXXX")"
-        fill "$KIT/templates/task-rules.md" "project=$(jq -r .project "$config")" "tests.full=$(jq -r .tests.full "$config")" >"$tmp" \
+        aq_fill "$KIT/templates/task-rules.md" "project=$(jq -r .project "$config")" "tests.full=$(jq -r .tests.full "$config")" >"$tmp" \
             || die "Cannot fill $KIT/templates/task-rules.md."
         if publish "$tmp" "$rules"; then
             printf 'создано    .agent-queue/task-rules.md (заполните правила проекта)\n'
@@ -198,6 +526,8 @@ cmd_init() {
         printf '%s\n' "$main" >>"$PROJECTS"
         printf 'список     %s — добавлен %s\n' "$(tilde "$PROJECTS")" "$main"
     fi
+    init_automations "$main"
+    init_watchdog "$main"
     printf '\nДальше вручную:\n'
     printf '  1. запись итога тестов: %s и её вызов в tests.full (docs/test-result.md кита) — без неё задачи не вливаются\n' \
         "$(jq -r '.tests.recorder // "docker/test-result.sh"' "$config")"
@@ -208,12 +538,13 @@ cmd_init() {
     fi
     printf '  3. закоммитить запись итога, .agent-queue/ и правило; проверить запись: полный прогон tests.full на закоммиченном\n'
     printf '     дереве, затем agent-queue test-result <SHA> — должен найти зелёный прогон\n'
-    printf '  4. %s\n' "$(fill "$KIT/templates/orca-automation.txt" "automation.name=$(aq_shell_quote "$(jq -r .automation.name "$config")")" \
-        "automation.trigger=$(aq_shell_quote "$(jq -r .automation.trigger "$config")")" "main=$(aq_shell_quote "$main")" \
-        | sed '2,$s/^/     /')"
-    printf '  5. systemctl --user enable --now "agent-queue-watchdog@$(systemd-escape --path %s).timer"\n' "$(aq_shell_quote "$main")"
-    printf '  6. agent-queue doctor\n'
-    [ "$labels_ok" = 1 ] || exit 1
+    step=4
+    if [ -n "$INIT_WAITS" ]; then
+        printf '  4. после записи итога — agent-queue init ещё раз: он включит автоматизацию «%s», созданную выключенной\n' "$INIT_WAITS"
+        step=5
+    fi
+    printf '  %s. agent-queue doctor\n' "$step"
+    [ "$labels_ok" = 1 ] && [ "$INIT_FAILED" = 0 ] || exit 1
 }
 
 # --- doctor ----------------------------------------------------------------------------------------------------------
@@ -250,6 +581,17 @@ doctor_kit() {
     fi
 }
 
+# doctor_machine: what the machine lacks (machine_missing), a «!!» line each; one «ок» line when nothing.
+doctor_machine() {
+    local missing what why
+    missing="$(machine_missing)"
+    if [ -z "$missing" ]; then
+        ok "машина: инструменты команд, вход gh, codex, claude и Orca на месте"
+        return 0
+    fi
+    while IFS=$'\t' read -r what why; do bad "машина: $what — $why"; done <<<"$missing"
+}
+
 # orca_hooks <orca.yaml>: «archive setup» when the top-level mapping scripts has both keys with a value (inline, or a
 # block scalar with at least one more-indented line); otherwise the keys it has, space-separated. A small reader of
 # this shape, not of YAML: an empty, null or ~ value, a key nested deeper or outside scripts does not count.
@@ -278,13 +620,16 @@ orca_hooks() {
 # doctor_project <main>: the checks of one project; its config is read here.
 doctor_project() {
     local main="$1" resolved repo name project escaped auto automations label labels status latest version rule_out
-    local warnings seen recorder open stand
+    local warnings seen recorder open stand settings problems enabled
     printf '%s  %s\n' "$(basename "$main")" "$main"
     if [ ! -f "$main/.agent-queue/config.json" ]; then
         if [ -f "$main/.ai/skills/implement-review/queue.sh" ]; then na "ещё на своей копии очереди"; else bad "нет .agent-queue/config.json — agent-queue init"; fi
         return 0
     fi
-    [ "${DOCTOR_KIT_DONE:-no}" = yes ] || doctor_kit
+    if [ "${DOCTOR_KIT_DONE:-no}" != yes ]; then
+        doctor_kit
+        doctor_machine
+    fi
     if ! resolved="$(aq_config_resolve "$main" 2>/dev/null)"; then
         bad ".agent-queue/config.json не разобран: $(aq_config_check "$main/.agent-queue/config.json" | head -n 3 | tr '\n' ';')"
         return 0
@@ -319,19 +664,18 @@ doctor_project() {
     fi
     name="$(jq -r .automation.name <<<"$resolved")"
     automations=""
-    if automations="$(timeout 20 orca automations list --json 2>/dev/null)" \
-        && auto="$(jq -c --arg n "$name" '[.result.automations[]? | select(.name == $n)] | first // empty' <<<"$automations")"; then
+    if orca_list && automations="$ORCA_OUT" && auto="$(automation_named "$automations" "$name")"; then
         if [ -z "$auto" ]; then
-            bad "автоматизация «$name» не найдена — команду печатает agent-queue init"
+            bad "автоматизация «$name» не найдена — её создаёт agent-queue init (повторите его)"
         else
-            status="$(jq -r --arg trigger "$(jq -r .automation.trigger <<<"$resolved")" --arg main "$main" --arg pre "$PRECHECK" --arg home "$HOME" '
-                [ (if .enabled == true then empty else "выключена" end),
-                  (if (.rrule // "" | gsub("\\s+"; " ")) == ($trigger | gsub("\\s+"; " ")) then empty else "расписание \(.rrule), в конфиге \($trigger)" end),
-                  (if (.precheck.command // "") as $c | $c == $pre or $c == ($pre | sub("\\$HOME"; $home)) then empty else "проверка «\(.precheck.command // "нет")»" end),
-                  (if .workspaceMode == "existing" then empty else "workspace-mode \(.workspaceMode)" end),
-                  (if .reuseSession == false then empty else "не fresh-session" end),
-                  (if (.runContext.path // (.workspaceId // "" | sub("^[^:]*::"; ""))) == $main then empty else "рабочая папка \(.runContext.path // .workspaceId)" end)
-                ] | join("; ")' <<<"$auto")"
+            # The settings of the template, as init creates the automation (lib/automation.sh), the schedule from the config.
+            settings="$(automation_settings coordinators "$main" "$name" "$(jq -r .automation.trigger <<<"$resolved")")"
+            if ! problems="$(aq_automation_problems "$auto" "$settings" "в конфиге")" || ! enabled="$(jq -r '.enabled == true' <<<"$auto")"; then
+                die "doctor could not read the automation «$name» (jq failed)."
+            fi
+            status=""
+            [ "$enabled" = true ] || status="выключена"
+            [ -z "$problems" ] || status="${status:+$status; }$problems"
             if [ -z "$status" ]; then
                 ok "автоматизация «$name»: включена, $(jq -r .rrule <<<"$auto"), проверка — ~/.local/bin/agent-queue has-work"
             else
@@ -352,7 +696,7 @@ doctor_project() {
     if [ -n "$escaped" ] && systemctl --user is-active --quiet "agent-queue-watchdog@$escaped.timer" 2>/dev/null; then
         ok "сторож: таймер agent-queue-watchdog@… активен"
     else
-        bad "сторож: таймер agent-queue-watchdog@… не активен — systemctl --user enable --now \"agent-queue-watchdog@\$(systemd-escape --path $(aq_shell_quote "$main")).timer\""
+        bad "сторож: таймер agent-queue-watchdog@… не активен — его включает agent-queue init (повторите его; или systemctl --user enable --now \"agent-queue-watchdog@\$(systemd-escape --path $(aq_shell_quote "$main")).timer\")"
     fi
     latest="$(find "$(jq -r .test_results_dir <<<"$resolved")" -name '*.json' -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2- || true)"
     if [ -z "$latest" ]; then
@@ -400,12 +744,13 @@ else "ok\t" + ("в работе \(.counts.in_progress | n) из \(.limits.in_pro
 # and counts from `agent-queue autopilot limits` («!!» for a limits block that cannot be read while the label is on);
 # then, while an open MVP issue has the label, the stand of its acceptance (autopilot.app of the config, <stand>: «none»
 # or «url<TAB><its url>», anything else an error of doctor; «!!» when there is none) and the driver's automation
-# «<project>: автопилот» (`agent-queue autopilot automation` prints the command that creates it) — «!!» when it is
-# missing or disabled. Without an open MVP issue one «--» line and nothing else; a failed read is «!!» naming it, never
-# «no MVP issue».
+# «<project>: автопилот» (agent-queue init creates it; `agent-queue autopilot automation` prints the same command) — «!!»
+# when it is missing, disabled or its settings differ from its template. Without an open MVP issue one «--» line and
+# nothing else; a failed read is «!!» naming it, never «no MVP issue».
 doctor_autopilot() {
     local main="$1" repo="$2" project="$3" automations="$4" stand="$5" owner list rows line number title on agent marker status out
-    local driver="$3: автопилот" any=no auto summary
+    local driver any=no auto summary settings problems enabled id
+    driver="$(aq_driver_name "$project")"
     local -a mvps
     if ! owner="$(timeout 30 gh api user --jq .login 2>/dev/null)" \
         || ! list="$(timeout 30 gh issue list -R "$repo" --state open --label agent:mvp --author "$owner" --limit 100 \
@@ -462,16 +807,22 @@ doctor_autopilot() {
     fi
     if [ "$any" = no ]; then
         na "автоматизация драйвера «$driver»: ни у одной открытой задачи «MVP» нет agent:autopilot"
-    elif [ -z "$automations" ]; then
+        return 0
+    fi
+    # Compared with the settings of its template, as init creates it (lib/automation.sh); a failed read is «!!», never
+    # «включена».
+    if [ -z "$automations" ] || ! auto="$(automation_named "$automations" "$driver" 2>/dev/null)"; then
         bad "автоматизация драйвера «$driver» не прочитана (orca automations list)"
-    elif ! auto="$(jq -r --arg n "$driver" '[.result.automations[]? | select(.name == $n)] | first
-            | if . == null then "missing" elif .enabled == true then "enabled" else "disabled\t\(.id)" end' <<<"$automations" 2>/dev/null)" \
-        || [[ "$auto" != missing && "$auto" != enabled && "$auto" != disabled$'\t'* ]]; then
+    elif [ -z "$auto" ]; then
+        bad "автоматизация драйвера «$driver» не найдена — без неё застрявшие задачи MVP никто не делит; её создаёт agent-queue init (повторите его в основном чекауте)"
+    elif ! settings="$(automation_settings driver "$main" "$driver" "$AQ_DRIVER_TRIGGER")" \
+        || ! enabled="$(jq -r '.enabled == true' <<<"$auto" 2>/dev/null)" || ! id="$(jq -r '.id // ""' <<<"$auto" 2>/dev/null)" \
+        || ! problems="$(aq_automation_problems "$auto" "$settings" "в шаблоне" 2>/dev/null)" || [[ "$enabled" != true && "$enabled" != false ]]; then
         bad "автоматизация драйвера «$driver» не прочитана (orca automations list)"
-    elif [ "$auto" = missing ]; then
-        bad "автоматизация драйвера «$driver» не найдена — без неё застрявшие задачи MVP никто не делит; команду создания печатает agent-queue autopilot automation"
-    elif [ "$auto" != enabled ]; then
-        bad "автоматизация драйвера «$driver» выключена — orca automations edit ${auto#*$'\t'} --enabled"
+    elif [ "$enabled" != true ]; then
+        bad "автоматизация драйвера «$driver» выключена — orca automations edit $id --enabled${problems:+; $problems}"
+    elif [ -n "$problems" ]; then
+        bad "автоматизация драйвера «$driver»: $problems"
     else
         ok "автоматизация драйвера «$driver»: включена"
     fi
@@ -486,6 +837,7 @@ cmd_doctor() {
         projects="$(aq_projects "$PROJECTS")" || die "Cannot read $PROJECTS."
         printf 'кит  %s\n' "$(tilde "$KIT_HOME")"
         doctor_kit
+        doctor_machine
         DOCTOR_KIT_DONE=yes
         while IFS= read -r main; do
             [ -n "$main" ] || continue

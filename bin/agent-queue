@@ -14,7 +14,9 @@
 #   agent-queue watchdog <main checkout> one check of the queue watchdog of that project (watchdog/watchdog.sh); the
 #                                        systemd unit agent-queue-watchdog@.service runs it
 #   agent-queue install | init | doctor [--all]
-#                                        set up the kit and a project, check both (lib/setup.sh); no config needed
+#                                        set up the kit (naming what the machine lacks: COMMAND_TOOLS below and more)
+#                                        and a project (its Orca automations and watchdog timer too), check both
+#                                        (lib/setup.sh); no config needed
 #   agent-queue rules [--check]          the project's entry rule from templates/agent-queue.md (lib/rules.sh)
 #   agent-queue review-doc --request <file> [options] <document> [image...]
 #   agent-queue review-doc --request <file> --pages <dir> [options] [<document> [image...]]
@@ -106,12 +108,32 @@ answer_help() {
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac
 export PATH GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 
+# The tools each command needs, by the key its branch of the dispatch below passes to require_tools: the one list of
+# them. `agent-queue install` and `doctor` read it too (AQ_COMMAND_TOOLS, lib/setup.sh) to name what the machine lacks,
+# so a tool goes into a command's list here and nowhere else.
+#   queue               the queue commands (setup-labels … autopilot)   watchdog            agent-queue watchdog
+#   setup               install, init, doctor                          rules, config       those commands
+#   review-doc          review-doc without --pages and --dir           review-doc-browser  review-doc --pages | --dir
+#   review-app          review-app
+declare -A COMMAND_TOOLS=(
+    [queue]="git gh jq flock tar"
+    [watchdog]="git gh jq flock tar timeout notify-send"
+    [setup]="git jq"
+    [rules]="git jq"
+    [config]="git jq"
+    [review-doc]="git codex timeout"
+    [review-doc-browser]="git codex timeout npx python3 jq"
+    [review-app]="git codex timeout npx python3 jq"
+)
+
+# require_tools <key>: the tools of COMMAND_TOOLS[<key>] are on PATH, or the command ends naming the missing ones.
 require_tools() {
-    local tool missing=""
-    for tool in "$@"; do
+    local tool missing="" needed="${COMMAND_TOOLS[$1]:-}"
+    [ -n "$needed" ] || fail "no tool list $1 in bin/agent-queue."
+    for tool in $needed; do
         command -v "$tool" >/dev/null 2>&1 || missing+=" $tool"
     done
-    [ -z "$missing" ] || fail "missing tools:$missing (this command needs: $*)."
+    [ -z "$missing" ] || fail "missing tools:$missing (this command needs: $needed)."
 }
 
 MAIN=""
@@ -191,7 +213,7 @@ kit_version() {
 
 cmd_config() {
     local key="${1:-}"
-    require_tools git jq
+    require_tools config
     load_project
     if [ -z "$key" ]; then
         printf '%s\n' "$RESOLVED"
@@ -238,7 +260,7 @@ case "$COMMAND" in
     setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | salvage | block | release | merge-lock \
         | review-check | test-result | merge | sync-main | after-merge-done | sync-open | autopilot)
         answer_help "$@"
-        require_tools git gh jq flock tar
+        require_tools queue
         # --kit: the kit's own queue, whatever the current directory; a body file is found from where the command started.
         kit_queue=no
         if [ "${2:-}" = --kit ]; then
@@ -275,7 +297,7 @@ case "$COMMAND" in
         answer_help "$@"
         # The project comes from the argument, not from the working directory: a systemd unit has none in it.
         [ -n "${2:-}" ] || fail "usage: agent-queue watchdog <main checkout>"
-        require_tools git gh jq flock tar timeout notify-send
+        require_tools watchdog
         cd "$2" 2>/dev/null || fail "cannot enter $2."
         load_project
         [ "$MAIN" = "$(pwd -P)" ] || fail "$2 is not the main checkout of its repository ($MAIN is)."
@@ -289,10 +311,13 @@ case "$COMMAND" in
         ;;
     install | init | doctor)
         answer_help "$@"
-        require_tools git jq
+        require_tools setup
         [ -f "$KIT/lib/setup.sh" ] && [ -r "$KIT/lib/setup.sh" ] || fail "$KIT/lib/setup.sh is missing or unreadable."
         AQ_KIT="$KIT"
-        export AQ_KIT
+        # The tool lists of every command, one «<key> <tool>...» line each: what install and doctor check the machine for.
+        AQ_COMMAND_TOOLS="$(for key in "${!COMMAND_TOOLS[@]}"; do printf '%s %s\n' "$key" "${COMMAND_TOOLS[$key]}"; done | sort)" \
+            || fail "cannot list the tools of the commands."
+        export AQ_KIT AQ_COMMAND_TOOLS
         set +e
         shopt -s execfail
         exec "$BASH" "$KIT/lib/setup.sh" "$@"
@@ -300,7 +325,7 @@ case "$COMMAND" in
         ;;
     rules)
         answer_help "$@"
-        require_tools git jq
+        require_tools rules
         load_project
         export_project
         [ -f "$KIT/lib/rules.sh" ] && [ -r "$KIT/lib/rules.sh" ] || fail "$KIT/lib/rules.sh is missing or unreadable."
@@ -330,9 +355,9 @@ case "$COMMAND" in
             esac
         done
         if [ "$browser" = yes ]; then
-            require_tools git codex timeout npx python3 jq
+            require_tools review-doc-browser
         else
-            require_tools git codex timeout
+            require_tools review-doc
         fi
         # The files are found from where the command started: no cd. Codex reviews in the main checkout.
         find_main
@@ -347,7 +372,7 @@ case "$COMMAND" in
         ;;
     review-app)
         answer_help "$@"
-        require_tools git codex timeout npx python3 jq
+        require_tools review-app
         # The files are found from where the command started: no cd. The stand comes from the project's config.
         load_project
         export_project
