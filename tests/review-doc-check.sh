@@ -10,47 +10,47 @@
 # another format, a usage error, an --output or a TMPDIR inside a checkout (a symlink, `..` or a relative path into one
 # too: nothing written there, codex not run) — with the reason on stderr and nothing on stdout. No project config is
 # needed; both checkouts are clean while codex runs (a relative or symlinked TMPDIR outside them gives codex absolute
-# paths) and nothing is left in the repository, the main checkout or the temporary directory.
+# paths) and nothing is left in the repository, the main checkout or the temporary directory. A review without --pages
+# and --dir runs no Orca command and needs no Orca and no jq.
 #
-# --pages, with a fake npx as the review browser (codex plays it: starts it from its -c settings, detached as Playwright
-# starts a browser, and fetches the screens through its proxy): the copy of the artifact is served on 127.0.0.1 only and
-# answers before codex starts (a canvas: support.js next to the screens is the runtime, a stale support.js of the export
-# replaced, a missing board answers 404); codex gets --json and the -c settings of one MCP server of its own — npx of a
-# pinned @playwright/mcp, headless, isolated, the local copy and the font and CDN hosts as allowed origins, the local
-# server as the proxy of every request (loopback too), a config with the switches for WebRTC, QUIC and host names, its
-# output, cwd and TMPDIR in the temporary directory, a hex marker of the run, approval for this run, the tools without
-# browser_run_code_unsafe, browser_evaluate, browser_file_upload and browser_drop — and nothing else; the local server
-# tunnels only to the font and CDN hosts on 443 and refuses (403) a second local server not allowed — plainly, as a
-# WebSocket, by other names, as a redirect's next hop over http and https after an allowed host redirects there — which
-# gets no request; the server follows no symbolic link (to a file or a directory, out of its directory or in it, a link
-# put in place of a file or a directory after it served them: 404 by path and by the proxy's URL), serves no pipe and
-# lists no directory, answers 404 for a directory named index.html and keeps no descriptor of it, and with --idle 1
-# drops a tunnel into a host that does not read, one from a host whose client does not read and a connection that sends
-# nothing, and goes on serving; an export that changes while it is copied is refused; the prompt lists the screens of
-# canvas.json in its order with URLs, sizes, pages, expand and the notes, or index.html at 1440 and 390, the document
-# and images when given, and the changed screens; exit 0 and 4 only after a completed browser_navigate to the local
-# copy, exit 1 with the reason when the browser was never called or never opened it (a report saying VERDICT: approve
-# too); refusals before codex runs — a missing, non-directory, empty or unrecognised --pages, a symbolic link or an
-# unreadable file in it, a canvas without dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink
-# and `..` too) or twice, a TMPDIR too long for the browser's socket, no npx, python3 or jq (also with --pages after
-# other options; a file named --pages or -- as a value, or --pages after `--`, needs none of them); the author's
-# directory is never changed; after success, an error, --timeout and a signal no server or browser process remains, the
-# port is closed and the temporary directory is empty, while processes the command did not start live on (also with a
-# TMPDIR whose line spells their variable). Without --pages nothing of this is needed: no npx, python3 or jq, and a long
+# --pages, with a fake Orca CLI (it keeps the tabs and profiles of Orca's browser as Orca does: a profile deleted with
+# a tab still open hands the tab to the default profile) and codex playing Codex in Orca's browser — it reads the Orca
+# CLI, the tab and the profile from the prompt and runs `goto`, `viewport` and `tab create` on the screens, printing
+# each as the event of a shell command of `codex exec --json`: before anything is written the command asks `orca
+# status`, then makes a profile of the run («agent-queue review-doc …», isolated) and opens its tab (about:blank, the
+# profile, --split right), which are there while codex runs; codex gets exec --json --ephemeral -C <main checkout> -o
+# <report>, no -s, and the -c settings of the sandbox — the permissions profile agent_queue_review extending :read-only,
+# the network on, only the directory of the screenshots writable, ORCA_BROWSER_SCREENSHOT_TMPDIR set to it — and
+# nothing else; the prompt names the Orca CLI as an absolute path (orca-ide from PATH — also when Orca's shim directory
+# in HOME, which bin/agent-queue puts first on PATH, is there —, or ORCA_CLI_COMMAND when it is set; a bare orca first
+# in PATH never runs), the tab and the profile, the Orca commands with --page, and the screens as
+# file:// URLs of the copy (a canvas: support.js next to the screens is the runtime, a stale support.js of the export
+# replaced, the screens of canvas.json in its order with their sizes, pages, expand and notes, a board without its file
+# named as one that does not load; a page artifact: index.html at 1440 and 390), the document and images when given,
+# and the changed screens; exit 0 and 4 only after an Orca command that completed with exit code 0 and opened the copy
+# (goto or tab create --url), exit 1 with the reason when codex ran no Orca command or none that opened the copy (a
+# report saying VERDICT: approve too), and when the main checkout changed while codex ran (an untracked file, a commit);
+# after success, an error, --timeout and a signal every tab of the run — its own, those codex opened in its profile and
+# out of it — is closed, then its profile is deleted, the owner's tabs and profiles are untouched, and the temporary
+# directory is empty; Orca not answering, without its desktop window or refusing the connection, and Orca refusing the
+# profile or the tab (browser_host_unavailable): exit 1 with the reason, codex not run, no profile left; refusals before
+# codex runs — a missing, non-directory, empty or unrecognised --pages, a symbolic link or an unreadable file in it, a
+# canvas without dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink and `..` too) or twice, no
+# Orca CLI or jq (also with --pages after other options; a file named --pages or -- as a value, or --pages after `--`,
+# needs neither); an export that changes while it is copied is refused; the author's directory is never changed; a long
 # TMPDIR is fine.
 #
 # --dir, with the same fakes: a folder of the project committed in the worktree (and one of the main checkout, through a
 # symbolic link to it) is accepted and nothing is written into it — both checkouts stay clean while codex runs and the
-# folder is unchanged —; the local server serves the copy of the folder in the temporary directory to the same browser;
+# folder is unchanged —; codex views the copy of the folder in the temporary directory in the same browser and sandbox;
 # the prompt lists the .html files under maket/ — index.html first, then by their paths, a name with a space and
 # Cyrillic as its URL — at 1440 and 390, holds every .md file of the folder (the whole tree, those under maket/ too, in
 # the order of their paths; a folder whose only .md files are under maket/ is reviewed too) and the document given with
-# the folder, and with --changed, --previous and --answers their files and words; exit 0 and 4 only after a completed
-# browser_navigate to the local copy, exit 1 otherwise; refusals before codex runs — a missing or non-directory folder,
-# no maket/ (maket/ itself passed too), no .html screen under it (.htm is none), no .md file in it, an empty or binary
-# .md file (under maket/ too), a symbolic link in it (maket/ itself too), an unreadable file, --dir twice, --dir with
-# --pages, no value, a folder changed while it is copied, a TMPDIR too long, no npx, python3 or jq (--dir after other
-# arguments too).
+# the folder, and with --changed, --previous and --answers their files and words; exit 0 and 4 only after an Orca
+# command that opened the copy, exit 1 otherwise; refusals before codex runs — a missing or non-directory folder, no
+# maket/ (maket/ itself passed too), no .html screen under it (.htm is none), no .md file in it, an empty or binary .md
+# file (under maket/ too), a symbolic link in it (maket/ itself too), an unreadable file, --dir twice, --dir with
+# --pages, no value, a folder changed while it is copied, no Orca CLI or jq (--dir after other arguments too).
 #
 #   bash tests/review-doc-check.sh
 set -euo pipefail
@@ -58,120 +58,52 @@ shopt -s inherit_errexit
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/lib.sh"
 
-# In /tmp: the review browser of --pages needs a short TMPDIR, whatever the caller's is.
 T="$(mktemp -d -p /tmp)"
-# Fake browsers a failed check may leave go with the directory.
-trap '{ [ ! -f "$T/fake/browser-pids" ] || xargs -r kill -9 <"$T/fake/browser-pids" || true; } 2>/dev/null; rm -rf "$T"' EXIT
+trap 'rm -rf "$T"' EXIT
 # Canonical: the command makes its temporary directory in the canonical TMPDIR.
 T="$(cd "$T" && pwd -P)"
 export HOME="$T/home" FAKE="$T/fake"
-mkdir -p "$HOME" "$T/bin" "$FAKE" "$T/in" "$T/tmp" "$T/elsewhere"
+mkdir -p "$HOME" "$T/bin" "$T/shim" "$FAKE" "$T/in" "$T/tmp" "$T/elsewhere"
+# The caller's Orca terminal never reaches the checks: each one that wants ORCA_CLI_COMMAND sets it.
+unset ORCA_CLI_COMMAND
 
 # --- the fake codex --------------------------------------------------------------------------------------------------
 cat >"$T/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 # Fake codex: keeps its arguments (one per line), its parent's command line (timeout), its stdin, the attached images
-# (in order) and the `git status` of each checkout listed in $FAKE/trees while it runs in $FAKE, counts its calls in
-# $FAKE/calls and answers as $FAKE/mode says. The browse modes play the review browser of --pages: start it as codex
-# would from the -c settings (the fake npx, detached into a session of its own as Playwright starts a browser), keep
-# who listens on the port of the local copy, the browser's config and the local server's command line, fetch every URL
-# of THE SCREENS and the support.js next to each screen through the --proxy-server, as Chrome asks a proxy (status and
-# body under $FAKE/served), when $FAKE/forbidden-port names a forbidden target ask the proxy for it the ways a page
-# could (status and request in $FAKE/forbidden), and print the events of the calls (--json).
+# (in order), the `git status` of each checkout listed in $FAKE/trees, the tabs and profiles of the fake Orca and a copy
+# of its run directory (the directory of -o) while it runs, counts its calls in $FAKE/calls and answers as $FAKE/mode
+# says. The browse modes play Codex in Orca's browser: they read the Orca CLI, the tab and the profile from the prompt,
+# run Orca commands on the screens of THE SCREENS and print each as codex exec --json prints a shell command (and keep
+# those events in $FAKE/events).
 set -euo pipefail
 echo call >>"$FAKE/calls"
 ARGS=("$@")
-# conf <key>: the value of `-c mcp_servers.agent_queue_browser.<key>=<value>`.
-conf() {
-    local prev="" arg
-    for arg in "${ARGS[@]}"; do
-        if [ "$prev" = -c ] && [[ "$arg" == "mcp_servers.agent_queue_browser.$1="* ]]; then
-            printf '%s\n' "${arg#*=}"
-            return 0
-        fi
-        prev="$arg"
-    done
-    return 1
+# run <command>: the command in bash, as Codex runs a shell command, and its event (item.completed, command_execution).
+run() {
+    local output code=0
+    output="$(bash -c "$1" 2>&1)" || code=$?
+    jq -nc --arg command "/bin/bash -lc '$1'" --arg output "$output" --argjson code "$code" '{type: "item.completed",
+        item: {id: "item_1", type: "command_execution", command: $command, aggregated_output: $output, exit_code: $code,
+        status: (if $code == 0 then "completed" else "failed" end)}}' | tee -a "$FAKE/events"
 }
-start_browser() {
-    local command cwd env args=()
-    command="$(conf command | jq -r .)"
-    mapfile -t args < <(conf args | jq -r '.[]')
-    cwd="$(conf cwd | jq -r .)"
-    env="$(conf env | sed -E 's/([{,])([A-Z_]+)=/\1"\2":/g')"
-    rm -f "$FAKE/browser-pid"
-    (
-        cd "$cwd"
-        AGENT_QUEUE_REVIEW_BROWSER="$(jq -r .AGENT_QUEUE_REVIEW_BROWSER <<<"$env")" TMPDIR="$(jq -r .TMPDIR <<<"$env")" \
-            exec setsid "$command" "${args[@]}" </dev/null >/dev/null 2>&1
-    ) &
-    for _ in $(seq 50); do
-        [ ! -s "$FAKE/browser-pid" ] || return 0
-        sleep 0.1
-    done
+# screens: the file:// URLs of THE SCREENS of the prompt.
+screens() {
+    sed -n '/^===== BEGIN THE SCREENS =====$/,/^===== END THE SCREENS =====$/p' "$FAKE/stdin" | grep -oE 'file://[^ ]+' || true
 }
-# ask <proxy> <request line> <host> <file>: one request to the proxy http://<host:port>, as the browser sends it
-# (absolute URL; CONNECT for https and a WebSocket), the body to <file>, the status code on stdout.
-ask() {
-    local proxy="${1#http://}"
-    exec 3<>"/dev/tcp/${proxy%:*}/${proxy#*:}"
-    printf '%s\r\nHost: %s\r\n\r\n' "$2" "$3" >&3
-    cat <&3 >"$4.raw"
-    exec 3<&-
-    sed '1,/^\r$/d' "$4.raw" >"$4"
-    head -n 1 "$4.raw" | cut -d ' ' -f 2
-    rm -f "$4.raw"
-}
-# get <proxy> <url> <file>: GET <url> through the proxy.
-get() {
-    local rest="${2#http://}"
-    ask "$1" "GET $2 HTTP/1.1" "${rest%%/*}" "$3"
-}
-# event <server> <tool> <url> <status>: the item.completed of an MCP tool call, as codex exec --json prints it.
-event() {
-    jq -nc --arg server "$1" --arg tool "$2" --arg url "$3" --arg status "$4" '{type: "item.completed", item: {id: "item_1",
-        type: "mcp_tool_call", server: $server, tool: $tool, arguments: {url: $url}, result: null, error: null, status: $status}}'
-}
+# browse: each screen opened in the tab of the run and viewed at 390, then a second tab of the run's profile and one
+# without it, as a careless Codex might open: the command closes both.
 browse() {
-    local origin proxy pid port hex url path code b request
-    start_browser
-    origin="$(conf args | jq -r '.[index("--allowed-origins") + 1] | split(";")[0]')"
-    proxy="$(conf args | jq -r '.[index("--proxy-server") + 1]')"
-    printf '%s\n' "$origin" >"$FAKE/origin"
-    cp "$(conf args | jq -r '.[index("--config") + 1]')" "$FAKE/browser-config.json"
-    pid="$(pgrep -f -- "review-doc-server\.py $(dirname "$out")/(pages|folder)" | head -n 1)" || pid=""
-    { [ -z "$pid" ] || tr '\0' '\n' <"/proc/$pid/cmdline"; } >"$FAKE/server-cmdline" 2>/dev/null || true
-    port="${origin##*:}"
-    hex="$(printf '%04X' "$port")"
-    awk -v hex="$hex" 'FNR > 1 && $4 == "0A" && $2 ~ ":" hex "$" { sub(":.*", "", $2); print FILENAME, $2 }' \
-        /proc/net/tcp /proc/net/tcp6 >"$FAKE/listen"
-    rm -rf "$FAKE/served" "$FAKE/fetched" "$FAKE/forbidden"
-    mkdir -p "$FAKE/served"
+    local url first=""
     echo '{"type":"thread.started","thread_id":"t1"}'
     echo 'not an event'
-    sed -n '/^===== BEGIN THE SCREENS =====$/,/^===== END THE SCREENS =====$/p' "$FAKE/stdin" \
-        | grep -oE "$origin/[^ ]*" | while IFS= read -r url; do
-        for url in "$url" "${url%/*}/support.js"; do
-            path="${url#"$origin"/}"
-            mkdir -p "$FAKE/served/$(dirname "$path")"
-            code="$(get "$proxy" "$url" "$FAKE/served/$path")"
-            printf '%s %s\n' "$code" "$path" >>"$FAKE/fetched"
-        done
-        event agent_queue_browser browser_navigate "$url" completed
-    done
-    # What a page could ask for besides the copy: the forbidden target plainly, as a WebSocket (ws and wss are a
-    # CONNECT), under other names, another scheme; the local server's own port under another name or as a tunnel; an
-    # allowed host on another port or over plain http.
-    [ -s "$FAKE/forbidden-port" ] || return 0
-    b="$(cat "$FAKE/forbidden-port")"
-    for request in "GET http://127.0.0.1:$b/plain HTTP/1.1|127.0.0.1:$b" "CONNECT 127.0.0.1:$b HTTP/1.1|127.0.0.1:$b" \
-        "GET http://localhost:$b/plain HTTP/1.1|localhost:$b" "GET http://[::1]:$b/plain HTTP/1.1|[::1]:$b" \
-        "GET ws://127.0.0.1:$b/socket HTTP/1.1|127.0.0.1:$b" "GET http://localhost:$port/index.html HTTP/1.1|localhost:$port" \
-        "CONNECT 127.0.0.1:$port HTTP/1.1|127.0.0.1:$port" "CONNECT fonts.googleapis.com:80 HTTP/1.1|fonts.googleapis.com:80" \
-        "GET http://fonts.googleapis.com/css HTTP/1.1|fonts.googleapis.com"; do
-        code="$(ask "$proxy" "${request%|*}" "${request#*|}" "$FAKE/forbidden-body")"
-        printf '%s %s\n' "$code" "${request%|*}" >>"$FAKE/forbidden"
-    done
+    while IFS= read -r url; do
+        [ -n "$first" ] || first="$url"
+        run "$ORCA goto --page $PAGE --url $url --json"
+        run "$ORCA viewport --page $PAGE --width 390 --height 844 --mobile --json"
+    done < <(screens)
+    run "$ORCA tab create --url $first --profile $PROFILE --split right --json"
+    run "$ORCA tab create --url $first --json"
 }
 status=""
 while IFS= read -r tree; do
@@ -181,12 +113,13 @@ printf '%s' "$status" >"$FAKE/status"
 printf '%s\n' "$@" >"$FAKE/args"
 tr '\0' ' ' <"/proc/$PPID/cmdline" >"$FAKE/parent"
 cat >"$FAKE/stdin"
-rm -rf "$FAKE/images"
+rm -rf "$FAKE/images" "$FAKE/run" "$FAKE/events"
 mkdir "$FAKE/images"
-out="" prev="" n=0
+out="" prev="" n=0 checkout=""
 for arg in "$@"; do
     case "$prev" in
         -o) out="$arg" ;;
+        -C) checkout="$arg" ;;
         -i)
             n=$((n + 1))
             cp "$arg" "$FAKE/images/$n"
@@ -194,6 +127,14 @@ for arg in "$@"; do
     esac
     prev="$arg"
 done
+cp -R "$(dirname "$out")" "$FAKE/run"
+for state in tabs profiles; do
+    cp "$FAKE/orca/$state" "$FAKE/during-$state" 2>/dev/null || echo '[]' >"$FAKE/during-$state"
+done
+# The Orca CLI, the tab and the profile, as the prompt names them.
+ORCA="$(sed -n 's/^.* with the Orca CLI \(.*\)\. This run$/\1/p' "$FAKE/stdin" | head -n 1)"
+PAGE="$(sed -n "s/^.* Orca's window: page \([^ ]*\)\. Use no other browser:.*$/\1/p" "$FAKE/stdin" | head -n 1)"
+PROFILE="$(sed -n 's/^.* tab create --url <URL> --profile \([^ ]*\) --split right --json.*$/\1/p' "$FAKE/stdin" | head -n 1)"
 echo "codex: reading the repository" >&2
 case "$(cat "$FAKE/mode")" in
     browse)
@@ -204,15 +145,24 @@ case "$(cat "$FAKE/mode")" in
         browse
         printf '1. high: экран оплаты обрезан на 390.\n\nVERDICT: changes\n' >"$out"
         ;;
+    browse-untracked)
+        browse
+        printf 'stray\n' >"$checkout/stray.txt"
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    browse-commit)
+        browse
+        git -C "$checkout" commit -q --allow-empty -m stray
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
     no-browser) printf 'Браузера нет, смотрел исходники.\n\nVERDICT: approve\n' >"$out" ;;
     elsewhere)
-        start_browser
-        origin="$(conf args | jq -r '.[index("--allowed-origins") + 1] | split(";")[0]')"
-        printf '%s\n' "$origin" >"$FAKE/origin"
-        event agent_queue_browser browser_navigate https://example.com/ completed
-        event agent_queue_browser browser_resize "" completed
-        event agent_queue_browser browser_navigate "$origin/index.html" failed
-        event playwright browser_navigate "$origin/index.html" completed
+        first="$(screens | head -n 1)"
+        run "$ORCA goto --page $PAGE --url https://example.com/ --json"
+        run "$ORCA snapshot --page $PAGE"
+        run "$ORCA goto --page page-gone --url $first --json"
+        run "true goto --page $PAGE --url $first"
+        run "echo $ORCA goto --url"
         printf 'Смотрел в другом браузере.\n\nVERDICT: approve\n' >"$out"
         ;;
     browse-fail)
@@ -243,18 +193,18 @@ case "$(cat "$FAKE/mode")" in
 esac
 EOF
 chmod +x "$T/bin/codex"
-# Fake npx: the review browser as codex starts it — keeps its arguments, directory and TMPDIR, and its process id (last),
-# then stays, as a browser does, until it is stopped.
-cat >"$T/bin/npx" <<'EOF'
+# --- the fake Orca CLI (tests/lib.sh) --------------------------------------------------------------------------------
+fake_orca "$T/fake-orca"
+cp "$T/fake-orca" "$T/bin/orca-ide"
+# What Orca sets as ORCA_CLI_COMMAND in its terminals: a shim named orca.
+cp "$T/fake-orca" "$T/shim/orca"
+# The bare orca — GNOME's screen reader outside an Orca terminal — first in PATH: it must never run.
+cat >"$T/bin/orca" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$@" >"$FAKE/npx-args"
-pwd -P >"$FAKE/npx-cwd"
-printf '%s\n' "${TMPDIR:-}" >"$FAKE/npx-tmpdir"
-echo "$$" >>"$FAKE/browser-pids"
-echo "$$" >"$FAKE/browser-pid"
-exec sleep 300
+echo "bare orca $*" >>"$FAKE/bare-orca"
+exit 1
 EOF
-chmod +x "$T/bin/npx"
+chmod +x "$T/bin/orca"
 export PATH="$T/bin:$PATH" TMPDIR="$T/tmp"
 mode() { printf '%s\n' "$1" >"$FAKE/mode"; }
 calls() { if [ -f "$FAKE/calls" ]; then wc -l <"$FAKE/calls"; else echo 0; fi; }
@@ -271,6 +221,21 @@ tmp_clean() { [ -z "$(ls -A "$T/tmp")" ]; }
 # Both checkouts were clean while the last codex call ran.
 clean_during() { [ ! -s "$FAKE/status" ]; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
+# The owner's tabs and profiles in the fake Orca: a tab of the default profile and one of a profile of the owner's own.
+OWNER_TABS='[{"browserPageId":"owner-1","profileId":"default","url":"https://example.org/"},{"browserPageId":"owner-2","profileId":"owner-work","url":"https://example.org/work"}]'
+OWNER_PROFILES='[{"id":"owner-work","label":"Работа","scope":"isolated"}]'
+mkdir -p "$FAKE/orca"
+printf '%s\n' "$OWNER_TABS" >"$FAKE/orca/tabs"
+printf '%s\n' "$OWNER_PROFILES" >"$FAKE/orca/profiles"
+# orca_left: the fake Orca holds the owner's tabs and profiles, and nothing else: every tab of the run is closed and its
+# profile deleted.
+orca_left() {
+    [ "$(jq -c 'map(del(.split))' "$FAKE/orca/tabs")" = "$(jq -c . <<<"$OWNER_TABS")" ] \
+        && [ "$(jq -c . "$FAKE/orca/profiles")" = "$(jq -c . <<<"$OWNER_PROFILES")" ]
+}
+# orca_calls_of <path>: the calls of the fake Orca made through that path, the arguments only, one per line.
+orca_calls_of() { sed -n "s|^$1 ||p" "$FAKE/orca/calls" 2>/dev/null; }
+no_bare_orca() { [ ! -e "$FAKE/bare-orca" ]; }
 
 # --- the world: a project without a queue config, its worktree, the inputs outside both ------------------------------
 P="$T/main checkout"
@@ -313,6 +278,8 @@ for absent in "CHANGED SECTIONS AND DIAGRAMS" "THE PREVIOUS REPORT" "THE AUTHOR'
 done
 check "both checkouts are clean while codex runs" clean_during
 check "nothing left in the temporary directory" tmp_clean
+check "a review of a document without --pages and --dir runs no Orca command: $(head -n 1 "$FAKE/orca/calls" 2>/dev/null)" \
+    eval '[ ! -s "$FAKE/orca/calls" ] && not contains "$PROMPT_TEXT" "Orca"'
 
 echo "# changes: a next round from a worktree, relative paths, options after the document"
 cd "$T/wt"
@@ -482,7 +449,8 @@ run_aq review-doc --request ../in/request.md -- --draft.md
 check "-- --draft.md: the document, reviewed (exit $CODE: $ERR)" eval '[ "$CODE" = 0 ] && contains "$(cat "$FAKE/stdin")" "THE DOCUMENT (--draft.md)"'
 rm "$T/wt/--draft.md"
 
-# --- --pages: a mock-up reviewed in the browser of the run --------------------------------------------------------------
+
+# --- --pages: a mock-up reviewed in Orca's browser ----------------------------------------------------------------------
 # An invented canvas: two boards in order (one on the second page, a page that fills), a board without its file, a
 # screen the index does not list, a component of a design system (not a screen), notes, a stale support.js of its own,
 # the runtime and the reference of the type. An invented page artifact: index.html.
@@ -517,61 +485,30 @@ pages_shape() {
     awk 'p == "-o" { print "<report>"; p = ""; next } p == "-c" { print "<config>"; p = ""; next }
         p == "-i" { print "<image>"; p = ""; next } { print; p = $0 }' "$FAKE/args" | paste -sd ' ' -
 }
-# conf <key>: the value of -c mcp_servers.agent_queue_browser.<key> in the last codex call.
-conf() { values -c | sed -n "s/^mcp_servers\.agent_queue_browser\.$1=//p"; }
 run_dir() { dirname "$(values -o)"; }
-served() { grep -qxF "$1 $2" "$FAKE/fetched"; }
-# closed <origin>: nothing answers there any more.
-closed() { ! (exec 3<>"/dev/tcp/127.0.0.1/${1##*:}") 2>/dev/null; }
-# stopped: the fake browser of the last run, the local server (its command line names the copy) and the port are gone,
-# nothing left.
-stopped() {
-    [ -s "$FAKE/browser-pid" ] && [ -s "$FAKE/origin" ] && gone "$(cat "$FAKE/browser-pid")" \
-        && ! pgrep -f -- "$T/tmp/tmp" >/dev/null && closed "$(cat "$FAKE/origin")" && tmp_clean
+# The -c settings a run with the browser must get, for the run directory <run>: the sandbox and nothing else.
+sandbox() {
+    printf '%s\n' 'default_permissions="agent_queue_review"' 'permissions.agent_queue_review.extends=":read-only"' \
+        'permissions.agent_queue_review.network.enabled=true' \
+        "permissions.agent_queue_review.filesystem={\"$1/shots\"=\"write\"}" \
+        "shell_environment_policy.set.ORCA_BROWSER_SCREENSHOT_TMPDIR=\"$1/shots\""
 }
-# fresh: no trace of an earlier run of the fakes.
-fresh() { rm -f "$FAKE/browser-pid" "$FAKE/origin" "$FAKE/pid" "$FAKE/fetched" "$FAKE/stdin"; }
-# listener <log> <reply>: a TCP server on a free port of 127.0.0.1 in the background, its port in $FAKE/listener-port,
-# its process id in LISTENER and among the fake browsers (they go at the end); the first line of every request goes to
-# <log>, and <reply> goes back with {target} replaced by the request's path without its first slash.
-LISTENER=""
-listener() {
-    rm -f "$FAKE/listener-port"
-    python3 -I -u -c '
-import socket, sys
-log, reply = sys.argv[1], sys.argv[2]
-server = socket.socket()
-server.bind(("127.0.0.1", 0))
-server.listen(16)
-print(server.getsockname()[1], flush=True)
-while True:
-    client, _ = server.accept()
-    client.settimeout(5)
-    try:
-        request = client.recv(4096).decode(errors="replace")
-    except OSError:
-        request = ""
-    with open(log, "a") as out:
-        out.write(request.split("\r\n")[0] + "\n")
-    path = request.split(" ")[1] if request.count(" ") >= 2 else "/"
-    try:
-        client.sendall(reply.replace("{target}", path[1:]).encode())
-    except OSError:
-        pass
-    client.close()
-' "$1" "$2" >"$FAKE/listener-port" &
-    LISTENER=$!
-    echo "$LISTENER" >>"$FAKE/browser-pids"
-    for _ in $(seq 100); do
-        [ ! -s "$FAKE/listener-port" ] || return 0
-        sleep 0.1
-    done
+# url_path <file:// URL>: the path it names, percent-decoded.
+url_path() { local p="${1#file://}"; printf '%b' "${p//%/\\x}"; }
+# run_tab: the tab and the profile the run had while codex ran — «<page> <profile> <url> <split> <label>».
+run_tab() {
+    jq -r --slurpfile profiles "$FAKE/during-profiles" '.[] | select(.browserPageId | startswith("page-"))
+        | . as $t | [.browserPageId, .profileId, .url, .split,
+            ($profiles[0][] | select(.id == $t.profileId) | .label)] | join(" ")' "$FAKE/during-tabs" 2>/dev/null
 }
-# The forbidden target: a second local server, not allowed. Nothing may reach it.
-listener "$FAKE/forbidden.log" $'HTTP/1.0 200 OK\r\n\r\nforbidden target reached\n'
-cp "$FAKE/listener-port" "$FAKE/forbidden-port"
-: >"$FAKE/forbidden.log"
-FORBIDDEN="$(cat "$FAKE/forbidden-port")"
+# fresh: no trace of an earlier run of the fakes; the Orca of the owner only.
+fresh() {
+    rm -f "$FAKE/pid" "$FAKE/stdin" "$FAKE/during-tabs" "$FAKE/during-profiles" "$FAKE/orca-status" "$FAKE/orca-fail" \
+        "$FAKE/orca/calls" "$FAKE/events"
+    rm -rf "$FAKE/run"
+}
+# The Orca commands codex ran, as the run printed them (their event lines), one per line.
+codex_orca() { jq -r '.item.command' "$FAKE/events" 2>/dev/null | sed -n "s|^/bin/bash -lc '\(.*\)'$|\1|p"; }
 
 echo "# --pages: a Design canvas, from the main checkout, no document"
 cd "$P"
@@ -580,296 +517,60 @@ fresh
 run_aq review-doc --request "$T/in/request.md" --pages "$CANVAS"
 check "exit 0, the report on stdout, nothing on stderr (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
     eval '[ "$CODE" = 0 ] && [ -z "$ERR" ] && [ "$OUT" = "$(printf "Экраны просмотрены.\n\nVERDICT: approve")" ]'
-same "exec --json -s read-only --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5 6 7)-- -" "$(pages_shape)" \
-    "codex exec --json, read-only, ephemeral, in the main checkout, seven -c, no -i without images, no other override"
-same "args command cwd default_tools_approval_mode enabled_tools env startup_timeout_sec" \
-    "$(values -c | sed -n 's/^mcp_servers\.agent_queue_browser\.\([a-z_]*\)=.*/\1/p' | sort | paste -sd ' ' -)" \
-    "every -c is a key of the one MCP server agent_queue_browser: nothing else of the user's config is overridden"
-ORIGIN="$(cat "$FAKE/origin" 2>/dev/null)" || ORIGIN=""
 RUN="$(run_dir)"
-check "the local copy is served on 127.0.0.1: $ORIGIN" eval '[[ "$ORIGIN" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]'
-check "only 127.0.0.1 listens on its port: $(tr '\n' ' ' <"$FAKE/listen")" eval '[ "$(cat "$FAKE/listen")" = "/proc/net/tcp 0100007F" ]'
-same "\"$T/bin/npx\"" "$(conf command)" "the server is npx, the one PATH finds"
-mapfile -t BARGS < <(conf args | jq -r '.[]')
-check "npx -y of a pinned @playwright/mcp, not latest: ${BARGS[*]:0:2}" \
-    eval '[ "${BARGS[0]:-}" = -y ] && [[ "${BARGS[1]:-}" =~ ^@playwright/mcp@[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-same "--headless --isolated --allowed-origins $ORIGIN;https://fonts.googleapis.com;https://fonts.gstatic.com;https://cdnjs.cloudflare.com;https://cdn.jsdelivr.net;https://unpkg.com;https://cdn.tailwindcss.com;https://code.jquery.com --proxy-server $ORIGIN --proxy-bypass <-loopback> --config $RUN/browser/config.json --output-dir $RUN/browser/output" \
-    "${BARGS[*]:2}" "headless, isolated, the local copy and the font and CDN hosts only, every request through the local server (loopback too), its config and output in the temporary directory"
-same '{"browser":{"launchOptions":{"args":["--webrtc-ip-handling-policy=disable_non_proxied_udp","--disable-quic","--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"]}}}' \
-    "$(jq -c . "$FAKE/browser-config.json" 2>/dev/null)" "its config: WebRTC without UDP of its own, no QUIC, no host name resolved by the browser"
-same "python3 -I -u $KIT_ROOT/lib/review-doc-server.py $RUN/pages fonts.googleapis.com:443 fonts.gstatic.com:443 cdnjs.cloudflare.com:443 cdn.jsdelivr.net:443 unpkg.com:443 cdn.tailwindcss.com:443 code.jquery.com:443" \
-    "$(paste -sd ' ' "$FAKE/server-cmdline")" "the local server serves the copy and tunnels only to the font and CDN hosts, on port 443"
-same "\"$RUN/browser\"" "$(conf cwd)" "the server starts in the temporary directory"
-check "its env: the marker of the run, a hex token, not a path; TMPDIR in the temporary directory: $(conf env)" \
-    eval '[[ "$(conf env)" =~ ^\{AGENT_QUEUE_REVIEW_BROWSER=\"[0-9a-f]{32}\",TMPDIR=\"$RUN/b\"\}$ ]]'
-same '"approve"' "$(conf default_tools_approval_mode)" "its tool calls are approved in this run"
-same 120 "$(conf startup_timeout_sec)" "startup_timeout_sec 120"
-TOOLS="$(conf enabled_tools | jq -r '.[]')"
-for tool in browser_run_code_unsafe browser_evaluate browser_file_upload browser_drop; do
-    check "the tools of the browser exclude $tool" eval '[ -n "$TOOLS" ] && not grep -qx "$tool" <<<"$TOOLS"'
-done
-for tool in browser_navigate browser_take_screenshot browser_snapshot browser_resize browser_click browser_type; do
-    check "the tools of the browser include $tool" grep -qx "$tool" <<<"$TOOLS"
-done
-check "the browser started as configured: its arguments, directory and TMPDIR" \
-    eval '[ "$(cat "$FAKE/npx-args")" = "$(printf "%s\n" "${BARGS[@]}")" ] && [ "$(cat "$FAKE/npx-cwd")" = "$RUN/browser" ] && [ "$(cat "$FAKE/npx-tmpdir")" = "$RUN/b" ]'
-check "the screens are served as exported: $(paste -sd ',' "$FAKE/fetched")" \
-    eval 'served 200 project/Main.dc.html && cmp -s "$FAKE/served/project/Main.dc.html" "$CANVAS/project/Main.dc.html" && served 200 project/flows/Pay.dc.html && served 200 project/Extra.dc.html'
-check "a board without its file answers 404" served 404 project/Gone.dc.html
-check "the local server lets nothing else through: the forbidden target plainly, as a WebSocket, by other names and schemes, the server's port by another name or as a tunnel, an allowed host on another port or over http — 403 each: $(paste -sd ',' "$FAKE/forbidden" 2>/dev/null)" \
-    eval '[ "$(grep -c "^403 " "$FAKE/forbidden" 2>/dev/null)" = 9 ] && [ "$(wc -l <"$FAKE/forbidden")" = 9 ]'
-check "the forbidden target got no request: $(head -n 3 "$FAKE/forbidden.log" | paste -sd ',')" eval '[ ! -s "$FAKE/forbidden.log" ]'
-check "support.js next to the screens is the runtime (project/ and project/flows/), the stale one replaced" \
-    eval 'served 200 project/support.js && cmp -s "$FAKE/served/project/support.js" "$CANVAS/artifact-type/dc-runtime.js" && served 200 project/flows/support.js && cmp -s "$FAKE/served/project/flows/support.js" "$CANVAS/artifact-type/dc-runtime.js"'
+same "exec --json --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5)-- -" "$(pages_shape)" \
+    "codex exec --json, ephemeral, in the main checkout, no -s, five -c, no -i without images"
+same "$(sandbox "$RUN")" "$(values -c)" \
+    "the -c settings: the permissions profile agent_queue_review — read-only, the network on, only the screenshots writable — and nothing else of the user's config"
+check "the run directory is in the temporary directory: $RUN" eval '[[ "$RUN" == "$T/tmp/tmp."* ]]'
+check "Orca was asked first (status), then the profile and the tab of the run made: $(orca_calls_of "$T/bin/orca-ide" | head -n 3 | paste -sd '|')" \
+    eval '[ "$(orca_calls_of "$T/bin/orca-ide" | head -n 3 | sed -E "s/(label agent-queue review-doc) tmp\.[^ ]+/\1 <run>/; s/--profile profile-[0-9]+/--profile <profile>/")" = "$(printf "%s\n" "status --json" "tab profile create --label agent-queue review-doc <run> --scope isolated --json" "tab create --url about:blank --profile <profile> --split right --json")" ]'
+# shellcheck disable=SC2034 # read by the checks below (eval)
+read -r TAB_PAGE TAB_PROFILE TAB_URL TAB_SPLIT TAB_LABEL <<<"$(run_tab | head -n 1)" || true
+check "while codex ran: the tab of the run, in its own profile «agent-queue review-doc ${RUN##*/}», about:blank, beside the terminal ($(run_tab | paste -sd ',' -))" \
+    eval '[ "$(run_tab | wc -l)" = 1 ] && [[ "$TAB_PROFILE" == profile-* ]] && [ "$TAB_URL" = about:blank ] && [ "$TAB_SPLIT" = right ] && [ "$TAB_LABEL" = "agent-queue review-doc ${RUN##*/}" ]'
+check "the profile's label names the command and the run" \
+    eval 'jq -e --arg id "$TAB_PROFILE" --arg label "agent-queue review-doc ${RUN##*/}" "any(.[]; .id == \$id and .label == \$label and .scope == \"isolated\")" "$FAKE/during-profiles" >/dev/null'
 prompt
-for want in "1. flows/Pay.dc.html — «Оплата», 1440×900, page «Оплата», expand: fill (a page: 1440 wide, as tall as it grows), interactive — $ORIGIN/project/flows/Pay.dc.html" \
-    "2. Main.dc.html — «Главный», 390×844, page «Поток» — $ORIGIN/project/Main.dc.html" \
-    "3. Gone.dc.html — «Удалённый», 390×844, page «Поток» — no such file in the copy: $ORIGIN/project/Gone.dc.html answers 404" \
+for want in "with the Orca CLI $T/bin/orca-ide. This run" "in Orca's window: page $TAB_PAGE." \
+    "$T/bin/orca-ide goto --page $TAB_PAGE --url <URL> --json" "$T/bin/orca-ide snapshot --page $TAB_PAGE" \
+    "$T/bin/orca-ide viewport --page $TAB_PAGE --width 390 --height 844 --mobile --json" "set it again after each" \
+    "$T/bin/orca-ide screenshot --page $TAB_PAGE --json" "«did not draw a frame»" "$T/bin/orca-ide eval --page $TAB_PAGE" \
+    "say in the report which screens you" "tab create --url <URL> --profile $TAB_PROFILE --split right --json" \
+    "never close a tab or the profile" "run no other Orca command" "not a browser tool of your own, not the owner's Chrome" \
+    "1. flows/Pay.dc.html — «Оплата», 1440×900, page «Оплата», expand: fill (a page: 1440 wide, as tall as it grows), interactive — file://$RUN/pages/project/flows/Pay.dc.html" \
+    "2. Main.dc.html — «Главный», 390×844, page «Поток» — file://$RUN/pages/project/Main.dc.html" \
+    "3. Gone.dc.html — «Удалённый», 390×844, page «Поток» — no such file in the copy: file://$RUN/pages/project/Gone.dc.html does not load" \
     "4. Extra.dc.html — not in project/canvas.json" "A Design canvas «Запись в кофейню», 4 screens in the order of project/canvas.json" \
-    "$(printf 'The notes of the canvas:\n- title, page «Поток»: Запись\n- sticky, page «Оплата»: Оплата картой\n  или наличными\n===== END THE SCREENS =====')"; do
-    check "the prompt lists «${want//$'\n'/ | }»" contains "$PROMPT_TEXT" "$want"
-done
-check "the screens come in the order of canvas.json, then the boards and files it does not order; no component of ds/, no note without text" \
-    eval '[ "$(sed -n "/BEGIN THE SCREENS/,/END THE SCREENS/p" <<<"$PROMPT_TEXT" | grep -oE "^[0-9]+\. [^ ]+" | paste -sd " " -)" = "1. flows/Pay.dc.html 2. Main.dc.html 3. Gone.dc.html 4. Extra.dc.html" ] && not contains "$PROMPT_TEXT" "Button.dc.html" && not contains "$PROMPT_TEXT" "arrow"'
-for want in "the browser of the MCP server agent_queue_browser" "$ORIGIN/" "fonts.googleapis.com, fonts.gstatic.com" \
-    "browser: not the owner's Chrome, not claude.ai, not computer use" "open it with browser_navigate at its URL" \
-    "click through its states and transitions" "also at the phone width 390" "compare it with the neighbouring screens" \
-    "could not open or view is a finding of severity high" "never approve a screen you have not viewed" \
-    "The copy of the artifact's files is in $RUN/pages" "artifact-type/reference/" \
+    "$(printf 'The notes of the canvas:\n- title, page «Поток»: Запись\n- sticky, page «Оплата»: Оплата картой\n  или наличными\n===== END THE SCREENS =====')" \
+    "open it with goto at its URL" "click through its states and transitions" "also at the phone width 390" \
+    "compare it with the neighbouring screens" "could not open or view is a finding of severity high" \
+    "never approve a screen you have not viewed" "The copy of the artifact's files is in $RUN/pages" "artifact-type/reference/" \
     "The export had its own project/support.js, which the runtime replaced" "/_blob/" \
     "whose href starts with / is relative to the canvas root, project/" \
     "contradictions with the owner's request and decisions" "$(cat "$T/in/request.md")" "$(printf 'VERDICT: approve\n')"; do
-    check "the prompt says «${want//$'\n'/ }»" contains "$PROMPT_TEXT" "$want"
+    check "the prompt says «${want//$'\n'/ | }»" contains "$PROMPT_TEXT" "$want"
 done
-for absent in "THE DOCUMENT" "No images" "CHANGED" "THE PREVIOUS REPORT"; do
-    check "no «$absent» without a document, --changed and --previous" \
+check "the screens come in the order of canvas.json, then the boards and files it does not order; no component of ds/, no note without text" \
+    eval '[ "$(sed -n "/BEGIN THE SCREENS/,/END THE SCREENS/p" <<<"$PROMPT_TEXT" | grep -oE "^[0-9]+\. [^ ]+" | paste -sd " " -)" = "1. flows/Pay.dc.html 2. Main.dc.html 3. Gone.dc.html 4. Extra.dc.html" ] && not contains "$PROMPT_TEXT" "Button.dc.html" && not contains "$PROMPT_TEXT" "arrow"'
+for absent in "THE DOCUMENT" "No images" "CHANGED" "THE PREVIOUS REPORT" "127.0.0.1" "MCP" "headless" "browser_navigate"; do
+    check "no «$absent» without a document, --changed and --previous, nor of the old browser" \
         eval 'contains "$PROMPT_TEXT" "BEGIN THE SCREENS" && not contains "$PROMPT_TEXT" "$absent"'
 done
+check "the screens are the files of the copy as exported, at their file:// URLs" \
+    eval 'cmp -s "$FAKE/run/pages/project/Main.dc.html" "$CANVAS/project/Main.dc.html" && cmp -s "$FAKE/run/pages/project/flows/Pay.dc.html" "$CANVAS/project/flows/Pay.dc.html" && [ "$(url_path "file://$RUN/pages/project/Extra.dc.html")" = "$RUN/pages/project/Extra.dc.html" ] && [ -f "$FAKE/run/pages/project/Extra.dc.html" ] && [ ! -e "$FAKE/run/pages/project/Gone.dc.html" ]'
+check "support.js next to the screens is the runtime (project/ and project/flows/), the stale one replaced" \
+    eval 'cmp -s "$FAKE/run/pages/project/support.js" "$CANVAS/artifact-type/dc-runtime.js" && cmp -s "$FAKE/run/pages/project/flows/support.js" "$CANVAS/artifact-type/dc-runtime.js"'
+check "the directory of the screenshots is there, empty, for this run only" eval '[ -d "$FAKE/run/shots" ] && [ -z "$(ls -A "$FAKE/run/shots")" ]'
+check "codex opened each screen with goto in the tab of the run: $(codex_orca | grep -c ' goto ') goto" \
+    eval '[ "$(codex_orca | grep -c " goto --page $TAB_PAGE --url file://$RUN/pages/project/")" = 4 ]'
 check "both checkouts are clean while codex runs" clean_during
 check "reviewed, and the canvas exported is unchanged" eval '[ "$CODE" = 0 ] && [ "$(fingerprint "$CANVAS")" = "$CANVAS_PRINT" ]'
-check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
-
-# serve <arguments...>: lib/review-doc-server.py alone in the background, its log in $FAKE/server-alone.log; SERVER_PID,
-# and SERVER_PORT once it listens (empty when it does not).
-serve() {
-    python3 -I -u "$KIT_ROOT/lib/review-doc-server.py" "$@" >"$FAKE/server-alone.out" 2>"$FAKE/server-alone.log" &
-    SERVER_PID=$!
-    echo "$SERVER_PID" >>"$FAKE/browser-pids"
-    SERVER_PORT=""
-    for _ in $(seq 100); do
-        SERVER_PORT="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([0-9][0-9]*\)$/\1/p' "$FAKE/server-alone.out" 2>/dev/null)"
-        [ -z "$SERVER_PORT" ] || return 0
-        sleep 0.1
-    done
-}
-# response <port> <request line>: the whole answer of the server on 127.0.0.1:<port> to the request, without CR.
-response() {
-    local answer
-    answer="$({ exec 3<>"/dev/tcp/127.0.0.1/$1" && printf '%s\r\nHost: 127.0.0.1:%s\r\n\r\n' "$2" "$1" >&3 \
-        && timeout 5 cat <&3; } 2>/dev/null)" || true
-    printf '%s\n' "${answer//$'\r'/}"
-}
-
-echo "# --pages: the local server is the browser's proxy — a redirect's next hop and a WebSocket are asked for like any request"
-# The server alone, with an allowed host of the test's own: a stand-in for a CDN (plain HTTP inside the tunnel) that
-# redirects every request to the URL its path names.
-: >"$FAKE/cdn.log"
-listener "$FAKE/cdn.log" $'HTTP/1.0 302 Found\r\nLocation: {target}\r\n\r\n'
-CDN="$(cat "$FAKE/listener-port")" CDN_PID="$LISTENER"
-serve "$PAGE" "127.0.0.1:$CDN"
-PROXY="$SERVER_PORT" PROXY_PID="$SERVER_PID"
-# through <request line> [<request>]: the request line sent to the local server as a browser sends it, then, when it is
-# a CONNECT let through, <request> inside the tunnel; prints the status line of each answer and the Location of the
-# second.
-through() {
-    local line host="${1#* }"
-    host="${host%% *}"
-    host="${host#*://}"
-    host="${host%%/*}"
-    exec 3<>"/dev/tcp/127.0.0.1/$PROXY"
-    printf '%s\r\nHost: %s\r\n\r\n' "$1" "$host" >&3
-    IFS= read -r line <&3 || line=""
-    printf '%s\n' "${line%$'\r'}"
-    if [ -n "${2:-}" ] && [[ "$line" == "HTTP/1."?" 200 "* ]]; then
-        while IFS= read -r line <&3 && [ "$line" != $'\r' ]; do :; done
-        printf '%s\r\n\r\n' "$2" >&3
-        sed -n '1s/\r$//p; s/^Location: \(.*\)\r$/\1/p' <&3
-    fi
-    exec 3<&-
-}
-answer="$(through "GET http://127.0.0.1:$PROXY/index.html HTTP/1.1")" || answer=""
-check "its own origin, asked for as of a proxy: 200 ($answer)" contains "$answer" " 200 "
-for target in http https; do
-    answer="$(through "CONNECT 127.0.0.1:$CDN HTTP/1.1" "GET /$target://127.0.0.1:$FORBIDDEN/hop HTTP/1.0")" || answer=""
-    same "$(printf 'HTTP/1.0 200 Connection established\nHTTP/1.0 302 Found\n%s://127.0.0.1:%s/hop' "$target" "$FORBIDDEN")" \
-        "$answer" "a CONNECT to an allowed host:port is tunnelled; that host redirects to the forbidden target over $target"
-done
-answer="$(through "GET http://127.0.0.1:$FORBIDDEN/hop HTTP/1.1")" || answer=""
-check "the next hop over http, asked for as the browser does after the redirect: 403 ($answer)" contains "$answer" " 403 Blocked by agent-queue review-doc"
-answer="$(through "CONNECT 127.0.0.1:$FORBIDDEN HTTP/1.1" "GET /hop HTTP/1.0")" || answer=""
-check "the next hop over https, and a WebSocket to the forbidden target (both a CONNECT): 403, no tunnel ($answer)" \
-    eval '[ "$(wc -l <<<"$answer")" = 1 ] && contains "$answer" " 403 Blocked by agent-queue review-doc"'
-check "the forbidden target got no request: $(head -n 3 "$FAKE/forbidden.log" | paste -sd ',')" eval '[ ! -s "$FAKE/forbidden.log" ]'
-same "$(printf 'GET /http://127.0.0.1:%s/hop HTTP/1.0\nGET /https://127.0.0.1:%s/hop HTTP/1.0' "$FORBIDDEN" "$FORBIDDEN")" \
-    "$(cat "$FAKE/cdn.log")" "the allowed host got the two requests sent through the tunnel"
-check "the refused requests are logged as blocked" eval '[ "$(grep -c "^blocked " "$FAKE/server-alone.log" 2>/dev/null)" = 2 ]'
-kill "$PROXY_PID" "$CDN_PID" 2>/dev/null || true
-wait "$PROXY_PID" "$CDN_PID" 2>/dev/null || true
-
-echo "# --pages: the local server serves only the files of its directory and follows no symbolic link, one put there later too"
-# Outside the directory served, a file with a line of its own; inside, links to it and to its directory (absolute and
-# relative), a link inside, and a pipe.
-SERVED="$T/served" OUTSIDE="$T/outside"
-mkdir -p "$SERVED/sub" "$OUTSIDE"
-printf 'line from outside the copy\n' >"$OUTSIDE/private.txt"
-printf '<p>Запись</p>\n' >"$SERVED/index.html"
-printf 'file of the copy\n' >"$SERVED/real.txt"
-printf 'file of the copy, in sub\n' >"$SERVED/sub/real.txt"
-ln -s "$OUTSIDE/private.txt" "$SERVED/file-link"
-ln -s "$OUTSIDE" "$SERVED/dir-link"
-ln -s ../outside/private.txt "$SERVED/relative-link"
-ln -s real.txt "$SERVED/inner-link"
-mkfifo "$SERVED/pipe"
-mkdir -p "$SERVED/bad/index.html"
-serve "$SERVED"
-# unseen <path>: the server answers 404 for <path>, asked for as a path and as a proxy's absolute URL, with nothing from
-# outside.
-unseen() {
-    local answer
-    for answer in "$(response "$SERVER_PORT" "GET $1 HTTP/1.1")" \
-        "$(response "$SERVER_PORT" "GET http://127.0.0.1:$SERVER_PORT$1 HTTP/1.1")"; do
-        [[ "$answer" == "HTTP/1.0 404 "* ]] && not contains "$answer" "line from outside the copy" || return 1
-    done
-}
-for want in "/|<p>Запись</p>" "/real.txt|file of the copy" "/sub/real.txt|file of the copy, in sub"; do
-    check "${want%%|*} is served: 200 and its file" eval '[[ "$(response "$SERVER_PORT" "GET ${want%%|*} HTTP/1.1")" == "HTTP/1.0 200 "*"${want#*|}" ]]'
-done
-check "a directory without its slash is redirected to it" \
-    eval '[[ "$(response "$SERVER_PORT" "GET /sub HTTP/1.1")" == "HTTP/1.0 301 "*"Location: /sub/"* ]]'
-check "a directory without index.html is not listed: 404" eval '[[ "$(response "$SERVER_PORT" "GET /sub/ HTTP/1.1")" == "HTTP/1.0 404 "* ]]'
-for path in /file-link /dir-link/private.txt /relative-link /inner-link /pipe /../outside/private.txt \
-    /%2e%2e/outside/private.txt; do
-    check "$path: 404, as a path and through the proxy, nothing from outside" unseen "$path"
-done
-# Links put in place of a file and of a directory after the server started and served them.
-rm "$SERVED/real.txt"
-ln -s "$OUTSIDE/private.txt" "$SERVED/real.txt"
-rm -r "$SERVED/sub"
-ln -s "$OUTSIDE" "$SERVED/sub"
-for path in /real.txt /sub/private.txt; do
-    check "$path, made a link after the server served it: 404, as a path and through the proxy, nothing from outside" unseen "$path"
-done
-check "the server still serves" eval '[[ "$(response "$SERVER_PORT" "GET /index.html HTTP/1.1")" == "HTTP/1.0 200 "* ]]'
-# A directory named index.html, asked for again and again: each answer is 404 and the server keeps no descriptor.
-descriptors() { find "/proc/$SERVER_PID/fd" -mindepth 1 2>/dev/null | wc -l; }
-BEFORE_FDS="$(descriptors)"
-ANSWERS=""
-for _ in 1 2 3 4 5 6; do
-    for request in "GET /bad/" "HEAD /bad/" "GET http://127.0.0.1:$SERVER_PORT/bad/" "HEAD http://127.0.0.1:$SERVER_PORT/bad/"; do
-        ANSWERS+="$(response "$SERVER_PORT" "$request HTTP/1.1" | head -n 1)"$'\n'
-    done
-done
-for _ in $(seq 20); do
-    [ "$(descriptors)" != "$BEFORE_FDS" ] || break
-    sleep 0.1
-done
-check "/bad/ with a directory index.html: 404 to GET and HEAD, by path and through the proxy, 24 times of 24: $(sort <<<"$ANSWERS" | uniq -c | paste -sd ',')" \
-    eval '[ "$(grep -c "^HTTP/1.0 404 " <<<"$ANSWERS")" = 24 ]'
-check "after them the server holds as many descriptors as before ($BEFORE_FDS before, $(descriptors) after)" \
-    eval '[ "$(descriptors)" = "$BEFORE_FDS" ]'
-check "the server still serves" eval '[[ "$(response "$SERVER_PORT" "GET /index.html HTTP/1.1")" == "HTTP/1.0 200 "* ]]'
-kill "$SERVER_PID" 2>/dev/null || true
-wait "$SERVER_PID" 2>/dev/null || true
-
-echo "# --pages: a connection or tunnel through which nothing moves is dropped at the deadline, and the server goes on"
-# Two allowed hosts of the test's own: a sink, which takes connections and never reads, and a flood, which writes
-# without end.
-rm -f "$FAKE/ends-ports"
-python3 -I -u -c '
-import socket, threading
-def pour(client):
-    try:
-        while True:
-            client.sendall(b"x" * 65536)
-    except OSError:
-        pass
-def end(flood):
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen(8)
-    def run():
-        held = []
-        while True:
-            client, _ = server.accept()
-            held.append(client)
-            if flood:
-                threading.Thread(target=pour, args=(client,), daemon=True).start()
-    threading.Thread(target=run, daemon=True).start()
-    return server.getsockname()[1]
-print(end(False), end(True), flush=True)
-threading.Event().wait()
-' >"$FAKE/ends-ports" &
-ENDS_PID=$!
-echo "$ENDS_PID" >>"$FAKE/browser-pids"
-for _ in $(seq 100); do
-    [ ! -s "$FAKE/ends-ports" ] || break
-    sleep 0.1
-done
-read -r SINK FLOOD <"$FAKE/ends-ports" || true
-serve --idle 1 "$PAGE" "127.0.0.1:$SINK" "127.0.0.1:$FLOOD"
-# load: the threads and the sockets of the server.
-load() { printf '%s threads, %s sockets' "$(find "/proc/$SERVER_PID/task" -mindepth 1 -maxdepth 1 | wc -l)" \
-    "$(find "/proc/$SERVER_PID/fd" -lname 'socket:*' 2>/dev/null | wc -l)"; }
-IDLE_LOAD="$(load)"
-# Three connections: a tunnel into the sink, written until it takes no more and then closed; a tunnel from the flood,
-# never read; a connection that sends nothing. The last two stay open until the client is stopped.
-rm -f "$FAKE/tunnels"
-python3 -I -u -c '
-import socket, sys, time
-port, sink, flood = sys.argv[1:4]
-def tunnel(target):
-    client = socket.create_connection(("127.0.0.1", int(port)))
-    client.sendall(f"CONNECT 127.0.0.1:{target} HTTP/1.1\r\nHost: 127.0.0.1:{target}\r\n\r\n".encode())
-    reply = b""
-    while b"\r\n\r\n" not in reply:
-        reply += client.recv(1)
-    return client, reply.split(b" ")[1].decode()
-into, status = tunnel(sink)
-into.setblocking(False)
-sent, moved = 0, time.monotonic()
-while time.monotonic() - moved < 0.5:
-    try:
-        sent += into.send(b"y" * 65536)
-        moved = time.monotonic()
-    except BlockingIOError:
-        time.sleep(0.02)
-into.close()
-print("sink", status, sent)
-out, status = tunnel(flood)
-print("flood", status)
-silent = socket.create_connection(("127.0.0.1", int(port)))
-print("ready", flush=True)
-time.sleep(60)
-' "$SERVER_PORT" "$SINK" "$FLOOD" >"$FAKE/tunnels" 2>/dev/null &
-CLIENTS=$!
-echo "$CLIENTS" >>"$FAKE/browser-pids"
-for _ in $(seq 100); do
-    ! grep -q '^ready$' "$FAKE/tunnels" 2>/dev/null || break
-    sleep 0.1
-done
-BUSY_LOAD="$(load)"
-for _ in $(seq 60); do
-    [ "$(load)" != "$IDLE_LOAD" ] || break
-    sleep 0.1
-done
-check "the sink took data until it stopped, the flood answered: $(paste -sd ',' "$FAKE/tunnels" 2>/dev/null)" \
-    eval '[ "$(awk "\$1 == \"sink\" && \$2 == 200 && \$3 > 1000000" "$FAKE/tunnels" | wc -l)" = 1 ] && grep -qx "flood 200" "$FAKE/tunnels"'
-check "with the three connections the server holds more than when idle ($IDLE_LOAD; $BUSY_LOAD)" [ "$BUSY_LOAD" != "$IDLE_LOAD" ]
-check "within 6 s of --idle 1 the server is back to its idle load, the clients still connected ($(load); idle: $IDLE_LOAD)" \
-    eval '[ "$(load)" = "$IDLE_LOAD" ] && kill -0 "$CLIENTS"'
-check "the server still serves" eval '[[ "$(response "$SERVER_PORT" "GET /index.html HTTP/1.1")" == "HTTP/1.0 200 "* ]]'
-kill "$SERVER_PID" "$CLIENTS" "$ENDS_PID" 2>/dev/null || true
-wait "$SERVER_PID" "$CLIENTS" "$ENDS_PID" 2>/dev/null || true
+check "after success: every tab of the run closed — its own, the one codex opened in its profile and the one without it —, then its profile deleted; the owner's tabs and profiles untouched" orca_left
+check "the tabs went before the profile: $(orca_calls_of "$T/bin/orca-ide" | grep -E '^tab (close|profile delete)' | sed 's/ --json//' | paste -sd ',')" \
+    eval '[ "$(orca_calls_of "$T/bin/orca-ide" | grep -E "^tab (close|profile delete)" | tail -n 1)" = "tab profile delete --profile $TAB_PROFILE --json" ] && [ "$(orca_calls_of "$T/bin/orca-ide" | grep -c "^tab close ")" = 3 ]'
+check "the owner's tabs were never closed" not grep -qE 'tab close --page owner-' "$FAKE/orca/calls"
+check "nothing left in the temporary directory; the bare orca never ran" eval 'tmp_clean && no_bare_orca'
 
 echo "# --pages: a page artifact with its document, an image and a next round, from a worktree"
 cd "$T/wt"
@@ -879,14 +580,14 @@ run_aq review-doc ../in/plan.md ../in/flow.png --pages ../in/page --request ../i
     --previous ../in/previous.md --answers ../in/answers.md --timeout 30
 check "exit 4, the report on stdout (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
     eval '[ "$CODE" = 4 ] && [ -z "$ERR" ] && [ "$OUT" = "$(printf "1. high: экран оплаты обрезан на 390.\n\nVERDICT: changes")" ]'
-same "exec --json -s read-only --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5 6 7)-i <image> -- -" \
+RUN="$(run_dir)"
+same "exec --json --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5)-i <image> -- -" \
     "$(pages_shape)" "from a worktree: -C is the main checkout, the image after the -c settings"
 check "the image is attached" cmp -s "$FAKE/images/1" "$T/in/flow.png"
 check "--timeout 30 is the time limit" contains "$(cat "$FAKE/parent")" "timeout --kill-after=10 30 codex exec "
-ORIGIN="$(cat "$FAKE/origin" 2>/dev/null)" || ORIGIN=""
-check "index.html is served as exported" eval 'served 200 index.html && cmp -s "$FAKE/served/index.html" "$PAGE/index.html"'
+check "index.html is the file of the copy as exported" cmp -s "$FAKE/run/pages/index.html" "$PAGE/index.html"
 prompt
-for want in "A page artifact: index.html at $ORIGIN/index.html — view it at the width 1440 and at the phone width 390." \
+for want in "A page artifact: index.html at file://$RUN/pages/index.html — view it at the width 1440 and at the phone width 390." \
     "THE DOCUMENT (plan.md)" "$(cat "$T/in/plan.md")" "1. flow.png" "CHANGED SCREENS, SECTIONS AND DIAGRAMS" \
     "Review only the changed screens, sections and diagrams" "every changed screen in the browser" \
     "$(cat "$T/in/changed.md")" "$(cat "$T/in/previous.md")" "$(cat "$T/in/answers.md")" "Check every previous finding"; do
@@ -896,36 +597,104 @@ check "no canvas words for a page artifact" \
     eval 'contains "$PROMPT_TEXT" "A page artifact:" && not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "support.js"'
 check "from a worktree: both checkouts are clean while codex runs" clean_during
 check "reviewed, and the page exported is unchanged" eval '[ "$CODE" = 4 ] && [ "$(fingerprint "$PAGE")" = "$PAGE_PRINT" ]'
-check "after exit 4: the browser and the local server stopped, the port closed, nothing left" stopped
+check "after exit 4: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
+
+echo "# --pages in an Orca terminal: ORCA_CLI_COMMAND is the Orca CLI"
+mode browse
+fresh
+ORCA_CLI_COMMAND="$T/shim/orca" run_aq review-doc --request ../in/request.md --pages ../in/page
+prompt
+check "exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
+check "the prompt names ORCA_CLI_COMMAND as the Orca CLI" contains "$PROMPT_TEXT" "with the Orca CLI $T/shim/orca. This run"
+check "every Orca call went through ORCA_CLI_COMMAND — the command's and codex's —, none through orca-ide or the bare orca" \
+    eval '[ -s "$FAKE/orca/calls" ] && [ "$(grep -vc "^$T/shim/orca " "$FAKE/orca/calls")" = 0 ] && no_bare_orca'
+check "codex's goto is the one of ORCA_CLI_COMMAND, and counted" eval 'codex_orca | grep -q "^$T/shim/orca goto --page "'
+check "everything of the run closed" eval 'orca_left && tmp_clean'
+
+echo "# --pages with Orca's shim in HOME, which bin/agent-queue puts first on PATH: without ORCA_CLI_COMMAND, orca-ide"
+mkdir -p "$HOME/.config/orca/linux-orca-cli-shim"
+cp "$T/fake-orca" "$HOME/.config/orca/linux-orca-cli-shim/orca"
+mode browse
+fresh
+run_aq review-doc --request ../in/request.md --pages ../in/page
+prompt
+check "exit 0, the prompt names orca-ide as the Orca CLI, not the shim (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 0 ] && contains "$PROMPT_TEXT" "with the Orca CLI $T/bin/orca-ide. This run"'
+check "every Orca call went through orca-ide — the command's and codex's —, none through the shim or the bare orca" \
+    eval '[ -s "$FAKE/orca/calls" ] && [ "$(grep -vc "^$T/bin/orca-ide " "$FAKE/orca/calls")" = 0 ] && no_bare_orca'
+check "everything of the run closed" eval 'orca_left && tmp_clean'
+rm -rf "$HOME/.config/orca"
 
 echo "# --pages: no approve without viewing"
-for case in "no-browser|made no call of the review browser agent_queue_browser: the browser did not start" \
-    "elsewhere|opened the local copy (3 calls, none a completed browser_navigate to http://127.0.0.1:"; do
+for case in "no-browser|ran no command of the Orca CLI $T/bin/orca-ide: it did not use Orca's browser" \
+    "elsewhere|no command of the Orca CLI opened the copy (4 Orca commands, none a goto --url or tab create --url to file://$T/tmp/tmp."; do
     mode "${case%%|*}"
     fresh
     run_aq review-doc --request ../in/request.md --pages ../in/page --output "$T/elsewhere/unseen.md"
     check "${case%%|*}: exit 1, the reason on stderr, though the report says approve; nothing on stdout or in --output (exit $CODE: $(head -n 1 <<<"$ERR"))" \
         eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen.md" ] && contains "$ERR" "${case#*|}" && contains "$ERR" "VERDICT: approve"'
-    check "${case%%|*}: refused for the reason above, nothing left in the temporary directory" \
-        eval 'contains "$ERR" "${case#*|}" && tmp_clean'
+    check "${case%%|*}: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
 done
-check "elsewhere: the browser and the local server stopped, the port closed" stopped
 
-echo "# --pages: codex failing, the time limit and a signal stop the browser and the server too"
+echo "# --pages: the main checkout changed while codex ran — the review is not used"
+for case in "browse-untracked|?? stray.txt" "browse-commit|HEAD "; do
+    mode "${case%%|*}"
+    fresh
+    run_aq review-doc --request ../in/request.md --pages ../in/page --output "$T/elsewhere/changed.md"
+    check "${case%%|*}: exit 1, nothing on stdout or in --output, the change named (exit $CODE: $(head -n 2 <<<"$ERR" | paste -sd ' '))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/changed.md" ] && contains "$ERR" "the main checkout $MAIN changed while Codex ran" && contains "$ERR" "${case#*|}"'
+    check "${case%%|*}: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
+done
+rm -f "$P/stray.txt"
+git -C "$P" reset -q --hard HEAD~1
+
+echo "# --pages: Orca not there or refusing — exit 1 with the reason, codex not run"
+mode browse
+# orca_refused <name> <want> [<status> [<fail>]]: a run with the fake Orca answering status <status> and failing <fail>.
+orca_refused() {
+    local name="$1" want="$2" before
+    fresh
+    [ -z "${3:-}" ] || printf '%s\n' "$3" >"$FAKE/orca-status"
+    [ -z "${4:-}" ] || printf '%s\n' "$4" >"$FAKE/orca-fail"
+    before="$(calls)"
+    run_aq review-doc --request ../in/request.md --pages ../in/page
+    check "$name: exit 1, «$want», codex not run, no profile or tab left, nothing written (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "$want" && [ "$(calls)" = "$before" ] && orca_left && tmp_clean'
+}
+orca_refused "Orca not running" "Orca does not answer (orca status: app running: false, runtime: not_running)" down
+orca_refused "Orca without its desktop window" "Orca has no desktop window (orca status: desktopWindowStatus unavailable)" headless
+orca_refused "the connection to Orca refused" "runtime_access_denied: Permission denied connecting to Orca (EPERM)." denied
+orca_refused "the Orca CLI not ready, its words on stderr only" "failed (exit 1): Orca CLI is not ready; reopen Orca or register the CLI again." not-ready
+orca_refused "no profile" "Orca could not create the browser profile of this run: profile_error" ok "profile create|profile_error"
+orca_refused "no tab: the browser host away" "Orca could not open the tab of this run in its browser: browser_host_unavailable" \
+    ok "tab create|browser_host_unavailable"
+check "no tab: the profile made before the refusal was deleted" \
+    eval 'grep -q "tab profile create" "$FAKE/orca/calls" && grep -q "tab profile delete --profile profile-" "$FAKE/orca/calls"'
+
+echo "# --pages: warnings of the Orca CLI on stderr do not spoil its answers"
+mode browse
+fresh
+touch "$FAKE/orca-noise"
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "every Orca call warns on stderr: exit 0 all the same, the run's tab and profile closed (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && not contains "$ERR" "Warning" && orca_left && tmp_clean'
+rm -f "$FAKE/orca-noise"
+
+echo "# --pages: codex failing, the time limit and a signal close the tabs and the profile of the run too"
 mode browse-fail
 fresh
 run_aq review-doc --request ../in/request.md --pages ../in/canvas
 check "codex failing: exit 1, its code and last output on stderr (exit $CODE: $(head -n 1 <<<"$ERR"))" \
     eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "codex failed (exit 3)" && contains "$ERR" "stream disconnected"'
-check "after an error: the browser and the local server stopped, the port closed, nothing left" stopped
+check "after an error: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
 mode browse-hang
 fresh
 started=$SECONDS
 run_aq review-doc --request ../in/request.md --pages ../in/canvas --timeout 2
 check "--timeout 2: exit 1 within seconds, the limit named (exit $CODE after $((SECONDS - started)) s: $(head -n 1 <<<"$ERR"))" \
     eval '[ "$CODE" = 1 ] && [ $((SECONDS - started)) -lt 30 ] && contains "$ERR" "did not finish within 2 s"'
-check "after --timeout: codex, the browser and the local server stopped, the port closed, nothing left" \
-    eval '[ -s "$FAKE/pid" ] && gone "$(cat "$FAKE/pid")" && stopped'
+check "after --timeout: codex stopped, every tab of the run closed — those codex opened too —, its profile deleted, nothing left" \
+    eval '[ -s "$FAKE/pid" ] && gone "$(cat "$FAKE/pid")" && grep -q "^tab create --url file://" <(orca_calls_of "$T/bin/orca-ide") && orca_left && tmp_clean'
 fresh
 bash "$AQ" review-doc --request ../in/request.md --pages ../in/canvas >"$T/signal.out" 2>"$T/signal.err" &
 aq=$!
@@ -938,8 +707,22 @@ kill -TERM "$aq" 2>/dev/null || true
 wait "$aq" || CODE=$?
 check "TERM while codex runs: exit 1, «interrupted» (exit $CODE: $(cat "$T/signal.err"))" \
     eval '[ "$CODE" = 1 ] && [ ! -s "$T/signal.out" ] && grep -q interrupted "$T/signal.err"'
-check "after a signal: codex, the browser and the local server stopped, the port closed, nothing left, the canvas unchanged" \
-    eval '[ -s "$FAKE/pid" ] && gone "$(cat "$FAKE/pid")" && stopped && [ "$(fingerprint "$CANVAS")" = "$CANVAS_PRINT" ]'
+check "after a signal: codex stopped, every tab of the run closed, its profile deleted, nothing left, the canvas unchanged" \
+    eval '[ -s "$FAKE/pid" ] && gone "$(cat "$FAKE/pid")" && orca_left && tmp_clean && [ "$(fingerprint "$CANVAS")" = "$CANVAS_PRINT" ]'
+
+echo "# --pages: a tab of the run Orca does not close keeps the profile, and the command says so"
+mode browse
+fresh
+printf '%s\n' "tab close --page page-|tab_busy" >"$FAKE/orca-fail"
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "the review stands (exit $CODE), a warning names the tabs left open and the profile kept: $(grep WARNING <<<"$ERR" | head -n 1)" \
+    eval '[ "$CODE" = 0 ] && contains "$ERR" "tabs of the browser profile of this review are still open in Orca" && contains "$OUT" "VERDICT: approve"'
+check "the profile was not deleted with its tabs open (Orca would hand them to the owner's default profile)" \
+    eval 'not grep -q "tab profile delete" "$FAKE/orca/calls" && [ "$(jq "[.[] | select(.profileId | startswith(\"profile-\"))] | length" "$FAKE/orca/tabs")" -ge 1 ]'
+# The fake Orca back to the owner's: what this scenario left goes.
+printf '%s\n' "$OWNER_TABS" >"$FAKE/orca/tabs"
+printf '%s\n' "$OWNER_PROFILES" >"$FAKE/orca/profiles"
+rm -f "$FAKE/orca-fail"
 
 echo "# --pages: a wrong directory, codex not run"
 mode browse
@@ -956,16 +739,16 @@ ln -s "$T/in/request.md" "$T/in/linked/request.md"
 cp "$PAGE/index.html" "$T/in/locked/"
 printf 'secret' >"$T/in/locked/draft.html"
 chmod 000 "$T/in/locked/draft.html"
+fresh
 refused "the --pages directory ../in/none does not exist" --request ../in/request.md --pages ../in/none
 refused "--pages ../in/plan.md is not a directory" --request ../in/request.md --pages ../in/plan.md
 refused "the --pages directory ../in/empty is empty" --request ../in/request.md --pages ../in/empty
 refused "is neither a Design canvas (project/canvas.json) nor a page artifact (index.html)" --request ../in/request.md --pages ../in/notes
 refused "without artifact-type/dc-runtime.js" --request ../in/request.md --pages ../in/no-runtime
 refused "is not a canvas index" --request ../in/request.md --pages ../in/bad-index
-refused "has no screen" --request ../in/request.md --pages ../in/blank
-refused "has request.md, which is neither a file nor a directory" --request ../in/request.md --pages ../in/linked
 [ "$(id -u)" = 0 ] || refused "has draft.html, which cannot be read" --request ../in/request.md --pages ../in/locked
 chmod 644 "$T/in/locked/draft.html"
+refused "has request.md, which is neither a file nor a directory" --request ../in/request.md --pages ../in/linked
 refused "--pages is given twice" --request ../in/request.md --pages ../in/page --pages ../in/canvas
 mkdir "$P/mock" "$T/wt/mock"
 cp "$PAGE/index.html" "$P/mock/"
@@ -975,6 +758,10 @@ for inside in "$P/mock" "$T/wt/mock" "$T/elsewhere/mock-alias" "$T/elsewhere/../
     refused "is inside the checkout" --request ../in/request.md --pages "$inside"
 done
 rm -r "$P/mock" "$T/wt/mock"
+check "no refusal of the directory asked Orca anything" eval '[ ! -s "$FAKE/orca/calls" ] && orca_left'
+# A canvas without a screen is found only once Orca answered: refused before the profile is made.
+refused "has no screen" --request ../in/request.md --pages ../in/blank
+check "a canvas without a screen: no profile made, nothing left in Orca" eval 'not grep -q "tab profile create" "$FAKE/orca/calls" && orca_left'
 
 echo "# --pages: an export that changes while it is copied — a link in the copy — is refused, codex not run"
 # cp of this scenario: the real one, then, when it has made the copy of --pages, a link out of the copy — as if the
@@ -986,47 +773,24 @@ cat >"$T/racing-cp/cp" <<EOF
 case "\${*: -1}" in */pages | */folder) ln -s "$T/in/request.md" "\${*: -1}/late-link" ;; esac
 EOF
 chmod +x "$T/racing-cp/cp"
+fresh
 # shellcheck disable=SC2034 # read by the check below (eval)
 before="$(calls)"
 PATH="$T/racing-cp:$PATH" run_aq review-doc --request ../in/request.md --pages ../in/page
 check "exit 1, «changed while it was copied: late-link», codex not run, nothing left (exit $CODE: $ERR)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "changed while it was copied: late-link is neither a file nor a directory" && [ "$(calls)" = "$before" ] && tmp_clean'
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "changed while it was copied: late-link is neither a file nor a directory" && [ "$(calls)" = "$before" ] && tmp_clean && orca_left'
 check "the page exported is unchanged" eval '[ "$(fingerprint "$PAGE")" = "$PAGE_PRINT" ]'
 
-echo "# --pages: a TMPDIR too long for the browser's socket; fine without --pages"
-LONG="$T/elsewhere/a-temporary-directory-too-long-for-a-socket"
+echo "# --pages: a long TMPDIR is fine — no socket of a browser of the kit's own in it any more"
+LONG="$T/elsewhere/a-temporary-directory-much-longer-than-forty-six-characters-of-old"
 mkdir "$LONG"
-before="$(calls)"
-run_tmpdir "$LONG" review-doc --request ../in/request.md --pages ../in/page
-check "TMPDIR of ${#LONG} characters with --pages: exit 1, «too long», codex not run, nothing written (exit $CODE: $ERR)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "is too long for the review browser" && [ "$(calls)" = "$before" ] && [ -z "$(ls -A "$LONG")" ]'
-mode approve
-run_tmpdir "$LONG" review-doc --request ../in/request.md ../in/plan.md
-check "the same TMPDIR without --pages: exit 0, nothing left (exit $CODE${ERR:+: $ERR})" eval '[ "$CODE" = 0 ] && [ -z "$(ls -A "$LONG")" ]'
-
-echo "# --pages: the cleanup stops the processes of this run's browser and no other"
-# Processes the command did not start, each leading a process group of its own, which must outlive it: one with a
-# variable that a line of TMPDIR spells, one with the marker variable of another run.
-NL_TMP="$T/n"$'\n'"AQ_UNRELATED=1"$'\n'"x"
-mkdir -p "$NL_TMP"
-AQ_UNRELATED=1 setsid sleep 300 &
-UNRELATED=$!
-AGENT_QUEUE_REVIEW_BROWSER=0123456789abcdef0123456789abcdef setsid sleep 300 &
-OTHER_RUN=$!
-echo "$UNRELATED $OTHER_RUN" >>"$FAKE/browser-pids"
 mode browse
 fresh
-run_tmpdir "$NL_TMP" review-doc --request ../in/request.md --pages ../in/page
-check "a TMPDIR with the line AQ_UNRELATED=1: reviewed, exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
-check "the browser of the run stopped, the port closed, nothing left in that TMPDIR" \
-    eval '[ -s "$FAKE/browser-pid" ] && gone "$(cat "$FAKE/browser-pid")" && closed "$(cat "$FAKE/origin")" && [ -z "$(ls -A "$NL_TMP")" ]'
-check "a process with AQ_UNRELATED=1 in its environment lives on" kill -0 "$UNRELATED"
-check "a process with the marker variable of another run lives on" kill -0 "$OTHER_RUN"
-kill "$UNRELATED" "$OTHER_RUN" 2>/dev/null || true
-wait "$UNRELATED" "$OTHER_RUN" 2>/dev/null || true
-rm -r "$NL_TMP"
+run_tmpdir "$LONG" review-doc --request ../in/request.md --pages ../in/page
+check "TMPDIR of ${#LONG} characters with --pages: exit 0, the copy opened there, nothing left (exit $CODE${ERR:+: $ERR})" \
+    eval '[ "$CODE" = 0 ] && grep -q "goto --page page-[0-9]* --url file://$LONG/tmp\." <(codex_orca) && [ -z "$(ls -A "$LONG")" ] && orca_left'
 
-echo "# --pages needs npx, python3 and jq; a review without it needs none of them"
+echo "# --pages needs the Orca CLI and jq; a review without it needs neither"
 # path_without <dir> <tool>...: a directory of links to every command PATH finds but the tools named, for PATH=<dir>.
 path_without() {
     local dir="$1" d f name links
@@ -1044,7 +808,8 @@ path_without() {
         [ "${#links[@]}" = 0 ] || ln -s -t "$dir" -- "${links[@]}" 2>/dev/null || true
     done
 }
-for tool in npx python3 jq; do
+fresh
+for tool in orca-ide jq; do
     path_without "$T/path-no-$tool" "$tool"
     # shellcheck disable=SC2034 # read by the check below (eval)
     before="$(calls)"
@@ -1052,12 +817,16 @@ for tool in npx python3 jq; do
     check "no $tool in PATH, --pages: exit 1, «missing tools: $tool», codex not run (exit $CODE: $ERR)" \
         eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "missing tools: $tool" && [ "$(calls)" = "$before" ] && tmp_clean'
 done
-path_without "$T/path-none" npx python3 jq
+check "without orca-ide the bare orca in PATH is not taken for it" no_bare_orca
+ORCA_CLI_COMMAND="$T/shim/none" run_aq review-doc --request ../in/request.md --pages ../in/page
+check "ORCA_CLI_COMMAND naming nothing: exit 1, «missing tools: $T/shim/none», orca-ide not taken in its place (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "missing tools: $T/shim/none" && [ ! -s "$FAKE/orca/calls" ]'
+path_without "$T/path-none" orca-ide orca jq
 mode approve
 PATH="$T/path-none" run_aq review-doc --request ../in/request.md ../in/plan.md
-check "no npx, python3 or jq in PATH, without --pages: exit 0 as before (exit $CODE${ERR:+: $ERR})" \
+check "no Orca CLI and no jq in PATH, without --pages: exit 0 as before (exit $CODE${ERR:+: $ERR})" \
     eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && tmp_clean'
-same "exec -s read-only --ephemeral -C $MAIN -o <report> -- -" "$(shape)" "without --pages: the same codex call as before"
+same "exec -s read-only --ephemeral -C $MAIN -o <report> -- -" "$(shape)" "without --pages: the same codex call as before, -s read-only"
 
 echo "# --pages counts only as an option with its value, as the command reads the options"
 # Files named as the options, in the worktree for the run (the request and the document are read from where the command
@@ -1066,10 +835,10 @@ printf '> Запрос из файла с именем --pages.\n' >"$T/wt/--pag
 printf '> Запрос из файла с именем --.\n' >"$T/wt/--"
 mode approve
 PATH="$T/path-none" run_aq review-doc --request --pages ../in/plan.md
-check "--request --pages: a request file named --pages, no npx, python3 or jq — a review of the document, exit 0 (exit $CODE${ERR:+: $ERR})" \
+check "--request --pages: a request file named --pages, no Orca CLI or jq — a review of the document, exit 0 (exit $CODE${ERR:+: $ERR})" \
     eval '[ "$CODE" = 0 ] && contains "$(cat "$FAKE/stdin")" "Запрос из файла с именем --pages." && [ "$(shape)" = "exec -s read-only --ephemeral -C $MAIN -o <report> -- -" ]'
 PATH="$T/path-none" run_aq review-doc --request ../in/request.md -- --pages
-check "-- --pages: a document named --pages after the options, no npx, python3 or jq — exit 0 (exit $CODE${ERR:+: $ERR})" \
+check "-- --pages: a document named --pages after the options, no Orca CLI or jq — exit 0 (exit $CODE${ERR:+: $ERR})" \
     eval '[ "$CODE" = 0 ] && contains "$(cat "$FAKE/stdin")" "THE DOCUMENT (--pages)" && [ "$(shape)" = "exec -s read-only --ephemeral -C $MAIN -o <report> -- -" ]'
 for options in "--request -- --pages ../in/page" "--pages ../in/page --request ../in/request.md" \
     "../in/plan.md --timeout 30 --pages ../in/page --request ../in/request.md" \
@@ -1077,9 +846,9 @@ for options in "--request -- --pages ../in/page" "--pages ../in/page --request .
     read -ra words <<<"$options"
     # shellcheck disable=SC2034 # read by the check below (eval)
     before="$(calls)"
-    PATH="$T/path-no-npx" run_aq review-doc "${words[@]}"
-    check "$options, no npx: exit 1, «missing tools: npx», codex not run (exit $CODE: $ERR)" \
-        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "missing tools: npx" && [ "$(calls)" = "$before" ] && tmp_clean'
+    PATH="$T/path-no-orca-ide" run_aq review-doc "${words[@]}"
+    check "$options, no orca-ide: exit 1, «missing tools: orca-ide», codex not run (exit $CODE: $ERR)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "missing tools: orca-ide" && [ "$(calls)" = "$before" ] && tmp_clean'
 done
 rm "$T/wt/--pages" "$T/wt/--"
 
@@ -1114,28 +883,23 @@ fresh
 run_aq review-doc --request ../in/request.md --dir docs/mvp ../in/plan.json --output "$T/elsewhere/folder.md"
 check "exit 0, the report on stdout and in --output, nothing on stderr (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
     eval '[ "$CODE" = 0 ] && [ -z "$ERR" ] && [ "$OUT" = "$(printf "Экраны просмотрены.\n\nVERDICT: approve")" ] && [ "$(cat "$T/elsewhere/folder.md")" = "$OUT" ]'
-same "exec --json -s read-only --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5 6 7)-- -" "$(pages_shape)" \
-    "codex exec --json in the main checkout with the seven -c of the review browser, as with --pages"
-ORIGIN="$(cat "$FAKE/origin" 2>/dev/null)" || ORIGIN=""
 RUN="$(run_dir)"
-check "the local copy is served on 127.0.0.1 only: $ORIGIN" \
-    eval '[[ "$ORIGIN" =~ ^http://127\.0\.0\.1:[0-9]+$ ]] && [ "$(cat "$FAKE/listen")" = "/proc/net/tcp 0100007F" ]'
-same "python3 -I -u $KIT_ROOT/lib/review-doc-server.py $RUN/folder fonts.googleapis.com:443 fonts.gstatic.com:443 cdnjs.cloudflare.com:443 cdn.jsdelivr.net:443 unpkg.com:443 cdn.tailwindcss.com:443 code.jquery.com:443" \
-    "$(paste -sd ' ' "$FAKE/server-cmdline")" "the local server serves the copy of the folder in the temporary directory, not the folder, and tunnels only to the font and CDN hosts"
-mapfile -t BARGS < <(conf args | jq -r '.[]')
-same "--headless --isolated --allowed-origins $ORIGIN;https://fonts.googleapis.com;https://fonts.gstatic.com;https://cdnjs.cloudflare.com;https://cdn.jsdelivr.net;https://unpkg.com;https://cdn.tailwindcss.com;https://code.jquery.com --proxy-server $ORIGIN --proxy-bypass <-loopback> --config $RUN/browser/config.json --output-dir $RUN/browser/output" \
-    "${BARGS[*]:2}" "the browser of --pages: headless, isolated, the local copy and the font and CDN hosts only, every request through the local server"
-check "its env: the marker of the run and TMPDIR in the temporary directory; the tools without browser_evaluate" \
-    eval '[[ "$(conf env)" =~ ^\{AGENT_QUEUE_REVIEW_BROWSER=\"[0-9a-f]{32}\",TMPDIR=\"$RUN/b\"\}$ ]] && [ "$(conf default_tools_approval_mode)" = "\"approve\"" ] && not grep -qx browser_evaluate <<<"$(conf enabled_tools | jq -r ".[]")"'
-check "the screens are served as they are in the folder: $(paste -sd ',' "$FAKE/fetched")" \
-    eval 'served 200 maket/index.html && cmp -s "$FAKE/served/maket/index.html" "$FOLDER/maket/index.html" && served 200 maket/orders/list.html && served 200 "$ERROR_SCREEN" && cmp -s "$FAKE/served/$ERROR_SCREEN" "$FOLDER/maket/Ошибка оплаты.html"'
+same "exec --json --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s' 1 2 3 4 5)-- -" "$(pages_shape)" \
+    "codex exec --json in the main checkout with the five -c of the sandbox, as with --pages"
+same "$(sandbox "$RUN")" "$(values -c)" "the sandbox of --pages: read-only, the network on, only the screenshots writable"
+read -r TAB_PAGE TAB_PROFILE _ <<<"$(run_tab | head -n 1)" || true
+check "while codex ran: the tab of the run in its profile «agent-queue review-doc ${RUN##*/}»" \
+    eval '[ "$(run_tab | wc -l)" = 1 ] && jq -e --arg id "$TAB_PROFILE" --arg label "agent-queue review-doc ${RUN##*/}" "any(.[]; .id == \$id and .label == \$label)" "$FAKE/during-profiles" >/dev/null'
+check "the screens are the files of the copy of the folder, as they are in the folder" \
+    eval 'cmp -s "$FAKE/run/folder/maket/index.html" "$FOLDER/maket/index.html" && cmp -s "$FAKE/run/folder/maket/orders/list.html" "$FOLDER/maket/orders/list.html" && cmp -s "$(url_path "file://$FAKE/run/folder/$ERROR_SCREEN")" "$FOLDER/maket/Ошибка оплаты.html"'
 prompt
 for want in "The mock-up maket/ of the folder, 3 screens (maket/index.html first, then by their paths); view each at the width 1440 and at the phone width 390:" \
-    "1. maket/index.html — $ORIGIN/maket/index.html" "2. maket/orders/list.html — $ORIGIN/maket/orders/list.html" \
-    "3. maket/Ошибка оплаты.html — $ORIGIN/$ERROR_SCREEN" \
-    "the browser of the MCP server agent_queue_browser" "the local copy of the folder at $ORIGIN/" \
-    "browser: not the owner's Chrome, not claude.ai, not computer use" "open it with browser_navigate at its URL" \
-    "click through its states and transitions" "view it at the width 1440 and at the phone width 390 (browser_resize)" \
+    "1. maket/index.html — file://$RUN/folder/maket/index.html" "2. maket/orders/list.html — file://$RUN/folder/maket/orders/list.html" \
+    "3. maket/Ошибка оплаты.html — file://$RUN/folder/$ERROR_SCREEN" \
+    "with the Orca CLI $T/bin/orca-ide. This run" "in Orca's window: page $TAB_PAGE." \
+    "$T/bin/orca-ide goto --page $TAB_PAGE --url <URL> --json" "--profile $TAB_PROFILE --split right" \
+    "not a browser tool of your own, not the owner's Chrome" "open it with goto at its URL" \
+    "click through its states and transitions" "view it at the width 1440 and at the phone width 390 (viewport)" \
     "could not open or view is a finding of severity high" "never approve a screen you have not viewed" \
     "The copy of the folder is in $RUN/folder" "a screen, state or transition no" "acceptance criteria that no test could check" \
     "contradictions with the owner's request and decisions" "$(cat "$T/in/request.md")" \
@@ -1152,10 +916,12 @@ same "decisions.md maket/README.md maket/states.md notes/screens.md plan.md tz.m
     "$(sed -n "s/^===== BEGIN THE FOLDER'S FILE \(.*\) =====$/\1/p" <<<"$PROMPT_TEXT" | paste -sd ' ' -)" \
     "every .md file of the folder, the whole tree, maket/ too, in the order of their paths"
 check "no canvas or page artifact words, no CHANGED or previous report; the stylesheet under maket/ is no document" \
-    eval 'not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "A page artifact" && not contains "$PROMPT_TEXT" "CHANGED" && not contains "$PROMPT_TEXT" "THE PREVIOUS REPORT" && not contains "$PROMPT_TEXT" "margin: 0" && not contains "$PROMPT_TEXT" "FILE maket/style.css"'
+    eval 'not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "A page artifact" && not contains "$PROMPT_TEXT" "CHANGED" && not contains "$PROMPT_TEXT" "THE PREVIOUS REPORT" && not contains "$PROMPT_TEXT" "margin: 0" && not contains "$PROMPT_TEXT" "BEGIN THE FOLDER'"'"'S FILE maket/style.css"'
+check "codex opened the three screens with goto in the tab of the run" \
+    eval '[ "$(codex_orca | grep -c " goto --page $TAB_PAGE --url file://$RUN/folder/maket/")" = 3 ]'
 check "both checkouts are clean while codex runs: nothing is written into the folder's worktree" clean_during
 check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
-check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
+check "after success: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
 
 echo "# --dir: a next round from the main checkout, the folder by its absolute path"
 cd "$P"
@@ -1177,7 +943,7 @@ check "no extra document: no THE DOCUMENT section and no word on images" \
     eval 'not contains "$PROMPT_TEXT" "BEGIN THE DOCUMENT" && not contains "$PROMPT_TEXT" "No images"'
 check "the folder's worktree and the main checkout stay clean, the folder unchanged" \
     eval 'clean_during && [ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
-check "after exit 4: the browser and the local server stopped, the port closed, nothing left" stopped
+check "after exit 4: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
 
 echo "# --dir: a folder of the main checkout, through a symbolic link to it, from the worktree"
 mkdir -p "$P/docs"
@@ -1189,19 +955,20 @@ cd "$T/wt"
 mode browse
 fresh
 run_aq review-doc --request ../in/request.md --dir "$T/elsewhere/mvp-alias"
-check "exit 0, both checkouts clean while codex runs, all stopped (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
-    eval '[ "$CODE" = 0 ] && clean_during && served 200 maket/index.html && stopped'
+check "exit 0, both checkouts clean while codex runs, everything closed (exit $CODE${ERR:+, stderr: $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 0 ] && clean_during && cmp -s "$FAKE/run/folder/maket/index.html" "$P/docs/mvp/maket/index.html" && orca_left && tmp_clean'
 
-echo "# --dir: no approve without viewing"
-for case in "no-browser|made no call of the review browser agent_queue_browser: the browser did not start" \
-    "elsewhere|opened the local copy (3 calls, none a completed browser_navigate to http://127.0.0.1:"; do
+echo "# --dir: no approve without viewing; the main checkout changed"
+for case in "no-browser|ran no command of the Orca CLI $T/bin/orca-ide: it did not use Orca's browser" \
+    "elsewhere|no command of the Orca CLI opened the copy (4 Orca commands" \
+    "browse-untracked|the main checkout $MAIN changed while Codex ran"; do
     mode "${case%%|*}"
     fresh
     run_aq review-doc --request ../in/request.md --dir docs/mvp --output "$T/elsewhere/unseen-folder.md"
     check "${case%%|*}: exit 1, the reason on stderr, though the report says approve; nothing on stdout or in --output (exit $CODE: $(head -n 1 <<<"$ERR"))" \
-        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen-folder.md" ] && contains "$ERR" "${case#*|}" && contains "$ERR" "VERDICT: approve" && tmp_clean'
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen-folder.md" ] && contains "$ERR" "${case#*|}" && orca_left && tmp_clean'
 done
-check "elsewhere: the browser and the local server stopped, the port closed" stopped
+rm -f "$P/stray.txt"
 
 echo "# --dir: a wrong folder, codex not run"
 mode browse
@@ -1231,6 +998,7 @@ folder linked-maket tz.md
 ln -s "$FOLDER/maket" "$T/in/linked-maket/maket"
 folder locked-doc tz.md maket/index.html
 chmod 000 "$T/in/locked-doc/tz.md"
+fresh
 refused "the --dir folder ../in/none does not exist" --request ../in/request.md --dir ../in/none
 refused "--dir ../in/plan.md is not a directory" --request ../in/request.md --dir ../in/plan.md
 refused "has no maket/: the mock-up is part of the review, and a folder whose mock-up nobody viewed is never approved" \
@@ -1238,11 +1006,6 @@ refused "has no maket/: the mock-up is part of the review, and a folder whose mo
 refused "has no screen: no .html file under maket/" --request ../in/request.md --dir ../in/no-screen
 refused "has no document: no .md file in it" --request ../in/request.md --dir ../in/no-doc
 refused "has no maket/" --request ../in/request.md --dir docs/mvp/maket
-refused "the document ../in/empty-doc/tz.md of --dir is empty" --request ../in/request.md --dir ../in/empty-doc
-refused "the document ../in/binary-doc/tz.md of --dir is not a text file" --request ../in/request.md --dir ../in/binary-doc
-refused "the document ../in/empty-maket-doc/maket/states.md of --dir is empty" --request ../in/request.md --dir ../in/empty-maket-doc
-refused "the document ../in/binary-maket-doc/maket/states.md of --dir is not a text file" \
-    --request ../in/request.md --dir ../in/binary-maket-doc
 refused "has maket/logo.png, which is neither a file nor a directory (a symbolic link?)" --request ../in/request.md --dir ../in/linked-file
 refused "has maket, which is neither a file nor a directory (a symbolic link?)" --request ../in/request.md --dir ../in/linked-maket
 [ "$(id -u)" = 0 ] || refused "has tz.md, which cannot be read" --request ../in/request.md --dir ../in/locked-doc
@@ -1250,6 +1013,14 @@ chmod 644 "$T/in/locked-doc/tz.md"
 refused "--dir is given twice" --request ../in/request.md --dir docs/mvp --dir docs/mvp
 refused "--pages and --dir do not go together" --request ../in/request.md --dir docs/mvp --pages ../in/page
 refused "--dir needs a value" --request ../in/request.md --dir
+check "no refusal of the folder before the copy asked Orca anything" eval '[ ! -s "$FAKE/orca/calls" ] && orca_left'
+# An empty or binary .md file is found in the copy, after Orca answered: refused before the profile is made.
+refused "the document ../in/empty-doc/tz.md of --dir is empty" --request ../in/request.md --dir ../in/empty-doc
+refused "the document ../in/binary-doc/tz.md of --dir is not a text file" --request ../in/request.md --dir ../in/binary-doc
+refused "the document ../in/empty-maket-doc/maket/states.md of --dir is empty" --request ../in/request.md --dir ../in/empty-maket-doc
+refused "the document ../in/binary-maket-doc/maket/states.md of --dir is not a text file" \
+    --request ../in/request.md --dir ../in/binary-maket-doc
+check "a .md file refused in the copy: no profile made, nothing left in Orca" eval 'not grep -q "tab profile create" "$FAKE/orca/calls" && orca_left'
 check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
 
 echo "# --dir: a folder whose only .md file is under maket/ is reviewed, that file the document"
@@ -1262,25 +1033,23 @@ same "maket/states.md" "$(sed -n "s/^===== BEGIN THE FOLDER'S FILE \(.*\) =====$
     "maket/states.md is the document, maket/style.css is none"
 check "the prompt holds maket/states.md whole" contains "$PROMPT_TEXT" \
     "$(printf '===== BEGIN THE FOLDER'"'"'S FILE maket/states.md =====\nline of maket/states.md\n===== END THE FOLDER'"'"'S FILE maket/states.md =====')"
-check "after success: the browser and the local server stopped, the port closed, nothing left" stopped
+check "after success: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
 
-echo "# --dir: a folder that changes while it is copied, a TMPDIR too long; npx, python3 and jq needed"
+echo "# --dir: a folder that changes while it is copied; the Orca CLI and jq needed"
+fresh
 # shellcheck disable=SC2034 # read by the check below (eval)
 before="$(calls)"
 PATH="$T/racing-cp:$PATH" run_aq review-doc --request ../in/request.md --dir docs/mvp
 check "a link put into the copy: exit 1, «changed while it was copied: late-link», codex not run, nothing left (exit $CODE: $ERR)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "--dir docs/mvp changed while it was copied: late-link is neither a file nor a directory" && [ "$(calls)" = "$before" ] && tmp_clean'
-run_tmpdir "$LONG" review-doc --request ../in/request.md --dir docs/mvp
-check "TMPDIR of ${#LONG} characters with --dir: exit 1, «too long», codex not run, nothing written (exit $CODE: $ERR)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "is too long for the review browser" && [ "$(calls)" = "$before" ] && [ -z "$(ls -A "$LONG")" ]'
-for tool in npx python3 jq; do
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "--dir docs/mvp changed while it was copied: late-link is neither a file nor a directory" && [ "$(calls)" = "$before" ] && tmp_clean && orca_left'
+for tool in orca-ide jq; do
     PATH="$T/path-no-$tool" run_aq review-doc --request ../in/request.md --dir docs/mvp
     check "no $tool in PATH, --dir: exit 1, «missing tools: $tool», codex not run (exit $CODE: $ERR)" \
         eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "missing tools: $tool" && [ "$(calls)" = "$before" ] && tmp_clean'
 done
-PATH="$T/path-no-npx" run_aq review-doc docs/mvp/tz.md --timeout 30 --dir docs/mvp --request ../in/request.md
-check "--dir after a document and other options, no npx: exit 1, «missing tools: npx» (exit $CODE: $ERR)" \
-    eval '[ "$CODE" = 1 ] && contains "$ERR" "missing tools: npx" && [ "$(calls)" = "$before" ]'
+PATH="$T/path-no-orca-ide" run_aq review-doc docs/mvp/tz.md --timeout 30 --dir docs/mvp --request ../in/request.md
+check "--dir after a document and other options, no orca-ide: exit 1, «missing tools: orca-ide» (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "missing tools: orca-ide" && [ "$(calls)" = "$before" ]'
 check "the folder is unchanged" eval '[ "$(fingerprint "$FOLDER")" = "$FOLDER_PRINT" ]'
 
 echo "# nothing left in the repository"
@@ -1288,6 +1057,7 @@ for tree in "$P" "$T/wt"; do
     left="$(git -C "$tree" status --porcelain --untracked-files=all --ignored)"
     check "${tree#"$T"/}: clean${left:+: $(head -n 1 <<<"$left")}" [ -z "$left" ]
 done
-check "the temporary directory is empty" tmp_clean
+check "the temporary directory is empty, Orca holds only the owner's tabs and profiles, the bare orca never ran" \
+    eval 'tmp_clean && orca_left && no_bare_orca'
 
 finish

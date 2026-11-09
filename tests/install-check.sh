@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Check of install (the command, the coordinator skill and the start skill; «Не хватает:» — what the machine lacks, read
-# from the tool lists of bin/agent-queue), bin/activate (switch, rollback, status, the barrier over the projects, the
-# refusal of a non-link where install puts a link, every missing tool of the check of a copy named at once), init (the
-# config, the labels, the projects file, the Orca automations of the coordinators and of the driver from their
-# templates, the watchdog timer, never twice, a partial failure finished by a repeat) and doctor (a project without an
-# open MVP issue: one «--» line of the autopilot; the machine), in a fake HOME with fake gh, orca (the shim Orca puts
-# into ~/.config/orca/linux-orca-cli-shim), systemctl, systemd-escape, codex, claude, npx and notify-send. The kit is
+# from the tool lists of bin/agent-queue, the Orca CLI of ORCA_CLI_COMMAND named as a file that is not there),
+# bin/activate (switch, rollback, status, the barrier over the projects, the refusal of a non-link where install puts a
+# link, every missing tool of the check of a copy named at once), init (the config, the labels, the projects file, the
+# Orca automations of the coordinators and of the driver from their templates, the watchdog timer, never twice, a
+# partial failure finished by a repeat) and doctor (a project without an open MVP issue: one «--» line of the autopilot;
+# the machine), in a fake HOME with fake gh, orca (the shim Orca puts
+# into ~/.config/orca/linux-orca-cli-shim), systemctl, systemd-escape, codex, claude, orca-ide (the Orca CLI of
+# review-doc --pages | --dir and review-app, as the caller's ORCA_CLI_COMMAND is cleared) and notify-send. The kit is
 # committed into a throw-away repository with its own `origin`, so that bin/activate archives and switches real
 # commits; the check of a prepared copy is replaced by AGENT_QUEUE_ACTIVATE_TEST_CMD (the full suite would run this
 # check inside itself), its tool check (tests/tools.sh) is not.
@@ -19,6 +21,8 @@ shopt -s inherit_errexit
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" FAKE="$T/fake" AGENT_QUEUE_ACTIVATE_TEST_CMD=true AGENT_QUEUE_BARRIER_SECONDS=30
+# The caller's Orca terminal never reaches the check: the Orca CLI of the review commands is orca-ide here.
+unset ORCA_CLI_COMMAND
 mkdir -p "$HOME" "$T/bin" "$FAKE/inprogress"
 KH="$HOME/.local/share/agent-queue-kit"
 PROJECTS="$HOME/.config/agent-queue-kit/projects"
@@ -185,7 +189,7 @@ path="${2#/}"
 printf '%s\n' "${path//\//-}"
 EOF
 # The agents and the tools of the commands a machine may lack: here they are there.
-for tool in codex claude npx notify-send; do printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/$tool"; done
+for tool in codex claude orca-ide notify-send; do printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/$tool"; done
 chmod +x "$T/bin"/* "$SHIM"
 export PATH="$T/bin:$PATH"
 
@@ -966,7 +970,7 @@ check "doctor --all with only a project on its own copy still checks the kit: a 
 
 echo "# install and doctor: what the machine lacks"
 REAL_TOOLS=(bash env readlink dirname basename mkdir ln mv cp cmp rm cat sed tr grep sort head tail cut paste wc uniq realpath
-    mktemp date find chmod touch sleep tee xargs awk git jq timeout flock tar python3)
+    mktemp date find chmod touch sleep tee xargs awk git jq timeout flock tar)
 # machine <dir> [<tool>...]: a PATH of its own — links to the real tools above and to the fakes, the named ones left out —
 # so that a tool left out is missing for real.
 machine() {
@@ -975,7 +979,7 @@ machine() {
     rm -rf "$dir"
     mkdir -p "$dir"
     for tool in "${REAL_TOOLS[@]}"; do ln -s "$(command -v "$tool")" "$dir/$tool"; done
-    for tool in gh systemctl systemd-escape codex claude npx notify-send; do ln -s "$T/bin/$tool" "$dir/$tool"; done
+    for tool in gh systemctl systemd-escape codex claude orca-ide notify-send; do ln -s "$T/bin/$tool" "$dir/$tool"; done
     for tool in "$@"; do rm -f "$dir/$tool"; done
 }
 machine "$T/m"
@@ -1009,11 +1013,16 @@ OUT="$(PATH="$T/m" "$AQI" install 2>&1)" || true
 check "install without the Orca CLI: names it, and a bare orca on PATH is never run" \
     eval 'grep -qxF "  Orca — нет CLI Orca ~/.config/orca/linux-orca-cli-shim/orca: установите и запустите приложение Orca" <<<"$OUT" && [ ! -e "$FAKE/bare-orca" ]'
 mv "$T/shim.away" "$SHIM"
+# The Orca CLI of the review commands given as a path (ORCA_CLI_COMMAND, as in an Orca terminal) where there is none:
+# named as that file, for the commands that need it — never as a tool missing from PATH.
+OUT="$(PATH="$T/m" ORCA_CLI_COMMAND="$T/no-orca/orca" "$AQI" install 2>&1)" || true
+check "install with ORCA_CLI_COMMAND naming a file that is not there: «$T/no-orca/orca — нет такого исполняемого файла», for review-app and review-doc --pages and --dir" \
+    grep -qxF "  $T/no-orca/orca — нет такого исполняемого файла, нужен для: review-app, review-doc --pages и --dir" <<<"$OUT"
 
 echo "# the tools of each command: one list, which the commands check and install names"
 # On a machine with git and jq only of those tools, install names the others; with only bash, readlink and dirname every
 # command stops at its tool check and names its whole list.
-machine "$T/bare" gh flock tar timeout notify-send codex claude npx python3
+machine "$T/bare" gh flock tar timeout notify-send codex claude orca-ide
 OUT="$(PATH="$T/bare" "$AQI" install 2>&1)" || true
 REPORTED="$(sed -n 's/^  \([^ ]*\) — нет в PATH, нужен для: .*/\1/p' <<<"$OUT" | { grep -vx claude || true; } | sort -u)"
 mkdir -p "$T/none"
@@ -1089,8 +1098,9 @@ check "the next install reloads again although the units are in place" \
     eval '[ "$(grep -c daemon-reload "$FAKE/systemctl.calls")" = $((before + 1)) ] && contains "$out" "systemd    daemon-reload"'
 
 echo "# bin/activate: every tool the check of a copy lacks, named at once"
-# A machine without make, script, python3, shellcheck and docker: tools of the check (tests/tools.sh), not of activate.
-machine "$T/act" python3
+# A machine without make, script, systemd-socket-activate, shellcheck and docker: tools of the check (tests/tools.sh),
+# not of activate.
+machine "$T/act"
 echo "tools" >>"$KW/README.md"
 git -C "$KW" commit -qam "tools"
 git -C "$KW" push -q origin master
@@ -1100,7 +1110,7 @@ CODE=0
 OUT="$(PATH="$T/act" bash "$KW/bin/activate" 2>"$T/err")" || CODE=$?
 same "4 refused tests $before_switch no" "$CODE $(f .outcome) $(f .check) $(current) $([ -d "$KH/$SHA5" ] && echo yes || echo no)" \
     "tools of the check missing: refused before the check, nothing switched, no copy left"
-for tool in make script python3 "shellcheck or docker"; do
+for tool in make script systemd-socket-activate "shellcheck or docker"; do
     check "… the reason names «$tool» ($(f .reason))" contains "$(f .reason)" "$tool"
 done
 

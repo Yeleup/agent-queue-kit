@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
-# Check of `agent-queue review-app` (lib/review-app.sh) with a fake codex and npx first in PATH and a small real stand
-# (python3 http.server answering GET and POST) started by the commands of autopilot.app: the stand starts in the given
-# checkout with the mark of the run and answers before codex starts; codex gets exec --json -s read-only --ephemeral -C
-# <checkout> -o <report>, the -c settings of the review browser of review-doc (npx of the pinned @playwright/mcp, the
-# local copy, the stand under 127.0.0.1 and localhost and the font and CDN hosts as allowed origins, the local server as
-# the proxy) and a prompt with the criteria of the request, the screens of docs/mvp/maket/ with their URLs (index.html
-# first) and docs/mvp/tz.md verbatim; the browser (codex plays it) reaches through the proxy the stand under both names
-# — GET, a POST and a PROPFIND with their body —, the screens of the copy and nothing else (another local port: 403, a
-# PROPFIND too, it gets no request; a PROPFIND to the copy: 501 as before); exit 0 and 4 with the report on stdout and in --output only after a completed browser_navigate to the
-# stand, exit 1 when codex never opened the stand (the screens of the mock-up only) or never called the browser; after
-# success, changes, an error, --timeout and a signal: `down` ran once in the checkout, no process of the stand or the
-# browser remains (a stand that keeps its command in the foreground and ignores `down`, too), the address answers no
-# more, the local server is gone and the temporary directory is empty; refusals before anything starts — no
-# autopilot.app in the config, no request, no checkout, no tz.md, no screen, a symbolic link in maket/, --output or a
-# TMPDIR inside a checkout, a TMPDIR too long, something answering at the address already (`up` never runs) —; `up`
+# Check of `agent-queue review-app` (lib/review-app.sh) with a fake codex and a fake Orca CLI (tests/lib.sh) first in
+# PATH and a small real stand (systemd-socket-activate with a bash handler, no python3) started by the commands of
+# autopilot.app: Orca is asked before anything starts; the stand starts
+# in the given checkout with the mark of the run and answers before codex starts; the command makes a profile of the run
+# («agent-queue review-app …») and opens its tab (about:blank, --split right); codex gets exec --json --ephemeral -C
+# <checkout> -o <report>, no -s, the -c settings of the sandbox of review-doc --pages (agent_queue_review: read-only,
+# the network on, only the screenshots writable) and a prompt with the Orca CLI, the tab and the profile, the stand's
+# address, the criteria of the request, the screens of docs/mvp/maket/ as file:// URLs of a copy (index.html first) and
+# docs/mvp/tz.md verbatim; codex (playing Codex in Orca's browser) opens the stand with goto and the screens of the copy,
+# and the stand answers it; exit 0 and 4 with the report on stdout and in --output only after an Orca command that
+# completed with exit code 0 and opened the stand (127.0.0.1 or localhost on its port), exit 1 when codex opened only the
+# screens of the mock-up or ran no Orca command, and when the checkout changed while codex ran (what the stand writes
+# there, ignored by git, is no change); after success, changes, an error, --timeout and a signal: `down` ran once in the
+# checkout, no process of the stand remains (a stand that keeps its command in the foreground and ignores `down`, too),
+# the address answers no more, every tab of the run is closed and its profile deleted, the owner's tabs and profiles
+# are untouched, and the temporary directory is empty; refusals before anything starts — no autopilot.app in the
+# config, no request, no checkout, no tz.md, no screen, a symbolic link in maket/, --output or a TMPDIR inside a
+# checkout, something answering at the address already (`up` never runs), no Orca CLI, Orca not answering —; Orca
+# refusing the tab once the stand answered (browser_host_unavailable): exit 1, `down` ran, the profile deleted; `up`
 # failing or the stand never answering within --wait: exit 1, `down` ran, nothing left; `up` failing after the stand
 # answered — at once, or while codex runs —: exit 1, nothing on stdout or in --output, `down` ran, nothing left; `down`
-# failing after the review: exit 1, the report not used; no npx or python3: exit 1 before anything.
+# failing after the review: exit 1, the report not used; the command itself needs neither python3 nor npx.
 #
 #   bash tests/review-app-check.sh
 set -euo pipefail
@@ -24,43 +28,68 @@ shopt -s inherit_errexit
 # shellcheck source=tests/lib.sh
 . "$(dirname "$0")/lib.sh"
 
-# In /tmp: the review browser needs a short TMPDIR, whatever the caller's is.
 T="$(mktemp -d -p /tmp)"
-# The stand, the browsers and the forbidden server a failed check may leave go with the directory.
-trap 'cat "$T"/fake/*-pids 2>/dev/null | xargs -r kill -9 2>/dev/null; rm -rf "$T"' EXIT
+# The stand a failed check may leave goes with the directory.
+trap '{ cat "$T"/fake/*-pids | xargs -r kill -9; } 2>/dev/null || true; rm -rf "$T"' EXIT
 T="$(cd "$T" && pwd -P)"
 export HOME="$T/home" FAKE="$T/fake"
 mkdir -p "$HOME" "$T/bin" "$FAKE" "$T/in" "$T/tmp" "$T/elsewhere"
+# The caller's Orca terminal never reaches the checks.
+unset ORCA_CLI_COMMAND
 
+# answering <port>: something accepts a connection on 127.0.0.1:<port>.
+answering() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 # free_port: a port nobody listens on now.
-free_port() { python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+free_port() {
+    local port
+    for _ in $(seq 100); do
+        port=$((20000 + RANDOM % 40000))
+        answering "$port" || {
+            echo "$port"
+            return 0
+        }
+    done
+    return 1
+}
 
-# --- the stand: GET answers «Магазин <path>», POST and PROPFIND echo their body; every request line goes to
-# $FAKE/stand-requests -------------------------------------------------------------------------------------------------
-cat >"$T/stand.py" <<'EOF'
-import http.server, os, sys
-log = os.environ["FAKE"] + "/stand-requests"
-class H(http.server.BaseHTTPRequestHandler):
-    def answer(self, body):
-        with open(log, "a") as f:
-            f.write(f"{self.command} {self.path} {self.headers.get('Host')}\n")
-        data = body.encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(data)
-    def do_GET(self): self.answer("Магазин " + self.path)
-    def do_HEAD(self): self.answer("")
-    def do_POST(self): self.answer("echo " + self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
-    def do_PROPFIND(self): self.answer("propfind " + self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
-    def log_message(self, *args): pass
-with open(os.environ["FAKE"] + "/stand-pids", "a") as f:
-    f.write(f"{os.getpid()}\n")
-with open(os.environ["FAKE"] + "/stand-env", "w") as f:
-    f.write(os.environ.get("AGENT_QUEUE_REVIEW_STAND", "") + "\n" + os.getcwd() + "\n")
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+# --- the stand: systemd-socket-activate (of systemd, as systemd-escape of the setup tools) on 127.0.0.1, a bash handler
+# per connection — GET answers «Магазин <path>», POST echoes its body, HEAD the head only; every request line goes to
+# $FAKE/stand-requests and, as an app writes its logs, to var/requests.log of its working directory — the checkout,
+# where git ignores var/ ---------------------------------------------------------------------------------------------
+cat >"$T/stand-handler.sh" <<'EOF'
+#!/usr/bin/env bash
+IFS= read -r line || exit 0
+line="${line%$'\r'}"
+method="${line%% *}"
+rest="${line#* }"
+path="${rest%% *}"
+length=0 host=""
+while IFS= read -r header; do
+    header="${header%$'\r'}"
+    [ -n "$header" ] || break
+    case "${header,,}" in
+        content-length:*) length="${header#*: }" ;;
+        host:*) host="${header#*: }" ;;
+    esac
+done
+body=""
+[ "$length" -le 0 ] || body="$(head -c "$length")"
+printf '%s %s %s\n' "$method" "$path" "$host" | tee -a "$FAKE/stand-requests" >>var/requests.log
+case "$method" in
+    GET) out="Магазин $path" ;;
+    POST) out="echo $body" ;;
+    *) out="" ;;
+esac
+printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %s\r\n\r\n' "$(printf %s "$out" | wc -c)"
+[ "$method" = HEAD ] || printf '%s' "$out"
+EOF
+# stand-run.sh <port>: the stand in the foreground — its process id and environment kept, then the listener.
+cat >"$T/stand-run.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "$$" >>"$FAKE/stand-pids"
+printf '%s\n%s\n' "${AGENT_QUEUE_REVIEW_STAND:-}" "$PWD" >"$FAKE/stand-env"
+mkdir -p var
+exec systemd-socket-activate -l "127.0.0.1:$1" --inetd -a -E FAKE bash "$STAND_HANDLER" </dev/null >/dev/null 2>&1
 EOF
 # The stand's commands, as $FAKE/stand-mode says: background (up returns, the server stays), foreground (up is the
 # server), fail (up fails), never (up returns, nothing answers), answer-fail (up starts the server, waits until it
@@ -73,12 +102,12 @@ case "$1" in
     up)
         printf 'up %s\n' "$PWD" >>"$FAKE/updown"
         case "$(cat "$FAKE/stand-mode")" in
-            background) python3 -I "$STAND_PY" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 & ;;
-            foreground) exec python3 -I "$STAND_PY" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 ;;
+            background) bash "$STAND_RUN" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 & ;;
+            foreground) exec bash "$STAND_RUN" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 ;;
             fail) echo "stand: no docker here" >&2; exit 3 ;;
             never) ;;
             answer-fail | late-fail)
-                python3 -I "$STAND_PY" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
+                bash "$STAND_RUN" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
                 for _ in $(seq 100); do
                     (exec 3<>"/dev/tcp/127.0.0.1/$(cat "$FAKE/port")") 2>/dev/null && break
                     sleep 0.1
@@ -106,16 +135,18 @@ case "$1" in
 esac
 EOF
 chmod +x "$T/stand.sh"
-export STAND_PY="$T/stand.py"
+export STAND_RUN="$T/stand-run.sh" STAND_HANDLER="$T/stand-handler.sh"
 
 # --- the fake codex ---------------------------------------------------------------------------------------------------
 cat >"$T/bin/codex" <<'EOF'
 #!/usr/bin/env bash
-# Fake codex: keeps its arguments, its stdin and its parent's command line, starts the review browser from its -c
-# settings (the fake npx, detached as Playwright starts a browser) and plays it through the --proxy-server as $FAKE/mode
-# says: browse — GET the stand under both names, a POST and a PROPFIND to it, every screen of THE MOCK-UP, and the
-# forbidden port; maket-only — the screens only; then the events of the calls (--json) and a report. With
-# $FAKE/wait-up it first waits until the stand's up has failed ($FAKE/up-exited, stand mode late-fail).
+# Fake codex: keeps its arguments, its stdin, its parent's command line and the tabs and profiles of the fake Orca when
+# it starts, and plays Codex in Orca's browser as $FAKE/mode says, with the Orca CLI, the tab and the stand the prompt
+# names: browse — the stand opened with goto (and asked for a page, as the browser would: its answer in $FAKE/got),
+# then every screen of THE MOCK-UP at its file:// URL; maket-only — the screens only; silent-browser — no Orca command;
+# changes — as browse, a report of changes; write — as browse, then a file written into the checkout; hang — as browse,
+# then it sleeps. Each Orca command is printed as codex exec --json prints a shell command (and kept in $FAKE/events).
+# With $FAKE/wait-up it first waits until the stand's up has failed ($FAKE/up-exited, stand mode late-fail).
 set -euo pipefail
 echo call >>"$FAKE/calls"
 touch "$FAKE/codex-started"
@@ -126,92 +157,52 @@ if [ -e "$FAKE/wait-up" ]; then
     done
     sleep 0.5
 fi
-ARGS=("$@")
-conf() {
-    local prev="" arg
-    for arg in "${ARGS[@]}"; do
-        if [ "$prev" = -c ] && [[ "$arg" == "mcp_servers.agent_queue_browser.$1="* ]]; then
-            printf '%s\n' "${arg#*=}"
-            return 0
-        fi
-        prev="$arg"
-    done
-    return 1
-}
-start_browser() {
-    local command cwd env args=()
-    command="$(conf command | jq -r .)"
-    mapfile -t args < <(conf args | jq -r '.[]')
-    cwd="$(conf cwd | jq -r .)"
-    env="$(conf env | sed -E 's/([{,])([A-Z_]+)=/\1"\2":/g')"
-    rm -f "$FAKE/browser-pid"
-    (
-        cd "$cwd"
-        AGENT_QUEUE_REVIEW_BROWSER="$(jq -r .AGENT_QUEUE_REVIEW_BROWSER <<<"$env")" TMPDIR="$(jq -r .TMPDIR <<<"$env")" \
-            exec setsid "$command" "${args[@]}" </dev/null >/dev/null 2>&1
-    ) &
-    for _ in $(seq 50); do
-        [ ! -s "$FAKE/browser-pid" ] || return 0
-        sleep 0.1
-    done
-}
-# ask <proxy> <request> <file>: one request (its head and body as given) to the proxy, the body of the answer to <file>,
-# the status code on stdout.
-ask() {
-    local proxy="${1#http://}"
-    exec 3<>"/dev/tcp/${proxy%:*}/${proxy#*:}"
-    printf '%b' "$2" >&3
-    cat <&3 >"$3.raw"
-    exec 3<&-
-    sed '1,/^\r$/d' "$3.raw" >"$3"
-    head -n 1 "$3.raw" | cut -d ' ' -f 2
-    rm -f "$3.raw"
-}
-event() {
-    jq -nc --arg tool "$1" --arg url "$2" --arg status "$3" '{type: "item.completed", item: {id: "item_1",
-        type: "mcp_tool_call", server: "agent_queue_browser", tool: $tool, arguments: {url: $url}, result: null, error: null, status: $status}}'
+# run <command>: the command in bash, as Codex runs a shell command, and its event (item.completed, command_execution).
+run() {
+    local output code=0
+    output="$(bash -c "$1" 2>&1)" || code=$?
+    jq -nc --arg command "/bin/bash -lc '$1'" --arg output "$output" --argjson code "$code" '{type: "item.completed",
+        item: {id: "item_1", type: "command_execution", command: $command, aggregated_output: $output, exit_code: $code,
+        status: (if $code == 0 then "completed" else "failed" end)}}' | tee -a "$FAKE/events"
 }
 printf '%s\n' "$@" >"$FAKE/args"
 tr '\0' ' ' <"/proc/$PPID/cmdline" >"$FAKE/parent"
 cat >"$FAKE/stdin"
-out="" prev=""
+out="" prev="" checkout=""
 for arg in "$@"; do
-    [ "$prev" != -o ] || out="$arg"
+    case "$prev" in
+        -o) out="$arg" ;;
+        -C) checkout="$arg" ;;
+    esac
     prev="$arg"
 done
+for state in tabs profiles; do
+    cp "$FAKE/orca/$state" "$FAKE/during-$state" 2>/dev/null || echo '[]' >"$FAKE/during-$state"
+done
+ORCA="$(sed -n 's/^.* with the Orca CLI \(.*\)\. This run$/\1/p' "$FAKE/stdin" | head -n 1)"
+PAGE="$(sed -n "s/^.* Orca's window: page \([^ ]*\)\. Use no other browser:.*$/\1/p" "$FAKE/stdin" | head -n 1)"
+STAND="$(sed -n 's/^The stand: \([^ ]*\) — .*$/\1/p' "$FAKE/stdin" | head -n 1)"
 mode="$(cat "$FAKE/mode")"
-start_browser
-allowed="$(conf args | jq -r '.[index("--allowed-origins") + 1]')"
-printf '%s\n' "$allowed" >"$FAKE/allowed"
-origin="${allowed%%;*}"
-proxy="$(conf args | jq -r '.[index("--proxy-server") + 1]')"
-port="$(cat "$FAKE/port")"
-rm -rf "$FAKE/got"
-mkdir -p "$FAKE/got"
+rm -f "$FAKE/events" "$FAKE/got"
 echo '{"type":"thread.started","thread_id":"t1"}'
 if [ "$mode" != maket-only ] && [ "$mode" != silent-browser ]; then
-    {
-        echo "$(ask "$proxy" "GET http://127.0.0.1:$port/catalog?page=2 HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: keep-alive\r\nProxy-Connection: keep-alive\r\n\r\n" "$FAKE/got/stand") stand"
-        echo "$(ask "$proxy" "GET http://localhost:$port/cart HTTP/1.1\r\nHost: localhost:$port\r\n\r\n" "$FAKE/got/alias") alias"
-        echo "$(ask "$proxy" "POST http://127.0.0.1:$port/order HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nContent-Length: 11\r\n\r\nbouquet=red" "$FAKE/got/post") post"
-        echo "$(ask "$proxy" "GET http://127.0.0.1:$(cat "$FAKE/forbidden-port")/x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" "$FAKE/got/forbidden") forbidden"
-        echo "$(ask "$proxy" "CONNECT 127.0.0.1:$(cat "$FAKE/forbidden-port") HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" "$FAKE/got/forbidden-connect") forbidden-connect"
-        echo "$(ask "$proxy" "PROPFIND http://127.0.0.1:$port/dav HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nDepth: 1\r\nContent-Length: 5\r\n\r\nprops" "$FAKE/got/propfind") propfind"
-        echo "$(ask "$proxy" "PROPFIND http://127.0.0.1:$(cat "$FAKE/forbidden-port")/dav HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nprops" "$FAKE/got/forbidden-propfind") forbidden-propfind"
-        echo "$(ask "$proxy" "PROPFIND $origin/maket/index.html HTTP/1.1\r\nHost: ${origin#http://}\r\nContent-Length: 0\r\n\r\n" "$FAKE/got/copy-propfind") copy-propfind"
-    } >"$FAKE/codes"
-    event browser_navigate "http://127.0.0.1:$port/catalog" completed
+    run "$ORCA goto --page $PAGE --url ${STAND%/}/catalog --json"
+    port="${STAND##*:}"
+    port="${port%%/*}"
+    { exec 3<>"/dev/tcp/127.0.0.1/$port" && printf 'GET /catalog HTTP/1.0\r\nHost: %s\r\n\r\n' "${STAND#http://}" >&3 \
+        && timeout 5 cat <&3; } >"$FAKE/got" 2>/dev/null || true
 fi
 if [ "$mode" != silent-browser ]; then
-    sed -n '/^===== BEGIN THE MOCK-UP =====$/,/^===== END THE MOCK-UP =====$/p' "$FAKE/stdin" \
-        | grep -oE "$origin/[^ ]*" | while IFS= read -r url; do
-        code="$(ask "$proxy" "GET $url HTTP/1.1\r\nHost: ${origin#http://}\r\n\r\n" "$FAKE/got/screen")"
-        printf '%s %s\n' "$code" "${url#"$origin"/}" >>"$FAKE/screens-fetched"
-        event browser_navigate "$url" completed
-    done
+    while IFS= read -r url; do
+        run "$ORCA goto --page $PAGE --url $url --json"
+    done < <(sed -n '/^===== BEGIN THE MOCK-UP =====$/,/^===== END THE MOCK-UP =====$/p' "$FAKE/stdin" | grep -oE 'file://[^ ]+')
 fi
 case "$mode" in
     browse | maket-only | silent-browser) printf 'К1.1: прошёл.\n\nVERDICT: approve\n' >"$out" ;;
+    write)
+        printf 'stray\n' >"$checkout/stray.txt"
+        printf 'К1.1: прошёл.\n\nVERDICT: approve\n' >"$out"
+        ;;
     changes) printf 'К1.2: не прошёл — корзина пуста после добавления.\n\nVERDICT: changes\n' >"$out" ;;
     hang)
         echo "$$" >"$FAKE/pid"
@@ -220,15 +211,14 @@ case "$mode" in
 esac
 EOF
 chmod +x "$T/bin/codex"
-# Fake npx: the review browser — its arguments, then it stays until it is stopped.
-cat >"$T/bin/npx" <<'EOF'
+# The Orca CLI: the fake of tests/lib.sh as orca-ide; the bare orca first in PATH must never run.
+fake_orca "$T/bin/orca-ide"
+cat >"$T/bin/orca" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$@" >"$FAKE/npx-args"
-echo "$$" >>"$FAKE/browser-pids"
-echo "$$" >"$FAKE/browser-pid"
-exec sleep 300
+echo "bare orca $*" >>"$FAKE/bare-orca"
+exit 1
 EOF
-chmod +x "$T/bin/npx"
+chmod +x "$T/bin/orca"
 export PATH="$T/bin:$PATH" TMPDIR="$T/tmp"
 mode() { printf '%s\n' "$1" >"$FAKE/mode"; }
 calls() { if [ -f "$FAKE/calls" ]; then wc -l <"$FAKE/calls"; else echo 0; fi; }
@@ -241,20 +231,50 @@ alive() {
     return 1
 }
 # stand_answers: something answers at the stand's port.
-stand_answers() { python3 -I -c 'import socket, sys; s = socket.socket(); s.settimeout(2); sys.exit(s.connect_ex(("127.0.0.1", int(sys.argv[1]))))' "$(cat "$FAKE/port")"; }
-# marked_left <name>: a process whose environment has the variable <name> (the stand's or the browser's mark).
+stand_answers() { answering "$(cat "$FAKE/port")"; }
+# path_without <dir> <tool>...: a directory of links to every command PATH finds but the tools named, for PATH=<dir>.
+path_without() {
+    local dir="$1" d f name links
+    shift
+    mkdir "$dir"
+    IFS=: read -ra dirs <<<"$PATH"
+    for d in "${dirs[@]}"; do
+        [ -d "$d" ] || continue
+        links=()
+        for f in "$d"/*; do
+            name="${f##*/}"
+            [ -x "$f" ] && [ ! -d "$f" ] && [ ! -e "$dir/$name" ] && [ ! -L "$dir/$name" ] || continue
+            contains " $* " " $name " || links+=("$f")
+        done
+        [ "${#links[@]}" = 0 ] || ln -s -t "$dir" -- "${links[@]}" 2>/dev/null || true
+    done
+}
+# marked_left <name>: a process whose environment has the variable <name> (the stand's mark).
 marked_left() { grep -lsz "^$1=" /proc/[0-9]*/environ >/dev/null 2>&1; }
-# all_gone: no process of the stand or the browser, the stand silent, the temporary directory empty.
+# The owner's tabs and profiles in the fake Orca, which no run may touch.
+OWNER_TABS='[{"browserPageId":"owner-1","profileId":"default","url":"https://example.org/"}]'
+OWNER_PROFILES='[{"id":"owner-work","label":"Работа","scope":"isolated"}]'
+mkdir -p "$FAKE/orca"
+printf '%s\n' "$OWNER_TABS" >"$FAKE/orca/tabs"
+printf '%s\n' "$OWNER_PROFILES" >"$FAKE/orca/profiles"
+# orca_left: the fake Orca holds the owner's tabs and profiles only.
+orca_left() {
+    [ "$(jq -c 'map(del(.split))' "$FAKE/orca/tabs")" = "$(jq -c . <<<"$OWNER_TABS")" ] \
+        && [ "$(jq -c . "$FAKE/orca/profiles")" = "$(jq -c . <<<"$OWNER_PROFILES")" ]
+}
+# all_gone: no process of the stand, the stand silent, every tab of the run closed and its profile deleted, the
+# temporary directory empty, the bare orca never run.
 all_gone() {
-    ! alive "$FAKE/stand-pids" && ! alive "$FAKE/browser-pids" && ! stand_answers && tmp_clean \
-        && ! marked_left AGENT_QUEUE_REVIEW_STAND && ! marked_left AGENT_QUEUE_REVIEW_BROWSER
+    ! alive "$FAKE/stand-pids" && ! stand_answers && tmp_clean && ! marked_left AGENT_QUEUE_REVIEW_STAND && orca_left \
+        && [ ! -e "$FAKE/bare-orca" ]
 }
 # fresh <stand mode> [<host>]: a new port, the stand's address in the config (127.0.0.1 by default), its logs reset.
 fresh() {
     free_port >"$FAKE/port"
     printf '%s\n' "$1" >"$FAKE/stand-mode"
-    rm -f "$FAKE/updown" "$FAKE/stand-requests" "$FAKE/stand-pids" "$FAKE/stand-env" "$FAKE/down-mode" "$FAKE/codes" \
-        "$FAKE/screens-fetched" "$FAKE/browser-pids" "$FAKE/codex-started" "$FAKE/wait-up" "$FAKE/up-exited"
+    rm -f "$FAKE/updown" "$FAKE/stand-requests" "$FAKE/stand-pids" "$FAKE/stand-env" "$FAKE/down-mode" "$FAKE/got" \
+        "$FAKE/codex-started" "$FAKE/wait-up" "$FAKE/up-exited" "$FAKE/orca-status" "$FAKE/orca-fail" "$FAKE/orca/calls" \
+        "$FAKE/events" "$FAKE/during-tabs" "$FAKE/during-profiles"
     [ ! -d "$P/.agent-queue" ] || set_stand "http://${2:-127.0.0.1}:$(cat "$FAKE/port")/"
 }
 
@@ -276,25 +296,17 @@ printf '# ТЗ: Магазин цветов\n\nФ1. Каталог. К1.1 Тес
 printf '# План\n' >"$P/docs/mvp/plan.md"
 printf '<html><body>Каталог</body></html>\n' >"$P/docs/mvp/maket/index.html"
 printf '<html><body>Корзина</body></html>\n' >"$P/docs/mvp/maket/экраны/корзина заказа.html"
+# What the stand writes into the checkout, git ignores: its logs in var/.
+printf '/var/\n' >"$P/.gitignore"
 git -C "$P" add -A
 git -C "$P" commit -qm "docs/mvp"
 git -C "$P" push -q origin master
 W="$T/accept-41"
 git -C "$P" worktree add -q --detach "$W" master
 printf '## Критерии приёмки MVP\n\nПокупатель выбирает букет и оформляет заказ.\n\n## Только владелец\n\n- Ключи оплаты\n' >"$T/in/request.md"
-# The forbidden target: a second local server the browser may not reach.
-FORBIDDEN_PORT="$(free_port)"
-mkdir -p "$T/forbidden"
-python3 -I -m http.server "$FORBIDDEN_PORT" --bind 127.0.0.1 --directory "$T/forbidden" >"$FAKE/forbidden.log" 2>&1 &
-echo "$!" >"$FAKE/forbidden-pids"
-printf '%s\n' "$FORBIDDEN_PORT" >"$FAKE/forbidden-port"
-for _ in $(seq 50); do
-    python3 -I -c 'import socket, sys; s = socket.socket(); sys.exit(s.connect_ex(("127.0.0.1", int(sys.argv[1]))))' "$FORBIDDEN_PORT" && break
-    sleep 0.1
-done
 set_stand "http://127.0.0.1:$(cat "$FAKE/port")/"
 
-echo "# approve: the stand in the checkout, the browser through the proxy, everything stopped"
+echo "# approve: the stand in the checkout, Codex in Orca's browser, everything stopped and closed"
 cd "$P"
 mode browse
 run_aq review-app --request "$T/in/request.md" --output "$T/elsewhere/report.md" "$W"
@@ -303,33 +315,43 @@ check "exit 0, the report on stdout and in --output (exit $CODE${ERR:+, stderr: 
 same "up $W|down $W" "$(paste -sd '|' "$FAKE/updown")" "up and then down ran once each, in the checkout"
 check "the stand carried the mark of the run in its environment and ran in the checkout" \
     eval '[[ "$(head -n 1 "$FAKE/stand-env")" =~ ^[0-9a-f]{32}$ ]] && [ "$(sed -n 2p "$FAKE/stand-env")" = "$W" ]'
-same "exec --json -s read-only --ephemeral -C $W -o" "$(head -n 8 "$FAKE/args" | paste -sd ' ')" \
-    "codex exec --json read-only, ephemeral, in the checkout under acceptance"
+RUN="$(dirname "$(awk 'p == "-o" { print } { p = $0 }' "$FAKE/args")")"
+same "exec --json --ephemeral -C $W -o $RUN/report.md" "$(head -n 7 "$FAKE/args" | paste -sd ' ')" \
+    "codex exec --json, ephemeral, in the checkout under acceptance, no -s"
+same "$(printf '%s\n' 'default_permissions="agent_queue_review"' 'permissions.agent_queue_review.extends=":read-only"' \
+    'permissions.agent_queue_review.network.enabled=true' "permissions.agent_queue_review.filesystem={\"$RUN/shots\"=\"write\"}" \
+    "shell_environment_policy.set.ORCA_BROWSER_SCREENSHOT_TMPDIR=\"$RUN/shots\"" -- -)" "$(tail -n +8 "$FAKE/args" | awk 'p == "-c" || $0 == "--" || $0 == "-" { print } { p = $0 }')" \
+    "the -c settings: the sandbox of review-doc --pages and nothing else, then the prompt on stdin"
+check "the -c settings come as pairs, nothing between them" eval '[ "$(tail -n +8 "$FAKE/args" | grep -cx -- -c)" = 5 ] && [ "$(wc -l <"$FAKE/args")" = 19 ]'
 check "codex runs under timeout 1800 by default: $(cat "$FAKE/parent")" contains "$(cat "$FAKE/parent")" "timeout --kill-after=10 1800 codex exec "
+check "Orca was asked before up, then the profile and the tab of the run made: $(sed -n "s|^$T/bin/orca-ide ||p" "$FAKE/orca/calls" | head -n 3 | paste -sd '|')" \
+    eval '[ "$(sed -n "s|^$T/bin/orca-ide ||p" "$FAKE/orca/calls" | head -n 3 | sed -E "s/(label agent-queue review-app) tmp\.[^ ]+/\1 <run>/; s/--profile profile-[0-9]+/--profile <profile>/")" = "$(printf "%s\n" "status --json" "tab profile create --label agent-queue review-app <run> --scope isolated --json" "tab create --url about:blank --profile <profile> --split right --json")" ]'
+PAGE_ID="$(jq -r '.[] | select(.browserPageId | startswith("page-")) | .browserPageId' "$FAKE/during-tabs" | head -n 1)"
+PROFILE_ID="$(jq -r '.[] | select(.browserPageId | startswith("page-")) | .profileId' "$FAKE/during-tabs" | head -n 1)"
+check "while codex ran: the tab of the run, in its profile «agent-queue review-app ${RUN##*/}»" \
+    eval 'jq -e --arg id "$PROFILE_ID" --arg label "agent-queue review-app ${RUN##*/}" "any(.[]; .id == \$id and .label == \$label)" "$FAKE/during-profiles" >/dev/null'
 PORT="$(cat "$FAKE/port")"
-check "the allowed origins: the local copy, the stand under both names, the fonts and CDNs" \
-    eval '[[ "$(cat "$FAKE/allowed")" =~ ^http://127\.0\.0\.1:[0-9]+\;http://127\.0\.0\.1:$PORT\;http://localhost:$PORT\;https://fonts\.googleapis\.com ]]'
-check "the browser is the pinned @playwright/mcp, headless and isolated, with the local server as its proxy" \
-    eval 'grep -qx "@playwright/mcp@0.0.83" "$FAKE/npx-args" && grep -qx -- --headless "$FAKE/npx-args" && grep -qx -- --isolated "$FAKE/npx-args" && grep -qx "<-loopback>" "$FAKE/npx-args"'
-same "200 stand|200 alias|200 post|403 forbidden|403 forbidden-connect|200 propfind|403 forbidden-propfind|501 copy-propfind" \
-    "$(paste -sd '|' "$FAKE/codes")" \
-    "through the proxy: the stand under both names (GET, POST, PROPFIND with a body) answers, another local port gets 403 (PROPFIND too), the local copy answers PROPFIND 501 as before"
-same "propfind props" "$(cat "$FAKE/got/propfind")" "a method of WebDAV reaches the stand with its body, its answer comes back"
-same "Магазин /catalog?page=2|Магазин /cart|echo bouquet=red" "$(cat "$FAKE/got/stand"; echo "|$(cat "$FAKE/got/alias")|$(cat "$FAKE/got/post")")" \
-    "the stand's answers come back as they are, the POST body reaches it"
-check "the stand got the requests in origin form, with their Host" \
-    eval 'grep -qxF "GET /catalog?page=2 127.0.0.1:$PORT" "$FAKE/stand-requests" && grep -qxF "GET /cart localhost:$PORT" "$FAKE/stand-requests" && grep -qxF "POST /order 127.0.0.1:$PORT" "$FAKE/stand-requests" && grep -qxF "PROPFIND /dav 127.0.0.1:$PORT" "$FAKE/stand-requests"'
-check "the forbidden local server got no request" not grep -qE 'GET /x|PROPFIND' "$FAKE/forbidden.log"
-same "200 maket/index.html|200 maket/%D1%8D%D0%BA%D1%80%D0%B0%D0%BD%D1%8B/%D0%BA%D0%BE%D1%80%D0%B7%D0%B8%D0%BD%D0%B0%20%D0%B7%D0%B0%D0%BA%D0%B0%D0%B7%D0%B0.html" \
-    "$(paste -sd '|' "$FAKE/screens-fetched")" "the screens of maket/ (index.html first, a Cyrillic name with a space) are served from the copy"
+SCREEN_URL="file://$RUN/folder/maket/$(jq -rn '"экраны/корзина заказа.html" | split("/") | map(@uri) | join("/")')"
 PROMPT_TEXT="$(cat "$FAKE/stdin")"
 for want in "$(cat "$T/in/request.md")" "$(cat "$P/docs/mvp/tz.md")" "The stand: http://127.0.0.1:$PORT/" "нужен владелец" \
-    "at the width 1440 and at the phone width 390" "never approve what you have" "$(printf 'VERDICT: approve\n')" \
-    "$(printf 'VERDICT: changes\n')" "the failures as tasks a developer can take" "change nothing" "do not start another review"; do
+    "with the Orca CLI $T/bin/orca-ide. This run" "in Orca's window: page $PAGE_ID." "--profile $PROFILE_ID --split right" \
+    "$T/bin/orca-ide goto --page $PAGE_ID --url <URL> --json" "open it with goto at its address" \
+    "1. maket/index.html — file://$RUN/folder/maket/index.html" "2. maket/экраны/корзина заказа.html — $SCREEN_URL" \
+    "at its file:// URL" "at the width 1440 and at the phone width 390" "never approve what you have" \
+    "$(printf 'VERDICT: approve\n')" "$(printf 'VERDICT: changes\n')" "the failures as tasks a developer can take" \
+    "change nothing" "do not start another review"; do
     check "the prompt has «$(head -n 1 <<<"$want")»" contains "$PROMPT_TEXT" "$want"
 done
-check "the prompt has no other document of docs/mvp than tz.md" not contains "$PROMPT_TEXT" "# План"
-check "nothing is left: no stand, no browser, the stand silent, the temporary directory empty" all_gone
+for absent in "# План" "MCP" "headless" "browser_navigate" "Blocked by agent-queue"; do
+    check "the prompt has no «$absent»" not contains "$PROMPT_TEXT" "$absent"
+done
+check "codex opened the stand with goto in the tab of the run, and the stand answered it: $(head -c 60 "$FAKE/got" 2>/dev/null | tr '\r\n' '  ')" \
+    eval 'grep -q "goto --page $PAGE_ID --url http://127.0.0.1:$PORT/catalog" "$FAKE/events" && contains "$(cat "$FAKE/got")" "Магазин /catalog"'
+check "codex opened the screens of the copy at their file:// URLs" \
+    eval 'grep -qF "goto --page $PAGE_ID --url $SCREEN_URL" "$FAKE/events" && grep -qF "goto --page $PAGE_ID --url file://$RUN/folder/maket/index.html" "$FAKE/events"'
+check "the stand wrote into the checkout what git ignores (var/requests.log), and that is no change" \
+    eval '[ -s "$W/var/requests.log" ] && [ -z "$(git -C "$W" status --porcelain --untracked-files=all)" ]'
+check "nothing is left: no stand, the stand silent, every tab of the run closed and its profile deleted, the owner's untouched, the temporary directory empty" all_gone
 check "the checkout is unchanged" eval '[ -z "$(git -C "$W" status --porcelain --untracked-files=all)" ]'
 
 echo "# changes: exit 4; a stand that stays in the foreground and ignores down is stopped by its mark"
@@ -339,17 +361,19 @@ mode changes
 run_aq review-app --request "$T/in/request.md" "$W"
 check "exit 4, the report on stdout (exit $CODE${ERR:+, stderr: $(head -n 2 <<<"$ERR" | tr '\n' ' ')})" \
     eval '[ "$CODE" = 4 ] && contains "$OUT" "VERDICT: changes" && contains "$OUT" "корзина пуста"'
-check "down ran once; the stand that ignored it is gone all the same" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && all_gone'
+check "down ran once; the stand that ignored it is gone all the same; everything closed" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && all_gone'
 
 echo "# the stand at localhost: the same, under its other name"
 fresh background localhost
 mode browse
 run_aq review-app --request "$T/in/request.md" "$W"
-check "localhost: exit 0, the stand reached (exit $CODE${ERR:+, $(head -n 1 <<<"$ERR")})" eval '[ "$CODE" = 0 ] && [ "$(head -n 1 "$FAKE/codes")" = "200 stand" ]'
+check "localhost: exit 0, the stand opened under its name (exit $CODE${ERR:+, $(head -n 1 <<<"$ERR")})" \
+    eval '[ "$CODE" = 0 ] && grep -q "goto --page page-[0-9]* --url http://localhost:$(cat "$FAKE/port")/catalog" "$FAKE/events"'
 check "localhost: nothing left" all_gone
 
-echo "# the app not used: no browser_navigate to the stand, or no browser call at all"
-for case in "maket-only|opened the stand" "silent-browser|made no call of the review browser"; do
+echo "# the app not used: no Orca command opened the stand, or none at all"
+for case in "maket-only|no command of the Orca CLI opened the stand (2 Orca commands, none a goto --url or tab create --url to http://127.0.0.1:" \
+    "silent-browser|ran no command of the Orca CLI $T/bin/orca-ide: it did not use Orca's browser"; do
     fresh background
     mode "${case%%|*}"
     run_aq review-app --request "$T/in/request.md" --output "$T/elsewhere/not-used.md" "$W"
@@ -358,7 +382,16 @@ for case in "maket-only|opened the stand" "silent-browser|made no call of the re
     check "${case%%|*}: down ran, nothing left" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && all_gone'
 done
 
-echo "# the time limit and a signal stop codex, the stand and the browser"
+echo "# the checkout changed while codex ran: the acceptance is not used"
+fresh background
+mode write
+run_aq review-app --request "$T/in/request.md" --output "$T/elsewhere/changed.md" "$W"
+check "exit 1, nothing on stdout or in --output, the change named (exit $CODE: $(head -n 2 <<<"$ERR" | tr '\n' ' '))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/changed.md" ] && contains "$ERR" "the checkout $W changed while Codex ran" && contains "$ERR" "?? stray.txt"'
+check "down ran, nothing left" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && all_gone'
+rm -f "$W/stray.txt"
+
+echo "# the time limit and a signal stop codex and the stand and close the tabs"
 fresh foreground
 mode hang
 rm -f "$FAKE/pid"
@@ -388,7 +421,8 @@ before="$(calls)"
 run_aq review-app --request "$T/in/request.md" "$W"
 check "up fails: exit 1, its code and output named, codex not run (exit $CODE: $(head -n 2 <<<"$ERR" | tr '\n' ' '))" \
     eval '[ "$CODE" = 1 ] && contains "$ERR" "autopilot.app.up) failed (exit 3)" && contains "$ERR" "no docker here" && [ "$(calls)" = "$before" ]'
-check "up fails: down ran all the same, nothing left" eval 'grep -q "^down " "$FAKE/updown" && all_gone'
+check "up fails: down ran all the same, no profile made, nothing left" \
+    eval 'grep -q "^down " "$FAKE/updown" && not grep -q "tab profile create" "$FAKE/orca/calls" && all_gone'
 fresh never
 started=$SECONDS
 run_aq review-app --request "$T/in/request.md" --wait 2 "$W"
@@ -408,15 +442,37 @@ for case in answer-fail late-fail; do
 done
 check "late-fail: codex ran before up failed — the check after codex caught it" [ -e "$FAKE/codex-started" ]
 
+echo "# Orca not answering: refused before up; Orca refusing the tab once the stand answered: down, the profile deleted"
+fresh background
+mode browse
+printf 'down\n' >"$FAKE/orca-status"
+before="$(calls)"
+run_aq review-app --request "$T/in/request.md" "$W"
+check "Orca not running: exit 1, the reason named, nothing started — no up, no codex (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "Orca does not answer" && [ ! -e "$FAKE/updown" ] && [ "$(calls)" = "$before" ] && all_gone'
+fresh background
+printf 'tab create|browser_host_unavailable\n' >"$FAKE/orca-fail"
+run_aq review-app --request "$T/in/request.md" "$W"
+check "no tab (browser_host_unavailable): exit 1, the reason named, codex not run (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "Orca could not open the tab of this run in its browser: browser_host_unavailable" && [ "$(calls)" = "$before" ]'
+check "no tab: the stand stopped (down ran), the profile made before deleted, nothing left" \
+    eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && grep -q "tab profile delete" "$FAKE/orca/calls" && all_gone'
+
 echo "# something answers at the address already: refused before up"
 fresh background
 before="$(calls)"
-python3 -I "$T/stand.py" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
+bash "$T/stand-run.sh" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
 squatter=$!
 for _ in $(seq 50); do stand_answers && break; sleep 0.1; done
 run_aq review-app --request "$T/in/request.md" "$W"
-check "the address is taken: exit 1, nothing started — up, down and codex never ran (exit $CODE: $(head -n 1 <<<"$ERR"))" \
-    eval '[ "$CODE" = 1 ] && contains "$ERR" "answers at http://127.0.0.1:$(cat "$FAKE/port")/ already" && [ ! -e "$FAKE/updown" ] && [ "$(calls)" = "$before" ] && tmp_clean'
+check "the address is taken: exit 1, nothing started — up, down and codex never ran, no profile (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "answers at http://127.0.0.1:$(cat "$FAKE/port")/ already" && [ ! -e "$FAKE/updown" ] && [ "$(calls)" = "$before" ] && tmp_clean && orca_left'
+# The command itself needs neither python3 nor npx: without them it gets as far as the address.
+path_without "$T/nopy" python3 npx node
+CODE=0
+PATH="$T/nopy" bash "$AQ" review-app --request "$T/in/request.md" "$W" >/dev/null 2>"$T/nopy.err" || CODE=$?
+check "no python3 or npx in PATH: the command runs as far as the address taken, no tool missing (exit $CODE: $(head -n 1 "$T/nopy.err"))" \
+    eval '[ "$CODE" = 1 ] && contains "$(cat "$T/nopy.err")" "answers at http://127.0.0.1:$(cat "$FAKE/port")/ already" && not contains "$(cat "$T/nopy.err")" "missing tools"'
 check "the process that held the address is not touched" kill -0 "$squatter"
 kill "$squatter"
 wait "$squatter" 2>/dev/null || true
@@ -436,13 +492,13 @@ mode browse
 # shellcheck disable=SC2034 # read by the eval in refused
 before="$(calls)"
 : >"$T/in/empty.md"
-# refused <name> <expected in stderr> <args...>: exit 1, nothing started or written.
+# refused <name> <expected in stderr> <args...>: exit 1, nothing started or written, Orca not asked for a tab.
 refused() {
     local name="$1" want="$2"
     shift 2
     run_aq "$@"
     check "$name: exit 1, «$want», nothing started (exit $CODE: $(head -n 1 <<<"$ERR"))" \
-        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "$want" && [ ! -e "$FAKE/updown" ] && [ "$(calls)" = "$before" ] && tmp_clean'
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "$want" && [ ! -e "$FAKE/updown" ] && [ "$(calls)" = "$before" ] && tmp_clean && orca_left'
 }
 refused "no request" "--request <file>" review-app "$W"
 refused "an empty request" "is empty" review-app --request "$T/in/empty.md" "$W"
@@ -463,28 +519,31 @@ ln -s /etc/hostname "$T/bare/docs/mvp/maket/link.html"
 refused "a symbolic link in maket/" "neither a file nor a directory" review-app --request "$T/in/request.md" "$T/bare"
 rm "$T/bare/docs/mvp/maket/link.html"
 refused "--output inside a checkout" "is inside the checkout" review-app --request "$T/in/request.md" --output "$W/report.md" "$W"
+check "none of these asked Orca anything" eval '[ ! -s "$FAKE/orca/calls" ]'
 mkdir -p "$P/tmp-inside"
 TMPDIR="$P/tmp-inside" run_aq review-app --request "$T/in/request.md" "$W"
 check "TMPDIR inside a checkout: exit 1, nothing started (exit $CODE: $(head -n 1 <<<"$ERR"))" \
     eval '[ "$CODE" = 1 ] && contains "$ERR" "(TMPDIR) is inside the checkout" && [ ! -e "$FAKE/updown" ] && [ -z "$(ls -A "$P/tmp-inside")" ]'
 rmdir "$P/tmp-inside"
-LONG="$T/tmp/a-directory-name-that-makes-the-path-too-long"
+LONG="$T/elsewhere/a-directory-name-that-made-the-path-too-long-for-the-old-browser"
 mkdir -p "$LONG"
+fresh background
+mode browse
 TMPDIR="$LONG" run_aq review-app --request "$T/in/request.md" "$W"
-check "a TMPDIR too long for the browser: exit 1, nothing started (exit $CODE: $(head -n 1 <<<"$ERR"))" \
-    eval '[ "$CODE" = 1 ] && contains "$ERR" "too long for the review browser" && [ ! -e "$FAKE/updown" ]'
+check "a long TMPDIR is fine now: exit 0, nothing left there, the stand stopped, everything closed (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+    eval '[ "$CODE" = 0 ] && [ -z "$(ls -A "$LONG")" ] && all_gone'
 rmdir "$LONG"
+fresh background
+# shellcheck disable=SC2034 # read by the eval in refused
+before="$(calls)"
 jq 'del(.autopilot)' "$P/.agent-queue/config.json" >"$T/config.json" && mv "$T/config.json" "$P/.agent-queue/config.json"
 refused "no autopilot.app in the config" "has no autopilot.app" review-app --request "$T/in/request.md" "$W"
 set_stand "http://127.0.0.1:$(cat "$FAKE/port")/"
-mkdir -p "$T/nopy"
-for tool in bash env dirname readlink cat git jq sed mktemp rm tr codex timeout npx; do
-    ln -sf "$(command -v "$tool")" "$T/nopy/$tool"
-done
+path_without "$T/noorca" orca-ide
 CODE=0
-PATH="$T/nopy" bash "$AQ" review-app --request "$T/in/request.md" "$W" >/dev/null 2>"$T/nopy.err" || CODE=$?
-check "no python3: exit 1 before anything (exit $CODE: $(cat "$T/nopy.err"))" \
-    eval '[ "$CODE" = 1 ] && contains "$(cat "$T/nopy.err")" "missing tools: python3" && [ ! -e "$FAKE/updown" ]'
+PATH="$T/noorca" bash "$AQ" review-app --request "$T/in/request.md" "$W" >/dev/null 2>"$T/noorca.err" || CODE=$?
+check "no Orca CLI (orca-ide) in PATH: exit 1 before anything, the bare orca not taken for it (exit $CODE: $(cat "$T/noorca.err"))" \
+    eval '[ "$CODE" = 1 ] && contains "$(cat "$T/noorca.err")" "missing tools: orca-ide" && [ ! -e "$FAKE/updown" ] && [ ! -e "$FAKE/bare-orca" ]'
 check "the main checkout and the checkout under acceptance stay clean" \
     eval '[ -z "$(git -C "$P" status --porcelain --untracked-files=all)" ] && [ -z "$(git -C "$W" status --porcelain --untracked-files=all)" ]'
 

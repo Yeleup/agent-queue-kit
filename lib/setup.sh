@@ -177,8 +177,9 @@ command_label() {
 
 # machine_missing: what this machine lacks for the kit and the queue, one «<what><TAB><why>» line each, nothing when all
 # is there: the tools of every command (the lists of bin/agent-queue in AQ_COMMAND_TOOLS — the lists its require_tools
-# checks, never a list of its own), the agents codex and claude, the login of gh and a reachable Orca. install prints it
-# under «Не хватает:», doctor as «!!» lines.
+# checks, never a list of its own; a tool given as a path, such as the Orca CLI of ORCA_CLI_COMMAND, is named as a file
+# that is not there), the agents codex and claude, the login of gh and a reachable Orca. install prints it under «Не
+# хватает:», doctor as «!!» lines.
 machine_missing() {
     local lists="${AQ_COMMAND_TOOLS:?run through agent-queue}" key tools tool agent
     local -A uses=()
@@ -196,7 +197,11 @@ machine_missing() {
         uses[$tool]+="${uses[$tool]:+, }${agent#*|}"
     done
     for tool in "${order[@]}"; do
-        command -v "$tool" >/dev/null 2>&1 || printf '%s\tнет в PATH, нужен для: %s\n' "$tool" "${uses[$tool]}"
+        command -v "$tool" >/dev/null 2>&1 && continue
+        case "$tool" in
+            */*) printf '%s\tнет такого исполняемого файла, нужен для: %s\n' "$(tilde "$tool")" "${uses[$tool]}" ;;
+            *) printf '%s\tнет в PATH, нужен для: %s\n' "$tool" "${uses[$tool]}" ;;
+        esac
     done
     if command -v gh >/dev/null 2>&1 && ! limited 30 gh auth status >/dev/null 2>&1; then
         printf 'gh auth status\tgh не вошёл в GitHub (или GitHub не ответил): gh auth login\n'

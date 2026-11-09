@@ -6,7 +6,8 @@
 # how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
 # install both skills it links, of autopilot its subcommands (limits too) and the comments they write, of list and claim
 # the holds of the limits of an MVP, of enqueue-plan the limit total, of review-doc each of its
-# options (--dir too), of review-app its options, the stand and its codes, of autopilot the subcommands of the acceptance; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# options (--dir too) and Orca's browser it views mock-ups in (no npx, python3 or headless browser any more), of
+# review-app its options, the stand, Orca's browser and its codes, of autopilot the subcommands of the acceptance; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
@@ -337,19 +338,29 @@ check "the help of owner names the field split" contains "${HELP[owner]}" "{owne
 echo "# the help of review-doc names each of its options"
 for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \
     "VERDICT: changes" "timeout 600000" "agent-queue review-doc --request <file> --pages <dir>" "  --pages <dir>  " \
-    "npx, python3 и jq" "127.0.0.1" "ширину 390" "скриншоты вручную не нужны" "запросы браузера идут через локальный сервер" \
-    "перенаправление и WebSocket туда получают отказ" "agent-queue review-doc --request <file> --dir <folder>" \
-    "  --dir <folder>  " "все .md" "все .html в maket/" "на 1440 и 390" "ничего туда не пишет" \
-    "без просмотра макета approve не бывает" "С --pages и --dir нужны ещё npx, python3 и jq"; do
+    "во встроенном браузере Orca на копии файлов (file://)" "ширину 390" "скриншоты вручную не нужны" \
+    "С --pages и --dir нужны ещё jq и Orca" "ORCA_CLI_COMMAND" "иначе orca-ide, никогда не голый orca" "orca status" \
+    "свой профиль браузера" "всегда с --page" "только пока вкладка на экране" "browser_host_unavailable" \
+    "из -s read-only orca до Orca не" "сверяет основной чекаут (HEAD и git status)" \
+    "основной чекаут изменился, пока работал Codex" "goto --url или tab" "вкладки запуска закрывает, а потом удаляет его профиль Orca" \
+    "agent-queue review-doc --request <file> --dir <folder>" "  --dir <folder>  " "все .md" "все .html в maket/" \
+    "на 1440 и 390" "ничего туда не пишет" "без просмотра макета approve не бывает"; do
     check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
+done
+for gone in npx python3 headless 127.0.0.1 "46 символов" "локальный сервер"; do
+    check "the help of review-doc no longer names «$gone»" not contains "${HELP[review-doc]}" "$gone"
 done
 
 echo "# the help of review-app names its options, the stand and its exit codes"
 for want in "agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>" \
     autopilot.app "  --request <file>  " "  --output <file>  " "  --timeout <seconds>  " "  --wait <seconds>  " "docs/mvp/" \
     "tz.md" "VERDICT: approve" "VERDICT: changes" "по адресу уже кто-то отвечает" "Codex ни разу не открыл стенд" \
-    "выполняет down" "по 127.0.0.1 и localhost"; do
+    "выполняет down" "по 127.0.0.1 и localhost" "во встроенном браузере Orca" "ORCA_CLI_COMMAND, иначе orca-ide" \
+    "Orca не дала" "чекаут изменился, пока работал Codex" "закрывает вкладки запуска, удаляет его профиль Orca"; do
     check "the help of review-app names «$want»" contains "${HELP[review-app]}" "$want"
+done
+for gone in npx python3 headless "46 символов"; do
+    check "the help of review-app no longer names «$gone»" not contains "${HELP[review-app]}" "$gone"
 done
 
 echo "# the help of autopilot names the subcommands of the acceptance"
