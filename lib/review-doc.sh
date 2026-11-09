@@ -60,25 +60,26 @@
 # this run (`tab profile create --label "agent-queue review-doc <token>" --scope isolated`: empty, no cookies or storage
 # of the owner) and opens its tab in Orca's window, beside the calling terminal (`tab create --url about:blank --profile
 # <profile> --split right`); Orca refusing any of them (browser_host_unavailable) is exit 1, and a profile Orca may
-# have made without confirming it (no answer, none within 60 s, a signal) is looked up by its label at the end. codex
-# runs as `codex exec --json --ephemeral -C <main checkout> -o <report> -c <the sandbox> -i <image>... -- -`: the
-# sandbox is the permissions profile agent_queue_review, declared whole with -c (nothing is written into the user's
-# Codex config) — everything readable and nothing writable, as `-s read-only`, but with the network, without which the
-# Orca CLI cannot reach Orca (`-s read-only` refuses its socket), and the directory <temporary>/shots writable, where the
-# Orca CLI saves screenshots (ORCA_BROWSER_SCREENSHOT_TMPDIR of Codex's commands). The prompt names the Orca CLI (an
-# absolute path), the tab and the profile, the commands Codex drives the tab with (goto, snapshot, click, fill,
-# viewport — again after each page load —, screenshot, eval, console, network, always with --page; a second tab only
-# with the profile of the run), how to run them so that they count (each on its own, with --json), lists the screens
-# with their file:// URLs — a canvas: from project/canvas.json in its order (file, title, size, page, expand) and its
-# notes; a page artifact: index.html at 1440 and 390 — and asks Codex to view and click through each, a screen it could
-# not view being a high finding. A run is exit 1, whatever its verdict, when its events (item.completed of type
-# command_execution) hold no Orca command that viewed the copy: a `goto --url <copy>…` (no .. segment out of it) with
-# --page of a tab of the run (its own, or one a `tab create --profile <profile>` of Codex made) or a `tab create --url
-# <copy>… --profile <profile>`, run on its own — the CLI first, no pipe, &&, ; or other command around it, no
-# redirection but a trailing 2>&1 or 2>/dev/null —, ended with exit code 0 and answered (--json) "ok": true. So is a
-# run after which HEAD or `git status --porcelain` of the main checkout differ from before it — Codex left `-s
-# read-only` for the browser, and the review of a checkout that changed is not used —, and one where git cannot read
-# them (only a branch with no commit yet reads as no HEAD).
+# have made without confirming it (no answer, none within 60 s, a signal, an answer that is not one JSON object, or an
+# error of the way to Orca: runtime_timeout, runtime_unavailable, invalid_runtime_response) is looked up by its label
+# at the end. codex runs as `codex exec --json --ephemeral -C <main checkout> -o <report> -c <the sandbox> -i
+# <image>... -- -`: the sandbox is the permissions profile agent_queue_review, declared whole with -c (nothing is
+# written into the user's Codex config) — everything readable and nothing writable, as `-s read-only`, but with the
+# network, without which the Orca CLI cannot reach Orca (`-s read-only` refuses its socket), and the directory
+# <temporary>/shots writable, where the Orca CLI saves screenshots (ORCA_BROWSER_SCREENSHOT_TMPDIR of Codex's
+# commands). The prompt names the Orca CLI (an absolute path), the tab and the profile, the commands Codex drives the
+# tab with (goto, snapshot, click, fill, viewport — again after each page load —, screenshot, eval, console, network,
+# always with --page; a second tab only with the profile of the run), how to run them so that they count (each on its
+# own, with --json), lists the screens with their file:// URLs — a canvas: from project/canvas.json in its order (file,
+# title, size, page, expand) and its notes; a page artifact: index.html at 1440 and 390 — and asks Codex to view and
+# click through each, a screen it could not view being a high finding. A run is exit 1, whatever its verdict, when its
+# events (item.completed of type command_execution) hold no Orca command that viewed the copy: a `goto --url <copy>…`
+# (no .. segment out of it) with --page of a tab of the run (its own, or one a `tab create --profile <profile>` of Codex
+# made) or a `tab create --url <copy>… --profile <profile>`, run on its own — the CLI first, no pipe, &&, ; or other
+# command around it, no redirection but a trailing 2>&1 or 2>/dev/null —, ended with exit code 0 and answered (--json)
+# "ok": true. So is a run after which HEAD or `git status --porcelain` of the main checkout differ from before it —
+# Codex left `-s read-only` for the browser, and the review of a checkout that changed is not used —, and one where git
+# cannot read them (only a branch with no commit yet reads as no HEAD).
 #
 # --dir works as --pages on a copy of the folder, with the same browser, sandbox and checks. The prompt lists the
 # screens — maket/index.html first, then the other .html files under maket/ in the order of their paths — with their

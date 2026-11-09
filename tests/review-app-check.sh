@@ -14,17 +14,19 @@
 # stand only by a goto piped through head while Orca refused it, one written out by echo or one without --page; and when
 # the checkout changed while codex ran (what the stand writes there, ignored by git, is no change) or git failed on it
 # (reading HEAD or git status, before codex or after it); a command of codex that made a tab and listed the
-# owner's leaves the owner's tabs alone; a profile Orca made but whose answer was lost is found by the label of the run
-# and deleted (exit 1, the stand stopped); after success, changes, an error, --timeout and a signal: `down` ran once in
-# the checkout, no process of the stand remains (a stand that keeps its command in the foreground and ignores `down`,
-# too), the address answers no more, every tab of the run is closed and its profile deleted, the owner's tabs and
-# profiles are untouched, and the temporary directory is empty; refusals before anything starts — no autopilot.app in
-# the config, no request, no checkout, no tz.md, no screen, a symbolic link in maket/, --output or a TMPDIR inside a
-# checkout, something answering at the address already (`up` never runs), no Orca CLI, Orca not answering —; Orca
-# refusing the tab once the stand answered (browser_host_unavailable): exit 1, `down` ran, the profile deleted; `up`
-# failing or the stand never answering within --wait: exit 1, `down` ran, nothing left; `up` failing after the stand
-# answered — at once, or while codex runs —: exit 1, nothing on stdout or in --output, `down` ran, nothing left; `down`
-# failing after the review: exit 1, the report not used; the command itself needs neither python3 nor npx.
+# owner's leaves the owner's tabs alone; a profile Orca made but whose answer was lost, or was the CLI's timeout of the
+# way to Orca, is found by the label of the run and deleted (exit 1, the stand stopped) — the jq of the check reads an
+# input without any JSON value as jq 1.6 does (jq_v16 of tests/lib.sh); after success, changes, an error, --timeout
+# and a signal: `down` ran once in the checkout, no process of the stand remains (a stand that keeps its command in the
+# foreground and ignores `down`, too), the address answers no more, every tab of the run is closed and its profile
+# deleted, the owner's tabs and profiles are untouched, and the temporary directory is empty; refusals before anything
+# starts — no autopilot.app in the config, no request, no checkout, no tz.md, no screen, a symbolic link in maket/,
+# --output or a TMPDIR inside a checkout, something answering at the address already (`up` never runs), no Orca CLI,
+# Orca not answering —; Orca refusing the tab once the stand answered (browser_host_unavailable): exit 1, `down` ran,
+# the profile deleted; `up` failing or the stand never answering within --wait: exit 1, `down` ran, nothing left; `up`
+# failing after the stand answered — at once, or while codex runs —: exit 1, nothing on stdout or in --output, `down`
+# ran, nothing left; `down` failing after the review: exit 1, the report not used; the command itself needs neither
+# python3 nor npx.
 #
 #   bash tests/review-app-check.sh
 set -euo pipefail
@@ -259,6 +261,8 @@ esac
 exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$T/bin/git"
+# jq: the jq of PATH, but an input without any JSON value read as jq 1.6 reads it (tests/lib.sh).
+jq_v16 "$T/bin/jq"
 export PATH="$T/bin:$PATH" TMPDIR="$T/tmp"
 mode() { printf '%s\n' "$1" >"$FAKE/mode"; }
 calls() { if [ -f "$FAKE/calls" ]; then wc -l <"$FAKE/calls"; else echo 0; fi; }
@@ -370,7 +374,7 @@ check "Orca was asked before up, then its tabs listed (the owner's, never closed
 PAGE_ID="$(jq -r '.[] | select(.browserPageId | startswith("page-")) | .browserPageId' "$FAKE/during-tabs" | head -n 1)"
 PROFILE_ID="$(jq -r '.[] | select(.browserPageId | startswith("page-")) | .profileId' "$FAKE/during-tabs" | head -n 1)"
 check "while codex ran: the tab of the run, in its profile «agent-queue review-app ${RUN##*/}»" \
-    eval 'jq -e --arg id "$PROFILE_ID" --arg name "agent-queue review-app ${RUN##*/}" "any(.[]; .id == \$id and .label == \$name)" "$FAKE/during-profiles" >/dev/null'
+    eval 'jq -se --arg id "$PROFILE_ID" --arg name "agent-queue review-app ${RUN##*/}" "length == 1 and any(.[0][]; .id == \$id and .label == \$name)" "$FAKE/during-profiles" >/dev/null'
 PORT="$(cat "$FAKE/port")"
 SCREEN_URL="file://$RUN/folder/maket/$(jq -rn '"экраны/корзина заказа.html" | split("/") | map(@uri) | join("/")')"
 PROMPT_TEXT="$(cat "$FAKE/stdin")"
@@ -463,15 +467,19 @@ for case in "head:cannot read HEAD of the checkout $W (git rev-parse, exit 128)"
 done
 
 echo "# a profile Orca made without saying so: found by the label of the run and deleted, the stand stopped"
-fresh background
-mode browse
-printf 'profile create|drop\n' >"$FAKE/orca-lost"
-before="$(calls)"
-run_aq review-app --request "$T/in/request.md" "$W"
-check "the answer lost: exit 1, «did not confirm the browser profile», codex not run (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Orca did not confirm the browser profile of this run (tab profile create)" && [ "$(calls)" = "$before" ]'
-check "the answer lost: the profile of the run deleted, down ran, nothing left" \
-    eval 'grep -q "tab profile list --json" "$FAKE/orca/calls" && grep -q "tab profile delete --profile profile-" "$FAKE/orca/calls" && [ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && all_gone'
+# The answer to tab profile create lost (nothing, exit 1) — the jq of this check reads it as jq 1.6 does —, and the
+# timeout of the way to Orca the CLI answers then, which says nothing of what Orca did.
+for case in "drop:lost" "transport runtime_timeout:runtime_timeout"; do
+    fresh background
+    mode browse
+    printf 'profile create|%s\n' "${case%%:*}" >"$FAKE/orca-lost"
+    before="$(calls)"
+    run_aq review-app --request "$T/in/request.md" "$W"
+    check "the answer ${case#*:}: exit 1, «did not confirm the browser profile», codex not run (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Orca did not confirm the browser profile of this run (tab profile create)" && [ "$(calls)" = "$before" ]'
+    check "the answer ${case#*:}: the profile of the run deleted, down ran, nothing left" \
+        eval 'grep -q "tab profile list --json" "$FAKE/orca/calls" && grep -q "tab profile delete --profile profile-" "$FAKE/orca/calls" && [ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && all_gone'
+done
 
 echo "# the checkout changed while codex ran: the acceptance is not used"
 fresh background

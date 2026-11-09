@@ -25,6 +25,9 @@
 #                                  after 60 s (status 124)
 #   orca_error <stdout>            the reason in an answer of the Orca CLI (stdout): the code and message of its JSON
 #                                  error, otherwise its first lines or those of ORCA_LOG
+#   orca_answer <stdout> <filter> [<jq option>...]
+#                                  the jq filter on the answer of the Orca CLI (stdout), printed raw; status 0 only when
+#                                  the stdout is exactly one JSON object and the filter gives neither false nor null
 #   orca_ready                     Orca answers and has its desktop window (orca status), or die with the reason
 #   browser_open <label> <url>     BEFORE := the tabs open in Orca, PROFILE := a new browser profile of the run labelled
 #                                  <label>, PAGE := its tab at <url>, or die
@@ -161,16 +164,31 @@ orca_error() {
     printf '%s\n' "${reason:-no answer}"
 }
 
+# orca_answer <stdout> <filter> [<jq option>...]: the jq <filter> on the answer of the Orca CLI (its stdout with
+# --json), its output printed raw; status 0 only when the stdout is exactly one JSON object and the filter gives a value
+# that is neither false nor null. The stdout is read as a whole (slurp), so that the filter always runs: on an input
+# without any JSON value jq 1.6 runs no filter, and `jq -e` then answers 0 — no answer, several values or no JSON at all
+# are never an answer.
+orca_answer() {
+    local out="$1" filter="$2"
+    shift 2
+    jq -rse "$@" "if length == 1 and (.[0] | type) == \"object\" then .[0] | ($filter) else error(\"no answer\") end" \
+        <<<"$out" 2>/dev/null
+}
+
 # orca_ready: Orca answers (`orca status`: the runtime reachable) and has its desktop window, which hosts the browser;
 # otherwise the reason and exit 1, before the run starts anything.
 orca_ready() {
-    local out window code=0
+    local out window state code=0
     out="$(orca_run status --json)" || code=$?
     [ "$code" != 124 ] || die "the Orca CLI $ORCA did not answer within 60 s (orca status): the review views the pages in Orca's built-in browser — open the Orca app."
     [ "$code" = 0 ] || die "the Orca CLI $ORCA failed (exit $code): $(orca_error "$out") — the review views the pages in Orca's built-in browser: open the Orca app."
-    jq -e '.ok == true and .result.runtime.reachable == true' >/dev/null 2>&1 <<<"$out" \
-        || die "Orca does not answer (orca status: $(jq -r 'def shown: if . == null then "?" else tostring end; "app running: \(.result.app.running | shown), runtime: \(.result.runtime.state | shown)"' <<<"$out" 2>/dev/null || orca_error "$out")): open the Orca app — the review views the pages in its built-in browser."
-    window="$(jq -r '.result.app.desktopWindowStatus // "available"' <<<"$out" 2>/dev/null)" || window=""
+    if ! orca_answer "$out" '.ok == true and .result.runtime.reachable == true' >/dev/null; then
+        state="$(orca_answer "$out" 'def shown: if . == null then "?" else tostring end;
+            "app running: \(.result.app.running | shown), runtime: \(.result.runtime.state | shown)"')" || state="$(orca_error "$out")"
+        die "Orca does not answer (orca status: $state): open the Orca app — the review views the pages in its built-in browser."
+    fi
+    window="$(orca_answer "$out" '.result.app.desktopWindowStatus // "available"')" || window=""
     [ "$window" = available ] \
         || die "Orca has no desktop window (orca status: desktopWindowStatus ${window:-unreadable}): its built-in browser needs the Orca app open on this computer."
 }
@@ -179,21 +197,26 @@ orca_ready() {
 # closes; PROFILE := a new isolated browser profile of this run labelled <label> (unique to the run); PAGE := its tab at
 # <url>, opened in Orca's window in a pane beside the calling terminal (where the owner sees it, and Orca draws it).
 # Orca refusing any of them — browser_host_unavailable: the desktop that hosts the browser is away — is exit 1 with its
-# reason. A profile Orca may have made without saying so — no answer, or none within 60 s, or a signal while it answers
-# — stays pending (PROFILE_PENDING): the cleanup looks for it by its label.
+# reason. A profile Orca may have made without saying so stays pending (PROFILE_PENDING), and the cleanup looks for it
+# by its label: no answer, none within 60 s, a signal while it answers, an answer that is not one JSON object, and an
+# error of the way to Orca, which says nothing of what Orca did — the CLI's runtime_timeout, runtime_unavailable (Orca
+# closed the connection before it answered) and invalid_runtime_response. Only one answer that says ok with the id of
+# the profile, or one that says no for another reason, tells what Orca did.
 browser_open() {
     local out code=0 late=""
     out="$(orca_run tab list --worktree all --json)" || die "Orca could not list the tabs of its browser: $(orca_error "$out")."
-    # One answer, ok, with its list of tabs (empty or not); no answer at all is no list.
-    BEFORE="$(jq -rs 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true and (.[0].result.tabs | type) == "array"
-        then [.[0].result.tabs[] | .browserPageId | strings] | join("\n") else error("no list of tabs") end' <<<"$out" 2>/dev/null)" \
+    # Its list of tabs, empty or not.
+    BEFORE="$(orca_answer "$out" 'if .ok == true and (.result.tabs | type) == "array"
+        then [.result.tabs[] | .browserPageId | strings] | join("\n") else error("no list of tabs") end')" \
         || die "Orca listed no tabs of its browser (tab list): $(orca_error "$out")."
     PROFILE_LABEL="$1"
     PROFILE_PENDING=yes
     out="$(orca_run tab profile create --label "$1" --scope isolated --json)" || code=$?
-    PROFILE="$(jq -r 'select(.ok == true) | .result.profile.id | strings' <<<"$out" 2>/dev/null)" || PROFILE=""
-    # Orca said what it did: it made the profile, or refused.
-    if [ -n "$PROFILE" ] || jq -e '.ok == false' >/dev/null 2>&1 <<<"$out"; then
+    PROFILE="$(orca_answer "$out" 'if .ok == true and (.result.profile.id | type) == "string" then .result.profile.id
+        else error("no profile") end')" || PROFILE=""
+    # What Orca did: it made the profile, or it refused it.
+    if [ -n "$PROFILE" ] || orca_answer "$out" '.ok == false and ((.error.code // "") as $code
+        | any("runtime_timeout", "runtime_unavailable", "invalid_runtime_response"; . == $code) | not)' >/dev/null; then
         PROFILE_PENDING=""
     fi
     if [ "$code" != 0 ] || [ -z "$PROFILE" ]; then
@@ -204,7 +227,8 @@ browser_open() {
     fi
     out="$(orca_run tab create --url "$2" --profile "$PROFILE" --split right --json)" \
         || die "Orca could not open the tab of this run in its browser: $(orca_error "$out")."
-    PAGE="$(jq -r '.result.browserPageId // empty' <<<"$out" 2>/dev/null)" || PAGE=""
+    PAGE="$(orca_answer "$out" 'if .ok == true and (.result.browserPageId | type) == "string" then .result.browserPageId
+        else error("no tab") end')" || PAGE=""
     [ -n "$PAGE" ] || die "Orca opened no tab (tab create): $(orca_error "$out")."
 }
 
@@ -223,10 +247,9 @@ browser_close() {
     if [ -z "$profiles" ] && [ -n "$pending" ]; then
         # One answer, ok, with its list of profiles; no answer at all is no list.
         if ! out="$(orca_run tab profile list --json)" \
-            || ! profiles="$(jq -rs --arg name "$PROFILE_LABEL" 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true
-                and (.[0].result.profiles | type) == "array"
-                then [.[0].result.profiles[] | select(.label == $name) | .id | strings] | join("\n")
-                else error("no list of profiles") end' <<<"$out" 2>/dev/null)"; then
+            || ! profiles="$(orca_answer "$out" 'if .ok == true and (.result.profiles | type) == "array"
+                then [.result.profiles[] | select(.label == $name) | .id | strings] | join("\n")
+                else error("no list of profiles") end' --arg name "$PROFILE_LABEL")"; then
             printf '[agent-queue] WARNING: Orca may have kept the browser profile «%s» of this review: it did not confirm making it, and its profiles could not be listed (%s) — delete it in Orca.\n' \
                 "$PROFILE_LABEL" "$(orca_error "$out")" >&2
             return 0
@@ -237,9 +260,12 @@ browser_close() {
     if [ -n "$events" ] && [ -s "$events" ]; then
         pages+="$(orca_pages "$events" 2>/dev/null)"$'\n' || true
     fi
+    # The tabs of the profile, from one ok answer with its list; none when Orca does not list them.
     list="$(orca_run tab list --worktree all --json)" || list=""
-    pages+="$(jq -r --arg profiles "$profiles" '($profiles | split("\n")) as $ids | .result.tabs[]?
-        | select(.profileId as $id | any($ids[]; . == $id)) | .browserPageId' <<<"$list" 2>/dev/null)" || true
+    pages+="$(orca_answer "$list" 'if .ok == true and (.result.tabs | type) == "array"
+        then ($profiles | split("\n")) as $ids
+            | [.result.tabs[] | select(.profileId as $id | any($ids[]; . == $id)) | .browserPageId | strings] | join("\n")
+        else error("no list of tabs") end' --arg profiles "$profiles")" || true
     while IFS= read -r page; do
         [ -n "$page" ] || continue
         # A tab open before the run is none of its tabs, whatever names it.
@@ -254,16 +280,15 @@ browser_close() {
         # The tabs still open in the profile, from one ok answer with its list; no list — «?» — keeps the profile.
         left="?"
         if list="$(orca_run tab list --worktree all --json)"; then
-            left="$(jq -rs --arg profile "$profile" 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true
-                and (.[0].result.tabs | type) == "array"
-                then [.[0].result.tabs[] | select(.profileId == $profile) | .browserPageId // "?"] | join(" ")
-                else error("no list of tabs") end' <<<"$list" 2>/dev/null)" || left="?"
+            left="$(orca_answer "$list" 'if .ok == true and (.result.tabs | type) == "array"
+                then [.result.tabs[] | select(.profileId == $profile) | .browserPageId // "?"] | join(" ")
+                else error("no list of tabs") end' --arg profile "$profile")" || left="?"
         fi
         if [ -n "$left" ]; then
             printf '[agent-queue] WARNING: tabs of the browser profile of this review are still open in Orca (%s): close them there; the profile %s stays until then.\n' \
                 "${left/#\?/they could not be listed}" "$profile" >&2
         elif ! out="$(orca_run tab profile delete --profile "$profile" --json)" \
-            || ! jq -e '.result.deleted == true' >/dev/null 2>&1 <<<"$out"; then
+            || ! orca_answer "$out" '.ok == true and .result.deleted == true' >/dev/null; then
             printf '[agent-queue] WARNING: Orca did not delete the browser profile %s of this review: %s\n' "$profile" "$(orca_error "$out")" >&2
         fi
     done <<<"$profiles"

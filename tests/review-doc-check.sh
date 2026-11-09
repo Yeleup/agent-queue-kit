@@ -40,15 +40,20 @@
 # those codex opened with a tab create of its own in its profile and out of it, those of its profile — is closed, then
 # its profile is deleted (not while Orca does not list its tabs: the command says so), the owner's tabs and profiles
 # are untouched — also when a command of codex both made a tab and listed the owner's —, and the temporary directory is
-# empty; Orca not answering, without its desktop window or refusing the connection, Orca not listing its tabs (an
-# error, or no answer at all with exit code 0), and Orca refusing the profile or the tab (browser_host_unavailable):
-# exit 1 with the reason, codex not run, no profile left; a profile Orca made but whose answer was lost, or that it
-# made while a signal came, is found by the label of the run and deleted (exit 1), and when Orca does not list its
-# profiles either the command names it on stderr; refusals before codex runs — a missing, non-directory, empty or
-# unrecognised --pages, a symbolic link or an unreadable file in it, a canvas without dc-runtime.js or with a bad
-# canvas.json, --pages inside a checkout (symlink and `..` too) or twice, no Orca CLI or jq (also with --pages after
-# other options; a file named --pages or -- as a value, or --pages after `--`, needs neither); an export that changes
-# while it is copied is refused; the author's directory is never changed; a long TMPDIR is fine.
+# empty; Orca not answering (also a status answered with nothing at all), without its desktop window or refusing the
+# connection, Orca not listing its tabs (an error, or no answer at all with exit code 0), and Orca refusing the profile
+# or the tab (browser_host_unavailable): exit 1 with the reason, codex not run, no profile left, and no profile looked
+# up after one answer that says no; a profile Orca made but whose answer was lost, was nothing at all with exit code 0,
+# was the CLI's error of the way to Orca (runtime_timeout, runtime_unavailable, invalid_runtime_response) or came twice,
+# or that it made while a signal came, is found by the label of the run and deleted (exit 1), and when Orca does not
+# list its profiles either the command names it on stderr; a delete of the profile answered with nothing is named on
+# stderr as not done. The jq of the check reads an input without any JSON value as jq 1.6 does (jq_v16 of
+# tests/lib.sh): with -e it exits 0, so no such input passes for an answer on any jq. Refusals before codex runs — a
+# missing, non-directory, empty or unrecognised --pages, a symbolic link or an unreadable file in it, a canvas without
+# dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink and `..` too) or twice, no Orca CLI or jq
+# (also with --pages after other options; a file named --pages or -- as a value, or --pages after `--`, needs
+# neither); an export that changes while it is copied is refused; the author's directory is never changed; a long
+# TMPDIR is fine.
 #
 # --dir, with the same fakes: a folder of the project committed in the worktree (and one of the main checkout, through a
 # symbolic link to it) is accepted and nothing is written into it — both checkouts stay clean while codex runs and the
@@ -338,6 +343,8 @@ echo "bare orca $*" >>"$FAKE/bare-orca"
 exit 1
 EOF
 chmod +x "$T/bin/orca"
+# --- jq: the jq of PATH, but an input without any JSON value read as jq 1.6 reads it (tests/lib.sh) -----------------
+jq_v16 "$T/bin/jq"
 export PATH="$T/bin:$PATH" TMPDIR="$T/tmp"
 mode() { printf '%s\n' "$1" >"$FAKE/mode"; }
 calls() { if [ -f "$FAKE/calls" ]; then wc -l <"$FAKE/calls"; else echo 0; fi; }
@@ -669,7 +676,7 @@ read -r TAB_PAGE TAB_PROFILE TAB_URL TAB_SPLIT TAB_LABEL <<<"$(run_tab | head -n
 check "while codex ran: the tab of the run, in its own profile «agent-queue review-doc ${RUN##*/}», about:blank, beside the terminal ($(run_tab | paste -sd ',' -))" \
     eval '[ "$(run_tab | wc -l)" = 1 ] && [[ "$TAB_PROFILE" == profile-* ]] && [ "$TAB_URL" = about:blank ] && [ "$TAB_SPLIT" = right ] && [ "$TAB_LABEL" = "agent-queue review-doc ${RUN##*/}" ]'
 check "the profile's label names the command and the run" \
-    eval 'jq -e --arg id "$TAB_PROFILE" --arg name "agent-queue review-doc ${RUN##*/}" "any(.[]; .id == \$id and .label == \$name and .scope == \"isolated\")" "$FAKE/during-profiles" >/dev/null'
+    eval 'jq -se --arg id "$TAB_PROFILE" --arg name "agent-queue review-doc ${RUN##*/}" "length == 1 and any(.[0][]; .id == \$id and .label == \$name and .scope == \"isolated\")" "$FAKE/during-profiles" >/dev/null'
 prompt
 for want in "with the Orca CLI $T/bin/orca-ide. This run" "in Orca's window: page $TAB_PAGE." \
     "$T/bin/orca-ide goto --page $TAB_PAGE --url <URL> --json" "$T/bin/orca-ide snapshot --page $TAB_PAGE" \
@@ -847,6 +854,8 @@ orca_refused "Orca without its desktop window" "Orca has no desktop window (orca
 orca_refused "the connection to Orca refused" "runtime_access_denied: Permission denied connecting to Orca (EPERM)." denied
 orca_refused "the Orca CLI not ready, its words on stderr only" "failed (exit 1): Orca CLI is not ready; reopen Orca or register the CLI again." not-ready
 orca_refused "no profile" "Orca could not create the browser profile of this run: profile_error" ok "profile create|profile_error"
+check "no profile, one answer that says no for a reason of Orca's own: no profile looked up by the label" \
+    not grep -q "tab profile list" "$FAKE/orca/calls"
 orca_refused "no tab: the browser host away" "Orca could not open the tab of this run in its browser: browser_host_unavailable" \
     ok "tab create|browser_host_unavailable"
 check "no tab: the profile made before the refusal was deleted" \
@@ -861,17 +870,32 @@ before="$(calls)"
 run_aq review-doc --request ../in/request.md --pages ../in/page
 check "the tabs of Orca answered with nothing: exit 1, «Orca listed no tabs of its browser (tab list)», codex not run, no profile made, nothing left (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
     eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Orca listed no tabs of its browser (tab list)" && [ "$(calls)" = "$before" ] && not grep -q "tab profile create" "$FAKE/orca/calls" && orca_left && tmp_clean'
-
-echo "# --pages: a profile Orca made without saying so is found by the label of the run and deleted"
-mode browse
+# Nor is a status answered with nothing at all an Orca that answers.
 fresh
-printf 'profile create|drop\n' >"$FAKE/orca-lost"
+printf 'status|empty\n' >"$FAKE/orca-lost"
 before="$(calls)"
 run_aq review-doc --request ../in/request.md --pages ../in/page
-check "the answer to tab profile create lost: exit 1, «did not confirm the browser profile», codex not run (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Orca did not confirm the browser profile of this run (tab profile create)" && [ "$(calls)" = "$before" ]'
-check "the profiles listed, the one labelled «agent-queue review-doc tmp.…» deleted, nothing left: $(orca_calls_of "$T/bin/orca-ide" | grep '^tab profile' | sed -E 's/ tmp\.[^ ]+/ <run>/' | paste -sd '|')" \
-    eval 'grep -q "tab profile list --json" "$FAKE/orca/calls" && grep -q "tab profile delete --profile profile-" "$FAKE/orca/calls" && orca_left && tmp_clean'
+check "orca status answered with nothing: exit 1, «Orca does not answer (orca status: no answer)», codex not run, no profile made (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Orca does not answer (orca status: no answer)" && [ "$(calls)" = "$before" ] && not grep -q "tab profile create" "$FAKE/orca/calls" && orca_left && tmp_clean'
+
+echo "# --pages: a profile Orca made without saying so is found by the label of the run and deleted"
+# <the line of $FAKE/orca-lost after «profile create|»>:<what the answer was>: lost (nothing, exit 1); nothing at all
+# with exit 0, which jq 1.6 reads as no input — the jq of this check reads it so too —; the errors of the way to Orca
+# the CLI answers when it got no answer (a timeout, Orca closing the connection before the answer, an answer it could
+# not read), which say nothing of what Orca did; and the answer printed twice.
+for case in "drop:lost" "empty:nothing, exit 0" "transport runtime_timeout:runtime_timeout" \
+    "transport runtime_unavailable:runtime_unavailable" "transport invalid_runtime_response:invalid_runtime_response" \
+    "twice:printed twice"; do
+    mode browse
+    fresh
+    printf 'profile create|%s\n' "${case%%:*}" >"$FAKE/orca-lost"
+    before="$(calls)"
+    run_aq review-doc --request ../in/request.md --pages ../in/page
+    check "the answer to tab profile create ${case#*:}: exit 1, «did not confirm the browser profile», codex not run (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Orca did not confirm the browser profile of this run (tab profile create)" && [ "$(calls)" = "$before" ]'
+    check "the answer ${case#*:}: the profiles listed, the one labelled «agent-queue review-doc tmp.…» deleted, nothing left: $(orca_calls_of "$T/bin/orca-ide" | grep '^tab profile' | sed -E 's/ tmp\.[^ ]+/ <run>/' | paste -sd '|')" \
+        eval 'grep -q "tab profile list --json" "$FAKE/orca/calls" && grep -q "tab profile delete --profile profile-" "$FAKE/orca/calls" && orca_left && tmp_clean'
+done
 fresh
 printf 'profile create|drop\n' >"$FAKE/orca-lost"
 printf 'profile list|runtime_error\n' >"$FAKE/orca-fail"
@@ -883,10 +907,11 @@ check "only that profile was left — the one with the label of the run, no tab"
 owner_orca
 fresh
 printf 'profile create|slow 2\n' >"$FAKE/orca-lost"
+before="$(calls)"
 bash "$AQ" review-doc --request ../in/request.md --pages ../in/page >"$T/signal.out" 2>"$T/signal.err" &
 aq=$!
 for _ in $(seq 100); do
-    jq -e 'any(.[]; .label | startswith("agent-queue review-doc"))' "$FAKE/orca/profiles" >/dev/null 2>&1 && break
+    jq -se 'length == 1 and any(.[0][]; .label | startswith("agent-queue review-doc"))' "$FAKE/orca/profiles" >/dev/null 2>&1 && break
     sleep 0.1
 done
 CODE=0
@@ -986,6 +1011,15 @@ run_aq review-doc --request ../in/request.md --pages ../in/page
 check "the tabs not listed at the end: the review stands (exit $CODE), a warning says the profile stays: $(grep WARNING <<<"$ERR" | head -n 1 | cut -c 1-160)" \
     eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && contains "$ERR" "still open in Orca (they could not be listed): close them there; the profile profile-"'
 check "the tabs not listed at the end: the profile was not deleted" not grep -q "tab profile delete" "$FAKE/orca/calls"
+owner_orca
+rm -f "$FAKE/orca-lost"
+# A delete answered with nothing at all is no deletion Orca confirmed: the command says so.
+mode browse
+fresh
+printf 'profile delete|empty\n' >"$FAKE/orca-lost"
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "tab profile delete answered with nothing: the review stands (exit $CODE), a warning names the profile as not deleted: $(grep WARNING <<<"$ERR" | head -n 1 | cut -c 1-160)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && contains "$ERR" "Orca did not delete the browser profile profile-" && contains "$ERR" "of this review: no answer"'
 owner_orca
 rm -f "$FAKE/orca-lost"
 
@@ -1154,7 +1188,7 @@ same "exec --json --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s
 same "$(sandbox "$RUN")" "$(values -c)" "the sandbox of --pages: read-only, the network on, only the screenshots writable"
 read -r TAB_PAGE TAB_PROFILE _ <<<"$(run_tab | head -n 1)" || true
 check "while codex ran: the tab of the run in its profile «agent-queue review-doc ${RUN##*/}»" \
-    eval '[ "$(run_tab | wc -l)" = 1 ] && jq -e --arg id "$TAB_PROFILE" --arg name "agent-queue review-doc ${RUN##*/}" "any(.[]; .id == \$id and .label == \$name)" "$FAKE/during-profiles" >/dev/null'
+    eval '[ "$(run_tab | wc -l)" = 1 ] && jq -se --arg id "$TAB_PROFILE" --arg name "agent-queue review-doc ${RUN##*/}" "length == 1 and any(.[0][]; .id == \$id and .label == \$name)" "$FAKE/during-profiles" >/dev/null'
 check "the screens are the files of the copy of the folder, as they are in the folder" \
     eval 'cmp -s "$FAKE/run/folder/maket/index.html" "$FOLDER/maket/index.html" && cmp -s "$FAKE/run/folder/maket/orders/list.html" "$FOLDER/maket/orders/list.html" && cmp -s "$(url_path "file://$FAKE/run/folder/$ERROR_SCREEN")" "$FOLDER/maket/Ошибка оплаты.html"'
 prompt

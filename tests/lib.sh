@@ -6,6 +6,7 @@
 #   run_aq <args...>                   bin/agent-queue in the current directory; sets OUT, ERR, CODE
 #   new_project <dir> [<config json>]  a git repository with an `origin` and the config (none for an empty argument)
 #   fake_orca <file>                   writes there a fake Orca CLI of the built-in browser (state in $FAKE/orca)
+#   jq_v16 <file>                      writes there a jq that reads an input without any JSON value as jq 1.6 does
 #   finish                             the summary line; exit 1 when a check failed
 
 KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -82,8 +83,10 @@ new_project() {
 # not-ready: the launcher's words on stderr only); $FAKE/orca-fail «<words>|<code>[|<status>]» fails a call whose
 # arguments hold a word that begins with <words>, with that error code and exit status (1 by default);
 # $FAKE/orca-lost «<words>|drop» does such a call and then loses its answer (nothing on stdout, exit 1), «<words>|empty»
-# does it and answers nothing (exit 0), «<words>|slow <seconds>» answers it that much later; with $FAKE/orca-noise
-# every call also writes a warning to stderr, as Electron may; any other command answers ok.
+# does it and answers nothing (exit 0), «<words>|transport <code>» does it and answers as the CLI does when the way to
+# Orca fails after the request (its JSON error with that code, such as runtime_timeout; exit 1), «<words>|twice» does it
+# and prints its answer twice, «<words>|slow <seconds>» answers it that much later; with $FAKE/orca-noise every call
+# also writes a warning to stderr, as Electron may; any other command answers ok.
 fake_orca() {
     cat >"$1" <<'EOF'
 #!/usr/bin/env bash
@@ -128,7 +131,7 @@ keep() {
     shift
     jq "$@" "$S/$file" >"$S/$file.new" && mv "$S/$file.new" "$S/$file"
 }
-has_tab() { jq -e --arg id "$1" 'any(.[]; .browserPageId == $id)' "$S/tabs" >/dev/null; }
+has_tab() { jq -se --arg id "$1" 'length == 1 and any(.[0][]; .browserPageId == $id)' "$S/tabs" >/dev/null; }
 if [ -s "$FAKE/orca-fail" ]; then
     IFS='|' read -r words code status <"$FAKE/orca-fail"
     case " $*" in *" $words"*) fail "$code" "fake Orca refuses $words" "${status:-1}" ;; esac
@@ -160,7 +163,7 @@ answer() {
             ;;
         "tab profile delete")
             id="$(value profile)"
-            if jq -e --arg id "$id" 'any(.[]; .id == $id)' "$S/profiles" >/dev/null; then
+            if jq -se --arg id "$id" 'length == 1 and any(.[0][]; .id == $id)' "$S/profiles" >/dev/null; then
                 keep profiles --arg id "$id" 'map(select(.id != $id))'
                 keep tabs --arg id "$id" 'map(if .profileId == $id then .profileId = "default" else . end)'
                 jq -n --arg id "$id" '{deleted: true, profileId: $id}' | ok
@@ -207,10 +210,71 @@ case "$lost" in
         exit 1
         ;;
     empty) exit 0 ;;
+    "transport "*) fail "${lost#transport }" "fake Orca: the request went out, its answer did not come back." ;;
+    twice) [ -z "$out" ] || printf '%s\n' "$out" ;;
     "slow "*) sleep "${lost#slow }" ;;
 esac
 [ -z "$out" ] || printf '%s\n' "$out"
 exit "$code"
+EOF
+    chmod +x "$1"
+}
+
+# jq_v16 <file>: writes to <file> (executable) a jq that reads an input without any JSON value as jq 1.6 does — the
+# oldest jq the kit supports: no filter runs, and with -e (--exit-status) the status is 0, where a newer jq answers 4.
+# It is the jq of PATH when it is written, otherwise unchanged: with -n or -s, or an input (standard input or its files)
+# that holds a value, it runs as it is. So the checks hold on any jq for what jq 1.6 reads otherwise.
+jq_v16() {
+    local real
+    real="$(command -v jq)" || return 1
+    printf '#!/usr/bin/env bash\nREAL=%q\n' "$real" >"$1"
+    cat >>"$1" <<'EOF'
+# jq as jq 1.6 reads an input without any JSON value (see jq_v16 in tests/lib.sh).
+exit_status=no read_input=yes filter=no i=0
+args=("$@")
+files=()
+while [ "$i" -lt "${#args[@]}" ]; do
+    arg="${args[$i]}"
+    case "$arg" in
+        --arg | --argjson | --slurpfile | --rawfile)
+            i=$((i + 3))
+            continue
+            ;;
+        --indent | -L)
+            i=$((i + 2))
+            continue
+            ;;
+        -f | --from-file)
+            filter=yes
+            i=$((i + 2))
+            continue
+            ;;
+        --args | --jsonargs) break ;;
+        --exit-status) exit_status=yes ;;
+        --null-input | --slurp) read_input=no ;;
+        --*) ;;
+        -*)
+            case "$arg" in *e*) exit_status=yes ;; esac
+            case "$arg" in *[ns]*) read_input=no ;; esac
+            ;;
+        *)
+            # The filter, then the input files.
+            if [ "$filter" = no ]; then filter=yes; else files+=("$arg"); fi
+            ;;
+    esac
+    i=$((i + 1))
+done
+[ "$exit_status" = yes ] && [ "$read_input" = yes ] || exec "$REAL" "$@"
+if [ "${#files[@]}" -gt 0 ]; then
+    input="$(cat -- "${files[@]}" 2>/dev/null && printf x)" || exec "$REAL" "$@"
+    input="${input%x}"
+    [ -n "${input//[[:space:]]/}" ] || exit 0
+    exec "$REAL" "$@"
+fi
+input="$(cat && printf x)"
+input="${input%x}"
+[ -n "${input//[[:space:]]/}" ] || exit 0
+exec "$REAL" "$@" < <(printf '%s' "$input")
 EOF
     chmod +x "$1"
 }
