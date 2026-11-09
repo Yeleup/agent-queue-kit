@@ -342,7 +342,11 @@ for want in "agent-queue review-doc --request <file>" --changed --previous --ans
     "С --pages и --dir нужны ещё jq и Orca" "ORCA_CLI_COMMAND" "иначе orca-ide, никогда не голый orca" "orca status" \
     "свой профиль браузера" "всегда с --page" "только пока вкладка на экране" "browser_host_unavailable" \
     "из -s read-only orca до Orca не" "сверяет основной чекаут (HEAD и git status)" \
-    "основной чекаут изменился, пока работал Codex" "goto --url или tab" "вкладки запуска закрывает, а потом удаляет его профиль Orca" \
+    "основной чекаут изменился, пока работал Codex" "goto --url или tab create --url к копии, как выше" \
+    "вкладки запуска закрывает, а потом удаляет его профиль Orca" "Просмотром считается только goto во вкладке запуска" \
+    "не в конвейере, не после && или ;, не через echo" 'с кодом 0 и ответом (--json) "ok": true' \
+    "запоминает открытые вкладки Orca (их она не закрывает" "Orca не показала свои вкладки" "git не прочитал его (HEAD или git status)" \
+    "находит по метке запуска" \
     "agent-queue review-doc --request <file> --dir <folder>" "  --dir <folder>  " "все .md" "все .html в maket/" \
     "на 1440 и 390" "ничего туда не пишет" "без просмотра макета approve не бывает"; do
     check "the help of review-doc names «$want»" contains "${HELP[review-doc]}" "$want"
@@ -356,7 +360,10 @@ for want in "agent-queue review-app --request <file> [--output <file>] [--timeou
     autopilot.app "  --request <file>  " "  --output <file>  " "  --timeout <seconds>  " "  --wait <seconds>  " "docs/mvp/" \
     "tz.md" "VERDICT: approve" "VERDICT: changes" "по адресу уже кто-то отвечает" "Codex ни разу не открыл стенд" \
     "выполняет down" "по 127.0.0.1 и localhost" "во встроенном браузере Orca" "ORCA_CLI_COMMAND, иначе orca-ide" \
-    "Orca не дала" "чекаут изменился, пока работал Codex" "закрывает вкладки запуска, удаляет его профиль Orca"; do
+    "не дала профиль или вкладку" "чекаут изменился, пока работал Codex" "закрывает вкладки запуска, удаляет его профиль Orca" \
+    "тот же счёт просмотра (отдельная команда goto во вкладке запуска, с кодом 0 и ответом ok)" \
+    "git не прочитал чекаут (HEAD или git status)" "вкладки, открытые до запуска, не закрывает никогда" \
+    "находит по метке запуска"; do
     check "the help of review-app names «$want»" contains "${HELP[review-app]}" "$want"
 done
 for gone in npx python3 headless "46 символов"; do

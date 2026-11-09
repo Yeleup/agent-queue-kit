@@ -55,10 +55,12 @@
 # screen get the type's runtime artifact-type/dc-runtime.js as support.js, the name the screens load; a support.js of
 # the export is replaced, since the canvas serves the runtime there, and the prompt says so.
 # Codex views the copy in Orca's built-in browser (lib/review-browser.sh), as file:// URLs: before the copy is made the
-# Orca CLI must answer — `orca status`: the runtime reachable, the desktop window there —, then the command makes a
-# browser profile of this run (`tab profile create --label "agent-queue review-doc <token>" --scope isolated`: empty, no
-# cookies or storage of the owner) and opens its tab in Orca's window, beside the calling terminal (`tab create --url
-# about:blank --profile <profile> --split right`); Orca refusing either (browser_host_unavailable) is exit 1. codex
+# Orca CLI must answer — `orca status`: the runtime reachable, the desktop window there —, then the command lists the
+# tabs open in Orca (`tab list --worktree all`: none of them is ever closed by this run), makes a browser profile of
+# this run (`tab profile create --label "agent-queue review-doc <token>" --scope isolated`: empty, no cookies or storage
+# of the owner) and opens its tab in Orca's window, beside the calling terminal (`tab create --url about:blank --profile
+# <profile> --split right`); Orca refusing any of them (browser_host_unavailable) is exit 1, and a profile Orca may
+# have made without confirming it (no answer, none within 60 s, a signal) is looked up by its label at the end. codex
 # runs as `codex exec --json --ephemeral -C <main checkout> -o <report> -c <the sandbox> -i <image>... -- -`: the
 # sandbox is the permissions profile agent_queue_review, declared whole with -c (nothing is written into the user's
 # Codex config) — everything readable and nothing writable, as `-s read-only`, but with the network, without which the
@@ -66,13 +68,17 @@
 # Orca CLI saves screenshots (ORCA_BROWSER_SCREENSHOT_TMPDIR of Codex's commands). The prompt names the Orca CLI (an
 # absolute path), the tab and the profile, the commands Codex drives the tab with (goto, snapshot, click, fill,
 # viewport — again after each page load —, screenshot, eval, console, network, always with --page; a second tab only
-# with the profile of the run), lists the screens with their file:// URLs — a canvas: from project/canvas.json in its
-# order (file, title, size, page, expand) and its notes; a page artifact: index.html at 1440 and 390 — and asks Codex to
-# view and click through each, a screen it could not view being a high finding. A run whose events (item.completed of
-# type command_execution) hold no Orca command that completed with exit code 0 and is a `goto --url` or `tab create
-# --url` to the copy is exit 1, whatever its verdict: Codex did not view the mock-up. So is a run after which HEAD or
-# `git status --porcelain` of the main checkout differ from before it: Codex left `-s read-only` for the browser, and the
-# review of a checkout that changed is not used.
+# with the profile of the run), how to run them so that they count (each on its own, with --json), lists the screens
+# with their file:// URLs — a canvas: from project/canvas.json in its order (file, title, size, page, expand) and its
+# notes; a page artifact: index.html at 1440 and 390 — and asks Codex to view and click through each, a screen it could
+# not view being a high finding. A run is exit 1, whatever its verdict, when its events (item.completed of type
+# command_execution) hold no Orca command that viewed the copy: a `goto --url <copy>…` with --page of a tab of the run
+# (its own, or one a `tab create --profile <profile>` of Codex made) or a `tab create --url <copy>… --profile
+# <profile>`, run on its own — the CLI first, no pipe, &&, ; or other command around it, no redirection but a trailing
+# 2>&1 or 2>/dev/null —, ended with exit code 0 and answered (--json) "ok": true. So is a run after which HEAD or
+# `git status --porcelain` of the main checkout differ from before it — Codex left `-s read-only` for the browser, and
+# the review of a checkout that changed is not used —, and one where git cannot read them (only a branch with no
+# commit yet reads as no HEAD).
 #
 # --dir works as --pages on a copy of the folder, with the same browser, sandbox and checks. The prompt lists the
 # screens — maket/index.html first, then the other .html files under maket/ in the order of their paths — with their
@@ -88,20 +94,22 @@
 # file nor a directory, neither a canvas nor a page artifact, a canvas without artifact-type/dc-runtime.js, with a
 # project/canvas.json that is not a JSON object with boards or without a screen; the directory changed while it was
 # copied (the copy has an entry that is neither a file nor a directory); no Orca CLI, Orca not answering or without its
-# desktop window, Orca refusing the profile or the tab of the run (browser_host_unavailable); and after it: no
-# completed `goto --url` or `tab create --url` to the copy, the main checkout changed while codex ran. With --dir
-# likewise: the folder missing, not a directory, unreadable, given with --pages, with an entry that is neither a
-# readable file nor a directory, without maket/, without a .html file under it or without a .md file, a .md file
-# (maket/ too) empty or not text, changed while it was copied, Orca not there or refusing, no completed `goto --url` or
-# `tab create --url` to the copy, the main checkout changed.
+# desktop window, Orca not listing its tabs or refusing the profile or the tab of the run (browser_host_unavailable),
+# git failing on the main checkout; and after it: no Orca command that viewed the copy (above), the main checkout
+# changed while codex ran or git failing on it. With --dir likewise: the folder missing, not a directory, unreadable,
+# given with --pages, with an entry that is neither a readable file nor a directory, without maket/, without a .html
+# file under it or without a .md file, a .md file (maket/ too) empty or not text, changed while it was copied, Orca not
+# there or refusing, git failing, no Orca command that viewed the copy, the main checkout changed.
 # -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
 # Changes nothing but the --output file, and with --pages and --dir what Orca keeps of the run until its end (a profile
 # and its tabs): the prompt, the image copies, the copy of --pages or --dir, the report, codex's log and its screenshots
 # live in a temporary directory made in TMPDIR (/tmp when unset), which must lie outside every checkout of the clone,
 # symlinks and `..` resolved. At the end — also when the command fails or is stopped; a signal stops codex first — every
-# tab of the run is closed (those of its profile, its own tab and those Codex opened), then its profile is deleted, and
-# the directory is removed. The folder of --dir and the directory of --pages are never changed.
+# tab of the run is closed — its own tab, those Codex made with a `tab create` run on its own, those of its profile;
+# never a tab open before the run —, then its profile is deleted (a profile Orca did not confirm: the one with the label
+# of the run; when Orca cannot list its profiles, the label is named on stderr), and the directory is removed. The
+# folder of --dir and the directory of --pages are never changed.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -693,9 +701,10 @@ if [ "$status" -ne 0 ]; then
     fi
     exit 1
 fi
-# --pages and --dir: no approve without viewing. The events must hold an Orca command that completed with exit code 0 and
-# opened the copy (goto --url or tab create --url); a report without one does not count, whatever its verdict. Nor does
-# one after which the main checkout is not as it was: Codex left `-s read-only` for the browser.
+# --pages and --dir: no approve without viewing. The events must hold an Orca command that viewed the copy — a goto in a
+# tab of the run or a tab create of its profile, run on its own, with exit code 0 and an answer that says ok
+# (orca_calls); a report without one does not count, whatever its verdict. Nor does one after which the main checkout
+# is not as it was: Codex left `-s read-only` for the browser.
 if [ -n "$BROWSE" ]; then
     calls="$(orca_calls "$TMP/events.jsonl" "$ORIGIN/" "file://$COPY/")" || die "cannot read the events of the Codex run."
     viewed="$(grep -c '^viewed$' <<<"$calls" || true)"
@@ -704,7 +713,7 @@ if [ -n "$BROWSE" ]; then
         if [ "$others" = 0 ]; then
             reason="Codex ran no command of the Orca CLI $ORCA: it did not use Orca's browser, so the mock-up was not viewed and the review does not count."
         else
-            reason="no command of the Orca CLI opened the copy ($others Orca commands, none a goto --url or tab create --url to $ORIGIN/ that completed with exit code 0): the mock-up was not viewed and the review does not count."
+            reason="no command of the Orca CLI opened the copy ($others Orca commands, none a goto --url $ORIGIN/… in a tab of this run or a tab create --url $ORIGIN/… --profile $PROFILE, run on its own — no pipe, &&, ; or echo — with exit code 0 and an answer that says ok): the mock-up was not viewed and the review does not count."
         fi
         printf '[agent-queue] ERROR: %s\n' "$reason" >&2
         if [ -s "$TMP/report.md" ]; then

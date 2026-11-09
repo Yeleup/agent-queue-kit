@@ -31,18 +31,21 @@
 #
 # The mock-up maket/ and tz.md are copied to a temporary directory, whose screens Codex opens as file:// URLs. Codex uses
 # the app in Orca's built-in browser as `review-doc --pages` does (lib/review-browser.sh): Orca must answer before the
-# stand starts (`orca status`), and once the stand answers the command makes a browser profile of this run and opens
-# its tab beside the calling terminal (Orca refusing either, browser_host_unavailable: exit 1). Codex runs as `codex exec
-# --json --ephemeral -C <checkout> -o <report> -c <the sandbox> -- -`, the sandbox of review-doc --pages: read-only but
-# for the directory of the screenshots, with the network the Orca CLI needs. The prompt (stdin) names the Orca CLI, the
-# tab and the profile and asks Codex to go through every criterion of the request and of the specification in the app
-# on the stand at 1440 and at 390, to compare its screens with the mock-up, to report each criterion as passed or failed
-# — a failure with its severity, where, how to reproduce it, what is expected and a fix, and the failures at the end as
-# tasks — and to end with exactly «VERDICT: approve» or «VERDICT: changes». A run whose events hold no Orca command that
-# completed with exit code 0 and is a `goto --url` or `tab create --url` to the stand (127.0.0.1 or localhost on its
-# port) is exit 1, whatever its verdict: the app was not used. So is a run after which HEAD or `git status --porcelain`
-# of <checkout> differ from when the stand answered: Codex left `-s read-only` for the browser, and what the stand writes
-# into the checkout while Codex uses it must be ignored by git.
+# stand starts (`orca status`), and once the stand answers the command lists the tabs open in Orca (none of them is
+# ever closed by this run), makes a browser profile of this run and opens its tab beside the calling terminal (Orca
+# refusing any of them, browser_host_unavailable: exit 1; a profile Orca may have made without confirming it is looked
+# up by its label at the end). Codex runs as `codex exec --json --ephemeral -C <checkout> -o <report> -c <the sandbox>
+# -- -`, the sandbox of review-doc --pages: read-only but for the directory of the screenshots, with the network the Orca
+# CLI needs. The prompt (stdin) names the Orca CLI, the tab and the profile, how to run its commands so that they count,
+# and asks Codex to go through every criterion of the request and of the specification in the app on the stand at 1440
+# and at 390, to compare its screens with the mock-up, to report each criterion as passed or failed — a failure with its
+# severity, where, how to reproduce it, what is expected and a fix, and the failures at the end as tasks — and to end
+# with exactly «VERDICT: approve» or «VERDICT: changes». A run whose events hold no Orca command that opened the stand
+# (127.0.0.1 or localhost on its port) — a `goto --url` with --page of a tab of the run or a `tab create --url
+# --profile <profile>`, run on its own, with exit code 0 and an answer that says ok, as review-doc counts it — is exit 1,
+# whatever its verdict: the app was not used. So is a run after which HEAD or `git status --porcelain` of <checkout>
+# differ from when the stand answered — Codex left `-s read-only` for the browser, and what the stand writes into the
+# checkout while Codex uses it must be ignored by git —, and one where git cannot read them.
 #
 # After Codex the stand is stopped — `down` (at most 300 s), then every process with the mark of the stand — and the
 # address must stop answering within 10 seconds; otherwise exit 1, the report not used. Exit 0: VERDICT: approve, 4:
@@ -51,16 +54,18 @@
 # tz.md or a screen in docs/mvp/maket/ (or with a symbolic link or an unreadable entry in maket/), --output or TMPDIR
 # inside a checkout of the clone, no Orca CLI, Orca not answering or without its desktop window, something answering at
 # the address before `up`, `up` failing before the stand is stopped (also after the address answered) or the stand not
-# answering within --wait, Orca refusing the profile or the tab of the run, codex failing, stopped at the time limit or
-# interrupted, no completed `goto --url` or `tab create --url` to the stand, the checkout changed while codex ran, no
-# report or a report whose last non-blank line is no verdict line, the stand not stopped.
+# answering within --wait, Orca not listing its tabs or refusing the profile or the tab of the run, git failing on the
+# checkout, codex failing, stopped at the time limit or interrupted, no Orca command that opened the stand (above), the
+# checkout changed while codex ran, no report or a report whose last non-blank line is no verdict line, the stand not
+# stopped.
 # -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
 # Changes nothing but the --output file, what the stand itself does and what Orca keeps of the run until its end (a
 # profile and its tabs): the prompt, the copy, the report, the logs and Codex's screenshots live in a temporary directory
 # made in TMPDIR (/tmp when unset). At the end — also when the command fails or is stopped; a signal stops codex and the
-# stand's command first — the stand is stopped (`down`, then its marked processes), every tab of the run is closed and
-# then its profile deleted, and the directory is removed.
+# stand's command first — the stand is stopped (`down`, then its marked processes), every tab of the run is closed —
+# never a tab open before the run — and then its profile deleted (one Orca did not confirm: by the label of the run,
+# named on stderr when Orca cannot list its profiles), and the directory is removed.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -383,8 +388,9 @@ if [ "$status" -ne 0 ]; then
     fi
     exit 1
 fi
-# No approve without using the app: the events must hold an Orca command that completed with exit code 0 and opened the
-# stand (goto --url or tab create --url, under either name). Nor after a run that changed the checkout.
+# No approve without using the app: the events must hold an Orca command that opened the stand, under either name — a
+# goto in a tab of the run or a tab create of its profile, run on its own, with exit code 0 and an answer that says ok
+# (orca_calls). Nor after a run that changed the checkout.
 calls="$(orca_calls "$TMP/events.jsonl" "${STANDS[@]}")" || die "cannot read the events of the Codex run."
 viewed="$(grep -c '^viewed$' <<<"$calls" || true)"
 others="$(grep -c '^other$' <<<"$calls" || true)"
@@ -392,7 +398,7 @@ if [ "$viewed" = 0 ]; then
     if [ "$others" = 0 ]; then
         reason="Codex ran no command of the Orca CLI $ORCA: it did not use Orca's browser, so the app was not used and the acceptance does not count."
     else
-        reason="no command of the Orca CLI opened the stand ($others Orca commands, none a goto --url or tab create --url to $URL that completed with exit code 0): the app was not used and the acceptance does not count."
+        reason="no command of the Orca CLI opened the stand ($others Orca commands, none a goto --url $URL in a tab of this run or a tab create --url $URL --profile $PROFILE, run on its own — no pipe, &&, ; or echo — with exit code 0 and an answer that says ok): the app was not used and the acceptance does not count."
     fi
     printf '[agent-queue] ERROR: %s\n' "$reason" >&2
     if [ -s "$TMP/report.md" ]; then

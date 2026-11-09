@@ -27,18 +27,27 @@
 # file:// URLs of the copy (a canvas: support.js next to the screens is the runtime, a stale support.js of the export
 # replaced, the screens of canvas.json in its order with their sizes, pages, expand and notes, a board without its file
 # named as one that does not load; a page artifact: index.html at 1440 and 390), the document and images when given,
-# and the changed screens; exit 0 and 4 only after an Orca command that completed with exit code 0 and opened the copy
-# (goto or tab create --url), exit 1 with the reason when codex ran no Orca command or none that opened the copy (a
-# report saying VERDICT: approve too), and when the main checkout changed while codex ran (an untracked file, a commit);
-# after success, an error, --timeout and a signal every tab of the run — its own, those codex opened in its profile and
-# out of it — is closed, then its profile is deleted, the owner's tabs and profiles are untouched, and the temporary
-# directory is empty; Orca not answering, without its desktop window or refusing the connection, and Orca refusing the
-# profile or the tab (browser_host_unavailable): exit 1 with the reason, codex not run, no profile left; refusals before
-# codex runs — a missing, non-directory, empty or unrecognised --pages, a symbolic link or an unreadable file in it, a
-# canvas without dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink and `..` too) or twice, no
-# Orca CLI or jq (also with --pages after other options; a file named --pages or -- as a value, or --pages after `--`,
-# needs neither); an export that changes while it is copied is refused; the author's directory is never changed; a long
-# TMPDIR is fine.
+# and the changed screens; exit 0 and 4 only after an Orca command that opened the copy — a goto in a tab of the run or
+# a tab create of its profile, run on its own (quoted, with --page=, a backslash, 2>&1 or 2>/dev/null, in the events
+# as codex prints a command: its shell wrapper quoted as one word — as codex quotes it too, in single quotes with ' and
+# \ in double-quoted chunks —, unquoted, or none), with exit code 0 and an answer that says ok —, exit 1 with the reason
+# when codex ran no Orca command or none that opened the copy (a report saying VERDICT: approve too): a goto piped
+# through head while Orca refuses it (browser_host_unavailable), one written out by echo, one without --page, one in a
+# tab opened without the profile of the run, one answered ok: false with exit code 0; and when the main checkout changed
+# while codex ran (an untracked file, a commit), or git failed on it before codex or after it (reading HEAD, git status)
+# — a main checkout without a commit is no failure; after success, an error, --timeout and a signal every tab
+# of the run — its own, those codex opened with a tab create of its own in its profile and out of it, those of its
+# profile — is closed, then its profile is deleted, the owner's tabs and profiles are untouched — also when a command of
+# codex both made a tab and listed the owner's —, and the temporary directory is empty; Orca not answering, without its
+# desktop window or refusing the connection, Orca not listing its tabs (an error, or no answer at all with exit code
+# 0), and Orca refusing the profile or the tab (browser_host_unavailable): exit 1 with the reason, codex not run, no
+# profile left; a profile Orca made but whose answer was lost, or that it made while a signal came, is found by the
+# label of the run and deleted (exit 1), and when Orca does not list its profiles either the command names it on
+# stderr; refusals before codex runs — a missing, non-directory, empty or unrecognised --pages, a symbolic link or an
+# unreadable file in it, a canvas without dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink
+# and `..` too) or twice, no Orca CLI or jq (also with --pages after other options; a file named --pages or -- as a
+# value, or --pages after `--`, needs neither); an export that changes while it is copied is refused; the author's
+# directory is never changed; a long TMPDIR is fine.
 #
 # --dir, with the same fakes: a folder of the project committed in the worktree (and one of the main checkout, through a
 # symbolic link to it) is accepted and nothing is written into it — both checkouts stay clean while codex runs and the
@@ -75,15 +84,55 @@ cat >"$T/bin/codex" <<'EOF'
 # of its run directory (the directory of -o) while it runs, counts its calls in $FAKE/calls and answers as $FAKE/mode
 # says. The browse modes play Codex in Orca's browser: they read the Orca CLI, the tab and the profile from the prompt,
 # run Orca commands on the screens of THE SCREENS and print each as codex exec --json prints a shell command (and keep
-# those events in $FAKE/events).
+# those events in $FAKE/events); piped, echo, no-page, other-tab and gotos run commands that view nothing (with
+# $FAKE/orca-fail: whose answer says no), quoted and tab-only ones that do, combined a goto and then a tab create and a
+# tab list in one command.
 set -euo pipefail
 echo call >>"$FAKE/calls"
 ARGS=("$@")
-# run <command>: the command in bash, as Codex runs a shell command, and its event (item.completed, command_execution).
+# shlex_quote <text>: the text as one word the way codex quotes the words of a command (shlex_join): in single quotes,
+# and the characters single quotes cannot hold — ' and \ — in double-quoted chunks between them, \ escaped there.
+shlex_quote() {
+    local text="$1" out="" chunk="" kind="" c i
+    for ((i = 0; i < ${#text}; i++)); do
+        c="${text:i:1}"
+        if [ "$c" = "'" ] || [ "$c" = '\' ]; then
+            if [ "$kind" != double ]; then
+                [ -z "$kind" ] || out+="'$chunk'"
+                chunk=""
+                kind=double
+            fi
+            if [ "$c" = '\' ]; then chunk+='\\'; else chunk+="$c"; fi
+        else
+            if [ "$kind" != single ]; then
+                [ -z "$kind" ] || out+="\"$chunk\""
+                chunk=""
+                kind=single
+            fi
+            chunk+="$c"
+        fi
+    done
+    case "$kind" in
+        single) out+="'$chunk'" ;;
+        double) out+="\"$chunk\"" ;;
+    esac
+    printf '%s\n' "$out"
+}
+# run <command>: the command in bash, as Codex runs a shell command, and its event (item.completed, command_execution):
+# the command as `/bin/bash -lc '<command>'`, quoted as one word, or as $FAKE/event-format says — shlex: quoted as codex
+# quotes it (shlex_quote), plain: the wrapper and the command unquoted, direct: the command alone. Its output (stdout
+# and stderr) is kept in $FAKE/last-output too.
 run() {
-    local output code=0
+    local output code=0 command q="'"
     output="$(bash -c "$1" 2>&1)" || code=$?
-    jq -nc --arg command "/bin/bash -lc '$1'" --arg output "$output" --argjson code "$code" '{type: "item.completed",
+    printf '%s\n' "$output" >"$FAKE/last-output"
+    case "$(cat "$FAKE/event-format" 2>/dev/null)" in
+        shlex) command="/bin/bash -lc $(shlex_quote "$1")" ;;
+        plain) command="/bin/bash -lc $1" ;;
+        direct) command="$1" ;;
+        *) command="/bin/bash -lc $q${1//$q/$q\\$q$q}$q" ;;
+    esac
+    jq -nc --arg command "$command" --arg output "$output" --argjson code "$code" '{type: "item.completed",
         item: {id: "item_1", type: "command_execution", command: $command, aggregated_output: $output, exit_code: $code,
         status: (if $code == 0 then "completed" else "failed" end)}}' | tee -a "$FAKE/events"
 }
@@ -155,6 +204,55 @@ case "$(cat "$FAKE/mode")" in
         git -C "$checkout" commit -q --allow-empty -m stray
         printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
         ;;
+    browse-git-fail)
+        # git fails on the checkout once codex is done (the fake git of the check).
+        browse
+        printf '%s\n' "$(cat "$FAKE/git-fail-after")" >"$FAKE/git-fail"
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    # Commands that view nothing, however they name a goto: through a pipe (whose end gives exit code 0 whatever Orca
+    # answered), echo, a goto without --page (it drives whatever tab is current), a tab of no profile of the run, and
+    # gotos whose answer says no.
+    piped)
+        while IFS= read -r url; do run "$ORCA goto --page $PAGE --url $url --json | head -n 5"; done < <(screens)
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    echo)
+        while IFS= read -r url; do run "echo $ORCA goto --page $PAGE --url $url --json"; done < <(screens)
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    no-page)
+        while IFS= read -r url; do run "$ORCA goto --url $url --json"; done < <(screens)
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    other-tab)
+        run "$ORCA tab create --url about:blank --json"
+        tab="$(jq -r '.result.browserPageId' "$FAKE/last-output")"
+        while IFS= read -r url; do run "$ORCA goto --page $tab --url $url --json"; done < <(screens)
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    gotos)
+        while IFS= read -r url; do run "$ORCA goto --page $PAGE --url $url --json"; done < <(screens)
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    # Commands that view: a goto quoted, with =, a backslash and 2>&1; a tab create of the profile of the run alone, its
+    # stderr to /dev/null.
+    quoted)
+        while IFS= read -r url; do run "'$ORCA' goto --page=\"$PAGE\" --url '$url' \\--json 2>&1"; done < <(screens)
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    tab-only)
+        run "$ORCA tab create --url $(screens | head -n 1) --profile $PROFILE --split right --json 2>/dev/null"
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    # A goto of its own, then a tab create in the profile of the run and a tab list in one command, whose output names
+    # the owner's tabs too.
+    combined)
+        first="$(screens | head -n 1)"
+        run "$ORCA goto --page $PAGE --url $first --json"
+        run "$ORCA tab create --url $first --profile $PROFILE --split right --json && $ORCA tab list --worktree all --json"
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
     no-browser) printf 'Браузера нет, смотрел исходники.\n\nVERDICT: approve\n' >"$out" ;;
     elsewhere)
         first="$(screens | head -n 1)"
@@ -193,6 +291,25 @@ case "$(cat "$FAKE/mode")" in
 esac
 EOF
 chmod +x "$T/bin/codex"
+# --- git: the real one, failing as $FAKE/git-fail says — head: reading HEAD (rev-parse … HEAD^{commit}), status: git
+# status —, as git fails on a broken repository ------------------------------------------------------------------------
+REAL_GIT="$(command -v git)"
+export REAL_GIT
+cat >"$T/bin/git" <<'EOF'
+#!/usr/bin/env bash
+case "$(cat "$FAKE/git-fail" 2>/dev/null) $* " in
+    "head "*" HEAD^{commit} "*)
+        echo "fatal: unable to read HEAD (fake)" >&2
+        exit 128
+        ;;
+    "status "*" status "*)
+        echo "fatal: index file corrupt (fake)" >&2
+        exit 128
+        ;;
+esac
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$T/bin/git"
 # --- the fake Orca CLI (tests/lib.sh) --------------------------------------------------------------------------------
 fake_orca "$T/fake-orca"
 cp "$T/fake-orca" "$T/bin/orca-ide"
@@ -450,7 +567,7 @@ check "-- --draft.md: the document, reviewed (exit $CODE: $ERR)" eval '[ "$CODE"
 rm "$T/wt/--draft.md"
 
 
-# --- --pages: a mock-up reviewed in Orca's browser ----------------------------------------------------------------------
+# --- --pages: a mock-up reviewed in Orca's browser --------------------------------------------------------------------
 # An invented canvas: two boards in order (one on the second page, a page that fills), a board without its file, a
 # screen the index does not list, a component of a design system (not a screen), notes, a stale support.js of its own,
 # the runtime and the reference of the type. An invented page artifact: index.html.
@@ -501,11 +618,17 @@ run_tab() {
         | . as $t | [.browserPageId, .profileId, .url, .split,
             ($profiles[0][] | select(.id == $t.profileId) | .label)] | join(" ")' "$FAKE/during-tabs" 2>/dev/null
 }
-# fresh: no trace of an earlier run of the fakes; the Orca of the owner only.
+# fresh: no trace of an earlier run of the fakes; the Orca of the owner only, git as it is.
 fresh() {
     rm -f "$FAKE/pid" "$FAKE/stdin" "$FAKE/during-tabs" "$FAKE/during-profiles" "$FAKE/orca-status" "$FAKE/orca-fail" \
-        "$FAKE/orca/calls" "$FAKE/events"
+        "$FAKE/orca-lost" "$FAKE/orca/calls" "$FAKE/events" "$FAKE/last-output" "$FAKE/event-format" "$FAKE/git-fail" \
+        "$FAKE/git-fail-after"
     rm -rf "$FAKE/run"
+}
+# owner_orca: the fake Orca back to the owner's tabs and profiles, after a scenario that left something there.
+owner_orca() {
+    printf '%s\n' "$OWNER_TABS" >"$FAKE/orca/tabs"
+    printf '%s\n' "$OWNER_PROFILES" >"$FAKE/orca/profiles"
 }
 # The Orca commands codex ran, as the run printed them (their event lines), one per line.
 codex_orca() { jq -r '.item.command' "$FAKE/events" 2>/dev/null | sed -n "s|^/bin/bash -lc '\(.*\)'$|\1|p"; }
@@ -523,14 +646,14 @@ same "exec --json --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s
 same "$(sandbox "$RUN")" "$(values -c)" \
     "the -c settings: the permissions profile agent_queue_review — read-only, the network on, only the screenshots writable — and nothing else of the user's config"
 check "the run directory is in the temporary directory: $RUN" eval '[[ "$RUN" == "$T/tmp/tmp."* ]]'
-check "Orca was asked first (status), then the profile and the tab of the run made: $(orca_calls_of "$T/bin/orca-ide" | head -n 3 | paste -sd '|')" \
-    eval '[ "$(orca_calls_of "$T/bin/orca-ide" | head -n 3 | sed -E "s/(label agent-queue review-doc) tmp\.[^ ]+/\1 <run>/; s/--profile profile-[0-9]+/--profile <profile>/")" = "$(printf "%s\n" "status --json" "tab profile create --label agent-queue review-doc <run> --scope isolated --json" "tab create --url about:blank --profile <profile> --split right --json")" ]'
+check "Orca was asked first (status), then its tabs listed (the owner's, never closed), then the profile and the tab of the run made: $(orca_calls_of "$T/bin/orca-ide" | head -n 4 | paste -sd '|')" \
+    eval '[ "$(orca_calls_of "$T/bin/orca-ide" | head -n 4 | sed -E "s/(label agent-queue review-doc) tmp\.[^ ]+/\1 <run>/; s/--profile profile-[0-9]+/--profile <profile>/")" = "$(printf "%s\n" "status --json" "tab list --worktree all --json" "tab profile create --label agent-queue review-doc <run> --scope isolated --json" "tab create --url about:blank --profile <profile> --split right --json")" ]'
 # shellcheck disable=SC2034 # read by the checks below (eval)
 read -r TAB_PAGE TAB_PROFILE TAB_URL TAB_SPLIT TAB_LABEL <<<"$(run_tab | head -n 1)" || true
 check "while codex ran: the tab of the run, in its own profile «agent-queue review-doc ${RUN##*/}», about:blank, beside the terminal ($(run_tab | paste -sd ',' -))" \
     eval '[ "$(run_tab | wc -l)" = 1 ] && [[ "$TAB_PROFILE" == profile-* ]] && [ "$TAB_URL" = about:blank ] && [ "$TAB_SPLIT" = right ] && [ "$TAB_LABEL" = "agent-queue review-doc ${RUN##*/}" ]'
 check "the profile's label names the command and the run" \
-    eval 'jq -e --arg id "$TAB_PROFILE" --arg label "agent-queue review-doc ${RUN##*/}" "any(.[]; .id == \$id and .label == \$label and .scope == \"isolated\")" "$FAKE/during-profiles" >/dev/null'
+    eval 'jq -e --arg id "$TAB_PROFILE" --arg name "agent-queue review-doc ${RUN##*/}" "any(.[]; .id == \$id and .label == \$name and .scope == \"isolated\")" "$FAKE/during-profiles" >/dev/null'
 prompt
 for want in "with the Orca CLI $T/bin/orca-ide. This run" "in Orca's window: page $TAB_PAGE." \
     "$T/bin/orca-ide goto --page $TAB_PAGE --url <URL> --json" "$T/bin/orca-ide snapshot --page $TAB_PAGE" \
@@ -538,6 +661,10 @@ for want in "with the Orca CLI $T/bin/orca-ide. This run" "in Orca's window: pag
     "$T/bin/orca-ide screenshot --page $TAB_PAGE --json" "«did not draw a frame»" "$T/bin/orca-ide eval --page $TAB_PAGE" \
     "say in the report which screens you" "tab create --url <URL> --profile $TAB_PROFILE --split right --json" \
     "never close a tab or the profile" "run no other Orca command" "not a browser tool of your own, not the owner's Chrome" \
+    "Run each Orca command as a shell command of its own, the executable first: never in a" \
+    "pipe, after && or ;, in a loop, a subshell or a script, never through echo, and with no redirection but 2>&1." \
+    "executable, the page id and the URL out in full, no shell variable, and give --page $TAB_PAGE (in a tab you" \
+    "The command counts a goto or a tab create as viewing only when it ran so and its own answer says" \
     "1. flows/Pay.dc.html — «Оплата», 1440×900, page «Оплата», expand: fill (a page: 1440 wide, as tall as it grows), interactive — file://$RUN/pages/project/flows/Pay.dc.html" \
     "2. Main.dc.html — «Главный», 390×844, page «Поток» — file://$RUN/pages/project/Main.dc.html" \
     "3. Gone.dc.html — «Удалённый», 390×844, page «Поток» — no such file in the copy: file://$RUN/pages/project/Gone.dc.html does not load" \
@@ -627,7 +754,7 @@ rm -rf "$HOME/.config/orca"
 
 echo "# --pages: no approve without viewing"
 for case in "no-browser|ran no command of the Orca CLI $T/bin/orca-ide: it did not use Orca's browser" \
-    "elsewhere|no command of the Orca CLI opened the copy (4 Orca commands, none a goto --url or tab create --url to file://$T/tmp/tmp."; do
+    "elsewhere|no command of the Orca CLI opened the copy (4 Orca commands, none a goto --url file://$T/tmp/tmp."; do
     mode "${case%%|*}"
     fresh
     run_aq review-doc --request ../in/request.md --pages ../in/page --output "$T/elsewhere/unseen.md"
@@ -635,6 +762,43 @@ for case in "no-browser|ran no command of the Orca CLI $T/bin/orca-ide: it did n
         eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen.md" ] && contains "$ERR" "${case#*|}" && contains "$ERR" "VERDICT: approve"'
     check "${case%%|*}: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
 done
+
+echo "# --pages: only a goto or tab create run on its own, in a tab of the run, whose answer says ok, is viewing"
+# <mode>:<the line of $FAKE/orca-fail>: each goto piped through head while Orca refuses it (browser_host_unavailable —
+# the pipe ends with 0), written out by echo, without --page, in a tab opened without the profile of the run, and on
+# its own while Orca answers no with exit code 0.
+for case in "piped:goto|browser_host_unavailable" "echo:" "no-page:" "other-tab:" "gotos:goto|browser_host_unavailable|0"; do
+    mode "${case%%:*}"
+    fresh
+    [ -z "${case#*:}" ] || printf '%s\n' "${case#*:}" >"$FAKE/orca-fail"
+    run_aq review-doc --request ../in/request.md --pages ../in/page --output "$T/elsewhere/unseen.md"
+    check "${case%%:*}: exit 1, «no command of the Orca CLI opened the copy», though the report says approve; nothing on stdout or in --output (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen.md" ] && contains "$ERR" "no command of the Orca CLI opened the copy (" && contains "$ERR" "VERDICT: approve"'
+    check "${case%%:*}: every tab of the run closed, also one codex opened itself, its profile deleted, the owner's untouched, nothing left" \
+        eval 'orca_left && tmp_clean'
+done
+# The same in the events as codex may print them, and the commands that do count.
+for case in "quoted:" "quoted:shlex" "quoted:plain" "tab-only:" "browse:shlex" "browse:plain" "browse:direct"; do
+    mode "${case%%:*}"
+    fresh
+    format="${case#*:}"
+    [ -z "$format" ] || printf '%s\n' "$format" >"$FAKE/event-format"
+    run_aq review-doc --request ../in/request.md --pages ../in/page
+    check "${case%%:*}${format:+, the events $format}: viewing — exit 0, the report on stdout, everything of the run closed (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR" | cut -c 1-160)})" \
+        eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && orca_left && tmp_clean'
+done
+check "quoted, tab-only and the event formats: the bare orca never ran" no_bare_orca
+
+echo "# --pages: a command of codex that also lists the tabs does not make the owner's tabs those of the run"
+mode combined
+fresh
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "exit 0: the goto run on its own counts (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR" | cut -c 1-160)})" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve"'
+check "the output of tab create && tab list named the owner's tabs: $(grep -o 'owner-[0-9]' "$FAKE/last-output" | sort -u | paste -sd ' ')" \
+    eval '[ "$(grep -o "owner-[0-9]" "$FAKE/last-output" | sort -u | paste -sd " ")" = "owner-1 owner-2" ]'
+check "the owner's tabs were never closed; the tab of the combined command, in the profile of the run, closed with it, the profile deleted" \
+    eval 'not grep -qE "tab close --page owner-" "$FAKE/orca/calls" && orca_left && tmp_clean'
 
 echo "# --pages: the main checkout changed while codex ran — the review is not used"
 for case in "browse-untracked|?? stray.txt" "browse-commit|HEAD "; do
@@ -670,6 +834,81 @@ orca_refused "no tab: the browser host away" "Orca could not open the tab of thi
     ok "tab create|browser_host_unavailable"
 check "no tab: the profile made before the refusal was deleted" \
     eval 'grep -q "tab profile create" "$FAKE/orca/calls" && grep -q "tab profile delete --profile profile-" "$FAKE/orca/calls"'
+orca_refused "the tabs of Orca not listed before the run" "Orca could not list the tabs of its browser: runtime_error" \
+    ok "tab list|runtime_error"
+check "the tabs not listed: no profile made" not grep -q "tab profile create" "$FAKE/orca/calls"
+# A list answered with nothing at all, exit code 0, is no list either.
+fresh
+printf 'tab list|empty\n' >"$FAKE/orca-lost"
+before="$(calls)"
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "the tabs of Orca answered with nothing: exit 1, «Orca listed no tabs of its browser (tab list)», codex not run, no profile made, nothing left (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Orca listed no tabs of its browser (tab list)" && [ "$(calls)" = "$before" ] && not grep -q "tab profile create" "$FAKE/orca/calls" && orca_left && tmp_clean'
+
+echo "# --pages: a profile Orca made without saying so is found by the label of the run and deleted"
+mode browse
+fresh
+printf 'profile create|drop\n' >"$FAKE/orca-lost"
+before="$(calls)"
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "the answer to tab profile create lost: exit 1, «did not confirm the browser profile», codex not run (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "Orca did not confirm the browser profile of this run (tab profile create)" && [ "$(calls)" = "$before" ]'
+check "the profiles listed, the one labelled «agent-queue review-doc tmp.…» deleted, nothing left: $(orca_calls_of "$T/bin/orca-ide" | grep '^tab profile' | sed -E 's/ tmp\.[^ ]+/ <run>/' | paste -sd '|')" \
+    eval 'grep -q "tab profile list --json" "$FAKE/orca/calls" && grep -q "tab profile delete --profile profile-" "$FAKE/orca/calls" && orca_left && tmp_clean'
+fresh
+printf 'profile create|drop\n' >"$FAKE/orca-lost"
+printf 'profile list|runtime_error\n' >"$FAKE/orca-fail"
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "the answer lost and the profiles not listed: exit 1 as before, the profile the run may have left named on stderr: $(grep WARNING <<<"$ERR" | cut -c 1-160)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "Orca may have kept the browser profile «agent-queue review-doc tmp." && contains "$ERR" "delete it in Orca" && tmp_clean'
+check "only that profile was left — the one with the label of the run, no tab" \
+    eval '[ "$(jq -r "map(select(.id != \"owner-work\") | .label) | join(\",\")" "$FAKE/orca/profiles")" = "$(grep -o "agent-queue review-doc tmp\.[A-Za-z0-9]*" <<<"$ERR" | head -n 1)" ]'
+owner_orca
+fresh
+printf 'profile create|slow 2\n' >"$FAKE/orca-lost"
+bash "$AQ" review-doc --request ../in/request.md --pages ../in/page >"$T/signal.out" 2>"$T/signal.err" &
+aq=$!
+for _ in $(seq 100); do
+    jq -e 'any(.[]; .label | startswith("agent-queue review-doc"))' "$FAKE/orca/profiles" >/dev/null 2>&1 && break
+    sleep 0.1
+done
+CODE=0
+kill -TERM "$aq" 2>/dev/null || true
+wait "$aq" || CODE=$?
+check "TERM while Orca makes the profile: exit 1, «interrupted», codex not run (exit $CODE: $(head -n 1 "$T/signal.err" | cut -c 1-160))" \
+    eval '[ "$CODE" = 1 ] && [ ! -s "$T/signal.out" ] && grep -q interrupted "$T/signal.err" && [ "$(calls)" = "$before" ]'
+check "TERM while Orca makes the profile: the profile found by its label and deleted, nothing left" \
+    eval 'grep -q "tab profile delete --profile profile-" "$FAKE/orca/calls" && orca_left && tmp_clean'
+
+echo "# --pages: git failing on the main checkout — before codex or after it — is exit 1, the review not used"
+for case in "head:cannot read HEAD of the checkout $MAIN (git rev-parse, exit 128)" "status:cannot read the checkout $MAIN (git status)"; do
+    mode browse
+    fresh
+    printf '%s\n' "${case%%:*}" >"$FAKE/git-fail"
+    before="$(calls)"
+    run_aq review-doc --request ../in/request.md --pages ../in/page --output "$T/elsewhere/git.md"
+    rm -f "$FAKE/git-fail"
+    check "git ${case%%:*} failing before codex: exit 1, «${case#*:}», codex not run, nothing left (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/git.md" ] && contains "$ERR" "${case#*:}" && [ "$(calls)" = "$before" ] && orca_left && tmp_clean'
+done
+for case in "head:cannot read HEAD of the checkout $MAIN (git rev-parse, exit 128)" "status:cannot read the checkout $MAIN (git status)"; do
+    mode browse-git-fail
+    fresh
+    printf '%s\n' "${case%%:*}" >"$FAKE/git-fail-after"
+    run_aq review-doc --request ../in/request.md --pages ../in/page --output "$T/elsewhere/git.md"
+    rm -f "$FAKE/git-fail"
+    check "git ${case%%:*} failing after codex: exit 1, «${case#*:}», the report not used (exit $CODE: $(head -n 1 <<<"$ERR" | cut -c 1-160))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/git.md" ] && contains "$ERR" "${case#*:}" && orca_left && tmp_clean'
+done
+# A repository without a commit: HEAD reads as «(no commit)» before and after, which is no error.
+git init -q "$T/unborn"
+cd "$T/unborn"
+mode browse
+fresh
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "a main checkout without a commit: exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR" | cut -c 1-160)})" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && orca_left && tmp_clean'
+cd "$T/wt"
 
 echo "# --pages: warnings of the Orca CLI on stderr do not spoil its answers"
 mode browse
@@ -889,7 +1128,7 @@ same "exec --json --ephemeral -C $MAIN -o <report> $(printf -- '-c <config> %.0s
 same "$(sandbox "$RUN")" "$(values -c)" "the sandbox of --pages: read-only, the network on, only the screenshots writable"
 read -r TAB_PAGE TAB_PROFILE _ <<<"$(run_tab | head -n 1)" || true
 check "while codex ran: the tab of the run in its profile «agent-queue review-doc ${RUN##*/}»" \
-    eval '[ "$(run_tab | wc -l)" = 1 ] && jq -e --arg id "$TAB_PROFILE" --arg label "agent-queue review-doc ${RUN##*/}" "any(.[]; .id == \$id and .label == \$label)" "$FAKE/during-profiles" >/dev/null'
+    eval '[ "$(run_tab | wc -l)" = 1 ] && jq -e --arg id "$TAB_PROFILE" --arg name "agent-queue review-doc ${RUN##*/}" "any(.[]; .id == \$id and .label == \$name)" "$FAKE/during-profiles" >/dev/null'
 check "the screens are the files of the copy of the folder, as they are in the folder" \
     eval 'cmp -s "$FAKE/run/folder/maket/index.html" "$FOLDER/maket/index.html" && cmp -s "$FAKE/run/folder/maket/orders/list.html" "$FOLDER/maket/orders/list.html" && cmp -s "$(url_path "file://$FAKE/run/folder/$ERROR_SCREEN")" "$FOLDER/maket/Ошибка оплаты.html"'
 prompt

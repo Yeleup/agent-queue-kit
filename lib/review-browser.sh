@@ -5,9 +5,10 @@
 # profile of its own (empty: no cookies or storage of the owner) and opens its tab in Orca's window, beside the calling
 # terminal; Codex drives that tab with the Orca CLI from its shell, in a sandbox that reads everything, writes only the
 # directory of the screenshots and has the network — the Orca CLI reaches Orca through its socket, which `-s read-only`
-# refuses. A run counts only when Codex opened what it had to view, and at the end — also on an error or a signal — the
-# command closes every tab of the run and then deletes its profile. Each script defines die and its own traps before it
-# sources this file.
+# refuses. A run counts only when Codex opened what it had to view — with a command of the Orca CLI run on its own, in
+# a tab of the run, whose own answer says ok —, and at the end — also on an error or a signal — the command closes every
+# tab of the run, never one that was open before it, and then deletes its profile. Each script defines die and its own
+# traps before it sources this file.
 #
 #   check_text <what> <file>       a readable, non-empty text file (no NUL byte), or die
 #   review_checkouts <main>        TREES := every checkout of the clone (the main one and its worktrees), canonical
@@ -20,24 +21,38 @@
 #   file_url <absolute path>       its file:// URL, each name percent-encoded
 #   orca_cli                       ORCA := the Orca CLI — ORCA_CLI_COMMAND when it is set, otherwise orca-ide, never a
 #                                  bare orca —, as an absolute path, or die
+#   orca_run <args...>             the Orca CLI with the arguments: its answer on stdout, its stderr to ORCA_LOG, stopped
+#                                  after 60 s (status 124)
+#   orca_error <stdout>            the reason in an answer of the Orca CLI (stdout): the code and message of its JSON
+#                                  error, otherwise its first lines or those of ORCA_LOG
 #   orca_ready                     Orca answers and has its desktop window (orca status), or die with the reason
-#   browser_open <label> <url>     PROFILE := a new browser profile of the run, PAGE := its tab at <url>, or die
+#   browser_open <label> <url>     BEFORE := the tabs open in Orca, PROFILE := a new browser profile of the run labelled
+#                                  <label>, PAGE := its tab at <url>, or die
 #   browser_close [<events>]       closes the tabs of the run, then deletes its profile; once
+#   browser_prompt <what>          the part of the prompt on Orca's browser (stdout): <what> is viewed there, with which
+#                                  CLI, tab and commands, and what counts as viewing
 #   sandbox_settings <array> <dir> appends to the array <array> the -c settings of the sandbox of a browser run
 #   checkout_state <checkout> <file>
-#                                  HEAD and `git status --porcelain` of the checkout, written to <file>
+#                                  HEAD and `git status --porcelain` of the checkout, written to <file>, or die
 #   orca_calls <events> <prefix>...
-#                                  one line per Orca command in the events of `codex exec --json`: «viewed» for a
-#                                  completed `goto --url` or `tab create --url` to one of the prefixes, «other» otherwise
-#   orca_pages <events>            the page ids the completed `tab create` commands of those events printed
+#                                  one line per Orca command in the events of `codex exec --json`: «viewed» for a goto
+#                                  in a tab of the run or a tab create of its profile, to one of the prefixes, run on its
+#                                  own and answered ok; «other» otherwise
+#   orca_pages <events>            the page ids made by the tab create commands of those events run on their own and
+#                                  answered ok
 
 # The permissions profile of the Codex runs with the browser (sandbox_settings), and the run's browser: the Orca CLI,
-# the profile and the tab (browser_open). ORCA_LOG: a file of the run's temporary directory, set by the script, for what
-# the Orca CLI says on stderr — its answers with --json, errors too, come on stdout.
+# the profile and the tab (browser_open), the label of the profile and whether Orca may have made it without saying so
+# (PROFILE_PENDING), and the tabs open before the run (BEFORE), which the cleanup never closes. ORCA_LOG: a file of the
+# run's temporary directory, set by the script, for what the Orca CLI says on stderr — its answers with --json, errors
+# too, come on stdout.
 SANDBOX_PROFILE=agent_queue_review
 ORCA=""
 PROFILE=""
+PROFILE_LABEL=""
+PROFILE_PENDING=""
 PAGE=""
+BEFORE=""
 ORCA_LOG=""
 
 # check_text <what> <file>: a readable, non-empty text file (no NUL byte), or the reason and exit 1.
@@ -160,60 +175,99 @@ orca_ready() {
         || die "Orca has no desktop window (orca status: desktopWindowStatus ${window:-unreadable}): its built-in browser needs the Orca app open on this computer."
 }
 
-# browser_open <label> <url>: PROFILE := a new isolated browser profile of this run, PAGE := its tab at <url>, opened in
-# Orca's window in a pane beside the calling terminal (where the owner sees it, and Orca draws it). Orca refusing
-# either — browser_host_unavailable: the desktop that hosts the browser is away — is exit 1 with its reason; the cleanup
-# deletes a profile already made.
+# browser_open <label> <url>: BEFORE := the page ids of the tabs open in Orca before this run, which the cleanup never
+# closes; PROFILE := a new isolated browser profile of this run labelled <label> (unique to the run); PAGE := its tab at
+# <url>, opened in Orca's window in a pane beside the calling terminal (where the owner sees it, and Orca draws it).
+# Orca refusing any of them — browser_host_unavailable: the desktop that hosts the browser is away — is exit 1 with its
+# reason. A profile Orca may have made without saying so — no answer, or none within 60 s, or a signal while it answers
+# — stays pending (PROFILE_PENDING): the cleanup looks for it by its label.
 browser_open() {
-    local out
-    out="$(orca_run tab profile create --label "$1" --scope isolated --json)" \
-        || die "Orca could not create the browser profile of this run: $(orca_error "$out")."
-    PROFILE="$(jq -r '.result.profile.id // empty' <<<"$out" 2>/dev/null)" || PROFILE=""
-    [ -n "$PROFILE" ] || die "Orca created no browser profile (tab profile create): $(orca_error "$out")."
+    local out code=0 late=""
+    out="$(orca_run tab list --worktree all --json)" || die "Orca could not list the tabs of its browser: $(orca_error "$out")."
+    # One answer, ok, with its list of tabs (empty or not); no answer at all is no list.
+    BEFORE="$(jq -rs 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true and (.[0].result.tabs | type) == "array"
+        then [.[0].result.tabs[] | .browserPageId | strings] | join("\n") else error("no list of tabs") end' <<<"$out" 2>/dev/null)" \
+        || die "Orca listed no tabs of its browser (tab list): $(orca_error "$out")."
+    PROFILE_LABEL="$1"
+    PROFILE_PENDING=yes
+    out="$(orca_run tab profile create --label "$1" --scope isolated --json)" || code=$?
+    PROFILE="$(jq -r 'select(.ok == true) | .result.profile.id | strings' <<<"$out" 2>/dev/null)" || PROFILE=""
+    # Orca said what it did: it made the profile, or refused.
+    if [ -n "$PROFILE" ] || jq -e '.ok == false' >/dev/null 2>&1 <<<"$out"; then
+        PROFILE_PENDING=""
+    fi
+    if [ "$code" != 0 ] || [ -z "$PROFILE" ]; then
+        [ "$code" != 124 ] || late=", no answer within 60 s"
+        [ -z "$PROFILE_PENDING" ] \
+            || die "Orca did not confirm the browser profile of this run (tab profile create$late): $(orca_error "$out"). A profile «$1» Orca may have made all the same is looked up by that label and deleted."
+        die "Orca could not create the browser profile of this run: $(orca_error "$out")."
+    fi
     out="$(orca_run tab create --url "$2" --profile "$PROFILE" --split right --json)" \
         || die "Orca could not open the tab of this run in its browser: $(orca_error "$out")."
     PAGE="$(jq -r '.result.browserPageId // empty' <<<"$out" 2>/dev/null)" || PAGE=""
     [ -n "$PAGE" ] || die "Orca opened no tab (tab create): $(orca_error "$out")."
 }
 
-# browser_close [<events>]: closes every tab of this run — the tabs of its profile, wherever they are, its own tab and
-# the tabs the completed `tab create` commands in the events of Codex printed — and then deletes the profile; run once.
-# The tabs go first: a profile deleted with a tab still open hands the tab over to the owner's default profile. A tab of
-# the profile Orca does not close keeps the profile, and the command says so on stderr; nothing of this changes the
-# exit code.
+# browser_close [<events>]: closes every tab of this run — its own tab, the tabs Codex made with a tab create run on its
+# own (orca_pages of the events) and the tabs of its profile, wherever they are; never a tab open before the run — and
+# then deletes the profile; run once. The tabs go first: a profile deleted with a tab still open hands the tab over to
+# the owner's default profile. A tab of the profile Orca does not close keeps the profile, and the command says so on
+# stderr. A pending profile is the one with the label of the run, if Orca made it; when Orca cannot list its profiles,
+# the command names the label on stderr. Nothing of this changes the exit code.
 # shellcheck disable=SC2329 # run by the cleanup of the scripts
 browser_close() {
-    local events="${1:-}" pages="" list page left out
-    [ -n "$PROFILE" ] || return 0
+    local events="${1:-}" profiles="$PROFILE" pending="$PROFILE_PENDING" pages="" list page left out profile
+    PROFILE=""
+    PROFILE_PENDING=""
+    if [ -z "$profiles" ] && [ -n "$pending" ]; then
+        # One answer, ok, with its list of profiles; no answer at all is no list.
+        if ! out="$(orca_run tab profile list --json)" \
+            || ! profiles="$(jq -rs --arg name "$PROFILE_LABEL" 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true
+                and (.[0].result.profiles | type) == "array"
+                then [.[0].result.profiles[] | select(.label == $name) | .id | strings] | join("\n")
+                else error("no list of profiles") end' <<<"$out" 2>/dev/null)"; then
+            printf '[agent-queue] WARNING: Orca may have kept the browser profile «%s» of this review: it did not confirm making it, and its profiles could not be listed (%s) — delete it in Orca.\n' \
+                "$PROFILE_LABEL" "$(orca_error "$out")" >&2
+            return 0
+        fi
+    fi
+    [ -n "$profiles" ] || return 0
     [ -z "$PAGE" ] || pages="$PAGE"$'\n'
     if [ -n "$events" ] && [ -s "$events" ]; then
         pages+="$(orca_pages "$events" 2>/dev/null)"$'\n' || true
     fi
     list="$(orca_run tab list --worktree all --json)" || list=""
-    pages+="$(jq -r --arg profile "$PROFILE" '.result.tabs[]? | select(.profileId == $profile) | .browserPageId' <<<"$list" 2>/dev/null)" \
-        || true
+    pages+="$(jq -r --arg profiles "$profiles" '($profiles | split("\n")) as $ids | .result.tabs[]?
+        | select(.profileId as $id | any($ids[]; . == $id)) | .browserPageId' <<<"$list" 2>/dev/null)" || true
     while IFS= read -r page; do
         [ -n "$page" ] || continue
+        # A tab open before the run is none of its tabs, whatever names it.
+        if [ "$page" != "$PAGE" ] && grep -qxF -- "$page" <<<"$BEFORE"; then
+            continue
+        fi
         # A tab closed already answers browser_tab_not_found.
         orca_run tab close --page "$page" --json >/dev/null || true
     done < <(printf '%s\n' "$pages" | sort -u)
-    left="?"
-    if list="$(orca_run tab list --worktree all --json)"; then
-        left="$(jq -r --arg profile "$PROFILE" '[.result.tabs[] | select(.profileId == $profile) | .browserPageId] | join(" ")' <<<"$list" 2>/dev/null)" \
-            || left="?"
-    fi
-    if [ -n "$left" ]; then
-        printf '[agent-queue] WARNING: tabs of the browser profile of this review are still open in Orca (%s): close them there; the profile %s stays until then.\n' \
-            "${left/#\?/they could not be listed}" "$PROFILE" >&2
-    elif ! out="$(orca_run tab profile delete --profile "$PROFILE" --json)" \
-        || ! jq -e '.result.deleted == true' >/dev/null 2>&1 <<<"$out"; then
-        printf '[agent-queue] WARNING: Orca did not delete the browser profile %s of this review: %s\n' "$PROFILE" "$(orca_error "$out")" >&2
-    fi
-    PROFILE=""
+    while IFS= read -r profile; do
+        [ -n "$profile" ] || continue
+        left="?"
+        if list="$(orca_run tab list --worktree all --json)"; then
+            left="$(jq -r --arg profile "$profile" '[.result.tabs[] | select(.profileId == $profile) | .browserPageId] | join(" ")' <<<"$list" 2>/dev/null)" \
+                || left="?"
+        fi
+        if [ -n "$left" ]; then
+            printf '[agent-queue] WARNING: tabs of the browser profile of this review are still open in Orca (%s): close them there; the profile %s stays until then.\n' \
+                "${left/#\?/they could not be listed}" "$profile" >&2
+        elif ! out="$(orca_run tab profile delete --profile "$profile" --json)" \
+            || ! jq -e '.result.deleted == true' >/dev/null 2>&1 <<<"$out"; then
+            printf '[agent-queue] WARNING: Orca did not delete the browser profile %s of this review: %s\n' "$profile" "$(orca_error "$out")" >&2
+        fi
+    done <<<"$profiles"
 }
 
 # browser_prompt <what>: the part of the prompt on Orca's browser — <what> is viewed in it, with the Orca CLI ORCA, in
-# the tab PAGE of the profile PROFILE, by which commands, and what Codex never does with Orca.
+# the tab PAGE of the profile PROFILE, by which commands, how a command must be run to count as viewing (orca_calls),
+# and what Codex never does with Orca.
 browser_prompt() {
     local o p
     o="$(printf '%q' "$ORCA")"
@@ -222,8 +276,11 @@ browser_prompt() {
 You view $1 in Orca's built-in browser — the browser of the Orca app on this computer — with the Orca CLI $o. This run
 has a browser profile of its own, empty (no cookies or storage of the owner), and its own tab, which the command opened
 in Orca's window: page $PAGE. Use no other browser: not a browser tool of your own, not the owner's Chrome, not
-claude.ai, not computer use. Run each Orca command as a shell command of its own, with the executable and the URL written
-out in full and with $p (in a tab you opened yourself: its own page id); a command that fails says why:
+claude.ai, not computer use. Run each Orca command as a shell command of its own, the executable first: never in a
+pipe, after && or ;, in a loop, a subshell or a script, never through echo, and with no redirection but 2>&1. Write the
+executable, the page id and the URL out in full, no shell variable, and give $p (in a tab you opened yourself: its own
+page id) and --json. The command counts a goto or a tab create as viewing only when it ran so and its own answer says
+"ok": true; a command that fails says why:
 - $o goto $p --url <URL> --json — open a page in the tab;
 - $o snapshot $p — read it: its text, and its controls with refs such as @e3 (--interactive: the controls only);
 - $o click $p --element @e3 --json, $o fill $p --element @e4 --value <text> --json, and hover, select, check,
@@ -259,43 +316,130 @@ sandbox_settings() {
 
 # checkout_state <checkout> <file>: HEAD and `git status --porcelain` of the checkout, written to <file>; taken right
 # before and right after Codex, as in the review of code: Codex leaves `-s read-only` for the browser. No optional lock:
-# the index of the checkout is not written.
+# the index of the checkout is not written. A failure of git is exit 1: HEAD reads as «(no commit)» only on a branch
+# that has no commit yet — rev-parse answers 1, HEAD names a branch, and no such ref exists.
 checkout_state() {
-    local status head
+    local status head code=0 ref refs
     status="$(git -C "$1" --no-optional-locks status --porcelain --untracked-files=normal)" \
         || die "cannot read the checkout $1 (git status)."
-    head="$(git -C "$1" rev-parse -q --verify 'HEAD^{commit}')" || head="(no commit)"
+    head="$(git -C "$1" rev-parse -q --verify 'HEAD^{commit}')" || code=$?
+    if [ "$code" != 0 ] || [ -z "$head" ]; then
+        if [ "$code" != 1 ] || ! ref="$(git -C "$1" symbolic-ref -q HEAD)" \
+            || ! refs="$(git -C "$1" for-each-ref --format='%(refname)' -- "$ref")" || [ -n "$refs" ]; then
+            die "cannot read HEAD of the checkout $1 (git rev-parse, exit $code)."
+        fi
+        head="(no commit)"
+    fi
     printf 'HEAD %s\n%s\n' "$head" "$status" >"$2" || die "cannot write $2."
 }
 
-# ORCA_COMMANDS: the jq definitions of orca_calls and orca_pages. items: each shell command of the events of `codex exec
-# --json` (item.completed of type command_execution) that names the Orca CLI $exe as a word — its path, or its name —,
-# however the command quotes it. opens($prefix): the command is a `goto` or `tab create` whose --url begins with
-# $prefix; a prefix that does not end with / ends where the URL's path, query or fragment begins. esc: a text as a
-# regular expression that matches it as it is.
+# ORCA_COMMANDS: the jq definitions of orca_calls and orca_pages — what a shell command of Codex did with the Orca CLI
+# $exe, read only from a command that cannot mean anything else.
+#   esc, runs_orca   a text as a regular expression that matches it as it is; a command line that names the CLI as a
+#                    word (its path or its name), however it quotes it
+#   words            the words of a command line as the shell reads them, quotes and backslashes resolved; null when it
+#                    is not one simple command: an unquoted | & ; < > ( ) $ ` or line break, a word that begins with #, a
+#                    quote left open
+#   command_words    the words of the command an event ran: the command line of a shell wrapper of Codex
+#                    (`bash -lc '<line>'`, `/bin/zsh -c …`; the line quoted as one word or not), or the event's own
+#                    words; a trailing 2>&1 or 2>/dev/null aside
+#   call             {path, flags} of a command that runs the CLI ($exe or its name) first and alone, its flags read as
+#                    the CLI reads them (--name=value; --name and the next word for a flag that takes a value; a flag
+#                    given twice: null); null otherwise
+#   answer           the JSON answer of the CLI in the output of the command: the whole output, or its lines from the
+#                    first that opens an object to the last that closes one (a warning on stderr around it); null
+#   items            each shell command of the events (item.completed of type command_execution) that names the CLI,
+#                    with its call and its answer; a line that is no event is skipped
+#   succeeded        a call that ended with exit code 0 and whose answer says ok
+#   created          the page id a succeeded tab create made
+#   under($prefix)   a URL under the prefix: a prefix that ends with / begins it; another one is all of it or is
+#                    followed by /, ? or #
 ORCA_COMMANDS=""
 read -r -d '' ORCA_COMMANDS <<'JQ' || true
 def esc: gsub("(?<c>[\\\\.^$|?*+()\\[\\]{}/-])"; "\\\(.c)");
 def runs_orca: test("(^|[\\s\\\\\"'(;&|=])(" + ($exe | esc) + "|" + ($exe | split("/") | last | esc) + ")([\\\\\"'\\s;&|)]|$)");
-def items: fromjson? | select(type == "object" and .type == "item.completed") | .item | objects
-    | select(.type == "command_execution" and (.command | type) == "string" and (.command | runs_orca));
-def opens($prefix): test("(^|[\\s\\\\\"';&|(])(goto|tab\\s+create)\\s(.*\\s)?--url[\\s=]+[\\\\\"']*" + ($prefix | esc)
-    + (if ($prefix | endswith("/")) then "" else "(?=[/?#\\\\\"'\\s;&|)]|$)" end));
+def words:
+    reduce (explode[] | [.] | implode) as $c ({w: [], cur: null, q: "", esc: "", bad: false};
+        if .bad then .
+        elif .esc == "out" then .esc = "" | (if $c == "\n" then . else .cur = ((.cur // "") + $c) end)
+        elif .esc == "dq" then .esc = ""
+            | .cur += (if $c == "\n" then "" elif ($c | test("^[$`\"\\\\]$")) then $c else "\\" + $c end)
+        elif .q == "'" then (if $c == "'" then .q = "" else .cur += $c end)
+        elif .q == "\"" then
+            (if $c == "\"" then .q = "" elif $c == "\\" then .esc = "dq" elif $c == "$" or $c == "`" then .bad = true
+             else .cur += $c end)
+        elif $c == "'" or $c == "\"" then .q = $c | .cur = (.cur // "")
+        elif $c == "\\" then .esc = "out"
+        elif $c == " " or $c == "\t" then (if .cur == null then . else .w += [.cur] | .cur = null end)
+        elif ($c == "#" and .cur == null) or ($c | test("^[|&;<>()$`\n]$")) then .bad = true
+        else .cur = ((.cur // "") + $c) end)
+    | if .bad or .q != "" or .esc != "" then null elif .cur == null then .w else .w + [.cur] end;
+def bare: sub("^\\s+"; "") | sub("\\s+$"; "") | sub("\\s+2>(&1|/dev/null)$"; "");
+def command_words:
+    (bare | words) as $w
+    | if $w == null then null
+      elif ($w | length) >= 3 and ($w[0] | split("/") | last | test("^(ba|da|k|z)?sh$")) and ($w[1] | test("^-[a-z]*c[a-z]*$"))
+        then (if ($w | length) == 3 then ($w[2] | bare | words) else $w[2:] end)
+      else $w end;
+def call:
+    command_words as $w
+    | if $w == null or ($w | length) < 2 or ($w[0] != $exe and $w[0] != ($exe | split("/") | last)) then null
+      else reduce $w[1:][] as $word ({path: [], flags: {}, want: null, bad: false};
+            if .bad then .
+            elif .want != null then
+                .want as $k | (if .flags | has($k) then .bad = true else .flags[$k] = $word | .want = null end)
+            elif ($word | startswith("--")) then
+                ($word[2:] | split("=")) as $parts
+                | if ($parts | length) > 1 then
+                    $parts[0] as $k | (if .flags | has($k) then .bad = true else .flags[$k] = ($parts[1:] | join("=")) end)
+                  elif any(["page", "url", "profile", "split", "worktree", "expect-url", "pairing-code", "environment"][];
+                        . == $parts[0]) then .want = $parts[0]
+                  else $parts[0] as $k | (if .flags | has($k) then .bad = true else .flags[$k] = true end) end
+            else .path += [$word] end)
+        | if .bad or .want != null then null else {path, flags} end
+      end;
+def answer:
+    (try fromjson catch null) as $all
+    | if ($all | type) == "object" then $all
+      else split("\n") as $lines
+        | ([$lines | to_entries[] | select(.value | test("^\\s*\\{")) | .key] | first) as $from
+        | ([$lines | to_entries[] | select(.value | test("\\}\\s*$")) | .key] | last) as $to
+        | if $from == null or $to == null or $to < $from then null
+          else ($lines[$from:$to + 1] | join("\n") | try fromjson catch null) | if type == "object" then . else null end end
+      end;
+def items:
+    ($exe | split("/") | last) as $name
+    | [inputs | try fromjson catch null | objects | select(.type == "item.completed") | .item | objects
+        | select(.type == "command_execution" and (.command | type) == "string" and (.command | contains($name)))
+        | . + {call: (.command | call)} | select(.call != null or (.command | runs_orca))
+        | . + {answer: (.aggregated_output | if type == "string" then answer else null end)}];
+def succeeded: .status == "completed" and .exit_code == 0 and .call != null and .answer.ok == true;
+def created: select(succeeded and .call.path == ["tab", "create"]) | .answer.result.browserPageId | strings;
+def under($prefix): type == "string" and startswith($prefix)
+    and (($prefix | endswith("/")) or . == $prefix or (.[($prefix | length):] | test("^[/?#]")));
 JQ
 
-# orca_calls <events> <prefix>...: for each Orca command of the events, «viewed» when it completed with exit code 0 and
-# opens one of the prefixes, «other» otherwise; a line that is no event is skipped.
+# orca_calls <events> <prefix>...: for each Orca command of the events, «viewed» when it is a goto with --page of a tab
+# of the run (PAGE, or a tab a tab create of the profile PROFILE made) or a tab create with --profile PROFILE, its --url
+# under one of the prefixes, run on its own, ended with exit code 0 and answered ok; «other» otherwise. A pipe, && or ;,
+# echo, a goto without --page, a tab of another profile, an answer that says no: never «viewed».
 orca_calls() {
     local events="$1"
     shift
-    jq -Rr --arg exe "$ORCA" "$ORCA_COMMANDS"'
-        items | if .status == "completed" and .exit_code == 0 and (.command as $c | any($ARGS.positional[]; . as $p | $c | opens($p)))
+    jq -Rrn --arg exe "$ORCA" --arg page "$PAGE" --arg profile "$PROFILE" "$ORCA_COMMANDS"'
+        items as $items
+        | ([$page] + [$items[] | select(.call.flags.profile == $profile) | created]) as $tabs
+        | $items[]
+        | .call.flags.url as $url
+        | if succeeded and any($ARGS.positional[]; . as $prefix | $url | under($prefix))
+              and ((.call.path == ["goto"] and (.call.flags.page as $id | any($tabs[]; . == $id)))
+                  or (.call.path == ["tab", "create"] and .call.flags.profile == $profile
+                      and (.answer.result.browserPageId | type) == "string"))
             then "viewed" else "other" end' --args "$@" <"$events"
 }
 
-# orca_pages <events>: the page id each completed `tab create` of the events printed (its JSON answer), one per line.
+# orca_pages <events>: the page id each tab create of the events made — run on its own, ended with exit code 0, its
+# answer ok —, one per line; the ids in any other output (a tab list, a combined command) are no tabs of the run.
 orca_pages() {
-    jq -Rr --arg exe "$ORCA" "$ORCA_COMMANDS"'
-        items | select(.status == "completed" and (.command | test("tab\\s+create")))
-        | (.aggregated_output // "") | strings | scan("\"browserPageId\"\\s*:\\s*\"([^\"]+)\"") | .[0]' <"$1"
+    jq -Rrn --arg exe "$ORCA" "$ORCA_COMMANDS"' items[] | created' <"$1"
 }

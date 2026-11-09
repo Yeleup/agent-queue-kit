@@ -911,7 +911,7 @@ for want in "## Codex review of a document for the user" \
     "Not approved after round 6 (round 3 without Fable): what was fixed, which findings remain and why you disagree, and Fable's position on the findings it answered; the user decides." \
     "«Codex не проверял: <причина>», never silently without review" \
     "An artifact page or a Claude Design canvas Codex views and clicks through itself, in Orca's built-in browser" \
-    "save the files of the whole artifact — not only the changed ones, a screen missing from them answers 404 — to a temporary directory" \
+    "save the files of the whole artifact — not only the changed ones: a screen missing from them does not load — to a temporary directory" \
     '(`Artifact read` with `paths`, every file of its `files` listing, and `out_dir`)' \
     'pass that directory as `--pages <dir>`, with the document that goes with it, if any' \
     "No screenshots by hand; Claude Docs diagrams stay images." 'On a next round `--changed <file>` names the changed screens too.'; do

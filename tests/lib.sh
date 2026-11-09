@@ -75,20 +75,21 @@ new_project() {
 # fake_orca <file>: writes to <file> (executable) a fake Orca CLI of Orca's built-in browser, for the checks of
 # review-doc and review-app. It keeps what Orca keeps of its browser — the tabs ($FAKE/orca/tabs: page id, profile, URL,
 # --split) and the profiles ($FAKE/orca/profiles) —, logs each call (its path and arguments) to $FAKE/orca/calls and
-# answers with --json as Orca does: tab create, goto, tab list, tab close (browser_tab_not_found for a tab it does not
-# have), tab profile create and delete (a profile deleted with a tab still open hands the tab to the default profile),
-# status as $FAKE/orca-status says (ok, down, headless, denied, not-ready: the launcher's words on stderr only);
-# $FAKE/orca-fail «<words>|<code>» fails a call whose arguments hold a word that begins with <words>, with that error
-# code; with $FAKE/orca-noise every call also writes a warning to stderr, as Electron may; any other command answers ok.
+# answers with --json as Orca does: tab create, goto (with --page: that tab, browser_tab_not_found for a tab it does
+# not have; without it: the worktree's current tab, answered ok), tab list, tab close (browser_tab_not_found for a tab
+# it does not have), tab profile list (the default profile and the others), create and delete (a profile deleted with a
+# tab still open hands the tab to the default profile), status as $FAKE/orca-status says (ok, down, headless, denied,
+# not-ready: the launcher's words on stderr only); $FAKE/orca-fail «<words>|<code>[|<status>]» fails a call whose
+# arguments hold a word that begins with <words>, with that error code and exit status (1 by default);
+# $FAKE/orca-lost «<words>|drop» does such a call and then loses its answer (nothing on stdout, exit 1), «<words>|empty»
+# does it and answers nothing (exit 0), «<words>|slow <seconds>» answers it that much later; with $FAKE/orca-noise
+# every call also writes a warning to stderr, as Electron may; any other command answers ok.
 fake_orca() {
     cat >"$1" <<'EOF'
 #!/usr/bin/env bash
 # Fake Orca CLI: keeps what Orca keeps of its browser — the tabs ($FAKE/orca/tabs: page id, profile, URL) and the
 # profiles ($FAKE/orca/profiles) —, logs each call (its path and arguments) to $FAKE/orca/calls and answers with --json
-# as Orca does: tab create, goto, tab list, tab close (browser_tab_not_found for a tab it does not have), tab profile
-# create and delete (a profile deleted with a tab still open hands the tab to the default profile), status as
-# $FAKE/orca-status says (ok, down, headless, denied); $FAKE/orca-fail «<words>|<code>» fails a call whose arguments
-# hold a word that begins with <words>, with that error code; any other command answers ok.
+# as Orca does (see fake_orca in tests/lib.sh); $FAKE/orca-fail, $FAKE/orca-lost and $FAKE/orca-noise change that.
 set -euo pipefail
 S="$FAKE/orca"
 mkdir -p "$S"
@@ -109,9 +110,10 @@ value() {
     done
     return 1
 }
+# fail <code> <message> [<status>]: the error answer of the Orca CLI, exit status 1 by default.
 fail() {
     jq -n --arg code "$1" --arg message "$2" '{id: "fake", ok: false, error: {code: $code, message: $message}}'
-    exit 1
+    exit "${3:-1}"
 }
 ok() { jq '{id: "fake", ok: true, result: .}'; }
 next() {
@@ -128,64 +130,87 @@ keep() {
 }
 has_tab() { jq -e --arg id "$1" 'any(.[]; .browserPageId == $id)' "$S/tabs" >/dev/null; }
 if [ -s "$FAKE/orca-fail" ]; then
-    IFS='|' read -r words code <"$FAKE/orca-fail"
-    case " $*" in *" $words"*) fail "$code" "fake Orca refuses $words" ;; esac
+    IFS='|' read -r words code status <"$FAKE/orca-fail"
+    case " $*" in *" $words"*) fail "$code" "fake Orca refuses $words" "${status:-1}" ;; esac
 fi
-case "$1 ${2:-} ${3:-}" in
-    "status "*)
-        case "$(cat "$FAKE/orca-status" 2>/dev/null || echo ok)" in
-            ok) jq -n '{id: "local-status", ok: true, result: {target: {kind: "local"}, app: {running: true, pid: 4242,
-                    desktopWindowStatus: "available"}, runtime: {state: "ready", reachable: true, runtimeId: "fake"}}}' ;;
-            down) jq -n '{id: "local-status", ok: true, result: {target: {kind: "local"}, app: {running: false, pid: null},
-                    runtime: {state: "not_running", reachable: false, runtimeId: null}}}' ;;
-            headless) jq -n '{id: "local-status", ok: true, result: {target: {kind: "local"}, app: {running: true, pid: 4242,
-                    desktopWindowStatus: "unavailable"}, runtime: {state: "ready", reachable: true, runtimeId: "fake"}}}' ;;
-            denied) fail runtime_access_denied "Permission denied connecting to Orca (EPERM)." ;;
-            not-ready)
-                echo "Orca CLI is not ready; reopen Orca or register the CLI again." >&2
-                exit 1
-                ;;
-        esac
+# answer: what Orca does for the call, and its answer.
+answer() {
+    case "$1 ${2:-} ${3:-}" in
+        "status "*)
+            case "$(cat "$FAKE/orca-status" 2>/dev/null || echo ok)" in
+                ok) jq -n '{id: "local-status", ok: true, result: {target: {kind: "local"}, app: {running: true, pid: 4242,
+                        desktopWindowStatus: "available"}, runtime: {state: "ready", reachable: true, runtimeId: "fake"}}}' ;;
+                down) jq -n '{id: "local-status", ok: true, result: {target: {kind: "local"}, app: {running: false, pid: null},
+                        runtime: {state: "not_running", reachable: false, runtimeId: null}}}' ;;
+                headless) jq -n '{id: "local-status", ok: true, result: {target: {kind: "local"}, app: {running: true, pid: 4242,
+                        desktopWindowStatus: "unavailable"}, runtime: {state: "ready", reachable: true, runtimeId: "fake"}}}' ;;
+                denied) fail runtime_access_denied "Permission denied connecting to Orca (EPERM)." ;;
+                not-ready)
+                    echo "Orca CLI is not ready; reopen Orca or register the CLI again." >&2
+                    exit 1
+                    ;;
+            esac
+            ;;
+        "tab profile list") jq '{profiles: ([{id: "default", label: "Default", scope: "default"}] + .)}' "$S/profiles" | ok ;;
+        "tab profile create")
+            id="profile-$(next)"
+            keep profiles --arg id "$id" --arg name "$(value label)" --arg scope "$(value scope)" \
+                '. + [{id: $id, label: $name, scope: $scope}]'
+            jq -n --arg id "$id" --arg name "$(value label)" '{profile: {id: $id, scope: "isolated", label: $name}}' | ok
+            ;;
+        "tab profile delete")
+            id="$(value profile)"
+            if jq -e --arg id "$id" 'any(.[]; .id == $id)' "$S/profiles" >/dev/null; then
+                keep profiles --arg id "$id" 'map(select(.id != $id))'
+                keep tabs --arg id "$id" 'map(if .profileId == $id then .profileId = "default" else . end)'
+                jq -n --arg id "$id" '{deleted: true, profileId: $id}' | ok
+            else
+                jq -n --arg id "$id" '{deleted: false, profileId: $id}' | ok
+            fi
+            ;;
+        "tab create "*)
+            id="page-$(next)"
+            url="$(value url)" || url="about:blank"
+            profile="$(value profile)" || profile="default"
+            keep tabs --arg id "$id" --arg url "$url" --arg profile "$profile" --arg split "$(value split || true)" \
+                '. + [{browserPageId: $id, profileId: $profile, url: $url, split: $split}]'
+            jq -n --arg id "$id" '{browserPageId: $id}' | ok
+            ;;
+        "tab list "*) jq '{tabs: map(del(.split))}' "$S/tabs" | ok ;;
+        "tab close "*)
+            id="$(value page)" || id=""
+            has_tab "$id" || fail browser_tab_not_found "Browser tab $id not found"
+            keep tabs --arg id "$id" 'map(select(.browserPageId != $id))'
+            jq -n '{closed: true}' | ok
+            ;;
+        "goto "*)
+            # Without --page Orca drives the worktree's current tab, whichever it is.
+            if id="$(value page)"; then
+                has_tab "$id" || fail browser_tab_not_found "Browser tab $id not found"
+                keep tabs --arg id "$id" --arg url "$(value url)" 'map(if .browserPageId == $id then .url = $url else . end)'
+            fi
+            jq -n --arg url "$(value url)" '{url: $url, title: "fake"}' | ok
+            ;;
+        *) jq -n '{}' | ok ;;
+    esac
+}
+lost=""
+if [ -s "$FAKE/orca-lost" ]; then
+    IFS='|' read -r words lost <"$FAKE/orca-lost"
+    case " $*" in *" $words"*) ;; *) lost="" ;; esac
+fi
+code=0
+out="$(answer "$@")" || code=$?
+case "$lost" in
+    drop)
+        echo "fake Orca: the connection closed before the answer" >&2
+        exit 1
         ;;
-    "tab profile create")
-        id="profile-$(next)"
-        keep profiles --arg id "$id" --arg label "$(value label)" --arg scope "$(value scope)" \
-            '. + [{id: $id, label: $label, scope: $scope}]'
-        jq -n --arg id "$id" --arg label "$(value label)" '{profile: {id: $id, scope: "isolated", label: $label}}' | ok
-        ;;
-    "tab profile delete")
-        id="$(value profile)"
-        if jq -e --arg id "$id" 'any(.[]; .id == $id)' "$S/profiles" >/dev/null; then
-            keep profiles --arg id "$id" 'map(select(.id != $id))'
-            keep tabs --arg id "$id" 'map(if .profileId == $id then .profileId = "default" else . end)'
-            jq -n --arg id "$id" '{deleted: true, profileId: $id}' | ok
-        else
-            jq -n --arg id "$id" '{deleted: false, profileId: $id}' | ok
-        fi
-        ;;
-    "tab create "*)
-        id="page-$(next)"
-        url="$(value url)" || url="about:blank"
-        profile="$(value profile)" || profile="default"
-        keep tabs --arg id "$id" --arg url "$url" --arg profile "$profile" --arg split "$(value split || true)" \
-            '. + [{browserPageId: $id, profileId: $profile, url: $url, split: $split}]'
-        jq -n --arg id "$id" '{browserPageId: $id}' | ok
-        ;;
-    "tab list "*) jq '{tabs: map(del(.split))}' "$S/tabs" | ok ;;
-    "tab close "*)
-        id="$(value page)"
-        has_tab "$id" || fail browser_tab_not_found "Browser tab $id not found"
-        keep tabs --arg id "$id" 'map(select(.browserPageId != $id))'
-        jq -n '{closed: true}' | ok
-        ;;
-    "goto "*)
-        id="$(value page)"
-        has_tab "$id" || fail browser_tab_not_found "Browser tab $id not found"
-        keep tabs --arg id "$id" --arg url "$(value url)" 'map(if .browserPageId == $id then .url = $url else . end)'
-        jq -n --arg url "$(value url)" '{url: $url, title: "fake"}' | ok
-        ;;
-    *) jq -n '{}' | ok ;;
+    empty) exit 0 ;;
+    "slow "*) sleep "${lost#slow }" ;;
 esac
+[ -z "$out" ] || printf '%s\n' "$out"
+exit "$code"
 EOF
     chmod +x "$1"
 }
