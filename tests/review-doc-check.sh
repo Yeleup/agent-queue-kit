@@ -33,21 +33,22 @@
 # \ in double-quoted chunks —, unquoted, or none), with exit code 0 and an answer that says ok —, exit 1 with the reason
 # when codex ran no Orca command or none that opened the copy (a report saying VERDICT: approve too): a goto piped
 # through head while Orca refuses it (browser_host_unavailable), one written out by echo, one without --page, one in a
-# tab opened without the profile of the run, one answered ok: false with exit code 0; and when the main checkout changed
-# while codex ran (an untracked file, a commit), or git failed on it before codex or after it (reading HEAD, git status)
-# — a main checkout without a commit is no failure; after success, an error, --timeout and a signal every tab
-# of the run — its own, those codex opened with a tab create of its own in its profile and out of it, those of its
-# profile — is closed, then its profile is deleted, the owner's tabs and profiles are untouched — also when a command of
-# codex both made a tab and listed the owner's —, and the temporary directory is empty; Orca not answering, without its
-# desktop window or refusing the connection, Orca not listing its tabs (an error, or no answer at all with exit code
-# 0), and Orca refusing the profile or the tab (browser_host_unavailable): exit 1 with the reason, codex not run, no
-# profile left; a profile Orca made but whose answer was lost, or that it made while a signal came, is found by the
-# label of the run and deleted (exit 1), and when Orca does not list its profiles either the command names it on
-# stderr; refusals before codex runs — a missing, non-directory, empty or unrecognised --pages, a symbolic link or an
-# unreadable file in it, a canvas without dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink
-# and `..` too) or twice, no Orca CLI or jq (also with --pages after other options; a file named --pages or -- as a
-# value, or --pages after `--`, needs neither); an export that changes while it is copied is refused; the author's
-# directory is never changed; a long TMPDIR is fine.
+# tab opened without the profile of the run, one answered ok: false with exit code 0, one to a URL that begins as one of
+# the copy and leaves it by .. (as %2e%2E and ..\ too); and when the main checkout changed while codex ran (an
+# untracked file, a commit), or git failed on it before codex or after it (reading HEAD, git status) — a main checkout
+# without a commit is no failure; after success, an error, --timeout and a signal every tab of the run — its own,
+# those codex opened with a tab create of its own in its profile and out of it, those of its profile — is closed, then
+# its profile is deleted (not while Orca does not list its tabs: the command says so), the owner's tabs and profiles
+# are untouched — also when a command of codex both made a tab and listed the owner's —, and the temporary directory is
+# empty; Orca not answering, without its desktop window or refusing the connection, Orca not listing its tabs (an
+# error, or no answer at all with exit code 0), and Orca refusing the profile or the tab (browser_host_unavailable):
+# exit 1 with the reason, codex not run, no profile left; a profile Orca made but whose answer was lost, or that it
+# made while a signal came, is found by the label of the run and deleted (exit 1), and when Orca does not list its
+# profiles either the command names it on stderr; refusals before codex runs — a missing, non-directory, empty or
+# unrecognised --pages, a symbolic link or an unreadable file in it, a canvas without dc-runtime.js or with a bad
+# canvas.json, --pages inside a checkout (symlink and `..` too) or twice, no Orca CLI or jq (also with --pages after
+# other options; a file named --pages or -- as a value, or --pages after `--`, needs neither); an export that changes
+# while it is copied is refused; the author's directory is never changed; a long TMPDIR is fine.
 #
 # --dir, with the same fakes: a folder of the project committed in the worktree (and one of the main checkout, through a
 # symbolic link to it) is accepted and nothing is written into it — both checkouts stay clean while codex runs and the
@@ -233,6 +234,21 @@ case "$(cat "$FAKE/mode")" in
         ;;
     gotos)
         while IFS= read -r url; do run "$ORCA goto --page $PAGE --url $url --json"; done < <(screens)
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    # Gotos whose URL begins as one of the copy and leaves it: a .. segment, the same as %2e%2E, and ..\ (a file:// URL
+    # reads \ as /).
+    dotdot)
+        first="$(screens | head -n 1)"
+        run "$ORCA goto --page $PAGE --url ${first%/*}/../${first##*/} --json"
+        run "$ORCA goto --page $PAGE --url ${first%/*}/%2e%2E/${first##*/} --json"
+        run "$ORCA goto --page $PAGE --url '${first%/*}/..\\${first##*/}' --json"
+        printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
+        ;;
+    browse-list-empty)
+        # Once codex is done, Orca answers its tab list with nothing at all.
+        browse
+        printf 'tab list|empty\n' >"$FAKE/orca-lost"
         printf 'Экраны просмотрены.\n\nVERDICT: approve\n' >"$out"
         ;;
     # Commands that view: a goto quoted, with =, a backslash and 2>&1; a tab create of the profile of the run alone, its
@@ -765,9 +781,10 @@ done
 
 echo "# --pages: only a goto or tab create run on its own, in a tab of the run, whose answer says ok, is viewing"
 # <mode>:<the line of $FAKE/orca-fail>: each goto piped through head while Orca refuses it (browser_host_unavailable —
-# the pipe ends with 0), written out by echo, without --page, in a tab opened without the profile of the run, and on
-# its own while Orca answers no with exit code 0.
-for case in "piped:goto|browser_host_unavailable" "echo:" "no-page:" "other-tab:" "gotos:goto|browser_host_unavailable|0"; do
+# the pipe ends with 0), written out by echo, without --page, in a tab opened without the profile of the run, on its
+# own while Orca answers no with exit code 0, and to a URL that begins as one of the copy and leaves it by ...
+for case in "piped:goto|browser_host_unavailable" "echo:" "no-page:" "other-tab:" "gotos:goto|browser_host_unavailable|0" \
+    "dotdot:"; do
     mode "${case%%:*}"
     fresh
     [ -z "${case#*:}" ] || printf '%s\n' "${case#*:}" >"$FAKE/orca-fail"
@@ -962,6 +979,15 @@ check "the profile was not deleted with its tabs open (Orca would hand them to t
 printf '%s\n' "$OWNER_TABS" >"$FAKE/orca/tabs"
 printf '%s\n' "$OWNER_PROFILES" >"$FAKE/orca/profiles"
 rm -f "$FAKE/orca-fail"
+# Tabs Orca does not list once codex is done — an answer with nothing in it — keep the profile too: they may be open.
+mode browse-list-empty
+fresh
+run_aq review-doc --request ../in/request.md --pages ../in/page
+check "the tabs not listed at the end: the review stands (exit $CODE), a warning says the profile stays: $(grep WARNING <<<"$ERR" | head -n 1 | cut -c 1-160)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "VERDICT: approve" && contains "$ERR" "still open in Orca (they could not be listed): close them there; the profile profile-"'
+check "the tabs not listed at the end: the profile was not deleted" not grep -q "tab profile delete" "$FAKE/orca/calls"
+owner_orca
+rm -f "$FAKE/orca-lost"
 
 echo "# --pages: a wrong directory, codex not run"
 mode browse

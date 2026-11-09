@@ -211,9 +211,10 @@ browser_open() {
 # browser_close [<events>]: closes every tab of this run — its own tab, the tabs Codex made with a tab create run on its
 # own (orca_pages of the events) and the tabs of its profile, wherever they are; never a tab open before the run — and
 # then deletes the profile; run once. The tabs go first: a profile deleted with a tab still open hands the tab over to
-# the owner's default profile. A tab of the profile Orca does not close keeps the profile, and the command says so on
-# stderr. A pending profile is the one with the label of the run, if Orca made it; when Orca cannot list its profiles,
-# the command names the label on stderr. Nothing of this changes the exit code.
+# the owner's default profile. A tab of the profile Orca does not close keeps the profile, and so do tabs Orca does not
+# list (no answer, or none that reads as one list), and the command says so on stderr. A pending profile is the one with
+# the label of the run, if Orca made it; when Orca cannot list its profiles, the command names the label on stderr.
+# Nothing of this changes the exit code.
 # shellcheck disable=SC2329 # run by the cleanup of the scripts
 browser_close() {
     local events="${1:-}" profiles="$PROFILE" pending="$PROFILE_PENDING" pages="" list page left out profile
@@ -250,10 +251,13 @@ browser_close() {
     done < <(printf '%s\n' "$pages" | sort -u)
     while IFS= read -r profile; do
         [ -n "$profile" ] || continue
+        # The tabs still open in the profile, from one ok answer with its list; no list — «?» — keeps the profile.
         left="?"
         if list="$(orca_run tab list --worktree all --json)"; then
-            left="$(jq -r --arg profile "$profile" '[.result.tabs[] | select(.profileId == $profile) | .browserPageId] | join(" ")' <<<"$list" 2>/dev/null)" \
-                || left="?"
+            left="$(jq -rs --arg profile "$profile" 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true
+                and (.[0].result.tabs | type) == "array"
+                then [.[0].result.tabs[] | select(.profileId == $profile) | .browserPageId // "?"] | join(" ")
+                else error("no list of tabs") end' <<<"$list" 2>/dev/null)" || left="?"
         fi
         if [ -n "$left" ]; then
             printf '[agent-queue] WARNING: tabs of the browser profile of this review are still open in Orca (%s): close them there; the profile %s stays until then.\n' \
@@ -353,7 +357,8 @@ checkout_state() {
 #   succeeded        a call that ended with exit code 0 and whose answer says ok
 #   created          the page id a succeeded tab create made
 #   under($prefix)   a URL under the prefix: a prefix that ends with / begins it; another one is all of it or is
-#                    followed by /, ? or #
+#                    followed by /, ? or #; and the path after the prefix has no .. segment, which would lead out of
+#                    it — %2e for a dot and \ for a / count too, as the browser reads a file:// URL
 ORCA_COMMANDS=""
 read -r -d '' ORCA_COMMANDS <<'JQ' || true
 def esc: gsub("(?<c>[\\\\.^$|?*+()\\[\\]{}/-])"; "\\\(.c)");
@@ -416,13 +421,15 @@ def items:
 def succeeded: .status == "completed" and .exit_code == 0 and .call != null and .answer.ok == true;
 def created: select(succeeded and .call.path == ["tab", "create"]) | .answer.result.browserPageId | strings;
 def under($prefix): type == "string" and startswith($prefix)
-    and (($prefix | endswith("/")) or . == $prefix or (.[($prefix | length):] | test("^[/?#]")));
+    and (($prefix | endswith("/")) or . == $prefix or (.[($prefix | length):] | test("^[/?#]")))
+    and (.[($prefix | length):] | sub("[?#].*$"; "") | test("(^|[/\\\\])(\\.|%2[eE]){2}([/\\\\]|$)") | not);
 JQ
 
 # orca_calls <events> <prefix>...: for each Orca command of the events, «viewed» when it is a goto with --page of a tab
 # of the run (PAGE, or a tab a tab create of the profile PROFILE made) or a tab create with --profile PROFILE, its --url
 # under one of the prefixes, run on its own, ended with exit code 0 and answered ok; «other» otherwise. A pipe, && or ;,
-# echo, a goto without --page, a tab of another profile, an answer that says no: never «viewed».
+# echo, a goto without --page, a tab of another profile, a URL that leaves the prefix by .., an answer that says no:
+# never «viewed».
 orca_calls() {
     local events="$1"
     shift
