@@ -48,12 +48,14 @@
 # or that it made while a signal came, is found by the label of the run and deleted (exit 1), and when Orca does not
 # list its profiles either the command names it on stderr; a delete of the profile answered with nothing is named on
 # stderr as not done. The jq of the check reads an input without any JSON value as jq 1.6 does (jq_v16 of
-# tests/lib.sh): with -e it exits 0, so no such input passes for an answer on any jq. Refusals before codex runs — a
-# missing, non-directory, empty or unrecognised --pages, a symbolic link or an unreadable file in it, a canvas without
-# dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink and `..` too) or twice, no Orca CLI or jq
-# (also with --pages after other options; a file named --pages or -- as a value, or --pages after `--`, needs
-# neither); an export that changes while it is copied is refused; the author's directory is never changed; a long
-# TMPDIR is fine.
+# tests/lib.sh): with -e it exits 0, so no such input passes for an answer on any jq; checked first itself — nothing,
+# whitespace, empty files and -R on nothing give 0, while errors of the program (3), of --argjson, --from-file and an
+# input file (2), a value read raw (an empty line: false, 1) and a result keep the jq's own answer. Refusals before
+# codex runs — a missing, non-directory, empty or unrecognised --pages, a symbolic link or an unreadable file in it, a
+# canvas without dc-runtime.js or with a bad canvas.json, --pages inside a checkout (symlink and `..` too) or twice, no
+# Orca CLI or jq (also with --pages after other options; a file named --pages or -- as a value, or --pages after `--`,
+# needs neither); an export that changes while it is copied is refused; the author's directory is never changed; a
+# long TMPDIR is fine.
 #
 # --dir, with the same fakes: a folder of the project committed in the worktree (and one of the main checkout, through a
 # symbolic link to it) is accepted and nothing is written into it — both checkouts stay clean while codex runs and the
@@ -376,6 +378,30 @@ orca_left() {
 # orca_calls_of <path>: the calls of the fake Orca made through that path, the arguments only, one per line.
 orca_calls_of() { sed -n "s|^$1 ||p" "$FAKE/orca/calls" 2>/dev/null; }
 no_bare_orca() { [ ! -e "$FAKE/bare-orca" ]; }
+
+echo "# jq_v16: no result from an input without any JSON value is 0, as on jq 1.6; any other answer is the jq's own"
+# jq16 <input, as printf %b reads it> <args...>: «<exit code>|<output, its lines joined by spaces>» of the jq of this
+# check (jq_v16 over the jq of PATH). What each one expects is what jq 1.6 answers; the errors are those of any jq.
+jq16() {
+    local input="$1" out code=0
+    shift
+    out="$(printf '%b' "$input" | "$T/bin/jq" "$@" 2>/dev/null)" || code=$?
+    printf '%s|%s\n' "$code" "$(paste -sd ' ' - <<<"$out")"
+}
+: >"$T/jq16-empty.json"
+printf ' \n\t\n' >"$T/jq16-blank.json"
+same "0|" "$(jq16 '' -e .)" "jq_v16: nothing on standard input, -e: no filter runs, exit 0"
+same "0|" "$(jq16 ' \n\t\n' -e .ok)" "jq_v16: only whitespace on standard input, -e: exit 0"
+same "0|" "$(jq16 '' -e . "$T/jq16-empty.json" "$T/jq16-blank.json")" "jq_v16: an empty and a blank input file, -e: exit 0"
+same "0|" "$(jq16 '' -Re false)" "jq_v16: -R on nothing at all, -e: no line, no filter, exit 0"
+same "1|false" "$(jq16 '\n' -Re false)" "jq_v16: -R on one empty line — a value —, -e false: exit 1 and false"
+same "3|" "$(jq16 '' -e 'this is not jq(')" "jq_v16: a program that does not compile, on nothing: exit 3 kept"
+same "2|" "$(jq16 '' --argjson x '{' -e .)" "jq_v16: a bad --argjson, on nothing: exit 2 kept"
+same "2|" "$(jq16 '' -e --from-file "$T/jq16-missing.jq")" "jq_v16: a missing --from-file, on nothing: exit 2 kept"
+same "2|" "$(jq16 '' -e . "$T/jq16-missing.json")" "jq_v16: a missing input file: exit 2 kept"
+same "4|" "$(jq16 '{"a":1}\n' -e 'select(false)')" "jq_v16: a value and no result, -e: exit 4 kept"
+same "1|true false" "$(jq16 '{"ok":true}\n{"ok":false}\n' -e .ok)" "jq_v16: two values, the last false, -e: exit 1, both printed"
+same "0|0" "$(jq16 '' -se length)" "jq_v16: -s on nothing: the filter runs on [], exit 0"
 
 # --- the world: a project without a queue config, its worktree, the inputs outside both ------------------------------
 P="$T/main checkout"

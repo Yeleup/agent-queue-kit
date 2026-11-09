@@ -222,15 +222,17 @@ EOF
 
 # jq_v16 <file>: writes to <file> (executable) a jq that reads an input without any JSON value as jq 1.6 does — the
 # oldest jq the kit supports: no filter runs, and with -e (--exit-status) the status is 0, where a newer jq answers 4.
-# It is the jq of PATH when it is written, otherwise unchanged: with -n or -s, or an input (standard input or its files)
-# that holds a value, it runs as it is. So the checks hold on any jq for what jq 1.6 reads otherwise.
+# It is the jq of PATH when it is written, and it always runs it: only its answer 4 (no result) to -e, on an input that
+# held no value — nothing but whitespace, with -R (raw input) nothing at all; not with -n or -s — becomes 0. Every
+# other answer stays the jq of PATH's: an error of the options, of the program or of a file (2, 3), a value read raw,
+# a result. So the checks hold on any jq for what jq 1.6 reads otherwise.
 jq_v16() {
     local real
     real="$(command -v jq)" || return 1
     printf '#!/usr/bin/env bash\nREAL=%q\n' "$real" >"$1"
     cat >>"$1" <<'EOF'
 # jq as jq 1.6 reads an input without any JSON value (see jq_v16 in tests/lib.sh).
-exit_status=no read_input=yes filter=no i=0
+exit_status=no read_input=yes raw=no filter=no i=0
 args=("$@")
 files=()
 while [ "$i" -lt "${#args[@]}" ]; do
@@ -252,10 +254,12 @@ while [ "$i" -lt "${#args[@]}" ]; do
         --args | --jsonargs) break ;;
         --exit-status) exit_status=yes ;;
         --null-input | --slurp) read_input=no ;;
+        --raw-input) raw=yes ;;
         --*) ;;
         -*)
             case "$arg" in *e*) exit_status=yes ;; esac
             case "$arg" in *[ns]*) read_input=no ;; esac
+            case "$arg" in *R*) raw=yes ;; esac
             ;;
         *)
             # The filter, then the input files.
@@ -264,17 +268,27 @@ while [ "$i" -lt "${#args[@]}" ]; do
     esac
     i=$((i + 1))
 done
+# Without -e, or with -n or -s, jq 1.6 answers as the jq of PATH does.
 [ "$exit_status" = yes ] && [ "$read_input" = yes ] || exec "$REAL" "$@"
+# The jq of PATH runs first, on the same input: the files, otherwise standard input, kept to look at.
+status=0
 if [ "${#files[@]}" -gt 0 ]; then
-    input="$(cat -- "${files[@]}" 2>/dev/null && printf x)" || exec "$REAL" "$@"
-    input="${input%x}"
-    [ -n "${input//[[:space:]]/}" ] || exit 0
-    exec "$REAL" "$@"
+    "$REAL" "$@" || status=$?
+    [ "$status" = 4 ] || exit "$status"
+    input="$(cat -- "${files[@]}" 2>/dev/null && printf x)" || exit "$status"
+else
+    input="$(cat && printf x)"
+    "$REAL" "$@" < <(printf '%s' "${input%x}") || status=$?
+    [ "$status" = 4 ] || exit "$status"
 fi
-input="$(cat && printf x)"
 input="${input%x}"
-[ -n "${input//[[:space:]]/}" ] || exit 0
-exec "$REAL" "$@" < <(printf '%s' "$input")
+# No result (4) from an input without any value: jq 1.6 ran no filter there and answered 0.
+if [ "$raw" = yes ]; then
+    [ -n "$input" ] || exit 0
+else
+    [ -n "${input//[[:space:]]/}" ] || exit 0
+fi
+exit "$status"
 EOF
     chmod +x "$1"
 }
