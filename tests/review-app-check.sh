@@ -5,28 +5,28 @@
 # in the given checkout with the mark of the run and answers before codex starts; the command makes a profile of the run
 # («agent-queue review-app …») and opens its tab (about:blank, --split right); codex gets exec --json --ephemeral -C
 # <checkout> -o <report>, no -s, the -c settings of the sandbox of review-doc --pages (agent_queue_review: read-only,
-# the network on, only the screenshots writable) and a prompt with the Orca CLI, the tab and the profile, the stand's
-# address, the criteria of the request, the screens of docs/mvp/maket/ as file:// URLs of a copy (index.html first) and
-# docs/mvp/tz.md verbatim; codex (playing Codex in Orca's browser) opens the stand with goto and the screens of the copy,
-# and the stand answers it; exit 0 and 4 with the report on stdout and in --output only after an Orca command that opened
-# the stand (127.0.0.1 or localhost on its port) — a goto in a tab of the run, run on its own, with exit code 0 and an
-# answer that says ok —, exit 1 when codex opened only the screens of the mock-up, ran no Orca command, or opened the
-# stand only by a goto piped through head while Orca refused it, one written out by echo or one without --page; and when
-# the checkout changed while codex ran (what the stand writes there, ignored by git, is no change) or git failed on it
-# (reading HEAD or git status, before codex or after it); a command of codex that made a tab and listed the
-# owner's leaves the owner's tabs alone; a profile Orca made but whose answer was lost, or was the CLI's timeout of the
-# way to Orca, is found by the label of the run and deleted (exit 1, the stand stopped) — the jq of the check reads an
-# input without any JSON value as jq 1.6 does (jq_v16 of tests/lib.sh); after success, changes, an error, --timeout
-# and a signal: `down` ran once in the checkout, no process of the stand remains (a stand that keeps its command in the
-# foreground and ignores `down`, too), the address answers no more, every tab of the run is closed and its profile
-# deleted, the owner's tabs and profiles are untouched, and the temporary directory is empty; refusals before anything
-# starts — no autopilot.app in the config, no request, no checkout, no tz.md, no screen, a symbolic link in maket/,
-# --output or a TMPDIR inside a checkout, something answering at the address already (`up` never runs), no Orca CLI,
-# Orca not answering —; Orca refusing the tab once the stand answered (browser_host_unavailable): exit 1, `down` ran,
-# the profile deleted; `up` failing or the stand never answering within --wait: exit 1, `down` ran, nothing left; `up`
-# failing after the stand answered — at once, or while codex runs —: exit 1, nothing on stdout or in --output, `down`
-# ran, nothing left; `down` failing after the review: exit 1, the report not used; the command itself needs neither
-# python3 nor npx.
+# the network on, only the screenshots writable) and a prompt with the Orca CLI (ORCA_CLI_COMMAND at a path with a
+# space too: one tool, found and used), the tab and the profile, the stand's address, the criteria of the request, the
+# screens of docs/mvp/maket/ as file:// URLs of a copy (index.html first) and docs/mvp/tz.md verbatim; codex (playing
+# Codex in Orca's browser) opens the stand with goto and the screens of the copy, and the stand answers it; exit 0 and 4
+# with the report on stdout and in --output only after an Orca command that opened the stand (127.0.0.1 or localhost
+# on its port) — a goto in a tab of the run, run on its own, with exit code 0 and an answer that says ok —, exit 1 when
+# codex opened only the screens of the mock-up, ran no Orca command, or opened the stand only by a goto piped through
+# head while Orca refused it, one written out by echo or one without --page; and when the checkout changed while codex
+# ran (what the stand writes there, ignored by git, is no change) or git failed on it (reading HEAD or git status,
+# before codex or after it); a command of codex that made a tab and listed the owner's leaves the owner's tabs alone; a
+# profile Orca made but whose answer was lost, or was the CLI's timeout of the way to Orca, is found by the label of the
+# run and deleted (exit 1, the stand stopped) — the jq of the check reads an input without any JSON value as jq 1.6 does
+# (jq_v16 of tests/lib.sh); after success, changes, an error, --timeout and a signal: `down` ran once in the checkout,
+# no process of the stand remains (a stand that keeps its command in the foreground and ignores `down`, too), the
+# address answers no more, every tab of the run is closed and its profile deleted, the owner's tabs and profiles are
+# untouched, and the temporary directory is empty; refusals before anything starts — no autopilot.app in the config, no
+# request, no checkout, no tz.md, no screen, a symbolic link in maket/, --output or a TMPDIR inside a checkout,
+# something answering at the address already (`up` never runs), no Orca CLI, Orca not answering —; Orca refusing the
+# tab once the stand answered (browser_host_unavailable): exit 1, `down` ran, the profile deleted; `up` failing or the
+# stand never answering within --wait: exit 1, `down` ran, nothing left; `up` failing after the stand answered — at
+# once, or while codex runs —: exit 1, nothing on stdout or in --output, `down` ran, nothing left; `down` failing after
+# the review: exit 1, the report not used; the command itself needs neither python3 nor npx.
 #
 #   bash tests/review-app-check.sh
 set -euo pipefail
@@ -417,6 +417,17 @@ run_aq review-app --request "$T/in/request.md" "$W"
 check "localhost: exit 0, the stand opened under its name (exit $CODE${ERR:+, $(head -n 1 <<<"$ERR")})" \
     eval '[ "$CODE" = 0 ] && grep -q "goto --page page-[0-9]* --url http://localhost:$(cat "$FAKE/port")/catalog" "$FAKE/events"'
 check "localhost: nothing left" all_gone
+
+echo "# the Orca CLI at a path with a space (ORCA_CLI_COMMAND): one tool, found and used"
+mkdir -p "$T/orca cli"
+SPACED="$T/orca cli/orca"
+cp "$T/bin/orca-ide" "$SPACED"
+fresh background
+mode browse
+ORCA_CLI_COMMAND="$SPACED" run_aq review-app --request "$T/in/request.md" "$W"
+check "the path with a space is found: no «missing tools», exit 0, the stand opened through it (exit $CODE${ERR:+, $(head -n 1 <<<"$ERR" | cut -c 1-160)})" \
+    eval '[ "$CODE" = 0 ] && not contains "$ERR" "missing tools" && grep -q "^$SPACED goto --page page-[0-9]* --url http://127.0.0.1:$(cat "$FAKE/port")/catalog" "$FAKE/orca/calls" && [ "$(grep -vc "^$SPACED " "$FAKE/orca/calls")" = 0 ]'
+check "the path with a space: nothing left" all_gone
 
 echo "# the app not used: no Orca command opened the stand, or none at all"
 # The stand opened only by a goto piped through head while Orca refuses it (browser_host_unavailable, the pipe ends

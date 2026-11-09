@@ -116,7 +116,9 @@ export PATH GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 #   review-doc          review-doc without --pages and --dir           review-doc-browser  review-doc --pages | --dir
 #   review-app          review-app
 # Orca's browser of review-doc --pages | --dir and review-app is driven by the Orca CLI as lib/review-browser.sh finds
-# it: ORCA_CLI_COMMAND when it is set (in an Orca terminal, an absolute path), otherwise orca-ide, never a bare orca.
+# it: ORCA_CLI_COMMAND when it is set (in an Orca terminal, an absolute path), otherwise orca-ide, never a bare orca. In
+# the lists it is the word <orca-cli>, which tool_path turns into that path: one tool, whatever the path holds (a space
+# too), so a list stays words.
 declare -A COMMAND_TOOLS=(
     [queue]="git gh jq flock tar"
     [watchdog]="git gh jq flock tar timeout notify-send"
@@ -124,18 +126,29 @@ declare -A COMMAND_TOOLS=(
     [rules]="git jq"
     [config]="git jq"
     [review-doc]="git codex timeout"
-    [review-doc-browser]="git codex timeout jq ${ORCA_CLI_COMMAND:-orca-ide}"
-    [review-app]="git codex timeout jq ${ORCA_CLI_COMMAND:-orca-ide}"
+    [review-doc-browser]="git codex timeout jq <orca-cli>"
+    [review-app]="git codex timeout jq <orca-cli>"
 )
+
+# tool_path <tool>: the tool of a list as require_tools and install look for it — the Orca CLI for <orca-cli>.
+tool_path() {
+    if [ "$1" = "<orca-cli>" ]; then
+        printf '%s\n' "${ORCA_CLI_COMMAND:-orca-ide}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
 
 # require_tools <key>: the tools of COMMAND_TOOLS[<key>] are on PATH, or the command ends naming the missing ones.
 require_tools() {
-    local tool missing="" needed="${COMMAND_TOOLS[$1]:-}"
+    local tool path missing="" shown="" needed="${COMMAND_TOOLS[$1]:-}"
     [ -n "$needed" ] || fail "no tool list $1 in bin/agent-queue."
     for tool in $needed; do
-        command -v "$tool" >/dev/null 2>&1 || missing+=" $tool"
+        path="$(tool_path "$tool")"
+        shown+="${shown:+ }$path"
+        command -v "$path" >/dev/null 2>&1 || missing+=" $path"
     done
-    [ -z "$missing" ] || fail "missing tools:$missing (this command needs: $needed)."
+    [ -z "$missing" ] || fail "missing tools:$missing (this command needs: $shown)."
 }
 
 MAIN=""
@@ -316,10 +329,12 @@ case "$COMMAND" in
         require_tools setup
         [ -f "$KIT/lib/setup.sh" ] && [ -r "$KIT/lib/setup.sh" ] || fail "$KIT/lib/setup.sh is missing or unreadable."
         AQ_KIT="$KIT"
-        # The tool lists of every command, one «<key> <tool>...» line each: what install and doctor check the machine for.
+        # The tool lists of every command, one «<key> <tool>...» line each: what install and doctor check the machine for;
+        # AQ_ORCA_CLI is the Orca CLI their word <orca-cli> stands for (tool_path).
         AQ_COMMAND_TOOLS="$(for key in "${!COMMAND_TOOLS[@]}"; do printf '%s %s\n' "$key" "${COMMAND_TOOLS[$key]}"; done | sort)" \
             || fail "cannot list the tools of the commands."
-        export AQ_KIT AQ_COMMAND_TOOLS
+        AQ_ORCA_CLI="$(tool_path "<orca-cli>")" || fail "cannot name the Orca CLI of the review commands."
+        export AQ_KIT AQ_COMMAND_TOOLS AQ_ORCA_CLI
         set +e
         shopt -s execfail
         exec "$BASH" "$KIT/lib/setup.sh" "$@"

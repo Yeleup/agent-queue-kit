@@ -22,8 +22,9 @@
 # <report>, no -s, and the -c settings of the sandbox — the permissions profile agent_queue_review extending :read-only,
 # the network on, only the directory of the screenshots writable, ORCA_BROWSER_SCREENSHOT_TMPDIR set to it — and
 # nothing else; the prompt names the Orca CLI as an absolute path (orca-ide from PATH — also when Orca's shim directory
-# in HOME, which bin/agent-queue puts first on PATH, is there —, or ORCA_CLI_COMMAND when it is set; a bare orca first
-# in PATH never runs), the tab and the profile, the Orca commands with --page, and the screens as
+# in HOME, which bin/agent-queue puts first on PATH, is there —, or ORCA_CLI_COMMAND when it is set, at a path with a
+# space too: one tool, found and used with --pages and --dir, or named once and whole when it is missing; a bare orca
+# first in PATH never runs), the tab and the profile, the Orca commands with --page, and the screens as
 # file:// URLs of the copy (a canvas: support.js next to the screens is the runtime, a stale support.js of the export
 # replaced, the screens of canvas.json in its order with their sizes, pages, expand and notes, a board without its file
 # named as one that does not load; a page artifact: index.html at 1440 and 390), the document and images when given,
@@ -801,6 +802,26 @@ check "every Orca call went through orca-ide — the command's and codex's —, 
 check "everything of the run closed" eval 'orca_left && tmp_clean'
 rm -rf "$HOME/.config/orca"
 
+echo "# --pages with the Orca CLI at a path with a space (ORCA_CLI_COMMAND): one tool — found and used, or named whole"
+# SPACED: an executable fake Orca CLI in a directory whose name has a space; the prompt writes it shell-quoted.
+mkdir -p "$T/orca cli"
+SPACED="$T/orca cli/orca"
+cp "$T/fake-orca" "$SPACED"
+mode browse
+fresh
+ORCA_CLI_COMMAND="$SPACED" run_aq review-doc --request ../in/request.md --pages ../in/page
+prompt
+check "the path with a space is found: no «missing tools», exit 0, the prompt names it as the Orca CLI (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR" | cut -c 1-160)})" \
+    eval '[ "$CODE" = 0 ] && not contains "$ERR" "missing tools" && contains "$PROMPT_TEXT" "with the Orca CLI $(printf %q "$SPACED"). This run"'
+check "every Orca call went through it — the command's and codex's, codex's goto counted —, none through orca-ide or the bare orca" \
+    eval '[ -s "$FAKE/orca/calls" ] && [ "$(grep -vc "^$SPACED " "$FAKE/orca/calls")" = 0 ] && grep -q "^$SPACED goto --page " "$FAKE/orca/calls" && no_bare_orca'
+check "everything of the run closed" eval 'orca_left && tmp_clean'
+fresh
+before="$(calls)"
+ORCA_CLI_COMMAND="$T/no orca/orca" run_aq review-doc --request ../in/request.md --pages ../in/page
+check "a missing one at a path with a space: exit 1, named once and whole — «missing tools: $T/no orca/orca (this command needs: … jq $T/no orca/orca)» —, codex and Orca not run (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ "$ERR" = "[agent-queue] ERROR: missing tools: $T/no orca/orca (this command needs: git codex timeout jq $T/no orca/orca)." ] && [ "$(calls)" = "$before" ] && [ ! -s "$FAKE/orca/calls" ] && tmp_clean'
+
 echo "# --pages: no approve without viewing"
 for case in "no-browser|ran no command of the Orca CLI $T/bin/orca-ide: it did not use Orca's browser" \
     "elsewhere|no command of the Orca CLI opened the copy (4 Orca commands, none a goto --url file://$T/tmp/tmp."; do
@@ -1294,6 +1315,13 @@ for case in "no-browser|ran no command of the Orca CLI $T/bin/orca-ide: it did n
         eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/unseen-folder.md" ] && contains "$ERR" "${case#*|}" && orca_left && tmp_clean'
 done
 rm -f "$P/stray.txt"
+
+echo "# --dir with the Orca CLI at a path with a space (ORCA_CLI_COMMAND): found and used"
+mode browse
+fresh
+ORCA_CLI_COMMAND="$SPACED" run_aq review-doc --request ../in/request.md --dir docs/mvp
+check "--dir, the Orca CLI at a path with a space: no «missing tools», exit 0, every Orca call through it (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR" | cut -c 1-160)})" \
+    eval '[ "$CODE" = 0 ] && not contains "$ERR" "missing tools" && [ -s "$FAKE/orca/calls" ] && [ "$(grep -vc "^$SPACED " "$FAKE/orca/calls")" = 0 ] && grep -q "^$SPACED goto --page " "$FAKE/orca/calls" && orca_left && tmp_clean'
 
 echo "# --dir: a wrong folder, codex not run"
 mode browse

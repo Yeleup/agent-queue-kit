@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Check of install (the command, the coordinator skill and the start skill; «Не хватает:» — what the machine lacks, read
-# from the tool lists of bin/agent-queue, the Orca CLI of ORCA_CLI_COMMAND named as a file that is not there),
+# from the tool lists of bin/agent-queue, the Orca CLI of ORCA_CLI_COMMAND named as a file that is not there, one tool
+# at a path with a space too: found, or named once and whole, by install and doctor),
 # bin/activate (switch, rollback, status, the barrier over the projects, the refusal of a non-link where install puts a
 # link, every missing tool of the check of a copy named at once), init (the config, the labels, the projects file, the
 # Orca automations of the coordinators and of the driver from their templates, the watchdog timer, never twice, a
@@ -1018,6 +1019,25 @@ mv "$T/shim.away" "$SHIM"
 OUT="$(PATH="$T/m" ORCA_CLI_COMMAND="$T/no-orca/orca" "$AQI" install 2>&1)" || true
 check "install with ORCA_CLI_COMMAND naming a file that is not there: «$T/no-orca/orca — нет такого исполняемого файла», for review-app and review-doc --pages and --dir" \
     grep -qxF "  $T/no-orca/orca — нет такого исполняемого файла, нужен для: review-app, review-doc --pages и --dir" <<<"$OUT"
+# The same at a path with a space — one tool from end to end, never split into words: an executable there is found, a
+# missing one is named once, whole.
+mkdir -p "$T/orca cli"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$T/orca cli/orca"
+chmod +x "$T/orca cli/orca"
+machine "$T/full"
+CODE=0
+OUT="$(PATH="$T/full" ORCA_CLI_COMMAND="$T/orca cli/orca" "$AQI" install 2>&1)" || CODE=$?
+same "0 Не хватает: ничего — инструменты команд, вход gh, codex, claude и Orca на месте" "$CODE $(tail -n 1 <<<"$OUT")" \
+    "install, ORCA_CLI_COMMAND an executable at a path with a space: nothing missing"
+OUT="$(PATH="$T/full" ORCA_CLI_COMMAND="$T/orca cli/orca" "$AQI" doctor 2>&1)" || true
+check "doctor, the same: no «машина» line ($(grep "^  !!   машина: " <<<"$OUT" | paste -sd '|' -))" \
+    not grep -q "^  !!   машина: " <<<"$OUT"
+OUT="$(PATH="$T/full" ORCA_CLI_COMMAND="$T/no orca/orca" "$AQI" install 2>&1)" || true
+same "$(printf 'Не хватает:\n  %s — нет такого исполняемого файла, нужен для: review-app, review-doc --pages и --dir' "$T/no orca/orca")" \
+    "$(sed -n '/^Не хватает:$/,$p' <<<"$OUT")" "install, ORCA_CLI_COMMAND a missing path with a space: one line, the whole path"
+OUT="$(PATH="$T/full" ORCA_CLI_COMMAND="$T/no orca/orca" "$AQI" doctor 2>&1)" || true
+same "  !!   машина: $T/no orca/orca — нет такого исполняемого файла, нужен для: review-app, review-doc --pages и --dir" \
+    "$(grep "^  !!   машина: " <<<"$OUT")" "doctor, the same: one «машина» line, the whole path"
 
 echo "# the tools of each command: one list, which the commands check and install names"
 # On a machine with git and jq only of those tools, install names the others; with only bash, readlink and dirname every
