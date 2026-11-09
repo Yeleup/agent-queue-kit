@@ -610,6 +610,28 @@ init_in "$G"
 same "0 0 false" "$CODE $(orca_calls edit) $(auto "shop-g: очередь агентов" '.[0].enabled')" \
     "a refused create, then the owner's own disabled automation of that name and the recorder: not enabled ($(said))"
 
+# An init stopped between writing its mark and its create leaves a mark of no automation (its id still null): it marks
+# nothing. The next init, the recorder there, creates the automation enabled and drops it; when the owner then disables
+# that automation to stop the queue, init leaves it disabled.
+K="$T/shop-k"
+fresh_project "$K" acme/shop-k
+touch "$FAKE/orca-down"
+init_in "$K"
+rm "$FAKE/orca-down"
+MARK_K="$HOME/.cache/agent-queue-kit/shop-k/automation-disabled-by-init"
+mkdir -p "$(dirname "$MARK_K")" "$K/docker"
+printf '{"name":"shop-k: очередь агентов","id":null}\n' >"$MARK_K"
+cp "$KIT_ROOT/reference/test-result.sh" "$K/docker/test-result.sh"
+init_in "$K"
+same "0 2 true no" "$CODE $(orca_calls create) $(auto "shop-k: очередь агентов" '.[0].enabled') $([ -e "$MARK_K" ] && echo yes || echo no)" \
+    "a mark an init stopped before its create left, then the recorder: both automations created, the coordinators' enabled, the mark gone ($(said))"
+"$SHIM" automations edit "$(auto "shop-k: очередь агентов" '.[0].id')" --disabled --json >/dev/null || true
+init_in "$K"
+same "0 0 false" "$CODE $(orca_calls edit) $(auto "shop-k: очередь агентов" '.[0].enabled')" \
+    "… the owner disables it: init leaves it disabled ($(said))"
+check "… and names it with the command that enables it" \
+    contains "$OUT" "«shop-k: очередь агентов» — уже есть, выключена — init её не включает; включить: orca automations edit"
+
 # systemd: a user manager that cannot be reached, and units that are not installed.
 S="$T/shop-s"
 fresh_project "$S" acme/shop-s
@@ -657,7 +679,7 @@ OUT="$(cd "$Q" && "$AQI" autopilot automation)"
 printed="$(orca() { printf '%q ' "$@"; }; eval "$OUT")"
 same "$(driver_args quoted-shop "$Q")" "$printed" "autopilot automation prints, as a shell command, exactly what init ran"
 # The projects of this section leave the projects file: the checks below go over every project in it.
-for p in "$P" "$R" "$H" "$D" "$F" "$G" "$S" "$Q"; do
+for p in "$P" "$R" "$H" "$D" "$F" "$G" "$K" "$S" "$Q"; do
     grep -vxF -- "$p" "$PROJECTS" >"$PROJECTS.tmp" || true
     mv "$PROJECTS.tmp" "$PROJECTS"
 done

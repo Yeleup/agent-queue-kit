@@ -277,7 +277,8 @@ not_done() {
 
 # The mark of the coordinators' automation that init created disabled because the test recorder was missing:
 # <cache_dir>/automation-disabled-by-init, {"name", "id"} of that automation, written before the create (id null) and
-# completed with the id the listing shows after it; a create that fails takes it away again. A later init enables that
+# completed with the id the listing shows after it; a create that fails takes it away again, and so does a later init
+# whose listing has no automation it marks (that id, or that name while the id is null). A later init enables that
 # automation — only that one: the one with the id, or with the name while the id is still null (Orca answered ok, the
 # listing did not show it yet) — once the recorder is there, and removes the mark; any other disabled automation (the
 # owner stops the queue so) stays disabled. A mark that cannot be read marks nothing.
@@ -416,9 +417,11 @@ init_automations() {
         return 0
     fi
     ORCA_LIST="$ORCA_OUT"
-    # A mark of an automation that is gone marks nothing any more.
-    if mark_read "$mark" && [ "$MARK_ID" != null ] \
-        && ! jq -e --arg id "$MARK_ID" '.result.automations | any(.id == $id)' >/dev/null <<<"$ORCA_LIST"; then
+    # A mark of no automation of the listing marks nothing any more: its id is gone, or, its id still null, no automation
+    # has its name (an init stopped between writing it and its create). Kept, it would pass an automation of that name
+    # created later — enabled, then disabled by the owner — off as the one init created disabled.
+    if mark_read "$mark" && ! jq -e --arg id "$MARK_ID" --arg name "$MARK_NAME" \
+        '.result.automations | any(if $id == "null" then .name == $name else .id == $id end)' >/dev/null <<<"$ORCA_LIST"; then
         rm -f "$mark"
     fi
     init_automation coordinators "$main" "$name" "$trigger" "в конфиге" "$recorder" "$mark"
