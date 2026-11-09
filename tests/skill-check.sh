@@ -53,13 +53,15 @@
 # worktrees by Orca's link to the issue among the worktrees of this clone — never the main checkout, another clone or an
 # archived one — and by their path, wait while an agent other than Codex works there, list the agent terminals of the
 # main checkout but one's own, classify the receipts of worker-start in Orca's full and short views (a turn not seen
-# starting: wait, never resend; not kept open; failed; refused; a timeout), decide for a worker that never started (a
-# task Orca took in is never sent twice, whatever ps says of it; a retry only when the screen of a worker in a terminal
-# shows the task unsubmitted; the block starts and stops nothing), read the wait's messages with their payload, a
-# string or an object, and take a wait without Orca's answer, an answer of ps that leaves a host out and a failed count
-# of reclaimable workers as errors; and the adapter reads no worker's screen but in that one proof, has no
-# worker-retain, --spec of a text, --ack or tui-idle on a worker, stops and restarts a worker only after a failed start
-# or on that proof, and starts every worker that gets a next round with --keep-open and the full receipt.
+# starting: wait, never resend; not kept open — a ready receipt with exit 1, Orca's not_kept_open on stderr only; an
+# outcome Orca does not know; failed; refused; a timeout), decide for a worker that never started (a task Orca took in
+# is never sent twice, whatever ps says of it; a start not kept open is one Orca saw; a retry only when the screen of a
+# worker in a terminal shows a task typed in unsubmitted; the block starts and stops nothing), read the wait's messages
+# with their payload, a string or an object, and take a wait without Orca's answer, an answer of ps that leaves a host
+# out or does not say which hosts it covers and a failed count of reclaimable workers as errors; and the adapter reads
+# no worker's screen but in that one proof, has no worker-retain, --spec of a text, --ack or tui-idle on a worker, stops
+# and restarts a worker only after a failed start or on that proof, and starts every worker that gets a next round with
+# --keep-open and the full receipt.
 #
 #   bash tests/skill-check.sh
 set -euo pipefail
@@ -1105,6 +1107,7 @@ ADAPTER_TEXT="$(sed -e ':a' -e '/\\$/{N;s/\\\n */ /;ba' -e '}' "$ADAPTER")"
 for gone in worker-retain "esc to interrupt" "check --ack" '--spec "' "--spec '"; do
     check "the adapter has no «$gone»" not grep -qF -- "$gone" "$ADAPTER"
 done
+check "the wait's checkpoint is a timeout, never an empty answer or result" not grep -qiE 'empty (answer|result) is a checkpoint' "$ADAPTER"
 spec="$(grep -rnE -- '--spec[ =]' "$KIT_ROOT/skill" || true)"
 check "no skill passes a spec as a text, only as a file (--spec-file)${spec:+: $(head -n 1 <<<"$spec")}" [ -z "$spec" ]
 mapfile -t IDLE < <(grep -n 'tui-idle' "$ADAPTER")
@@ -1113,11 +1116,11 @@ check "tui-idle only for a Claude terminal in the main checkout, never for a wor
 mapfile -t SCREEN < <(grep -n -- '--screen' "$ADAPTER")
 # shellcheck disable=SC2034 # read by the check below (eval)
 SCREEN_GUARD="$(sed -n "$((${SCREEN[0]%%:*} - 1))p" "$ADAPTER" 2>/dev/null)"
-check "a screen read only in the block of a worker that never started, only for a terminal (a term_… handle) (${#SCREEN[*]} lines)" \
-    eval '[ "${#SCREEN[@]}" = 1 ] && [ "$SCREEN_GUARD" = "  if [[ \"\$H\" == term_* ]]; then" ]'
+check "a screen read only in the block of a worker that never started, only for a task typed in to a terminal (a term_… handle) (${#SCREEN[*]} lines)" \
+    eval '[ "${#SCREEN[@]}" = 1 ] && [ "$SCREEN_GUARD" = "  if [ \"\$k\" = typed-in ] && [[ \"\$H\" == term_* ]]; then" ]'
 mapfile -t STOP < <(grep -n -- 'worker-stop' "$ADAPTER")
 check "a worker is stopped and started again only on the proof of a terminal's screen (exit 4 RETRY) (${#STOP[*]} lines)" \
-    eval '[ "${#STOP[@]}" = 1 ] && contains "${STOP[0]}" "exit 4 \`RETRY\` — only a worker in a terminal"'
+    eval '[ "${#STOP[@]}" = 1 ] && contains "${STOP[0]}" "exit 4 \`RETRY\` — only a \`typed-in\` worker in a terminal"'
 mapfile -t RETRIES < <(grep -n -- '--retry-of' "$ADAPTER")
 check "a retry (--retry-of) only after a failed start or that proof (${#RETRIES[*]} lines)" \
     eval '[ "${#RETRIES[@]}" = 2 ] && contains "${RETRIES[0]}" "- A failed start: read \`failedStage\`" && contains "${RETRIES[1]}" "exit 4 \`RETRY\`"'
@@ -1135,6 +1138,8 @@ for want in 'orca worktree ps --agent-wait --json' 'orca reference find "https:/
     '`session_caller_not_live`' 'Never resend it and never abandon it' '`--worktree issue:<N>` would match it: never use it' \
     'Never resend it and never count it as a failed attempt.' 'Exit 1 is never a checkpoint' \
     'leaving hosts out (`hostScope.omittedHostIds` not empty: their worktrees have no rows)' \
+    'silent on the hosts it covers (no `hostScope`: Orca calls its coverage unverifiable)' \
+    'A timeout is a checkpoint, not a failure: wait again.' \
     '«В `<worktree>` без координатора работает агент `<h>`: остановите его или напишите, что делать»' \
     'it does not stop the task: write «worktree не привязан к issue в Orca: <err.code>» into the progress comment'; do
     check "the adapter says «$want»" grep -qF -- "$want" "$ADAPTER"
@@ -1247,6 +1252,9 @@ jq '.result.totalCount = 60 | .result.truncated = true' "$AA/ps-cut.json" >"$AA/
 # An answer of ps that leaves a host out: not cut short, but the rows of that host's worktrees are missing.
 ps_answer "$AA/ps-omitted.json" "$WT/feature-x"
 jq '.result.hostScope.omittedHostIds = ["build-box"]' "$AA/ps-omitted.json" >"$AA/ps-omitted.tmp" && mv "$AA/ps-omitted.tmp" "$AA/ps-omitted.json"
+# An answer of ps that does not say which hosts it covers (no hostScope): Orca's CLI calls that coverage unverifiable.
+ps_answer "$AA/ps-unscoped.json" "$WT/feature-x"
+jq 'del(.result.hostScope)' "$AA/ps-unscoped.json" >"$AA/ps-unscoped.tmp" && mv "$AA/ps-unscoped.tmp" "$AA/ps-unscoped.json"
 
 echo "# the adapter: the state of a worker from orca worktree ps"
 STATE_BLOCK="$(adapter_block 'A="<codex or claude>"')"
@@ -1293,7 +1301,8 @@ for case in "$AA/down.json|1|ps failing (exit 1, ok:false)" "$AA/down.json|0|ps 
     "$AA/not-json.txt|0|ps answering no JSON" "$AA/no-list.json|0|ps answering without worktrees" "|1|ps failing with no answer" \
     "|0|ps answering nothing with exit 0" \
     "$AA/ps-cut.json|0|a page of ps Orca cut short (truncated), without the worktree's row" \
-    "$AA/ps-omitted.json|0|an answer of ps that leaves a host out (omittedHostIds), without the worktree's row"; do
+    "$AA/ps-omitted.json|0|an answer of ps that leaves a host out (omittedHostIds), without the worktree's row" \
+    "$AA/ps-unscoped.json|0|an answer of ps silent on the hosts it covers (no hostScope), without the worktree's row"; do
     IFS='|' read -r answer code name <<<"$case"
     state "$answer" codex 0 FAKE_PS_CODE="$code"
     check "$name: an error, exit 1, never «not working» ($CODE: $SAID)" \
@@ -1361,7 +1370,7 @@ for case in "$AA/down.json|1|reference find failing" "$AA/down.json|0|reference 
 done
 for case in "$AA/down.json|1|ps failing" "$AA/no-list.json|0|ps answering without worktrees" \
     "$AA/ps-cut.json|0|a page of ps Orca cut short (truncated)" "$AA/ps-omitted.json|0|an answer of ps that leaves a host out (omittedHostIds)" \
-    "|0|ps answering nothing with exit 0"; do
+    "$AA/ps-unscoped.json|0|an answer of ps silent on the hosts it covers (no hostScope)" "|0|ps answering nothing with exit 0"; do
     IFS='|' read -r answer code name <<<"$case"
     issue_run 955 "$AA/find.json" "$answer" 0 FAKE_PS_CODE="$code"
     check "$name: an error, exit 1, no «writing:» ($CODE: $SAID)" \
@@ -1442,13 +1451,32 @@ JSON
 receipt timeout <<'JSON'
 {"id":"22222222-0000-4000-8000-000000000008","ok":false,"error":{"code":"runtime_timeout","message":"Orca did not answer in time; the start may have happened.","data":{"nextSteps":["Repeat with --retry-request req_5a6b7c8d."]}}}
 JSON
-receipt not-kept-open <<'JSON'
-{"id":"22222222-0000-4000-8000-000000000009","ok":false,"error":{"code":"not_kept_open","message":"ctx_8c9d0e1f started but was not kept open (ready). Run orca orchestration worker-keep-open|worker-show|worker-read --dispatch ctx_8c9d0e1f."}}
+# not_kept_open in the JSON of an answer: Orca 1.4.250 prints it on stderr only (below), but an answer that names it is
+# read the same way, never as a refusal.
+receipt not-kept-open-json <<'JSON'
+{"id":"22222222-0000-4000-8000-000000000009","ok":false,"error":{"code":"not_kept_open","message":"ctx_8c9d0e1f started but was not kept open (released). Run orca orchestration worker-keep-open --dispatch ctx_8c9d0e1f."}}
 JSON
 receipt short-follow-up <<'JSON'
 {"ok":true,"result":{"followUpOf":"ctx_8c9d0e1f","dispatchId":"ctx_2b3c4d5e","taskId":"task_6f7a8b9c","runId":"run_0a1b2c3d","state":"ready","agent":"codex","terminal":"@H@","workspace":"@W@","keptOpen":true,"queued":true,"next":"Orca wakes you when workers report; end your turn when you're done."}}
 JSON
 printf 'Orca crashed\n' >"$AA/garbage.json"
+# A start --keep-open did not keep open, as Orca 1.4.250 reports it (its worker-start handler): the receipt of the start
+# itself, without keptOpen, exit 1, and the line «error: not_kept_open: …» on stderr only. A turn not seen starting that
+# was not kept open either answers the same way, its exit 1 for both.
+jq -c 'del(.result.keptOpen)' "$AA/full-ready.json" >"$AA/not-kept-open.json"
+jq -c 'del(.result.keptOpen)' "$AA/short-ready.json" >"$AA/short-not-kept-open.json"
+jq -c 'del(.result.keptOpen)' "$AA/full-unobserved.json" >"$AA/unobserved-not-kept-open.json"
+NOT_KEPT="error: not_kept_open: ctx_8c9d0e1f started but was not kept open (released). Run orca orchestration worker-keep-open --dispatch ctx_8c9d0e1f."
+# A start whose outcome Orca does not know, other than a turn it did not see start (start_outcome_unknown in Orca's short
+# view): the full view names another stage and no turnStart, the short one answers ok:false.
+receipt full-outcome-unknown <<'JSON'
+{"id":"22222222-0000-4000-8000-000000000010","ok":true,"result":{"state":"outcome_unknown","runId":"run_0a1b2c3d","taskId":"task_4e5f6a7b","dispatchId":"ctx_8c9d0e1f","stage":"agent_launch","failedStage":"agent_launch","lastError":"The agent did not answer in time.",
+ "mode":{"mode":"terminal","preferred":"terminal","reason":"user_default"},
+ "effects":[{"kind":"worktree","action":"reused","id":"@W@"},{"kind":"terminal","role":"agent","action":"created","id":"@T@","surface":"background"}],"residualResources":[{"kind":"terminal","id":"@T@"}]}}
+JSON
+receipt short-outcome-unknown <<'JSON'
+{"ok":false,"result":{"dispatchId":"ctx_8c9d0e1f","taskId":"task_4e5f6a7b","runId":"run_0a1b2c3d","state":"outcome_unknown","agent":"codex","mode":"terminal","terminal":"@T@","workspace":"@W@","failedStage":"agent_launch","lastError":"The agent did not answer in time.","next":"Run orca orchestration worker-show --dispatch ctx_8c9d0e1f."}}
+JSON
 # fill <block>: the placeholders of a start block, for issue 955, round 1.
 fill() {
     local b="${1//<N>/955}"
@@ -1460,9 +1488,10 @@ fill() {
     b="${b//<H2>/$H_CHAT}"
     printf '%s' "${b//<receipt>/handoff-1}"
 }
-# start_run <block> <receipt> <exit code>: the start block with that receipt of the fake; PROJ is the projection it printed.
+# start_run <block> <receipt> <exit code> [<stderr>]: the start block with that receipt of the fake, that line on its
+# stderr; PROJ is the projection it printed.
 start_run() {
-    adapter_run "$AD" "$1" S="$AD/s" FAKE_START="$AA/$2.json" FAKE_START_CODE="$3"
+    adapter_run "$AD" "$1" S="$AD/s" FAKE_START="$AA/$2.json" FAKE_START_CODE="$3" FAKE_START_ERR="${4:-}"
     PROJ="$({ grep '^{' <<<"$OUT" || true; } | tail -n 1)"
 }
 JQ_BLOCK="$(adapter_block 'cat > "$S/start.jq"')"
@@ -1488,16 +1517,33 @@ for case in "full-unobserved|1|a full receipt of a turn not seen starting (turnS
     same "typed-in|repo-1::$W955|$H_CHAT" "$(jq -r '[.start, .W, .H] | join("|")' <<<"$PROJ")" \
         "$what: «typed-in» — wait, never resend — and not a failed start"
 done
+start_run "$IMPL_BLOCK" unobserved-not-kept-open 1 "$NOT_KEPT"
+same "typed-in|null" "$(jq -r '[.start, .keptOpen] | map(tostring) | join("|")' <<<"$PROJ")" \
+    "a turn not seen starting that --keep-open did not keep open either: «typed-in», keptOpen null"
+for case in "full-outcome-unknown|a full receipt of a start whose outcome Orca does not know (another stage, no turnStart)" \
+    "short-outcome-unknown|a short receipt of a start whose outcome Orca does not know (ok:false)"; do
+    IFS='|' read -r name what <<<"$case"
+    start_run "$IMPL_BLOCK" "$name" 1
+    same "unknown|repo-1::$W955|$H_TERM" "$(jq -r '[.start, .W, .H] | join("|")' <<<"$PROJ")" \
+        "$what: «unknown» — never «typed-in», never «rejected»"
+done
 start_run "$IMPL_BLOCK" full-failed 1
 same "failed|agent_readiness|succeeded|repo-1::$W955" "$(jq -r '[.start, .failedStage, .setup, .W] | join("|")' <<<"$PROJ")" \
     "a failed start: «failed» with its failedStage, its setup and W0"
-for case in "rejected|rejected|invalid_argument" "timeout|timeout|runtime_timeout" "not-kept-open|not-kept-open|not_kept_open"; do
+for case in "rejected|rejected|invalid_argument" "timeout|timeout|runtime_timeout" "not-kept-open-json|not-kept-open|not_kept_open"; do
     IFS='|' read -r name want code <<<"$case"
     start_run "$IMPL_BLOCK" "$name" 1
     same "$want|$code|false" "$(jq -r '[.start, .err.code, .ok] | map(tostring) | join("|")' <<<"$PROJ")" "ok:false with $code: «$want»"
 done
+for name in not-kept-open short-not-kept-open; do
+    start_run "$IMPL_BLOCK" "$name" 1 "$NOT_KEPT"
+    same "worker-start-exit=1|not-kept-open|repo-1::$W955|$H_CHAT|null" \
+        "$(grep -m 1 '^worker-start-exit=' <<<"$OUT")|$(jq -r '[.start, .W, .H, .keptOpen] | map(tostring) | join("|")' <<<"$PROJ")" \
+        "$name: ready, without keptOpen, exit 1 — Orca's not_kept_open is on stderr only: «not-kept-open» with W and H, never «unknown» or «rejected»"
+    check "$name: Orca's line that names what to run stays in the output of the start ($SAID)" contains "$OUT" "$NOT_KEPT"
+done
 start_run "$IMPL_BLOCK" full-ready 1
-same unknown "$(jq -r .start <<<"$PROJ")" "a ready receipt with a non-zero exit: «unknown», never «started»"
+same unknown "$(jq -r .start <<<"$PROJ")" "a ready receipt that says it was kept open, with a non-zero exit: «unknown», never «started»"
 start_run "$IMPL_BLOCK" garbage 1
 check "a receipt that is not JSON: no projection and a non-zero exit, never «started» ($CODE: $SAID)" \
     eval '[ "$CODE" != 0 ] && [ -z "$PROJ" ] && contains "$OUT" "worker-start-exit=1"'
@@ -1535,11 +1581,6 @@ for code in 1 0; do
 done
 
 echo "# the adapter: a worker that never started — a task Orca took in is never sent twice"
-receipt not-kept-open-unobserved <<'JSON'
-{"id":"22222222-0000-4000-8000-000000000011","ok":false,"error":{"code":"not_kept_open","message":"ctx_8c9d0e1f started but was not kept open (outcome_unknown). Run orca orchestration worker-keep-open|worker-show|worker-read --dispatch ctx_8c9d0e1f."},
- "result":{"state":"outcome_unknown","runId":"run_0a1b2c3d","taskId":"task_4e5f6a7b","dispatchId":"ctx_8c9d0e1f","turnStart":"unobserved",
- "effects":[{"kind":"worktree","action":"reused","id":"@W@"},{"kind":"terminal","role":"agent","action":"created","id":"@H@","surface":"background"}]}}
-JSON
 receipt terminal-unobserved <<'JSON'
 {"id":"22222222-0000-4000-8000-000000000012","ok":true,"result":{"state":"outcome_unknown","runId":"run_0a1b2c3d","taskId":"task_4e5f6a7b","dispatchId":"ctx_8c9d0e1f","stage":"turn_start_unobserved","turnStart":"unobserved",
  "mode":{"mode":"terminal","preferred":"terminal","reason":"user_default","detail":"Started @T@, the default for new agent tabs in your settings."},
@@ -1549,6 +1590,9 @@ JSON
 receipt chat-follow-up-unobserved <<'JSON'
 {"ok":true,"result":{"followUpOf":"ctx_8c9d0e1f","dispatchId":"ctx_2b3c4d5e","taskId":"task_6f7a8b9c","runId":"run_0a1b2c3d","state":"outcome_unknown","agent":"codex","mode":"terminal","modeDetail":"--terminal names the chat orca_session_id:55555555-0000-4000-8000-000000000001; its task goes to that chat and no agent is launched.","terminal":"@H@","workspace":"@W@","keptOpen":true,"next":"Task typed in but the worker hasn't been seen starting; don't resend or abandon it."}}
 JSON
+# The same starts not kept open, in a terminal: one Orca saw start, one typed in.
+sed "s/$H_CHAT/$H_TERM/g" "$AA/not-kept-open.json" >"$AA/not-kept-open-terminal.json"
+jq -c 'del(.result.keptOpen)' "$AA/terminal-unobserved.json" >"$AA/terminal-unobserved-not-kept-open.json"
 cat >"$AA/show.json" <<'JSON'
 {"id":"33333333-0000-4000-8000-000000000011","ok":true,"result":{"dispatch":{"id":"ctx_8c9d0e1f","assigneePaneKey":"structured-agent-session-11111111-2222-3333-4444-555555555555:ffffffff-0000-4000-8000-000000000001","processIncarnation":"structured:11111111-2222-3333-4444-555555555555"},"liveness":{"verdict":"unverifiable","reason":"missing_status"}}}
 JSON
@@ -1586,18 +1630,27 @@ for case in "full-unobserved|codex|codex-done|not working: done" "full-unobserve
     check "typed in ($name), then «$state» after the timeout: exit 3 RECOVER — worker-show of the dispatch, no screen, never a second start ($CODE: $SAID)" \
         eval '[ "$CODE" = 3 ] && [ "$(tail -n 1 <<<"$OUT")" = "RECOVER: Orca took the task and has not seen it start ($state): never resend it" ] && grep -qx "orchestration worker-show --dispatch ctx_8c9d0e1f --full --json" <<<"$CALLS" && not grep -q "^terminal read" <<<"$CALLS" && not resent'
 done
-never_run not-kept-open codex "$AA/codex-done.json"
-check "not kept open, its receipt the error alone: exit 3 RECOVER with the message naming the dispatch, never a second start ($CODE: $SAID)" \
-    eval '[ "$CODE" = 3 ] && contains "$OUT" "ctx_8c9d0e1f started but was not kept open (ready)" && not contains "$CALLS" "worker-show" && not resent'
-never_run not-kept-open-unobserved codex "$AA/codex-done.json"
-check "not kept open in outcome_unknown, then done: exit 3 RECOVER, worker-show of the dispatch, never a second start ($CODE: $SAID)" \
+for receipt in not-kept-open not-kept-open-terminal; do
+    never_run "$receipt" codex "$AA/codex-done.json"
+    check "$receipt: ready, only not kept open — Orca saw its turn start: exit 0 WAIT, nothing asked of Orca, no screen even of a terminal ($CODE: $SAID)" \
+        eval '[ "$CODE" = 0 ] && [ "$OUT" = "WAIT: Orca saw its turn start" ] && [ -z "$CALLS" ]'
+done
+never_run not-kept-open-json codex "$AA/codex-done.json"
+check "an answer naming not_kept_open in its JSON, the error alone: exit 3 RECOVER with the message naming the dispatch, never a second start ($CODE: $SAID)" \
+    eval '[ "$CODE" = 3 ] && contains "$OUT" "ctx_8c9d0e1f started but was not kept open (released)" && not contains "$CALLS" "worker-show" && not resent'
+never_run unobserved-not-kept-open codex "$AA/codex-done.json"
+check "typed in and not kept open either, then done: exit 3 RECOVER, worker-show of the dispatch, never a second start ($CODE: $SAID)" \
     eval '[ "$CODE" = 3 ] && grep -qx "orchestration worker-show --dispatch ctx_8c9d0e1f --full --json" <<<"$CALLS" && not resent'
+never_run full-outcome-unknown codex "$AA/codex-done.json"
+check "a start whose outcome Orca does not know, in a terminal whose screen shows the task pasted: no screen read, exit 3 RECOVER — the screen is a proof only for a task typed in ($CODE: $SAID)" \
+    eval '[ "$CODE" = 3 ] && grep -qx "orchestration worker-show --dispatch ctx_8c9d0e1f --full --json" <<<"$CALLS" && not grep -q "^terminal read" <<<"$CALLS" && not resent'
 never_run chat-follow-up-unobserved codex "$AA/codex-done.json"
 check "a chat's follow-up whose receipt says mode terminal (--terminal names the chat): no screen read, exit 3 RECOVER ($CODE: $SAID)" \
     eval '[ "$CODE" = 3 ] && grep -qx "orchestration worker-show --dispatch ctx_2b3c4d5e --full --json" <<<"$CALLS" && not grep -q "^terminal read" <<<"$CALLS" && not resent'
-for ps in other-row codex-done; do
-    never_run terminal-unobserved codex "$AA/$ps.json"
-    check "a worker in a terminal, typed in, $ps in ps, its screen showing the task pasted and never submitted: exit 4 RETRY — the block itself starts and stops nothing ($CODE: $SAID)" \
+for case in "terminal-unobserved|other-row" "terminal-unobserved|codex-done" "terminal-unobserved-not-kept-open|codex-done"; do
+    IFS='|' read -r receipt ps <<<"$case"
+    never_run "$receipt" codex "$AA/$ps.json"
+    check "a worker in a terminal, typed in ($receipt), $ps in ps, its screen showing the task pasted and never submitted: exit 4 RETRY — the block itself starts and stops nothing ($CODE: $SAID)" \
         eval '[ "$CODE" = 4 ] && [ "$OUT" = "RETRY: the task sits unsubmitted in the input of $H_TERM" ] && grep -qx "terminal read --terminal $H_TERM --screen --json" <<<"$CALLS" && not resent'
 done
 never_run terminal-unobserved codex "$AA/codex-done.json" FAKE_READ="$AA/screen-working.json"
@@ -1607,7 +1660,7 @@ never_run terminal-unobserved codex "$AA/codex-working.json"
 check "a worker in a terminal working in ps: exit 0 WAIT, its screen not read ($CODE: $SAID)" \
     eval '[ "$CODE" = 0 ] && [ "$OUT" = "WAIT: it works now" ] && not contains "$CALLS" "terminal read"'
 for case in "down|1|ps failing" "ps-omitted|0|an answer of ps that leaves a host out" "ps-cut|0|a page of ps Orca cut short" \
-    "|0|ps answering nothing with exit 0"; do
+    "ps-unscoped|0|an answer of ps silent on the hosts it covers" "|0|ps answering nothing with exit 0"; do
     IFS='|' read -r ps code name <<<"$case"
     never_run full-unobserved codex "${ps:+$AA/$ps.json}" FAKE_PS_CODE="$code"
     check "$name: exit 1, an error — no RECOVER, no worker-show, never a second start ($CODE: $SAID)" \

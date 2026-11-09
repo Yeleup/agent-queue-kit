@@ -21,14 +21,14 @@ orca orchestration run-create --objective "Issue <repo>#<N>: <title>" --json
 
 ## Agents' state
 
-Workers are chats or terminals, as the owner's Orca setting for new agent tabs says (`mode` of the start receipt: `structured` — a chat, handle `structworker_…`; `terminal` — a `term_…` of `orca terminal list`). A chat is not in `orca terminal list` and has no screen, and `orca terminal wait` refuses it (`terminal_unsupported_for_agent_session`). So the state of a worker — Claude or Codex, chat or terminal — comes from Orca's agent status: `orca worktree ps --agent-wait --json` has a row for every worktree Orca knows (`.result.worktrees[]`, `path`) with its agents (`agents[]`, empty when none: `agentType`, `state`, `agentWait` — for a terminal, the verdict of `orca terminal show` —, `paneKey`, `displayName`). `state` is `working` while a turn runs, also while a command the agent put in the background runs; `blocked` or `waiting` while it is parked on a prompt only a human can answer; `done` a few seconds after the turn ends; `worker-release` removes the row. Only `working` works: `blocked`, `waiting`, `done` and no row do not. `worker-show` liveness (a chat reads `unverifiable: missing_status` all the time) and a worker's screen are no state. A command that fails — a non-zero exit, `ok` not true, an answer that is not JSON, or an incomplete one: cut short (`truncated`: more rows than its page) or leaving hosts out (`hostScope.omittedHostIds` not empty: their worktrees have no rows) — is an error: never «not working», never «no agents». A state block (below and in «The issue's worktrees») that exits 1: run it again; failing again, Orca is broken — block (SKILL step 9) with its error.
+Workers are chats or terminals, as the owner's Orca setting for new agent tabs says (`mode` of the start receipt: `structured` — a chat, handle `structworker_…`; `terminal` — a `term_…` of `orca terminal list`). A chat is not in `orca terminal list` and has no screen, and `orca terminal wait` refuses it (`terminal_unsupported_for_agent_session`). So the state of a worker — Claude or Codex, chat or terminal — comes from Orca's agent status: `orca worktree ps --agent-wait --json` has a row for every worktree Orca knows (`.result.worktrees[]`, `path`) with its agents (`agents[]`, empty when none: `agentType`, `state`, `agentWait` — for a terminal, the verdict of `orca terminal show` —, `paneKey`, `displayName`). `state` is `working` while a turn runs, also while a command the agent put in the background runs; `blocked` or `waiting` while it is parked on a prompt only a human can answer; `done` a few seconds after the turn ends; `worker-release` removes the row. Only `working` works: `blocked`, `waiting`, `done` and no row do not. `worker-show` liveness (a chat reads `unverifiable: missing_status` all the time) and a worker's screen are no state. A command that fails — a non-zero exit, `ok` not true, an answer that is not JSON, or an incomplete one: cut short (`truncated`: more rows than its page), leaving hosts out (`hostScope.omittedHostIds` not empty: their worktrees have no rows) or silent on the hosts it covers (no `hostScope`: Orca calls its coverage unverifiable) — is an error: never «not working», never «no agents». A state block (below and in «The issue's worktrees») that exits 1: run it again; failing again, Orca is broken — block (SKILL step 9) with its error.
 
 A worker of this task is the agent of its worktree with its `agentType` — `claude` the implementer, `codex` the reviewer: you run one of each in a task worktree, and one a hand-off left there counts too (any `working` row means `working`: the error is a longer wait, never a second start). Its state, waiting up to `T` seconds while it works (at most 500; `T=0` reads once) — exit 0 `not working: …`, 3 `working`, 1 an error:
 
 ```bash
 P="<path of W>"; A="<codex or claude>"; T=0
 end=$((SECONDS + T)); while :; do
-  r="$(orca worktree ps --agent-wait --json)" && s="$(jq -er --arg p "$P" --arg a "$A" 'if .ok == true and .result.truncated != true and ((.result.hostScope.omittedHostIds // []) | length) == 0
+  r="$(orca worktree ps --agent-wait --json)" && s="$(jq -er --arg p "$P" --arg a "$A" 'if .ok == true and .result.truncated != true and .result.hostScope.omittedHostIds == []
     and (.result.worktrees | type) == "array" then [.result.worktrees[] | select(.path == $p) | .agents[]? | select(.agentType == $a)]
     | if any(.state == "working") then "working" elif length == 0 then "not working: no row"
       else "not working: " + (map(.state + (if .agentWait then " \(.agentWait | tojson)" else "" end)) | join(", ")) end
@@ -78,7 +78,7 @@ I="$(jq -ec --arg l "$L" '($l | split("\n") | map(select(startswith("worktree ")
   || { echo "ERROR: orca reference find not ok, cut short or not JSON: ${F:0:400}"; exit 1; }
 end=$((SECONDS + T)); while :; do
   r="$(orca worktree ps --agent-wait --json)" && o="$(jq -er --argjson i "$I" 'if .ok == true and .result.truncated != true
-    and ((.result.hostScope.omittedHostIds // []) | length) == 0 and (.result.worktrees | type) == "array"
+    and .result.hostScope.omittedHostIds == [] and (.result.worktrees | type) == "array"
     then [.result.worktrees[] | select(.path | IN($i[]))] as $w | ($i[] as $p | {path: $p, agents: [$w[] | select(.path == $p) | .agents[]?
       | {agent: .agentType, state, wait: .agentWait, title: (.displayName // .taskTitle), pane: .paneKey}]} | tojson),
       "writing: \([$w[] | .agents[]? | select(.agentType != "codex" and .state == "working")] | length)" else error("not ok or incomplete") end' <<<"${r:-null}")" \
@@ -101,9 +101,10 @@ first(inputs) // null
     H: (.terminal // first(.effects[]? | select(.kind == "terminal" and .role == "agent") | .id) // null),
     residual: .residualResources})
 | .start = (if .err.code == "not_kept_open" then "not-kept-open" elif (.ok | type) != "boolean" then "unknown"
-    elif .ok == true and .state == "ready" and $e == 0 then "started"
-    elif .state == "outcome_unknown" then (if (.turnStart // "unobserved") == "unobserved" or .stage == "turn_start_unobserved" then "typed-in" else "unknown" end)
-    elif .state == "failed" then "failed" elif .err.code == "runtime_timeout" then "timeout" elif .ok != true then "rejected" else "unknown" end)
+    elif .state == "ready" then (if .ok == true and $e == 0 then "started" elif .ok == true and .keptOpen != true then "not-kept-open" else "unknown" end)
+    elif .state == "outcome_unknown" then (if .turnStart == "unobserved" or .stage == "turn_start_unobserved"
+      or (.ok == true and .turnStart == null and .stage == null) then "typed-in" else "unknown" end)
+    elif .state == "failed" then "failed" elif .err.code == "runtime_timeout" then "timeout" elif .ok == false and .state == null then "rejected" else "unknown" end)
 JQ
 ```
 
@@ -116,12 +117,12 @@ jq -nc --argjson e "$e" -f "$S/start.jq" "$S/w1.json"
 Every start — implementer, reviewer, follow-ups, hand-offs, retries — writes its receipt like this and runs the projection in the same call. `--full` gives the stages, the effects and `turnStart`; Orca's short view lacks them, and the projection reads both views. `start` says what happened:
 
 - `started` — `worker-start-exit=0` and `state` `ready`: go on.
-- `typed-in` — `state` `outcome_unknown` and the turn not seen starting (`turnStart` `unobserved` or `stage` `turn_start_unobserved`; exit 1, or 0 in the short view): the task is in. Never resend it and never abandon it: wait (below); when nothing comes, «A worker that never started».
-- `not-kept-open` — the worker started, but `--keep-open` did not take: never start it again; `orca orchestration worker-keep-open --dispatch <D> --json` with the dispatch its message names, then go on as for `started` — `typed-in` when its `state` is `outcome_unknown` (`W` and `H`, when the projection lacks them: `orca orchestration worker-show --dispatch <D> --full --json`).
+- `typed-in` — `state` `outcome_unknown` and the turn not seen starting (`turnStart` `unobserved` or `stage` `turn_start_unobserved`, exit 1; the short view has neither field: `ok` true there, exit 0): the task is in. Never resend it and never abandon it: wait (below); when nothing comes, «A worker that never started». When Orca also printed `error: not_kept_open: …` (its `keptOpen` is not true), run the command that line names, as for `not-kept-open`.
+- `not-kept-open` — `state` `ready` with exit 1 and no `keptOpen` (or `err.code` `not_kept_open`): the worker started, but `--keep-open` did not take, and Orca says so on stderr only: `error: not_kept_open: <D> started but was not kept open (<why>). Run orca orchestration <command> --dispatch <D>.` Never start it again: run the command that line names (`worker-keep-open`, `worker-show` or `worker-read`, with `--json`), then go on as for `started`.
 - `failed` — a failed attempt, below.
-- `rejected` — `ok:false`, refused before any attempt: read `err.code` and follow `err.next`; fix the arguments — it is not a failed attempt.
+- `rejected` — `ok:false` and no `state`, refused before any attempt: read `err.code` and follow `err.next`; fix the arguments — it is not a failed attempt.
 - `timeout` — `runtime_timeout`: the start may have happened; repeat only with the `--retry-request` it names, never as a new start.
-- `unknown` — anything else, also an empty receipt or one without `ok` (no projection at all — a receipt that is not JSON — is the same): the start may have happened, so never start again blind; load the recovery reference and read `orca orchestration worker-list --run <run id> --json`.
+- `unknown` — anything else, also a start whose outcome Orca does not know at another stage (`outcome_unknown` that is not `typed-in`), an empty receipt or one without `ok` (no projection at all — a receipt that is not JSON — is the same): the start may have happened, so never start again blind; load the recovery reference and read `orca orchestration worker-list --run <run id> --json`.
 
 - Keep: task id, dispatch id `D1`, worktree id `W`, agent handle `H1`. `W` is `<repo-id>::<absolute path>`: pass it whole as `--worktree id:<W>`; the path is `${W#*::}`. Orca may add a suffix to the name (`agent-issue-17-2`), so always take the path from the receipt. Other paths: worker-list `.result.workers[]` / `.result.counts`; terminal tail `.result.terminal.tail[]`.
 - After every start of an implementer with `--agent` (step 3, a retry, a hand-off) that is `started` or `typed-in`, link its worktree to the issue, so that Orca finds it by the issue («The issue's worktrees»); a link already there stays as it is:
@@ -147,8 +148,8 @@ jq -ce --argjson e "$e" 'if (.ok | type) == "boolean" and (.ok == false or (.res
 ```
 
 - `--full`: without it a message has no `payload` and no `from_handle`, and its dispatch cannot be told. A check marks the messages it returns as handled: nothing is acked.
-- Exit 0: Orca's messages, or none (`timedOut` true). A timeout or an empty answer is a checkpoint, not a failure: wait again. Keep `--timeout-ms` ≤ 540000 (a shell call is limited to 10 minutes). Never use a bare `sleep`.
-- Exit 1 is never a checkpoint: `err.code` names the error, or «gave no answer» with the end of Orca's stderr (no JSON at all — `orca` itself failed). An error other than the two below: run the wait again; failing again, block (SKILL step 9) with it.
+- Exit 0: Orca's messages, or none (`timedOut` true). A timeout is a checkpoint, not a failure: wait again. Keep `--timeout-ms` ≤ 540000 (a shell call is limited to 10 minutes). Never use a bare `sleep`.
+- Exit 1 is never a checkpoint: `err.code` names the error, or «gave no answer» with the end of Orca's stderr (no JSON at all — `orca` itself failed). Messages it printed all the same were delivered: act on them. An error other than the two below: run the wait again; failing again, block (SKILL step 9) with it.
 - `consumer_fenced` or `terminal_handle_stale` from a wait means Orca restarted under you: you were resumed. Run the ownership check (SKILL «Rules») first; only if you still lead the task, `orca orchestration run-use --id <run> --json` and wait again. Workers of the old Run may be gone (`failed` with `terminal_missing`): see «A worker that is gone» below.
 - A `worker_done` belongs to the dispatch you wait for when `p.dispatchId` equals it; `p.outcome` must be `succeeded`.
 - An `escalation` with `p.stopReason` `finished`: the worker ended a turn without its report. Read its state («Agents' state», `T=60`: the state lags a few seconds behind the turn). `working` — a command it put in the background still runs: keep waiting, its report follows. Not working — one follow-up on its terminal: finish the task and send the report.
@@ -172,20 +173,20 @@ Keep dispatch `D2` and handle `H2`. The reviewer writes `$S/review-r<k>.md` and 
 ### A worker that never started
 
 - After a Codex worker-start, and after any start that is `typed-in`, the first wait uses `--timeout-ms 180000`.
-- On timeout, with no message from that worker, run this block on the receipt that started it (it starts and stops nothing):
+- On timeout, with no message from that worker, run this block on the receipt that started it (it starts and stops nothing; it reads the receipt as if the start exited 0: every `ready` one, `not-kept-open` too, is a start Orca saw):
 
   ```bash
   R="$S/<receipt>.json"; A="<codex or claude>"
-  j="$(jq -nc --argjson e 0 -f "$S/start.jq" "$R")" || { echo "ERROR: $R is no receipt of worker-start"; exit 1; }
-  [ "$(jq -r .start <<<"$j")" != started ] || { echo "WAIT: Orca saw its turn start"; exit 0; }
+  j="$(jq -nc --argjson e 0 -f "$S/start.jq" "$R")" && k="$(jq -r .start <<<"$j")" || { echo "ERROR: $R is no receipt of worker-start"; exit 1; }
+  [ "$k" != started ] || { echo "WAIT: Orca saw its turn start"; exit 0; }
   P="$(jq -r '.W // "" | split("::") | .[1:] | join("::")' <<<"$j")" D="$(jq -r '.dispatchId // empty' <<<"$j")" H="$(jq -r '.H // empty' <<<"$j")"
-  r="$(orca worktree ps --agent-wait --json)" && s="$(jq -er --arg p "$P" --arg a "$A" 'if .ok == true and .result.truncated != true and ((.result.hostScope.omittedHostIds // []) | length) == 0
+  r="$(orca worktree ps --agent-wait --json)" && s="$(jq -er --arg p "$P" --arg a "$A" 'if .ok == true and .result.truncated != true and .result.hostScope.omittedHostIds == []
       and (.result.worktrees | type) == "array" then [.result.worktrees[] | select(.path == $p) | .agents[]? | select(.agentType == $a)]
       | if any(.state == "working") then "working" elif length == 0 then "not working: no row"
         else "not working: " + (map(.state + (if .agentWait then " \(.agentWait | tojson)" else "" end)) | join(", ")) end
       else error("not ok or incomplete") end' <<<"${r:-null}")" || { echo "ERROR: orca worktree ps failed or incomplete: ${r:0:400}"; exit 1; }
   [ "$s" != working ] || { echo "WAIT: it works now"; exit 0; }
-  if [[ "$H" == term_* ]]; then
+  if [ "$k" = typed-in ] && [[ "$H" == term_* ]]; then
     t="$(orca terminal read --terminal "$H" --screen --json | jq -r '.result.terminal.tail[]' | tail -n 15)"
     if grep -qF '[Pasted Content' <<<"$t" && grep -qF 'tab to queue message' <<<"$t" && ! grep -qF 'Working (' <<<"$t"; then echo "RETRY: the task sits unsubmitted in the input of $H"; exit 4; fi
   fi
@@ -194,8 +195,8 @@ Keep dispatch `D2` and handle `H2`. The reviewer writes `$S/review-r<k>.md` and 
   ```
 
   - exit 0 `WAIT` — Orca saw its turn start, or it works now: wait again with the normal timeout.
-  - exit 3 `RECOVER` — Orca took the task in (`typed-in`, also a `not-kept-open` start) and has not seen it start; `done`, `waiting`, `blocked` or no row prove nothing more — a turn that ended, a prompt for a human. Never resend it and never count it as a failed attempt. The block printed `worker-show` of the dispatch (Orca's own next step for such a start; for `not-kept-open`, the message with the dispatch): load the recovery reference and do what it says for that dispatch — a worker Orca reports gone goes to «A terminal that no longer takes a task» —, then wait again with the normal timeout.
-  - exit 4 `RETRY` — only a worker in a terminal (its handle a `term_…`; a chat has no screen) whose screen proves its task sits unsubmitted in the input — `[Pasted Content …]` with `tab to queue message` and no `Working (` line, so no agent ever got it: `orca orchestration worker-stop --dispatch <D> --json`, then `orca orchestration worker-start --task <its task id> --retry-of <D> --worktree id:<W> --agent <codex or claude> --keep-open --full --json > "$S/<receipt>.json"` and the projection. The spec is reused, the new handle comes from the receipt, and this counts toward the 3 attempts.
+  - exit 3 `RECOVER` — Orca took the task in and has not seen it start (`typed-in`), or its receipt says no more (`unknown`, an answer naming `not_kept_open` alone); `done`, `waiting`, `blocked` or no row prove nothing more — a turn that ended, a prompt for a human. Never resend it and never count it as a failed attempt. The block printed `worker-show` of the dispatch (Orca's own next step for such a start; without a dispatch in the receipt, its error message, which names it): load the recovery reference and do what it says for that dispatch — a worker Orca reports gone goes to «A terminal that no longer takes a task» —, then wait again with the normal timeout.
+  - exit 4 `RETRY` — only a `typed-in` worker in a terminal (its handle a `term_…`; a chat has no screen) whose screen proves its task sits unsubmitted in the input — `[Pasted Content …]` with `tab to queue message` and no `Working (` line, so no agent ever got it: `orca orchestration worker-stop --dispatch <D> --json`, then `orca orchestration worker-start --task <its task id> --retry-of <D> --worktree id:<W> --agent <codex or claude> --keep-open --full --json > "$S/<receipt>.json"` and the projection. The spec is reused, the new handle comes from the receipt, and this counts toward the 3 attempts.
   - exit 1 — an error («Agents' state»).
 - A worker-start that fails at `agent_readiness` with «agent-update-prompt» means Codex wants to update itself: block with «Codex ждёт обновления: обновите его (codex update) и снимите метку».
 - Never wait for a worker with `orca terminal wait`, and never take its state from its screen (but for the proof of `RETRY` above) or from `worker-show` liveness: «Agents' state» says whether it works.
