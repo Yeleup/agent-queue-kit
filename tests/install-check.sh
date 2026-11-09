@@ -69,16 +69,25 @@ cat >"$SHIM" <<'EOF'
 #!/usr/bin/env bash
 # Fake Orca CLI. Every call: its arguments, shell-quoted, as one line of $FAKE/orca.calls. status: reachable unless
 # $FAKE/orca-down. The automations live in $FAKE/automations.json, as `automations list --json` prints them (none at
-# first); $FAKE/orca-list-fail makes the listing fail. create (only with --json) adds one in Orca's shape, id auto-<n>;
-# with $FAKE/orca-create-fail it answers Orca's error with the message in that file and exit 1, with
-# $FAKE/orca-create-lost it answers ok and keeps nothing, with $FAKE/orca-create-notok it answers ok false with exit 0.
-# edit <id> --enabled|--disabled --json switches it; with $FAKE/orca-edit-fail it answers Orca's error with the message in
-# that file and exit 1, changing nothing.
+# first); $FAKE/orca-list-fail makes the listing fail. create (only with --json) adds one in Orca's shape, id auto-<n>,
+# createdAt and updatedAt the time of the create, and answers it, as Orca does; with $FAKE/orca-create-fail it answers
+# Orca's error with the message in that file and exit 1, with $FAKE/orca-create-lost it answers ok and keeps nothing,
+# with $FAKE/orca-create-notok it answers ok false with exit 0, with $FAKE/orca-create-no-updated it keeps and answers
+# one without createdAt and updatedAt. edit <id> --enabled|--disabled --json switches it and, as Orca does on every
+# change, sets its updatedAt to the time of the edit; with $FAKE/orca-edit-fail it answers Orca's error with the message
+# in that file and exit 1, changing nothing; after an edit with $FAKE/orca-list-fail-after-edit the listing fails. The
+# time is a clock of the fake: one millisecond more for every create and edit.
 set -euo pipefail
 { printf '%q ' "$@"; printf '\n'; } >>"$FAKE/orca.calls"
 store="$FAKE/automations.json"
 [ -f "$store" ] || echo '{"ok":true,"result":{"automations":[],"items":[],"orphanCount":0}}' >"$store"
 error() { jq -nc --arg c "$1" --arg m "$2" '{ok: false, error: {code: $c, message: $m}}'; exit 1; }
+tick() {
+    local t
+    t=$(($(cat "$FAKE/orca-clock" 2>/dev/null || echo 1767225600000) + 1))
+    echo "$t" >"$FAKE/orca-clock"
+    echo "$t"
+}
 case "${1:-} ${2:-}" in
     "status --json")
         if [ -f "$FAKE/orca-down" ]; then
@@ -118,10 +127,12 @@ case "${1:-} ${2:-}" in
         n=$(($(cat "$FAKE/orca-ids" 2>/dev/null || echo 0) + 1))
         echo "$n" >"$FAKE/orca-ids"
         auto="$(jq -nc --arg id "auto-$n" --arg name "$name" --arg prompt "$prompt" --arg pre "$precheck" --arg agent "$provider" \
-            --arg path "${workspace#path:}" --arg mode "$mode" --argjson fresh "$fresh" --arg rrule "$trigger" --argjson on "$on" '
+            --arg path "${workspace#path:}" --arg mode "$mode" --argjson fresh "$fresh" --arg rrule "$trigger" --argjson on "$on" \
+            --argjson now "$(tick)" --argjson stamp "$([ -f "$FAKE/orca-create-no-updated" ] && echo false || echo true)" '
             {id: $id, name: $name, prompt: $prompt, precheck: {command: $pre, timeoutSeconds: 60}, agentId: $agent,
              runContext: {kind: "workspace-run", path: $path}, workspaceMode: $mode, workspaceId: "repo-1::\($path)",
-             reuseSession: ($fresh | not), rrule: $rrule, enabled: $on}')"
+             reuseSession: ($fresh | not), rrule: $rrule, enabled: $on}
+            + (if $stamp then {createdAt: $now, updatedAt: $now} else {} end)')"
         if [ ! -f "$FAKE/orca-create-lost" ]; then
             jq --argjson a "$auto" '.result.automations += [$a]' "$store" >"$store.tmp"
             mv "$store.tmp" "$store"
@@ -132,9 +143,14 @@ case "${1:-} ${2:-}" in
             || { echo "fake orca: unexpected $*" >&2; exit 99; }
         [ ! -f "$FAKE/orca-edit-fail" ] || error runtime_error "$(cat "$FAKE/orca-edit-fail")"
         jq -e --arg id "$3" '.result.automations | any(.id == $id)' "$store" >/dev/null || error not_found "No automation $3"
-        jq --arg id "$3" --argjson on "$([ "$4" = --enabled ] && echo true || echo false)" \
-            '.result.automations |= map(if .id == $id then .enabled = $on else . end)' "$store" >"$store.tmp"
+        jq --arg id "$3" --argjson on "$([ "$4" = --enabled ] && echo true || echo false)" --argjson now "$(tick)" \
+            '.result.automations |= map(if .id == $id then .enabled = $on | (if has("updatedAt") then .updatedAt = $now else . end) else . end)' \
+            "$store" >"$store.tmp"
         mv "$store.tmp" "$store"
+        if [ -f "$FAKE/orca-list-fail-after-edit" ]; then
+            rm "$FAKE/orca-list-fail-after-edit"
+            touch "$FAKE/orca-list-fail"
+        fi
         jq -c --arg id "$3" '{ok: true, result: {automation: (.result.automations[] | select(.id == $id))}}' "$store" ;;
     *) echo "fake orca: unexpected $*" >&2; exit 99 ;;
 esac
@@ -464,6 +480,16 @@ init_in() {
     OUT="$(cd "$1" && "$AQI" init 2>&1)" || CODE=$?
 }
 said() { tail -n 12 <<<"$OUT" | tr '\n' '|'; }
+# init_jq <dir>: init_in with a jq first in PATH that fails (exit 5) on a call whose arguments hold the text of
+# $FAKE/jq-fail, and runs the real jq otherwise.
+mkdir -p "$T/jqfail"
+printf '#!/usr/bin/env bash\nif [ -f "$FAKE/jq-fail" ] && [[ "$*" == *"$(cat "$FAKE/jq-fail")"* ]]; then\n    echo "jq: error (fake)" >&2\n    exit 5\nfi\nexec %q "$@"\n' \
+    "$(command -v jq)" >"$T/jqfail/jq"
+chmod +x "$T/jqfail/jq"
+init_jq() { PATH="$T/jqfail:$PATH" init_in "$1"; }
+# mark_of <project>: the path of the mark init keeps for the coordinators' automation of that project.
+mark_of() { printf '%s\n' "$HOME/.cache/agent-queue-kit/$1/automation-disabled-by-init"; }
+has() { if [ -e "$1" ]; then echo yes; else echo no; fi; }
 
 P="$T/shop-p"
 fresh_project "$P" acme/shop-p
@@ -610,9 +636,9 @@ init_in "$G"
 same "0 0 false" "$CODE $(orca_calls edit) $(auto "shop-g: очередь агентов" '.[0].enabled')" \
     "a refused create, then the owner's own disabled automation of that name and the recorder: not enabled ($(said))"
 
-# An init stopped between writing its mark and its create leaves a mark of no automation (its id still null): it marks
-# nothing. The next init, the recorder there, creates the automation enabled and drops it; when the owner then disables
-# that automation to stop the queue, init leaves it disabled.
+# A mark without an id (an earlier init wrote one before its create, and stopped there) proves nothing. The next init,
+# the recorder there, creates the automation enabled and drops it; when the owner then disables that automation to
+# stop the queue, init leaves it disabled.
 K="$T/shop-k"
 fresh_project "$K" acme/shop-k
 touch "$FAKE/orca-down"
@@ -631,6 +657,123 @@ same "0 0 false" "$CODE $(orca_calls edit) $(auto "shop-k: очередь аге
     "… the owner disables it: init leaves it disabled ($(said))"
 check "… and names it with the command that enables it" \
     contains "$OUT" "«shop-k: очередь агентов» — уже есть, выключена — init её не включает; включить: orca automations edit"
+
+# The mark proves «init created it disabled and nobody touched it since»: the id and the updatedAt of Orca's answer to
+# the create. The owner switches that automation on and off again between two inits — so the owner stops the queue —:
+# its id still matches, its updatedAt no more, and init leaves it disabled.
+M1="$T/shop-m1"
+fresh_project "$M1" acme/shop-m1
+init_in "$M1"
+A_M1="$(auto "shop-m1: очередь агентов" '.[0].id')"
+same "0 false $A_M1 $(auto "shop-m1: очередь агентов" '.[0].updatedAt')" \
+    "$CODE $(auto "shop-m1: очередь агентов" '.[0].enabled') $(jq -r '"\(.id) \(.updatedAt)"' "$(mark_of shop-m1)" 2>/dev/null)" \
+    "init without the recorder: created disabled, the mark holds its id and updatedAt from Orca's answer ($(said))"
+"$SHIM" automations edit "$A_M1" --enabled --json >/dev/null
+"$SHIM" automations edit "$A_M1" --disabled --json >/dev/null
+mkdir -p "$M1/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$M1/docker/test-result.sh"
+init_in "$M1"
+same "0 0 false no" "$CODE $(orca_calls edit) $(auto "shop-m1: очередь агентов" '.[0].enabled') $(has "$(mark_of shop-m1)")" \
+    "the owner switched it on and off again, then the recorder: init does not enable it, the mark gone ($(said))"
+check "… named, with why and the command that enables it" \
+    contains "$OUT" "«shop-m1: очередь агентов» — уже есть, выключена — init её не включает: её меняли после того, как init создал её выключенной; включить: orca automations edit $A_M1 --enabled --json"
+
+# Orca accepts init's enable, but the listing after it cannot be read: init's right to that automation ends with the
+# accepted enable — when the owner then disables it, a later init leaves it disabled.
+M2="$T/shop-m2"
+fresh_project "$M2" acme/shop-m2
+init_in "$M2"
+A_M2="$(auto "shop-m2: очередь агентов" '.[0].id')"
+mkdir -p "$M2/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$M2/docker/test-result.sh"
+touch "$FAKE/orca-list-fail-after-edit"
+init_in "$M2"
+rm -f "$FAKE/orca-list-fail" "$FAKE/orca-list-fail-after-edit"
+same "1 1 true no" "$CODE $(orca_calls edit) $(auto "shop-m2: очередь агентов" '.[0].enabled') $(has "$(mark_of shop-m2)")" \
+    "the recorder; Orca accepts the enable, the listing after it fails: exit 1, enabled, the mark already gone ($(said))"
+check "… named as not confirmed, with the command" \
+    contains "$OUT" "«shop-m2: очередь агентов» — включение не подтверждено: Orca is not running — проверьте orca automations list; init её больше не включает: orca automations edit $A_M2 --enabled --json"
+"$SHIM" automations edit "$A_M2" --disabled --json >/dev/null
+init_in "$M2"
+same "0 0 false" "$CODE $(orca_calls edit) $(auto "shop-m2: очередь агентов" '.[0].enabled')" \
+    "… then the owner disables it: a later init leaves it disabled ($(said))"
+
+# A mark without a proven id claims nothing by name: the owner's own disabled automation of that name stays disabled,
+# the recorder there or not.
+HN="$T/shop-n"
+fresh_project "$HN" acme/shop-n
+touch "$FAKE/orca-down"
+init_in "$HN"
+rm "$FAKE/orca-down"
+mkdir -p "$(dirname "$(mark_of shop-n)")" "$HN/docker"
+printf '{"name":"shop-n: очередь агентов","id":null}\n' >"$(mark_of shop-n)"
+jq --arg main "$HN" '.result.automations += [{id: "hand-4", name: "shop-n: очередь агентов", prompt: "мой промпт",
+    precheck: {command: "\"$HOME/.local/bin/agent-queue\" has-work", timeoutSeconds: 60}, agentId: "claude",
+    runContext: {kind: "workspace-run", path: $main}, workspaceMode: "existing", workspaceId: "repo-1::\($main)", reuseSession: false,
+    rrule: "*/5 * * * *", enabled: false, createdAt: 1767225500000, updatedAt: 1767225500000}]' "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+cp "$KIT_ROOT/reference/test-result.sh" "$HN/docker/test-result.sh"
+init_in "$HN"
+same "0 0 false no" "$CODE $(orca_calls edit) $(auto "shop-n: очередь агентов" '.[0].enabled') $(has "$(mark_of shop-n)")" \
+    "a mark without an id, the owner's own disabled automation of that name and the recorder: not enabled, the mark gone ($(said))"
+check "… named with its enable command" \
+    contains "$OUT" "«shop-n: очередь агентов» — уже есть, выключена — init её не включает; включить: orca automations edit hand-4 --enabled --json"
+
+# jq failing on the mark — reading it, or comparing it with the automation — is an error of init, never «no mark»: exit
+# 1, the mark kept as it was, the automation untouched, the rest done; the next init goes on from the mark.
+PROJECTS_DONE=()
+for step in "reading:automation-disabled-by-init" 'comparing:then "ours"'; do
+    J="$T/shop-j-${step%%:*}"
+    fresh_project "$J" "acme/shop-j-${step%%:*}"
+    init_in "$J"
+    jname="shop-j-${step%%:*}: очередь агентов"
+    jmark="$(mark_of "shop-j-${step%%:*}")"
+    jbefore="$(cat "$jmark" 2>/dev/null)"
+    mkdir -p "$J/docker"
+    cp "$KIT_ROOT/reference/test-result.sh" "$J/docker/test-result.sh"
+    printf '%s' "${step#*:}" >"$FAKE/jq-fail"
+    init_jq "$J"
+    rm "$FAKE/jq-fail"
+    same "1 0 false $jbefore" "$CODE $(orca_calls edit) $(auto "$jname" '.[0].enabled') $(cat "$jmark" 2>/dev/null)" \
+        "jq fails ${step%%:*} the mark: exit 1, nothing enabled, the mark kept as it was ($(said))"
+    check "… named, the driver's automation and the timer handled all the same" \
+        eval 'contains "$OUT" "«$jname» — не проверена: отметка" && contains "$OUT" "«shop-j-${step%%:*}: автопилот» — уже есть" && contains "$OUT" "— уже включён и работает"'
+    init_in "$J"
+    same "0 1 true no" "$CODE $(orca_calls edit) $(auto "$jname" '.[0].enabled') $(has "$jmark")" \
+        "… jq working again: the next init enables it and drops the mark ($(said))"
+    PROJECTS_DONE+=("$J")
+done
+
+# An Orca whose answer to the create has no updatedAt: nothing could prove later that the automation is untouched —
+# init creates it disabled without a mark and leaves enabling it to the owner, with the command.
+V="$T/shop-v"
+fresh_project "$V" acme/shop-v
+touch "$FAKE/orca-create-no-updated"
+init_in "$V"
+rm "$FAKE/orca-create-no-updated"
+# shellcheck disable=SC2034 # read by the eval in check
+A_V="$(auto "shop-v: очередь агентов" '.[0].id')"
+same "0 false no" "$CODE $(auto "shop-v: очередь агентов" '.[0].enabled') $(has "$(mark_of shop-v)")" \
+    "Orca answers the create without updatedAt: created disabled, no mark, exit 0 ($(said))"
+check "… the command named, also in «Дальше вручную» instead of the repeated init" \
+    eval 'contains "$OUT" "init её не включит (Orca не вернула её id или время изменения) — после записи итога: orca automations edit $A_V --enabled --json" && contains "$OUT" "  4. после записи итога — orca automations edit $A_V --enabled --json" && ! contains "$OUT" "agent-queue init ещё раз"'
+mkdir -p "$V/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$V/docker/test-result.sh"
+init_in "$V"
+same "0 0 false" "$CODE $(orca_calls edit) $(auto "shop-v: очередь агентов" '.[0].enabled')" \
+    "… the recorder there: init does not enable it ($(said))"
+
+# A mark that cannot be written: exit 1, the automation created disabled, its enable command named.
+W="$T/shop-w"
+fresh_project "$W" acme/shop-w
+mkdir -p "$(mark_of shop-w).tmp"
+init_in "$W"
+rmdir "$(mark_of shop-w).tmp"
+A_W="$(auto "shop-w: очередь агентов" '.[0].id')"
+same "1 false no" "$CODE $(auto "shop-w: очередь агентов" '.[0].enabled') $(has "$(mark_of shop-w)")" \
+    "the mark cannot be written: exit 1, the automation created disabled, no mark ($(said))"
+check "… named with the command that enables it" \
+    contains "$OUT" "«shop-w: очередь агентов» — создана выключенной: нет записи итога тестов docker/test-result.sh; init её не включит (не записана отметка ~/.cache/agent-queue-kit/shop-w/automation-disabled-by-init) — после записи итога: orca automations edit $A_W --enabled --json"
 
 # systemd: a user manager that cannot be reached, and units that are not installed.
 S="$T/shop-s"
@@ -679,7 +822,7 @@ OUT="$(cd "$Q" && "$AQI" autopilot automation)"
 printed="$(orca() { printf '%q ' "$@"; }; eval "$OUT")"
 same "$(driver_args quoted-shop "$Q")" "$printed" "autopilot automation prints, as a shell command, exactly what init ran"
 # The projects of this section leave the projects file: the checks below go over every project in it.
-for p in "$P" "$R" "$H" "$D" "$F" "$G" "$K" "$S" "$Q"; do
+for p in "$P" "$R" "$H" "$D" "$F" "$G" "$K" "$M1" "$M2" "$HN" "${PROJECTS_DONE[@]}" "$V" "$W" "$S" "$Q"; do
     grep -vxF -- "$p" "$PROJECTS" >"$PROJECTS.tmp" || true
     mv "$PROJECTS.tmp" "$PROJECTS"
 done

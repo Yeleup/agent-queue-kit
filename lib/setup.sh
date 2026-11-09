@@ -21,15 +21,17 @@
 #                  (templates/orca-autopilot.txt), created only after `orca status` finds Orca reachable and
 #                  `orca automations list` has no automation of that name, and counted only once the listing shows them.
 #                  The coordinators' one is created disabled while tests.recorder of the config is missing from the main
-#                  checkout, with the mark <cache_dir>/automation-disabled-by-init ({"name", "id"}); a later init enables
-#                  it — that very one, never another disabled automation — once the recorder is there. An automation of
-#                  that name stays as it is: a disabled one is named with its enable command, settings that differ from
-#                  the template are named as doctor names them (a warning, not a failure). The timer
+#                  checkout, with the mark <cache_dir>/automation-disabled-by-init ({"name", "id", "updatedAt"} from
+#                  Orca's answer to that create); a later init enables it once the recorder is there — only that very
+#                  one, and only while it is disabled and untouched since (its updatedAt unchanged). Any other
+#                  automation of that name stays as it is: a disabled one is named with its enable command, settings
+#                  that differ from the template are named as doctor names them (a warning, not a failure). The timer
 #                  agent-queue-watchdog@<escaped main>.timer is enabled and started (systemctl --user enable --now) after
 #                  the automations, from the units install copied; one enabled and active already is left alone. It
 #                  commits nothing. What it could not do — the labels, Orca unreachable or without its CLI, a create or
-#                  enable that failed or was not confirmed, systemctl --user not working, no units — is named, the rest
-#                  is done, and it exits 1; a repeat finishes it. Exit 0 or 1.
+#                  enable that failed or was not confirmed, a mark jq cannot read, systemctl --user not working, no
+#                  units — is named, the rest is done, and it exits 1; a repeat finishes it (a disabled automation it
+#                  could not mark is the owner's to enable: the line names the command). Exit 0 or 1.
 #   doctor [--all] changes nothing; one line per check: «ок», «!!» (to fix) or «--» (not applicable). --all: every project
 #                  of the projects file, one line «ещё на своей копии» for a project without a config; the kit and the
 #                  machine (what install names under «Не хватает:», a «!!» line each) once. The automations are
@@ -267,50 +269,77 @@ publish() {
 }
 
 # What init could not do (a line naming it each): init exits 1, and a repeat finishes it. INIT_WAITS: the name of the
-# coordinators' automation that stays disabled until the test recorder is there.
+# coordinators' automation that stays disabled until the test recorder is there, then a repeated init enables it;
+# INIT_BY_HAND: the step left to the owner for one init created disabled but has no mark of, so never enables itself.
 INIT_FAILED=0
 INIT_WAITS=""
+INIT_BY_HAND=""
 not_done() {
     printf '%s\n' "$*"
     INIT_FAILED=1
 }
 
 # The mark of the coordinators' automation that init created disabled because the test recorder was missing:
-# <cache_dir>/automation-disabled-by-init, {"name", "id"} of that automation, written before the create (id null) and
-# completed with the id the listing shows after it; a create that fails takes it away again, and so does a later init
-# whose listing has no automation it marks (that id, or that name while the id is null). A later init enables that
-# automation — only that one: the one with the id, or with the name while the id is still null (Orca answered ok, the
-# listing did not show it yet) — once the recorder is there, and removes the mark; any other disabled automation (the
-# owner stops the queue so) stays disabled. A mark that cannot be read marks nothing.
-MARK_NAME=""
+# <cache_dir>/automation-disabled-by-init, {"name", "id", "updatedAt"} — the id and the time of the last change of that
+# automation as Orca's answer to init's own create gives them. It is written only from that answer, after the create.
+# Orca sets updatedAt on every change of an automation (orca automations edit, a switch in Orca's window); its scheduler
+# moves it only for an enabled one, so a disabled automation nobody touches keeps the updatedAt of its create. A later
+# init enables an automation only when the mark proves it is that one, untouched: the automation of that name has the
+# mark's id, is disabled and still has the mark's updatedAt; then, the recorder there, it runs one `orca automations
+# edit <id> --enabled --json` and drops the mark as soon as Orca accepted that. Every other disabled automation — one the
+# owner made or switched on and off again (so the owner stops the queue), one without a mark — stays disabled and is
+# named with that command. A mark that proves nothing (not a mark of this shape, another id, a changed or enabled
+# automation, a create the listing does not show) is dropped; one jq fails to read or to compare is an error of init
+# (exit 1): kept, and that automation is left as it is.
+MARK_STATE=none
 MARK_ID=""
-mark_read() {
-    MARK_NAME="" MARK_ID=""
-    [ -f "$1" ] || return 1
-    if ! MARK_NAME="$(jq -r 'if (.name | type) == "string" and (.id == null or (.id | type) == "string") then .name else error("bad mark") end' "$1" 2>/dev/null)" \
-        || ! MARK_ID="$(jq -r '.id // "null"' "$1" 2>/dev/null)"; then
-        MARK_NAME="" MARK_ID=""
-        return 1
-    fi
+MARK_UPDATED=""
+# mark_load <file>: MARK_STATE none (no file), invalid (not a mark init writes) or valid — MARK_ID and MARK_UPDATED (a JSON
+# number) set; status 1 only when jq fails on it.
+mark_load() {
+    local line
+    MARK_STATE=none MARK_ID="" MARK_UPDATED=""
+    exists "$1" || return 0
+    line="$(jq -R -s -r '(try fromjson catch null) as $m
+        | if ($m | type) == "object" and ($m.id | type) == "string" and ($m.id | test("^[^\\s]+$"))
+             and ($m.updatedAt | type) == "number"
+          then "valid \($m.id) \($m.updatedAt | tojson)" else "invalid" end' "$1" 2>/dev/null)" || return 1
+    case "$line" in
+        invalid) MARK_STATE=invalid ;;
+        "valid "?*" "?*)
+            MARK_STATE=valid
+            read -r _ MARK_ID MARK_UPDATED <<<"$line"
+            ;;
+        *) return 1 ;;
+    esac
 }
-# mark_write <file> <name> [<id>]: the whole mark at once (a temporary file, then mv).
+# mark_write <file> <name> <id> <updatedAt>: the whole mark at once (a temporary file, then mv).
 mark_write() {
     mkdir -p "$(dirname "$1")" 2>/dev/null \
-        && jq -nc --arg name "$2" --arg id "${3:-}" '{name: $name, id: (if $id == "" then null else $id end)}' >"$1.tmp" 2>/dev/null \
+        && jq -nc --arg name "$2" --arg id "$3" --argjson updated "$4" '{name: $name, id: $id, updatedAt: $updated}' >"$1.tmp" 2>/dev/null \
         && mv -f "$1.tmp" "$1"
 }
+# drop_mark <file>: the mark gone. One that cannot be removed proves nothing more than before: its id and updatedAt are
+# compared every time.
+drop_mark() { rm -f "$1" 2>/dev/null || true; }
 
 # init_automation <kind> <main> <name> <trigger> <where> [<recorder> <mark>]: the automation <kind> of the project in Orca,
-# from its template, never twice — on the listing in ORCA_LIST. An automation of that name stays as it is (only the one
-# of the mark is enabled once the recorder <recorder> is there); its settings that differ from the template are named, as
-# doctor names them, and change nothing else. A missing one is created — the coordinators' (with <recorder> and <mark>)
-# disabled while the recorder is missing — and counts only once the listing shows it.
+# from its template, never twice — on the listing in ORCA_LIST. An automation of that name stays as it is: only the one
+# the mark <mark> proves init created disabled and nobody changed since is enabled, once the recorder <recorder> is
+# there; its settings that differ from the template are named, as doctor names them, and change nothing else. A missing
+# one is created — the coordinators' (with <recorder> and <mark>) disabled while the recorder is missing, marked from
+# Orca's answer — and counts only once the listing shows it.
 init_automation() {
     local kind="$1" main="$2" name="$3" trigger="$4" where="$5" recorder="${6:-}" mark="${7:-}"
-    local settings auto id enabled problems ours=no i switched=0
+    local settings auto id enabled problems claim=none i switched=0 created="" updated=null markless="" unmarked=no line
     local -a words=()
     if ! aq_automation_words words "$KIT" "$kind" "$main" "$name" "$trigger" || ! settings="$(aq_automation_settings "${words[@]}")"; then
         die "Cannot read the template of the $kind automation in $KIT/templates: the kit copy is broken."
+    fi
+    MARK_STATE=none
+    if [ -n "$mark" ] && ! mark_load "$mark"; then
+        not_done "orca       «$name» — не проверена: отметка $(tilde "$mark") не прочитана (jq) — она сохранена, автоматизация не тронута; повторите agent-queue init"
+        return 0
     fi
     auto="$(automation_named "$ORCA_LIST" "$name")" || die "Cannot read the listing of the Orca automations (jq failed)."
     if [ -n "$auto" ]; then
@@ -318,34 +347,41 @@ init_automation() {
             || ! problems="$(aq_automation_problems "$auto" "$settings" "$where")"; then
             die "Cannot read the automation «$name» (jq failed)."
         fi
-        if [ -n "$mark" ] && mark_read "$mark" && { [ "$MARK_ID" = "$id" ] || { [ "$MARK_ID" = null ] && [ "$MARK_NAME" = "$name" ]; }; }; then
-            ours=yes
-            # Someone enabled it since: nothing of init's is left to do.
-            if [ "$enabled" = true ]; then
-                rm -f "$mark"
-                ours=no
-            elif [ "$MARK_ID" = null ]; then
-                mark_write "$mark" "$name" "$id" || true
+        # Init's own: the automation of the mark's id, disabled, with the updatedAt of init's create — untouched since.
+        if [ "$MARK_STATE" = valid ] && [ "$MARK_ID" = "$id" ]; then
+            if ! claim="$(jq -r --argjson t "$MARK_UPDATED" 'if .enabled == false and .updatedAt == $t then "ours" else "changed" end' <<<"$auto")" \
+                || { [ "$claim" != ours ] && [ "$claim" != changed ]; }; then
+                not_done "orca       «$name» — не проверена: отметка $(tilde "$mark") не сверена с автоматизацией (jq) — она сохранена, автоматизация не тронута; повторите agent-queue init"
+                return 0
             fi
         fi
-        if [ "$ours" = no ] && [ "$enabled" = true ]; then
+        [ "$claim" = ours ] || [ "$MARK_STATE" = none ] || drop_mark "$mark"
+        if [ "$enabled" = true ]; then
             printf 'orca       «%s» — уже есть\n' "$name"
-        elif [ "$ours" = no ]; then
-            printf 'orca       «%s» — уже есть, выключена — init её не включает; включить: orca automations edit %s --enabled\n' "$name" "$id"
+        elif [ "$claim" = changed ]; then
+            printf 'orca       «%s» — уже есть, выключена — init её не включает: её меняли после того, как init создал её выключенной; включить: orca automations edit %s --enabled --json\n' "$name" "$id"
+        elif [ "$claim" = none ]; then
+            printf 'orca       «%s» — уже есть, выключена — init её не включает; включить: orca automations edit %s --enabled --json\n' "$name" "$id"
         elif [ ! -f "$main/$recorder" ]; then
             printf 'orca       «%s» — уже есть, выключена до записи итога тестов %s (её создал выключенной init)\n' "$name" "$recorder"
             INIT_WAITS="$name"
-        elif orca_call 30 automations edit "$id" --enabled --json && orca_list \
-            && [ "$(jq -r --arg id "$id" '[.result.automations[] | select(.id == $id)] | first | .enabled == true' <<<"$ORCA_OUT")" = true ]; then
-            ORCA_LIST="$ORCA_OUT"
-            rm -f "$mark"
-            printf 'orca       «%s» — включена: запись итога тестов %s есть (её создал выключенной init)\n' "$name" "$recorder"
+        elif ! orca_call 30 automations edit "$id" --enabled --json; then
+            not_done "orca       «$name» — не включена: $ORCA_ERR; повторите agent-queue init"
         else
-            not_done "orca       «$name» — не включена: ${ORCA_ERR:-orca automations list не показывает её включённой}; повторите agent-queue init"
+            # Orca accepted the enable: init's right to it ends here, whatever the listing says next.
+            drop_mark "$mark"
+            if orca_list && [ "$(jq -r --arg id "$id" '[.result.automations[] | select(.id == $id)] | first | .enabled == true' <<<"$ORCA_OUT")" = true ]; then
+                ORCA_LIST="$ORCA_OUT"
+                printf 'orca       «%s» — включена: запись итога тестов %s есть (её создал выключенной init)\n' "$name" "$recorder"
+            else
+                not_done "orca       «$name» — включение не подтверждено: ${ORCA_ERR:-orca automations list не показывает её включённой} — проверьте orca automations list; init её больше не включает: orca automations edit $id --enabled --json"
+            fi
         fi
         [ -z "$problems" ] || printf 'orca       «%s» — расходится с шаблоном: %s — init её не меняет\n' "$name" "$problems"
         return 0
     fi
+    # No automation of that name: a mark proves nothing; a disabled create writes its own.
+    [ "$MARK_STATE" = none ] || drop_mark "$mark"
     if [ "$kind" = coordinators ] && [ ! -f "$main/$recorder" ]; then
         for i in "${!words[@]}"; do
             if [ "${words[i]}" = --enabled ]; then
@@ -354,37 +390,51 @@ init_automation() {
             fi
         done
         [ "$switched" = 1 ] || die "The template of the $kind automation has no single --enabled: the kit copy is broken."
-        # The mark comes first: an automation init creates disabled is never without it.
-        if ! mark_write "$mark" "$name"; then
-            not_done "orca       «$name» — не создана: не записана отметка $(tilde "$mark"); повторите agent-queue init"
-            return 0
-        fi
     fi
-    # A create Orca refused (or that did not answer) leaves no mark: an automation init cannot show it created stays the
-    # owner's to enable. One Orca answered ok keeps it until the listing shows the id.
     if ! orca_call 60 "${words[@]:1}" --json; then
-        [ "$switched" = 0 ] || rm -f "$mark"
         not_done "orca       «$name» — не создана: $ORCA_ERR; повторите agent-queue init"
         return 0
+    fi
+    # Orca's answer is the automation it made: its id, and the updatedAt the mark of one made disabled keeps.
+    if ! created="$(jq -r '.result.automation.id | if type == "string" and test("^[^\\s]+$") then . else "" end' <<<"$ORCA_OUT")" \
+        || ! updated="$(jq -c '.result.automation.updatedAt | if type == "number" then . else null end' <<<"$ORCA_OUT")"; then
+        die "Cannot read Orca's answer to the create of «$name» (jq failed)."
+    fi
+    if [ "$switched" = 1 ]; then
+        if [ -z "$created" ] || [ "$updated" = null ]; then
+            markless="Orca не вернула её id или время изменения"
+        elif ! mark_write "$mark" "$name" "$created" "$updated"; then
+            markless="не записана отметка $(tilde "$mark")"
+            unmarked=yes
+        fi
     fi
     if ! orca_list; then
         not_done "orca       «$name» — создание не подтверждено: orca automations list не прочитан ($ORCA_ERR); повторите agent-queue init"
         return 0
     fi
     ORCA_LIST="$ORCA_OUT"
-    auto="$(automation_named "$ORCA_LIST" "$name")" || die "Cannot read the listing of the Orca automations (jq failed)."
+    # The listing confirms the automation of Orca's answer: by its id when the answer has one, by the name otherwise.
+    if [ -n "$created" ]; then
+        auto="$(jq -c --arg id "$created" --arg n "$name" '[.result.automations[] | select(.id == $id and .name == $n)] | first // empty' <<<"$ORCA_LIST")" \
+            || die "Cannot read the listing of the Orca automations (jq failed)."
+    else
+        auto="$(automation_named "$ORCA_LIST" "$name")" || die "Cannot read the listing of the Orca automations (jq failed)."
+    fi
     if [ -z "$auto" ]; then
-        [ "$switched" = 0 ] || rm -f "$mark"
+        [ "$switched" = 0 ] || drop_mark "$mark"
         not_done "orca       «$name» — не создана: Orca ответила ok, но в orca automations list её нет; повторите agent-queue init"
-    elif [ "$switched" = 1 ]; then
-        id="$(jq -r '.id // ""' <<<"$auto")" || die "Cannot read the automation «$name» (jq failed)."
-        mark_write "$mark" "$name" "$id" \
-            || not_done "orca       «$name» — отметка $(tilde "$mark") не дописана; повторите agent-queue init"
+    elif [ "$switched" = 0 ]; then
+        printf 'orca       «%s» — создана, включена\n' "$name"
+    elif [ -z "$markless" ]; then
         printf 'orca       «%s» — создана выключенной: нет записи итога тестов %s; после неё — agent-queue init ещё раз, он её включит\n' \
             "$name" "$recorder"
         INIT_WAITS="$name"
     else
-        printf 'orca       «%s» — создана, включена\n' "$name"
+        id="$(jq -r '.id // ""' <<<"$auto")" || die "Cannot read the automation «$name» (jq failed)."
+        INIT_BY_HAND="orca automations edit $id --enabled --json: «$name» init создал выключенной, но сам её не включит"
+        line="orca       «$name» — создана выключенной: нет записи итога тестов $recorder; init её не включит ($markless) — после записи итога: orca automations edit $id --enabled --json"
+        # A mark that could not be written is a failure of init; an answer of Orca without the id or updatedAt is not.
+        if [ "$unmarked" = yes ]; then not_done "$line"; else printf '%s\n' "$line"; fi
     fi
 }
 
@@ -417,13 +467,6 @@ init_automations() {
         return 0
     fi
     ORCA_LIST="$ORCA_OUT"
-    # A mark of no automation of the listing marks nothing any more: its id is gone, or, its id still null, no automation
-    # has its name (an init stopped between writing it and its create). Kept, it would pass an automation of that name
-    # created later — enabled, then disabled by the owner — off as the one init created disabled.
-    if mark_read "$mark" && ! jq -e --arg id "$MARK_ID" --arg name "$MARK_NAME" \
-        '.result.automations | any(if $id == "null" then .name == $name else .id == $id end)' >/dev/null <<<"$ORCA_LIST"; then
-        rm -f "$mark"
-    fi
     init_automation coordinators "$main" "$name" "$trigger" "в конфиге" "$recorder" "$mark"
     init_automation driver "$main" "$driver" "$AQ_DRIVER_TRIGGER" "в шаблоне"
 }
@@ -544,6 +587,9 @@ cmd_init() {
     step=4
     if [ -n "$INIT_WAITS" ]; then
         printf '  4. после записи итога — agent-queue init ещё раз: он включит автоматизацию «%s», созданную выключенной\n' "$INIT_WAITS"
+        step=5
+    elif [ -n "$INIT_BY_HAND" ]; then
+        printf '  4. после записи итога — %s\n' "$INIT_BY_HAND"
         step=5
     fi
     printf '  %s. agent-queue doctor\n' "$step"
