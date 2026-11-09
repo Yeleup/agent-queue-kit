@@ -20,6 +20,9 @@
 #                  config, templates/orca-automation.txt) and the driver's of the autopilot «<project>: автопилот»
 #                  (templates/orca-autopilot.txt), created only after `orca status` finds Orca reachable and
 #                  `orca automations list` has no automation of that name, and counted only once the listing shows them.
+#                  A name Orca would store otherwise — blanks at its ends, which Orca trims — is never created (init
+#                  would not find it by that name and would create one more on every repeat): named, and exit 1; the
+#                  owner fixes automation.name of the config.
 #                  The coordinators' one is created disabled while tests.recorder of the config is missing from the main
 #                  checkout, with the mark <cache_dir>/automation-disabled-by-init ({"name", "id", "updatedAt"} from
 #                  Orca's answer to that create); a later init enables it once the recorder is there — only that very
@@ -29,9 +32,10 @@
 #                  agent-queue-watchdog@<escaped main>.timer is enabled and started (systemctl --user enable --now) after
 #                  the automations, from the units install copied; one enabled and active already is left alone. It
 #                  commits nothing. What it could not do — the labels, Orca unreachable or without its CLI, a create or
-#                  enable that failed or was not confirmed, a mark jq cannot read, systemctl --user not working, no
-#                  units — is named, the rest is done, and it exits 1; a repeat finishes it (a disabled automation it
-#                  could not mark is the owner's to enable: the line names the command). Exit 0 or 1.
+#                  enable that failed or was not confirmed, a name with blanks at its ends, a mark jq cannot read,
+#                  systemctl --user not working, no units — is named, the rest is done, and it exits 1; a repeat
+#                  finishes it (a disabled automation it could not mark is the owner's to enable: the line names the
+#                  command; a name with blanks at its ends the owner fixes first). Exit 0 or 1.
 #   doctor [--all] changes nothing; one line per check: «ок», «!!» (to fix) or «--» (not applicable). --all: every project
 #                  of the projects file, one line «ещё на своей копии» for a project without a config; the kit and the
 #                  machine (what install names under «Не хватает:», a «!!» line each) once. The automations are
@@ -136,6 +140,19 @@ orca_state() {
 # there is none; status 1 when the listing cannot be read.
 automation_named() {
     jq -c --arg n "$2" '[.result.automations[] | select(.name == $n)] | first // empty' <<<"$1"
+}
+
+# orca_keeps_name <name>: «yes» when Orca stores that name of an automation as it is, «no» when it would change it —
+# Orca trims a name as JavaScript's trim() does (these characters dropped at either end; a name of nothing else becomes
+# «Untitled automation»); status 1 when jq fails.
+orca_keeps_name() {
+    local out
+    out="$(jq -rn --arg n "$1" '"[\u0009-\u000d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]" as $c
+        | if ($n | test("\\A" + $c) or test($c + "\\z")) then "no" else "yes" end' 2>/dev/null)" || return 1
+    case "$out" in
+        yes | no) printf '%s\n' "$out" ;;
+        *) return 1 ;;
+    esac
 }
 
 # automation_settings <kind> <main> <name> <trigger>: the settings of the template of that automation (coordinators |
@@ -331,7 +348,7 @@ drop_mark() { rm -f "$1" 2>/dev/null || true; }
 # Orca's answer — and counts only once the listing shows it.
 init_automation() {
     local kind="$1" main="$2" name="$3" trigger="$4" where="$5" recorder="${6:-}" mark="${7:-}"
-    local settings auto id enabled problems claim=none i switched=0 created="" updated=null markless="" unmarked=no line
+    local settings auto id enabled problems claim=none i switched=0 created="" updated=null markless="" unmarked=no line kept
     local -a words=()
     if ! aq_automation_words words "$KIT" "$kind" "$main" "$name" "$trigger" || ! settings="$(aq_automation_settings "${words[@]}")"; then
         die "Cannot read the template of the $kind automation in $KIT/templates: the kit copy is broken."
@@ -380,7 +397,18 @@ init_automation() {
         [ -z "$problems" ] || printf 'orca       «%s» — расходится с шаблоном: %s — init её не меняет\n' "$name" "$problems"
         return 0
     fi
-    # No automation of that name: a mark proves nothing; a disabled create writes its own.
+    # No automation of that name. One Orca would store under another name (blanks at its ends: Orca trims them) is not
+    # created — init would never find it by its name, and every repeat would create one more —: the owner fixes the
+    # name.
+    if ! kept="$(orca_keeps_name "$name")"; then
+        not_done "orca       «$name» — не создана: имя не проверено (jq); повторите agent-queue init"
+        return 0
+    fi
+    if [ "$kept" = no ]; then
+        not_done "orca       «$name» — не создана: в имени пробелы по краям — Orca их обрезает, init не нашёл бы её по этому имени и создавал бы снова при каждом повторе; уберите их в $([ "$kind" = driver ] && echo project || echo automation.name) файла .agent-queue/config.json и повторите agent-queue init"
+        return 0
+    fi
+    # A mark proves nothing here; a disabled create writes its own.
     [ "$MARK_STATE" = none ] || drop_mark "$mark"
     if [ "$kind" = coordinators ] && [ ! -f "$main/$recorder" ]; then
         for i in "${!words[@]}"; do

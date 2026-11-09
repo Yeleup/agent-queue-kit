@@ -70,13 +70,14 @@ cat >"$SHIM" <<'EOF'
 # Fake Orca CLI. Every call: its arguments, shell-quoted, as one line of $FAKE/orca.calls. status: reachable unless
 # $FAKE/orca-down. The automations live in $FAKE/automations.json, as `automations list --json` prints them (none at
 # first); $FAKE/orca-list-fail makes the listing fail. create (only with --json) adds one in Orca's shape, id auto-<n>,
-# createdAt and updatedAt the time of the create, and answers it, as Orca does; with $FAKE/orca-create-fail it answers
-# Orca's error with the message in that file and exit 1, with $FAKE/orca-create-lost it answers ok and keeps nothing,
-# with $FAKE/orca-create-notok it answers ok false with exit 0, with $FAKE/orca-create-no-updated it keeps and answers
-# one without createdAt and updatedAt. edit <id> --enabled|--disabled --json switches it and, as Orca does on every
-# change, sets its updatedAt to the time of the edit; with $FAKE/orca-edit-fail it answers Orca's error with the message
-# in that file and exit 1, changing nothing; after an edit with $FAKE/orca-list-fail-after-edit the listing fails. The
-# time is a clock of the fake: one millisecond more for every create and edit.
+# createdAt and updatedAt the time of the create, its name trimmed as Orca trims it (JavaScript's trim(): blanks, tabs,
+# no-break spaces… at its ends; nothing left — «Untitled automation»), and answers it; with $FAKE/orca-create-fail it
+# answers Orca's error with the message in that file and exit 1, with $FAKE/orca-create-lost it answers ok and keeps
+# nothing, with $FAKE/orca-create-notok it answers ok false with exit 0, with $FAKE/orca-create-no-updated it keeps and
+# answers one without createdAt and updatedAt. edit <id> --enabled|--disabled --json switches it and, as Orca does on
+# every change, sets its updatedAt to the time of the edit; with $FAKE/orca-edit-fail it answers Orca's error with the
+# message in that file and exit 1, changing nothing; after an edit with $FAKE/orca-list-fail-after-edit the listing
+# fails. The time is a clock of the fake: one millisecond more for every create and edit.
 set -euo pipefail
 { printf '%q ' "$@"; printf '\n'; } >>"$FAKE/orca.calls"
 store="$FAKE/automations.json"
@@ -129,7 +130,9 @@ case "${1:-} ${2:-}" in
         auto="$(jq -nc --arg id "auto-$n" --arg name "$name" --arg prompt "$prompt" --arg pre "$precheck" --arg agent "$provider" \
             --arg path "${workspace#path:}" --arg mode "$mode" --argjson fresh "$fresh" --arg rrule "$trigger" --argjson on "$on" \
             --argjson now "$(tick)" --argjson stamp "$([ -f "$FAKE/orca-create-no-updated" ] && echo false || echo true)" '
-            {id: $id, name: $name, prompt: $prompt, precheck: {command: $pre, timeoutSeconds: 60}, agentId: $agent,
+            "[\u0009-\u000d \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]" as $blank
+            | {id: $id, name: ($name | sub("\\A" + $blank + "+"; "") | sub($blank + "+\\z"; "") | if . == "" then "Untitled automation" else . end),
+             prompt: $prompt, precheck: {command: $pre, timeoutSeconds: 60}, agentId: $agent,
              runContext: {kind: "workspace-run", path: $path}, workspaceMode: $mode, workspaceId: "repo-1::\($path)",
              reuseSession: ($fresh | not), rrule: $rrule, enabled: $on}
             + (if $stamp then {createdAt: $now, updatedAt: $now} else {} end)')"
@@ -774,6 +777,33 @@ same "1 false no" "$CODE $(auto "shop-w: очередь агентов" '.[0].en
     "the mark cannot be written: exit 1, the automation created disabled, no mark ($(said))"
 check "… named with the command that enables it" \
     contains "$OUT" "«shop-w: очередь агентов» — создана выключенной: нет записи итога тестов docker/test-result.sh; init её не включит (не записана отметка ~/.cache/agent-queue-kit/shop-w/automation-disabled-by-init) — после записи итога: orca automations edit $A_W --enabled --json"
+
+# Orca stores an automation's name trimmed (JavaScript's trim(): blanks, no-break spaces… at its ends — tabs and line
+# breaks the config refuses anyway; a name of nothing else becomes «Untitled automation»). automation.name with such
+# characters at its ends is never created — init would not find it by that name and would create one more on every run
+# —: exit 1 with the reason, the driver's automation and the timer done all the same; a repeat the same, never a second
+# automation, none enabled by mistake.
+for i in 0 1 2 3; do
+    E="$T/shop-e$i"
+    fresh_project "$E" "acme/shop-e$i"
+    mkdir -p "$E/.agent-queue" "$E/docker"
+    jq -n --argjson i "$i" '{version: 1, project: "shop-e\($i)", repo: "acme/shop-e\($i)", base_branch: "master",
+        tests: {full: "make test"}, data_rule: "No real data.",
+        automation: {name: (["shop-e\($i): очередь ", "  shop-e\($i): очередь", "shop-e\($i): очередь\u00a0", "   "][$i]),
+            trigger: "*/5 * * * *"}}' >"$E/.agent-queue/config.json"
+    cp "$KIT_ROOT/reference/test-result.sh" "$E/docker/test-result.sh"
+    # shellcheck disable=SC2034 # read by the eval in check
+    ename="$(jq -r .automation.name "$E/.agent-queue/config.json")"
+    init_in "$E"
+    first="$CODE $(orca_calls create)"
+    check "automation.name $(jq -c .automation.name "$E/.agent-queue/config.json"): named with the reason, the timer done ($(said))" \
+        eval 'contains "$OUT" "«$ename» — не создана: в имени пробелы по краям — Orca их обрезает" && contains "$OUT" "«shop-e$i: автопилот» — создана, включена" && contains "$OUT" "сторож     agent-queue-watchdog@"'
+    init_in "$E"
+    same "1 1 1 0 0 1" \
+        "$first $CODE $(orca_calls create) $(jq --arg p "shop-e$i: очередь" '[.result.automations[] | select((.name | contains($p)) or .name == "Untitled automation")] | length' "$FAKE/automations.json") $(auto "shop-e$i: автопилот" length)" \
+        "… init twice: exit 1 and only the driver's create, then exit 1 and none; no coordinators' automation in Orca, the driver once ($(said))"
+    PROJECTS_DONE+=("$E")
+done
 
 # systemd: a user manager that cannot be reached, and units that are not installed.
 S="$T/shop-s"
