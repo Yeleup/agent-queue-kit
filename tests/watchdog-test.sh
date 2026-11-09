@@ -11,8 +11,9 @@
 #
 #   bash tests/watchdog-test.sh
 #
-# Fake gh, orca and notify-send go first in PATH of a temporary directory (HOME points there too, so neither the
-# real gh nor the Orca CLI shim can be reached); the real agent-queue runs against the fake gh in a throw-away project
+# Fake gh and notify-send go first in PATH of a temporary directory, HOME points there too, and the fake Orca CLI is
+# the shim in that HOME (~/.config/orca/linux-orca-cli-shim/orca) — neither the real gh nor the real Orca CLI can be
+# reached; the real agent-queue runs against the fake gh in a throw-away project
 # with a config. The clock is WATCHDOG_NOW, the state lives in a temporary WATCHDOG_STATE_DIR. Exit 0 when every check
 # passes.
 set -euo pipefail
@@ -132,7 +133,10 @@ case "$command" in
 esac
 EOF
 
-cat >"$T/bin/orca" <<'EOF'
+# The Orca CLI is the shim Orca puts into ~/.config/orca/linux-orca-cli-shim: the watchdog runs no other `orca`.
+SHIM="$T/home/.config/orca/linux-orca-cli-shim/orca"
+mkdir -p "$(dirname "$SHIM")"
+cat >"$SHIM" <<'EOF'
 #!/usr/bin/env bash
 # Fake Orca CLI: status, automations list and runs from $FAKE_DIR; $FAKE_DIR/orca-down makes every call fail.
 set -euo pipefail
@@ -162,7 +166,7 @@ EOF
 # jq of every run: the real one, failing (exit 5) on a program that holds the text of $FAKE_DIR/jq-fail while it exists.
 printf '#!/usr/bin/env bash\nif [ -f "$FAKE_DIR/jq-fail" ] && [[ "$*" == *"$(cat "$FAKE_DIR/jq-fail")"* ]]; then\n    echo "jq: error (fake)" >&2\n    exit 5\nfi\nexec %s "$@"\n' \
     "$(command -v jq)" >"$T/bin/jq"
-chmod +x "$T/bin/gh" "$T/bin/orca" "$T/bin/notify-send" "$T/bin/jq"
+chmod +x "$T/bin/gh" "$SHIM" "$T/bin/notify-send" "$T/bin/jq"
 
 # --- fixtures ----------------------------------------------------------------------------------------------
 
@@ -781,6 +785,20 @@ status=0
     >/dev/null 2>"$T/watchdog.err" || status=$?
 if [ "$status" = 1 ] && grep -q 'missing tools: notify-send' "$T/watchdog.err"; then pass "no notify-send: exit 1 naming it"; else
     fail "no notify-send: exit $status, $(cat "$T/watchdog.err")"; fi
+
+echo "# no Orca CLI: Orca counts as unreachable, and the system's orca (GNOME's screen reader) is never run"
+mv "$SHIM" "$T/shim.away"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$FAKE_DIR/bare-orca"\n' >"$T/bin/orca"
+chmod +x "$T/bin/orca"
+issues "$(issue 501 agent,agent:in-progress -60 26990)"
+status=0
+(cd / && env -i HOME="$T/home" PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" FAKE_DIR="$FAKE" LANG="${LANG:-C.UTF-8}" \
+    WATCHDOG_STATE_DIR="$T/state-noshim" WATCHDOG_NOW="$((BASE + 27000))" bash "$AQ" watchdog "$MAIN") 2>"$T/watchdog.err" || status=$?
+same 0 "$status" "no Orca CLI: the check runs ($(cat "$T/watchdog.err"))"
+expect 1 "Orca недоступна" "no Orca CLI with an issue in progress: Orca unreachable, one notification"
+same no "$([ -e "$FAKE/bare-orca" ] && echo yes || echo no)" "… and the orca found on PATH never ran"
+rm "$T/bin/orca"
+mv "$T/shim.away" "$SHIM"
 
 echo "# bookkeeping"
 if [ ! -s "$FAKE/unexpected" ]; then

@@ -1,12 +1,12 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154,SC2153 # REPO, BASE, CACHE_DIR, OWNER, the labels and the jq definitions are set by lib/queue.sh
 # The driver of the autopilot of an MVP (docs/autopilot.md, «Драйвер»; one run of it: skill/agent-queue/references/
-# autopilot-driver.md). The Orca automation «<project>: автопилот» (templates/orca-autopilot.txt, printed by
-# `autopilot automation`) starts a driver in the main checkout every 30 minutes when `autopilot has-work` finds work for
-# it. The driver holds the lease of the MVP issue, finishes the step a crashed driver left unfinished, splits the tasks
-# handed over to splitting (agent:split), posts the daily summary and starts the acceptance step; it writes and merges
-# no code. lib/queue.sh sources this file and dispatches `agent-queue autopilot <subcommand>` here; the helpers
-# (issue_rest, comment_once, owner_issues, plan_jq, mvp_status, decision_text, …) are its.
+# autopilot-driver.md). The Orca automation «<project>: автопилот» (templates/orca-autopilot.txt; `agent-queue init`
+# creates it, `autopilot automation` prints the same command) starts a driver in the main checkout every 30 minutes when
+# `autopilot has-work` finds work for it. The driver holds the lease of the MVP issue, finishes the step a crashed
+# driver left unfinished, splits the tasks handed over to splitting (agent:split), posts the daily summary and starts
+# the acceptance step; it writes and merges no code. lib/queue.sh sources this file and dispatches `agent-queue autopilot
+# <subcommand>` here; the helpers (issue_rest, comment_once, owner_issues, plan_jq, mvp_status, decision_text, …) are its.
 #
 #   autopilot has-work                exit 0 if an open MVP issue of the owner with agent:mvp and agent:autopilot —
 #                                     not blocked, its lease not held by a running driver — has work for the driver
@@ -54,7 +54,8 @@
 #                                     hand an MVP issue or a task of an MVP over to the owner: the reason as a comment
 #                                     (once), the label agent:blocked, agent:split and agent:in-progress removed; JSON
 #                                     {issue, comment}; exit 4 for an issue that is neither
-#   autopilot automation              print the command that creates the driver's automation «<project>: автопилот»
+#   autopilot automation              print the command that creates the driver's automation «<project>: автопилот» —
+#                                     the one `agent-queue init` runs (both fill the template in lib/automation.sh)
 #   autopilot worktree <mvp-issue> [--remove]
 #                                     the driver's worktree of the acceptance of #E, <cache_dir>/autopilot/
 #                                     acceptance-<E>: one an earlier run left removed, a new one detached at a
@@ -121,8 +122,6 @@ DRIVER_SUMMARY_PREFIX='🤖 Сводка автопилота'
 # Fable splits a task into so many parts.
 DRIVER_PARTS_MIN=2
 DRIVER_PARTS_MAX=3
-# The schedule of the driver's automation.
-DRIVER_TRIGGER='*/30 * * * *'
 DRIVER_KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 # jq definitions of the driver, run after JQ_DEFS, PLAN_JQ and LIMITS_JQ (plan_jq; AUTOPILOT_JQ where named).
@@ -1046,21 +1045,18 @@ cmd_autopilot_block() {
     jq -c -n --argjson issue "$number" --arg comment "$comment" '{issue: $issue, comment: $comment}'
 }
 
-# shell_word <text>: the text as one word of the shell, in single quotes.
-shell_word() {
-    local s="${1//\'/\'\\\'\'}"
-    printf "'%s'" "$s"
-}
-
+# The command is the one `agent-queue init` runs: both fill the template in lib/automation.sh, never a copy of it.
 cmd_autopilot_automation() {
-    local template="$DRIVER_KIT/templates/orca-autopilot.txt" name trigger main
+    local template="$DRIVER_KIT/templates/orca-autopilot.txt" text
     [ "$#" -eq 0 ] || die "usage: agent-queue autopilot automation"
     [ -f "$template" ] && [ -r "$template" ] || die "$template is missing or unreadable: the kit copy is incomplete."
-    name="$(shell_word "$AQ_PROJECT: автопилот")"
-    trigger="$(shell_word "$DRIVER_TRIGGER")"
-    main="$(shell_word "$AQ_MAIN")"
-    jq -Rjs --arg name "$name" --arg trigger "$trigger" --arg main "$main" \
-        'gsub("\\{\\{name\\}\\}"; $name) | gsub("\\{\\{trigger\\}\\}"; $trigger) | gsub("\\{\\{main\\}\\}"; $main)' "$template"
+    # shellcheck source=lib/config.sh
+    . "$DRIVER_KIT/lib/config.sh" || die "Cannot read $DRIVER_KIT/lib/config.sh: the kit copy is incomplete."
+    # shellcheck source=lib/automation.sh
+    . "$DRIVER_KIT/lib/automation.sh" || die "Cannot read $DRIVER_KIT/lib/automation.sh: the kit copy is incomplete."
+    text="$(aq_automation_text "$DRIVER_KIT" driver "$AQ_MAIN" "$(aq_driver_name "$AQ_PROJECT")" "$AQ_DRIVER_TRIGGER")" \
+        || die "Cannot fill $template."
+    printf '%s\n' "$text"
 }
 
 # --- the acceptance of an MVP (docs/autopilot.md, «Приёмка») -----------------------------------------------------

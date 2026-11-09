@@ -135,7 +135,7 @@ Then `worktree_cleanup` of the config (SKILL step 8). Remove every worktree a fa
 
 ## Scheduler
 
-An Orca automation starts a fresh coordinator in the main checkout on the config's `automation.trigger` when the queue has work (`agent-queue init` prints this command with the project's values; `agent-queue doctor` checks it):
+An Orca automation starts a fresh coordinator in the main checkout on the config's `automation.trigger` when the queue has work. `agent-queue init` creates it with this command, from `templates/orca-automation.txt` with the project's values — disabled while the test recorder is missing, enabled by a repeated init once it is there — together with the driver's automation of the autopilot and the watchdog timer; `agent-queue doctor` checks it:
 
 ```bash
 orca automations create --name "<automation.name>" --trigger "<automation.trigger>" --provider claude \

@@ -42,7 +42,9 @@
 # <cache_dir>/watchdog of the project). Other environment: WATCHDOG_AUTOMATION_NAME (default automation.name of the
 # config), WATCHDOG_NOW (epoch seconds instead of the clock; for tests).
 #
-# Requires bash, git, gh (authenticated), jq, flock, timeout, notify-send; the Orca CLI for the Orca checks.
+# Requires bash, git, gh (authenticated), jq, flock, timeout, notify-send; the Orca CLI for the Orca checks — the shim Orca
+# puts into ~/.config/orca/linux-orca-cli-shim, never another `orca` (on Linux the system's one is GNOME's screen reader):
+# without it Orca counts as unreachable.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -138,10 +140,11 @@ signal() {
     esac
 }
 
+ORCA_CLI="$HOME/.config/orca/linux-orca-cli-shim/orca"
 ORCA_REACHABLE=no
 check_orca() {
     local out
-    if out="$(timeout 20 orca status --json 2>/dev/null)" && jq -e '.result.runtime.reachable == true' >/dev/null 2>&1 <<<"$out"; then
+    if out="$(timeout 20 "$ORCA_CLI" status --json 2>/dev/null)" && jq -e '.result.runtime.reachable == true' >/dev/null 2>&1 <<<"$out"; then
         ORCA_REACHABLE=yes
     fi
 }
@@ -243,7 +246,7 @@ AUTOMATION_SUMMARY="?"
 check_automation() {
     local list runs latest kind run repair
     [ "$ORCA_REACHABLE" = yes ] || return 0
-    if ! list="$(timeout 20 orca automations list --json 2>/dev/null)" || ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$list"; then
+    if ! list="$(timeout 20 "$ORCA_CLI" automations list --json 2>/dev/null)" || ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$list"; then
         log "ОШИБКА: orca automations list не ответил"
         return 0
     fi
@@ -253,10 +256,10 @@ check_automation() {
         AUTOMATION_SUMMARY="не найдена"
         AUTOMATION_HOLDS=yes
         AUTOMATION_TITLE="Автоматизация очереди не найдена"
-        AUTOMATION_BODY="В orca automations list нет «$AUTOMATION_NAME»: координаторы не запускаются. Команду создания печатает agent-queue init, проверка — agent-queue doctor."
+        AUTOMATION_BODY="В orca automations list нет «$AUTOMATION_NAME»: координаторы не запускаются. Её создаёт agent-queue init (повторите его в основном чекауте), проверка — agent-queue doctor."
         return 0
     fi
-    if ! runs="$(timeout 20 orca automations runs --id "$AUTOMATION_ID" --limit 10 --json 2>/dev/null)" \
+    if ! runs="$(timeout 20 "$ORCA_CLI" automations runs --id "$AUTOMATION_ID" --limit 10 --json 2>/dev/null)" \
         || ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$runs"; then
         log "ОШИБКА: orca automations runs --id $AUTOMATION_ID не ответил"
         return 0

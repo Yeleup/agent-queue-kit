@@ -1,6 +1,6 @@
 # The queue watchdog of one project (agent-queue watchdog), one check. The instance is the main checkout's path, escaped:
 #   agent-queue-watchdog@$(systemd-escape --path <main checkout>).service
-# Installed by agent-queue install (copied into ~/.config/systemd/user/), enabled per project by the owner:
+# Installed by agent-queue install (copied into ~/.config/systemd/user/), enabled per project by agent-queue init:
 #   systemctl --user enable --now "agent-queue-watchdog@$(systemd-escape --path <main checkout>).timer"
 [Unit]
 Description=Сторож очереди агентов (%f)
