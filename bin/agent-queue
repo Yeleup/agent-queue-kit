@@ -23,14 +23,14 @@
 #   agent-queue review-doc --request <file> --dir <folder> [options] [<document> [image...]]
 #                                        a Codex review of a document before the owner sees it (lib/review-doc.sh):
 #                                        codex exec, read-only, in the main checkout; with --pages a mock-up too, with
-#                                        --dir the .md files and the mock-up of a folder of the project, in a headless
-#                                        browser of the run (npx @playwright/mcp) on a local copy served by python3;
-#                                        needs no config
+#                                        --dir the .md files and the mock-up of a folder of the project, in Orca's
+#                                        built-in browser (the Orca CLI: ORCA_CLI_COMMAND, otherwise orca-ide) on a copy
+#                                        opened as file://; needs no config
 #   agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>
 #                                        the Codex acceptance of an MVP (lib/review-app.sh): the stand of autopilot.app
-#                                        of the config started in <checkout>, codex exec read-only there with the review
-#                                        browser of review-doc --pages, which reaches the stand, the mock-up and the
-#                                        specification of docs/mvp/; the stand and the browser stopped at the end
+#                                        of the config started in <checkout>, codex exec there with Orca's browser, as
+#                                        review-doc --pages: the stand, the mock-up and the specification of docs/mvp/;
+#                                        the stand stopped and the tabs and profile of the run closed at the end
 #   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
 #                                        replaced (JSON); with a dotted key such as tests.full only that value
 #   agent-queue version                  the kit version this command runs and its directory
@@ -115,6 +115,10 @@ export PATH GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 #   setup               install, init, doctor                          rules, config       those commands
 #   review-doc          review-doc without --pages and --dir           review-doc-browser  review-doc --pages | --dir
 #   review-app          review-app
+# Orca's browser of review-doc --pages | --dir and review-app is driven by the Orca CLI as lib/review-browser.sh finds
+# it: ORCA_CLI_COMMAND when it is set (in an Orca terminal, an absolute path), otherwise orca-ide, never a bare orca. In
+# the lists it is the word <orca-cli>, which tool_path turns into that path: one tool, whatever the path holds (a space
+# too), so a list stays words.
 declare -A COMMAND_TOOLS=(
     [queue]="git gh jq flock tar"
     [watchdog]="git gh jq flock tar timeout notify-send"
@@ -122,18 +126,29 @@ declare -A COMMAND_TOOLS=(
     [rules]="git jq"
     [config]="git jq"
     [review-doc]="git codex timeout"
-    [review-doc-browser]="git codex timeout npx python3 jq"
-    [review-app]="git codex timeout npx python3 jq"
+    [review-doc-browser]="git codex timeout jq <orca-cli>"
+    [review-app]="git codex timeout jq <orca-cli>"
 )
+
+# tool_path <tool>: the tool of a list as require_tools and install look for it — the Orca CLI for <orca-cli>.
+tool_path() {
+    if [ "$1" = "<orca-cli>" ]; then
+        printf '%s\n' "${ORCA_CLI_COMMAND:-orca-ide}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
 
 # require_tools <key>: the tools of COMMAND_TOOLS[<key>] are on PATH, or the command ends naming the missing ones.
 require_tools() {
-    local tool missing="" needed="${COMMAND_TOOLS[$1]:-}"
+    local tool path missing="" shown="" needed="${COMMAND_TOOLS[$1]:-}"
     [ -n "$needed" ] || fail "no tool list $1 in bin/agent-queue."
     for tool in $needed; do
-        command -v "$tool" >/dev/null 2>&1 || missing+=" $tool"
+        path="$(tool_path "$tool")"
+        shown+="${shown:+ }$path"
+        command -v "$path" >/dev/null 2>&1 || missing+=" $path"
     done
-    [ -z "$missing" ] || fail "missing tools:$missing (this command needs: $needed)."
+    [ -z "$missing" ] || fail "missing tools:$missing (this command needs: $shown)."
 }
 
 MAIN=""
@@ -245,11 +260,11 @@ agent-queue — очередь агентов проекта (README.md кита
   agent-queue review-doc --request <file> [--changed <file>] [--previous <file> [--answers <file>]]
               [--output <file>] [--timeout <seconds>] <document> [image...]   ревью документа Codex до показа владельцу
   agent-queue review-doc --request <file> --pages <dir> [те же опции] [<document> [image...]]
-                                                         макет (холст Design, страница-артефакт) — Codex в браузере
+                                                         макет (холст Design, страница-артефакт) — Codex в браузере Orca
   agent-queue review-doc --request <file> --dir <folder> [те же опции] [<document> [image...]]
-                                                         .md папки проекта и её макет maket/ (docs/mvp) — Codex в браузере
+                                                         .md папки проекта и её макет maket/ (docs/mvp) — Codex в браузере Orca
   agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>
-                                                         приёмка MVP Codex в браузере на стенде (autopilot.app конфига)
+                                                         приёмка MVP Codex в браузере Orca на стенде (autopilot.app конфига)
   agent-queue config [<key>]
   agent-queue version
   agent-queue <команда> --help    справка команды (или -h, на любом месте); команда при этом ничего не делает
@@ -314,10 +329,12 @@ case "$COMMAND" in
         require_tools setup
         [ -f "$KIT/lib/setup.sh" ] && [ -r "$KIT/lib/setup.sh" ] || fail "$KIT/lib/setup.sh is missing or unreadable."
         AQ_KIT="$KIT"
-        # The tool lists of every command, one «<key> <tool>...» line each: what install and doctor check the machine for.
+        # The tool lists of every command, one «<key> <tool>...» line each: what install and doctor check the machine for;
+        # AQ_ORCA_CLI is the Orca CLI their word <orca-cli> stands for (tool_path).
         AQ_COMMAND_TOOLS="$(for key in "${!COMMAND_TOOLS[@]}"; do printf '%s %s\n' "$key" "${COMMAND_TOOLS[$key]}"; done | sort)" \
             || fail "cannot list the tools of the commands."
-        export AQ_KIT AQ_COMMAND_TOOLS
+        AQ_ORCA_CLI="$(tool_path "<orca-cli>")" || fail "cannot name the Orca CLI of the review commands."
+        export AQ_KIT AQ_COMMAND_TOOLS AQ_ORCA_CLI
         set +e
         shopt -s execfail
         exec "$BASH" "$KIT/lib/setup.sh" "$@"
@@ -336,8 +353,9 @@ case "$COMMAND" in
         ;;
     review-doc)
         answer_help "$@"
-        # --pages <dir> and --dir <folder> need the review browser (npx), the local server (python3) and jq as well;
-        # without them the command needs only these three. The options are read as lib/review-doc.sh reads them: an option with a value
+        # --pages <dir> and --dir <folder> need Orca's browser — the Orca CLI, ORCA_CLI_COMMAND when it is set,
+        # otherwise orca-ide, never a bare orca — and jq as well (review-doc-browser); without them the command needs
+        # only the tools of review-doc. The options are read as lib/review-doc.sh reads them: an option with a value
         # takes the next argument, whatever it is (a file named --pages or --); a standalone `--` ends the options, and
         # so do an option without its value and an unknown one, which the command refuses.
         browser=no

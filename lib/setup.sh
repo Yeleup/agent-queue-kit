@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # agent-queue install | init | doctor [--all] — setting up the kit and a project, and checking both. Run through
-# bin/agent-queue (it sets PATH and passes AQ_KIT, the kit this command runs from, and AQ_COMMAND_TOOLS, the tool lists
-# of its commands). None of them needs a project's config to start; init creates one, doctor reports a missing one. -h
-# or --help never reaches this script: bin/agent-queue prints the command's help (lib/help.sh) and runs nothing.
+# bin/agent-queue (it sets PATH and passes AQ_KIT, the kit this command runs from, AQ_COMMAND_TOOLS, the tool lists of
+# its commands, and AQ_ORCA_CLI, the Orca CLI their word <orca-cli> stands for). None of them needs a project's config to
+# start; init creates one, doctor reports a missing one. -h or --help never reaches this script: bin/agent-queue prints
+# the command's help (lib/help.sh) and runs nothing.
 #
 #   install        links ~/.local/bin/agent-queue → current/bin/agent-queue and each skill of SKILLS,
 #                  ~/.claude/skills/<skill> → current/skill/<skill>, of the activated version (bin/activate): the
@@ -177,15 +178,18 @@ command_label() {
 
 # machine_missing: what this machine lacks for the kit and the queue, one «<what><TAB><why>» line each, nothing when all
 # is there: the tools of every command (the lists of bin/agent-queue in AQ_COMMAND_TOOLS — the lists its require_tools
-# checks, never a list of its own), the agents codex and claude, the login of gh and a reachable Orca. install prints it
-# under «Не хватает:», doctor as «!!» lines.
+# checks, never a list of its own; their word <orca-cli> is the Orca CLI AQ_ORCA_CLI, one tool whatever its path holds;
+# a tool given as a path, such as the Orca CLI of ORCA_CLI_COMMAND, is named as a file that is not there), the agents
+# codex and claude, the login of gh and a reachable Orca. install prints it under «Не хватает:», doctor as «!!» lines.
 machine_missing() {
-    local lists="${AQ_COMMAND_TOOLS:?run through agent-queue}" key tools tool agent
+    local lists="${AQ_COMMAND_TOOLS:?run through agent-queue}" orca="${AQ_ORCA_CLI:?run through agent-queue}" key tools
+    local tool agent
     local -A uses=()
     local -a order=()
     while read -r key tools; do
         [ -n "$key" ] || continue
         for tool in $tools; do
+            [ "$tool" != "<orca-cli>" ] || tool="$orca"
             [ -n "${uses[$tool]+set}" ] || order+=("$tool")
             uses[$tool]+="${uses[$tool]:+, }$(command_label "$key")"
         done
@@ -196,7 +200,11 @@ machine_missing() {
         uses[$tool]+="${uses[$tool]:+, }${agent#*|}"
     done
     for tool in "${order[@]}"; do
-        command -v "$tool" >/dev/null 2>&1 || printf '%s\tнет в PATH, нужен для: %s\n' "$tool" "${uses[$tool]}"
+        command -v "$tool" >/dev/null 2>&1 && continue
+        case "$tool" in
+            */*) printf '%s\tнет такого исполняемого файла, нужен для: %s\n' "$(tilde "$tool")" "${uses[$tool]}" ;;
+            *) printf '%s\tнет в PATH, нужен для: %s\n' "$tool" "${uses[$tool]}" ;;
+        esac
     done
     if command -v gh >/dev/null 2>&1 && ! limited 30 gh auth status >/dev/null 2>&1; then
         printf 'gh auth status\tgh не вошёл в GitHub (или GitHub не ответил): gh auth login\n'

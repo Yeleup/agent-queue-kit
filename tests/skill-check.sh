@@ -10,8 +10,8 @@
 # question blocks, the review with Fable, the first and the last task, the four answers of the launch question, the
 # task-rules line under the merge lock) and pushes only mvp/spec and that line, and its templates templates/mvp/ exist
 # with the sections it names; the ТЗ with its screens in words comes first and no HTML mock-up before the design, then
-# «ТЗ: утверждаю», the design — one board page maket/index.html, the only file of maket/, loading only from the hosts
-# the review browser lets through — reviewed with --dir, «Дизайн: утверждаю», the plan naming its frames: five times the
+# «ТЗ: утверждаю», the design — one board page maket/index.html, the only file of maket/, loading only from the font and
+# CDN hosts of its own rule — reviewed with --dir, «Дизайн: утверждаю», the plan naming its frames: five times the
 # owner, no Claude page, Artifact read or Claude Design; every showing is an Orca artifact run by "$O"
 # (ORCA_CLI_COMMAND, else orca-ide), and its Bash blocks, run as written with fake Orca CLIs first in PATH (one that
 # keeps what Orca keeps: a share stores the create intent of the path, makes the public artifact — one per intent — and
@@ -32,7 +32,7 @@
 # the line only from a main checkout it read without an error (a failing fetch, branch, status, rev-parse or ls-tree:
 # exit 1, nothing written, no commit, push or reset, the lock released), refuses a checkout off the base branch, dirty
 # or ahead (exit 2), undoes a failed commit or push and says when the undo failed too, and waits for a held lock; the
-# entry rule (v5) renders for the three projects of the design without a placeholder or an old path to queue.sh,
+# entry rule (v6) renders for the three projects of the design without a placeholder or an old path to queue.sh,
 # names the start skill and /agent-queue-start, offers it in one line in a new project (no docs/mvp/ in the main
 # checkout, never an issue labelled agent, open or closed, by a gh call naming the project's repository) and starts it
 # only on the owner's «да», offers nothing when the check fails, and has a Codex session advise Claude instead (and
@@ -41,7 +41,8 @@
 # MVP», after «Start of an MVP»); the driver's reference runs the acceptance (worktree, the full tests, review-app, ready,
 # fixes or stop) and docs/autopilot.md fills «Приёмка»; it sends documents for the owner to `agent-queue
 # review-doc` with options its help knows (artifact pages and Design canvases as the whole exported artifact with
-# --pages, no screenshots by hand; after round 3 Claude Fable 5.1 with effort max is asked once and the same session
+# --pages, viewed in Orca's built-in browser, no screenshots by hand; after round 3 Claude Fable 5.1 with effort max is
+# asked once and the same session
 # runs rounds 4–6, a Codex session goes to the user), the kit's own
 # CLAUDE.md and AGENTS.md hold the rule rendered with the kit's config, rules --check compares, the files mode writes
 # only its own block and a repeat changes nothing, the setup hook of the kit's own orca.yaml names a missing tool, and
@@ -115,7 +116,7 @@ for want in "Nothing goes into the queue and no application code is written befo
     'W="<cache>/mvp-spec"' "AskUserQuestion" "цель и проблема; пользователи и роли; главные сценарии;" \
     "данные (что хранится) и интеграции;" "что входит в MVP и что нет; сроки, платформы, языки интерфейса;" \
     "список «только владелец»: аккаунты, ключи, оплата, домен, доступы внешних сервисов" \
-    'TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp"' 'timeout: 600000' \
+    '"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp"' 'timeout: 600000' \
     'ask Claude Fable 5.1 with effort `max`, once' 'Agent tool with `model: fable` and `effort: max`), never a fork of this session' \
     "«Codex не проверял: <причина>»" "«Утверждаю»" "«Утверждённые документы MVP»" "«Приёмочные тесты MVP»" \
     'key `mvp-docs`' 'key `acceptance-tests`' "Every other task depends on \`mvp-docs\`." "«Запустить MVP без остановки?»" \
@@ -165,7 +166,7 @@ for want in "The owner is needed five times in all: to prepare the project, to a
     "«Экраны» — every screen in words, under its title: what is on it, its states — with data, empty, loading, error" \
     "The main scenarios and the functions name the screens by these titles." \
     "No HTML and no mock-up here: the design is drawn from this section once the owner approved the ТЗ (step 5)" \
-    'TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" "$W/docs/mvp/tz.md" --output "$R/s<n>-r1.md"' \
+    '"$Q" review-doc --request "$R/request.md" "$W/docs/mvp/tz.md" --output "$R/s<n>-r1.md"' \
     "the screens of «Экраны» drawn on one board page, as on a Figma board — \`docs/mvp/maket/index.html\`, the only file of \`maket/\`." \
     '`maket/` holds `index.html` only: the files of an earlier mock-up there go first (`git -C "$W" rm -rq --ignore-unmatch -- docs/mvp/maket`).' \
     "Self-contained: CSS, scripts and pictures inside the page" \
@@ -173,7 +174,7 @@ for want in "The owner is needed five times in all: to prepare the project, to a
     "The transitions between the frames clickable" "Every screen of «Экраны» on the board, and every frame named in the ТЗ." \
     "invented data (\`data_rule\`: the link is public)" "The board reads at both widths Codex views it at, 1440 and 390" \
     "An MVP without screens (an API, a bot): a frame per main scenario with its requests and answers or messages." \
-    'TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" --changed "$R/s<n>-r1.diff" --output "$R/s<n>-r1.md"' \
+    '"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" --changed "$R/s<n>-r1.diff" --output "$R/s<n>-r1.md"' \
     'A later change of `tz.md` needs «ТЗ: утверждаю» again (step 4), and then the design is checked against it' \
     "any later change of \`maket/index.html\` — needs «Дизайн: утверждаю» again" \
     "the screens as frames of the design: \`maket/index.html\` and the title of the frame" \
@@ -191,11 +192,14 @@ others="$(grep -ohE 'maket/[^ `"»),;:]+' "$START" "$MVP_TEMPLATES"/*.md | grep 
 check "maket/ is one page: the skill and the templates name no file of maket/ but index.html${others:+: $(head -n 1 <<<"$others")}" [ -z "$others" ]
 html="$(grep -ohE '[^ `(]*\.html' "$START" "$MVP_TEMPLATES"/*.md | grep -vxE 'index\.html|(.*/)?maket/index\.html' || true)"
 check "no other .html page of a mock-up in the skill and the templates${html:+: $(head -n 1 <<<"$html")}" [ -z "$html" ]
-SKILL_HOSTS="$(grep -oE 'the hosts the review browser lets through \([^)]*\)' "$START" | head -n 1 | sed -E 's/.*\((.*)\)/\1/' | tr -d ' ' | tr ',' '\n' | sort | paste -sd ' ')"
-# shellcheck disable=SC2034 # read by the check below (eval)
-REVIEW_HOSTS="$(sed -n '/^ORIGINS=(/,/)/p' "$KIT_ROOT/lib/review-browser.sh" | grep -oE 'https://[a-z0-9.-]+' | sed 's|^https://||' | sort | paste -sd ' ')"
-check "the design loads only from the hosts the review browser lets through, the list of lib/review-browser.sh ($SKILL_HOSTS)" \
-    eval '[ -n "$SKILL_HOSTS" ] && [ "$SKILL_HOSTS" = "$REVIEW_HOSTS" ]'
+SKILL_HOSTS="$(grep -oE 'the font and CDN hosts of the design \([^)]*\)' "$START" | head -n 1 | sed -E 's/.*\((.*)\)/\1/' | tr -d ' ' | tr ',' '\n' | LC_ALL=C sort | paste -sd ' ')"
+# The hosts the design may load from: those the review browser of the kit let through before Orca's browser took its
+# place (its allow-list is gone, the board keeps it as its own rule).
+check "the design loads only from the font and CDN hosts of its own rule, over https ($SKILL_HOSTS)" \
+    eval '[ "$SKILL_HOSTS" = "cdn.jsdelivr.net cdn.tailwindcss.com cdnjs.cloudflare.com code.jquery.com fonts.googleapis.com fonts.gstatic.com unpkg.com" ] && grep -qF "Anything external only over https from the font and CDN hosts of the design" "$START"'
+for gone in "TMPDIR=/tmp" "keeps a socket" "the review browser lets through" "the review blocks every other host" "in a browser of its own"; do
+    check "the start skill no longer says «$gone»: Orca's browser has no socket of the kit's own and no allow-list" not grep -qF -- "$gone" "$START"
+done
 for gone in "Claude Design" "Artifact read" "Claude page" "canvas" "Artifact tool"; do
     check "the start skill names no «$gone»" not grep -qiF -- "$gone" "$START"
 done
@@ -842,7 +846,7 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v5 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v6 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
     check "$name: sends a change of the queue itself to the kit's queue" \
         eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
@@ -884,7 +888,7 @@ check "docs/autopilot.md, «Правило входа»: filled (no stub of task
     eval 'not contains "$AUTOPILOT_RULE" "Заполнит задача 3" && contains "$AUTOPILOT_RULE" "gh issue list --repo <repo> --label agent --state all --limit 1 --json number --jq length" &&
         contains "$AUTOPILOT_RULE" "/agent-queue-start" && contains "$AUTOPILOT_RULE" "советует открыть проект в Claude"'
 
-echo "# the entry rule: a Codex review of documents for the user (v3), mock-ups in a browser and Fable after round 3 (v4)"
+echo "# the entry rule: a Codex review of documents for the user (v3), mock-ups in a browser and Fable after round 3 (v4), Orca's browser (v6)"
 for want in "## Codex review of a document for the user" \
     "a Claude Docs document, an artifact page, a Claude Design canvas, a file with a plan, specification, mock-up or diagram — Codex reviews it, synchronously in this session, not through an issue, a PR or the queue" \
     "A short plan of a few points in the chat answer goes without review." \
@@ -906,8 +910,8 @@ for want in "## Codex review of a document for the user" \
     "in which round Codex approved, what was fixed, whether Fable was asked and what it decided" \
     "Not approved after round 6 (round 3 without Fable): what was fixed, which findings remain and why you disagree, and Fable's position on the findings it answered; the user decides." \
     "«Codex не проверял: <причина>», never silently without review" \
-    "An artifact page or a Claude Design canvas Codex views and clicks through itself, in a browser of its own" \
-    "save the files of the whole artifact — not only the changed ones, a screen missing from them answers 404 — to a temporary directory" \
+    "An artifact page or a Claude Design canvas Codex views and clicks through itself, in Orca's built-in browser" \
+    "save the files of the whole artifact — not only the changed ones: a screen missing from them does not load — to a temporary directory" \
     '(`Artifact read` with `paths`, every file of its `files` listing, and `out_dir`)' \
     'pass that directory as `--pages <dir>`, with the document that goes with it, if any' \
     "No screenshots by hand; Claude Docs diagrams stay images." 'On a next round `--changed <file>` names the changed screens too.'; do
@@ -950,7 +954,7 @@ cd "$K"
 run_aq rules --check
 check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
-check "the kit's rule is v5" eval 'grep -qx "<!-- agent-queue rule v5 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v5 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's rule is v6" eval 'grep -qx "<!-- agent-queue rule v6 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v6 -->" "$KIT_ROOT/AGENTS.md"'
 check "the kit's CLAUDE.md and AGENTS.md offer the start skill by a check of the kit's own repository" \
     eval '[ "$(grep -lF "\`gh issue list --repo Yeleup/agent-queue-kit --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "\`/agent-queue-start\` starts it in any project" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
@@ -1045,7 +1049,7 @@ echo "# the kit's own orca.yaml: setup names a missing tool"
 SETUP="$(awk '/^  setup: \|$/ { f = 1; next } f && /^  [^ ]/ { exit } f { sub(/^    /, ""); print }' "$KIT_ROOT/orca.yaml")"
 check "orca.yaml has a setup script" contains "$SETUP" "command -v"
 mkdir -p "$T/tools"
-for tool in bash git gh jq flock tar make script systemd-escape docker; do
+for tool in bash git gh jq flock tar make script systemd-escape systemd-socket-activate docker; do
     printf '#!/bin/sh\n' >"$T/tools/$tool"
     chmod +x "$T/tools/$tool"
 done

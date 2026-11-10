@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # agent-queue review-doc: a Codex review of a document — a plan, specification, mock-up or diagram — before an entry
 # session shows it to the owner for a decision (the entry rule, templates/agent-queue.md). Run through bin/agent-queue,
-# which checks the tools (git, codex, timeout; with --pages or --dir also npx, python3 and jq) and passes the main
-# checkout of the project of the current directory in AQ_MAIN (from a worktree as well); no config is read.
+# which checks the tools (git, codex, timeout; with --pages or --dir also jq and the Orca CLI — ORCA_CLI_COMMAND when it
+# is set, otherwise orca-ide) and passes the main checkout of the project of the current directory in AQ_MAIN (from a
+# worktree as well); no config is read.
 #
 #   agent-queue review-doc --request <file> [--changed <file>] [--previous <file> [--answers <file>]]
 #                          [--output <file>] [--timeout <seconds>] <document> [image...]
@@ -16,15 +17,15 @@
 #   image...              the document's diagrams as they rendered: png, jpg, jpeg, gif or webp, attached in this order
 #   --request <file>      required: the owner's request and decisions, quoted verbatim; the author's own assessment of
 #                         the document is never passed to Codex
-#   --pages <dir>         a mock-up that Codex reviews in a browser: the files of an artifact as `Artifact read` with
-#                         paths and out_dir saves them, the whole artifact directory — a Design canvas
-#                         (project/canvas.json, its .dc.html screens, artifact-type/dc-runtime.js) or a page artifact
-#                         (index.html). It must lie outside every checkout of the clone, like --output, and hold only
-#                         readable files and directories (no symbolic link)
+#   --pages <dir>         a mock-up that Codex reviews in Orca's built-in browser: the files of an artifact as
+#                         `Artifact read` with paths and out_dir saves them, the whole artifact directory — a Design
+#                         canvas (project/canvas.json, its .dc.html screens, artifact-type/dc-runtime.js) or a page
+#                         artifact (index.html). It must lie outside every checkout of the clone, like --output, and
+#                         hold only readable files and directories (no symbolic link)
 #   --dir <folder>        the documents of an MVP and its mock-up as files of the project, such as docs/mvp/ of the
 #                         worktree of the start skill (skill/agent-queue-start): every .md file of the folder — the whole
 #                         tree, maket/ too, in the order of their paths — is the document, and every .html file under
-#                         maket/ is a screen, which Codex views and clicks through in the review browser of --pages, at
+#                         maket/ is a screen, which Codex views and clicks through in Orca's browser, as with --pages, at
 #                         the width 1440 and at the phone width 390. Unlike --pages the folder may lie inside a checkout
 #                         of the clone, the main one or a worktree: it is copied, and nothing is written into it. It
 #                         must have maket/ with at least one screen and at least one .md file, each a non-empty text
@@ -53,31 +54,37 @@
 # copy is checked again: only files and directories. In a canvas project/ and every directory of it with a .dc.html
 # screen get the type's runtime artifact-type/dc-runtime.js as support.js, the name the screens load; a support.js of
 # the export is replaced, since the canvas serves the runtime there, and the prompt says so.
-# `python3 -I lib/review-doc-server.py` serves the files of the copy on 127.0.0.1 only, on a free port, never following
-# a symbolic link and listing no directory, and is the browser's proxy: it lets through only the requests for the copy
-# and a CONNECT (https, a WebSocket) to a host of ORIGINS (lib/review-browser.sh) on port 443 — a request to another
-# host or port of 127.0.0.1, a redirect to one and a WebSocket to one get 403 —, and drops a connection or tunnel
-# through which nothing has moved for 300 s; Codex starts once it answers. Codex gets a browser of this run only, declared whole with
-# -c (nothing is written into the user's Codex config; nothing else is overridden): the MCP server agent_queue_browser,
-# `npx -y @playwright/mcp@0.0.83 --headless --isolated --allowed-origins <the local copy and the hosts of ORIGINS>
-# --proxy-server <the local server> --proxy-bypass '<-loopback>' --config <temporary>/browser/config.json --output-dir
-# <temporary>`, the config giving Chrome BROWSER_SWITCHES (WebRTC without UDP of its own, no QUIC, no host name resolved
-# by the browser), started in the temporary directory with TMPDIR there — Chrome keeps a socket in it, so TMPDIR may
-# have 46 characters at most —, its tools approved for this run only (default_tools_approval_mode approve) and only
-# those of BROWSER_TOOLS: all of the pinned version but browser_run_code_unsafe, browser_evaluate, browser_file_upload
-# and browser_drop (which drops local files as an upload does). Its processes carry AGENT_QUEUE_REVIEW_BROWSER=<a random
-# hex token of the run> in their environment. codex runs with --json; the prompt lists the screens with their URLs — a
-# canvas: from project/canvas.json in its order (file, title, size, page, expand) and its notes; a page artifact:
-# index.html at 1440 and 390 — and asks Codex to view and click through each in that browser, a screen it could not
-# view being a high finding. A run whose events (item.completed of type mcp_tool_call) hold no completed
-# browser_navigate of agent_queue_browser to the local copy is exit 1, whatever its verdict: the browser did not start
-# or Codex did not use it.
+# Codex views the copy in Orca's built-in browser (lib/review-browser.sh), as file:// URLs: before the copy is made the
+# Orca CLI must answer — `orca status`: the runtime reachable, the desktop window there —, then the command lists the
+# tabs open in Orca (`tab list --worktree all`: none of them is ever closed by this run), makes a browser profile of
+# this run (`tab profile create --label "agent-queue review-doc <token>" --scope isolated`: empty, no cookies or storage
+# of the owner) and opens its tab in Orca's window, beside the calling terminal (`tab create --url about:blank --profile
+# <profile> --split right`); Orca refusing any of them (browser_host_unavailable) is exit 1, and a profile Orca may
+# have made without confirming it (no answer, none within 60 s, a signal, an answer that is not one JSON object, or an
+# error of the way to Orca: runtime_timeout, runtime_unavailable, invalid_runtime_response) is looked up by its label
+# at the end. codex runs as `codex exec --json --ephemeral -C <main checkout> -o <report> -c <the sandbox> -i
+# <image>... -- -`: the sandbox is the permissions profile agent_queue_review, declared whole with -c (nothing is
+# written into the user's Codex config) — everything readable and nothing writable, as `-s read-only`, but with the
+# network, without which the Orca CLI cannot reach Orca (`-s read-only` refuses its socket), and the directory
+# <temporary>/shots writable, where the Orca CLI saves screenshots (ORCA_BROWSER_SCREENSHOT_TMPDIR of Codex's
+# commands). The prompt names the Orca CLI (an absolute path), the tab and the profile, the commands Codex drives the
+# tab with (goto, snapshot, click, fill, viewport — again after each page load —, screenshot, eval, console, network,
+# always with --page; a second tab only with the profile of the run), how to run them so that they count (each on its
+# own, with --json), lists the screens with their file:// URLs — a canvas: from project/canvas.json in its order (file,
+# title, size, page, expand) and its notes; a page artifact: index.html at 1440 and 390 — and asks Codex to view and
+# click through each, a screen it could not view being a high finding. A run is exit 1, whatever its verdict, when its
+# events (item.completed of type command_execution) hold no Orca command that viewed the copy: a `goto --url <copy>…`
+# (no .. segment out of it) with --page of a tab of the run (its own, or one a `tab create --profile <profile>` of Codex
+# made) or a `tab create --url <copy>… --profile <profile>`, run on its own — the CLI first, no pipe, &&, ; or other
+# command around it, no redirection but a trailing 2>&1 or 2>/dev/null —, ended with exit code 0 and answered (--json)
+# "ok": true. So is a run after which HEAD or `git status --porcelain` of the main checkout differ from before it —
+# Codex left `-s read-only` for the browser, and the review of a checkout that changed is not used —, and one where git
+# cannot read them (only a branch with no commit yet reads as no HEAD).
 #
-# --dir works as --pages on a copy of the folder, served whole by the same local server, with the same browser and the
-# same check of the events. The prompt lists the screens — maket/index.html first, then the other .html files under
-# maket/ in the order of their paths — with their URLs, each to be viewed at 1440 and 390, and holds every .md file of
-# the folder, those under maket/ too (the copy's, checked again), as THE FOLDER'S FILE <path>; the copy is named for the
-# other files.
+# --dir works as --pages on a copy of the folder, with the same browser, sandbox and checks. The prompt lists the
+# screens — maket/index.html first, then the other .html files under maket/ in the order of their paths — with their
+# file:// URLs, each to be viewed at 1440 and 390, and holds every .md file of the folder, those under maket/ too (the
+# copy's, checked again), as THE FOLDER'S FILE <path>; the copy is named for the other files.
 #
 # Exit 0: VERDICT: approve, 4: VERDICT: changes — the report on stdout (and in --output). 1: an error, the reason on
 # stderr and nothing on stdout — a usage error, an input file missing, unreadable, empty or not a text file (an image:
@@ -86,20 +93,24 @@
 # exactly one of the two verdict lines (blanks around it aside). With --pages also, before codex runs: the directory
 # missing, not a directory, unreadable, empty, inside a checkout of the clone, with an entry that is neither a readable
 # file nor a directory, neither a canvas nor a page artifact, a canvas without artifact-type/dc-runtime.js, with a
-# project/canvas.json that is not a JSON object with boards or without a screen; TMPDIR too long; the directory changed
-# while it was copied (the copy has an entry that is neither a file nor a directory); the local server
-# (lib/review-doc-server.py) missing or not answering; and after it: no completed browser_navigate to the local copy.
-# With --dir likewise: the folder missing, not a directory, unreadable, given with --pages, with an entry that is
-# neither a readable file nor a directory, without maket/, without a .html file under it or without a .md file, a .md
-# file (maket/ too) empty or not text, TMPDIR too long, changed while it was copied, the server not answering, no
-# completed browser_navigate to the local copy.
+# project/canvas.json that is not a JSON object with boards or without a screen; the directory changed while it was
+# copied (the copy has an entry that is neither a file nor a directory); no Orca CLI, Orca not answering or without its
+# desktop window, Orca not listing its tabs or refusing the profile or the tab of the run (browser_host_unavailable),
+# git failing on the main checkout; and after it: no Orca command that viewed the copy (above), the main checkout
+# changed while codex ran or git failing on it. With --dir likewise: the folder missing, not a directory, unreadable,
+# given with --pages, with an entry that is neither a readable file nor a directory, without maket/, without a .html
+# file under it or without a .md file, a .md file (maket/ too) empty or not text, changed while it was copied, Orca not
+# there or refusing, git failing, no Orca command that viewed the copy, the main checkout changed.
 # -h or --help never reaches this script: bin/agent-queue prints the help (lib/help.sh) and runs nothing.
 #
-# Changes nothing but the --output file: the prompt, the image copies, the copy of --pages or --dir, the report and
-# codex's log live in a temporary directory made in TMPDIR (/tmp when unset), which must lie outside every checkout of
-# the clone, symlinks and `..` resolved. At the end — also when the command fails or is stopped; a signal stops codex
-# first — the local server and every process of the browser (found by its environment) are stopped and the directory is
-# removed. The folder of --dir and the directory of --pages are never changed.
+# Changes nothing but the --output file, and with --pages and --dir what Orca keeps of the run until its end (a profile
+# and its tabs): the prompt, the image copies, the copy of --pages or --dir, the report, codex's log and its screenshots
+# live in a temporary directory made in TMPDIR (/tmp when unset), which must lie outside every checkout of the clone,
+# symlinks and `..` resolved. At the end — also when the command fails or is stopped; a signal stops codex first — every
+# tab of the run is closed — its own tab, those Codex made with a `tab create` run on its own, those of its profile;
+# never a tab open before the run —, then its profile is deleted (a profile Orca did not confirm: the one with the label
+# of the run; when Orca cannot list its profiles, the label is named on stderr), and the directory is removed. The
+# folder of --dir and the directory of --pages are never changed.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -109,9 +120,8 @@ die() {
 }
 [ -n "${AQ_MAIN:-}" ] || die "Run through agent-queue review-doc: it finds the main checkout."
 
-# The review browser of --pages and --dir — its MCP server, the pinned package, the hosts a page may load besides the
-# local copy (ORIGINS), the switches of the browser, its tools — and the helpers it shares with review-app:
-# lib/review-browser.sh.
+# Orca's browser of --pages and --dir — the Orca CLI, the profile and the tab of the run, the sandbox of Codex, the
+# check of its events — and the helpers it shares with review-app: lib/review-browser.sh.
 LIB="$(readlink -f -- "${BASH_SOURCE[0]}")" || die "cannot resolve ${BASH_SOURCE[0]}."
 LIB="${LIB%/*}"
 [ -f "$LIB/review-browser.sh" ] && [ -r "$LIB/review-browser.sh" ] \
@@ -161,7 +171,7 @@ LIMIT="${OPT[--timeout]:-540}"
 [ -z "$PAGES" ] || [ -z "$DIR" ] \
     || die "--pages and --dir do not go together: --pages is an exported artifact, --dir a folder of the project. $USAGE"
 [ -n "$DOCUMENT" ] || [ -n "$PAGES" ] || [ -n "$DIR" ] || die "no document. $USAGE"
-# BROWSE: the review browser is needed — a mock-up of --pages or of --dir.
+# BROWSE: Orca's browser is needed — a mock-up of --pages or of --dir.
 BROWSE=""
 [ -z "$PAGES$DIR" ] || BROWSE=yes
 [ -n "$REQUEST" ] || die "--request <file> with the owner's request and decisions, quoted verbatim, is required. $USAGE"
@@ -214,13 +224,6 @@ fi
 # --dir: a folder of the project, anywhere, only readable files and directories, with maket/ and its screens and a .md
 # file anywhere in it; KIND is folder.
 KIND=""
-SERVER_PY=""
-if [ -n "$BROWSE" ]; then
-    SERVER_PY="$(readlink -f -- "${BASH_SOURCE[0]}")" || die "cannot resolve ${BASH_SOURCE[0]}."
-    SERVER_PY="${SERVER_PY%/*}/review-doc-server.py"
-    [ -f "$SERVER_PY" ] && [ -r "$SERVER_PY" ] \
-        || die "$SERVER_PY, the local server of --pages and --dir, is missing or unreadable: the kit copy is incomplete."
-fi
 if [ -n "$DIR" ]; then
     [ -e "$DIR" ] || die "the --dir folder $DIR does not exist."
     [ -d "$DIR" ] || die "--dir $DIR is not a directory: pass the folder of the documents and the mock-up, such as docs/mvp."
@@ -277,30 +280,20 @@ if tree="$(checkout_of "$real_base")"; then
     die "the temporary directory $base (TMPDIR) is inside the checkout $tree: set TMPDIR to a directory outside the repository."
 fi
 [[ "$real_base" != *,* ]] || die "the temporary directory $real_base has a comma, which codex reads as a list of images: set TMPDIR to another directory."
-# The review browser's TMPDIR is <temporary directory>/b, where Chrome keeps the socket
-# com.google.Chrome.XXXXXX/SingletonSocket (org.chromium.Chromium.XXXXXX for Chromium): with tmp.XXXXXXXXXX that is 61
-# characters more than TMPDIR, and a socket path has 107 at most.
-if [ -n "$BROWSE" ] && [ "${#real_base}" -gt 46 ]; then
-    die "the temporary directory $real_base (TMPDIR) is too long for the review browser of --pages and --dir, which keeps a socket in it (46 characters at most): set TMPDIR to a shorter directory, such as /tmp."
-fi
+# --pages and --dir: the Orca CLI is there.
+[ -z "$BROWSE" ] || orca_cli
 
 TMP="$(mktemp -d -p "$real_base")" || die "cannot create a temporary directory in $real_base."
-# The local server of --pages, and the environment entry every process of the review browser carries (MARK: the name
-# and a hex token of this run, stop_marked of lib/review-browser.sh finds the processes by it).
-SERVER=""
-MARK=""
+# The tabs and the profile of the run (browser_open) go before the temporary directory, which holds the events that
+# name the tabs Codex opened.
 # shellcheck disable=SC2329 # run by the trap below
 cleanup() {
-    if [ -n "$SERVER" ]; then
-        kill "$SERVER" 2>/dev/null || true
-        wait "$SERVER" 2>/dev/null || true
-    fi
-    [ -z "$MARK" ] || stop_marked "$MARK" || true
+    browser_close "$TMP/events.jsonl" || true
     rm -rf -- "$TMP"
 }
 trap cleanup EXIT
-# A signal stops codex first — timeout, the only background job besides the local server, passes it on to codex's
-# process group — and the server, the browser and the temporary directory go after it.
+# A signal stops codex first — timeout, the only background job, passes it on to codex's process group — and the tabs,
+# the profile and the temporary directory go after it.
 # shellcheck disable=SC2329 # run by the trap below
 interrupted() {
     local pids
@@ -314,6 +307,11 @@ interrupted() {
     die "interrupted: the Codex review did not finish."
 }
 trap interrupted HUP INT TERM
+# --pages and --dir: Orca answers, with its desktop window, before the copy is made.
+if [ -n "$BROWSE" ]; then
+    ORCA_LOG="$TMP/orca.log"
+    orca_ready
+fi
 
 PROMPT="$TMP/prompt.md"
 COPIES=()
@@ -322,12 +320,14 @@ for i in "${!IMAGES[@]}"; do
     cp -- "${IMAGES[$i]}" "${COPIES[$i]}" || die "cannot copy the image ${IMAGES[$i]}."
 done
 
-# The copy of --pages or --dir, the runtime of a canvas as support.js, and the local server; SCREENS lists the screens
-# for the prompt, DOCS the .md files of --dir (their paths in the copy). ORIGIN is the local copy's origin.
+# The copy of --pages or --dir and the runtime of a canvas as support.js; SCREENS lists the screens for the prompt, DOCS
+# the .md files of --dir (their paths in the copy). ORIGIN is the file:// URL of the copy, which Codex opens in Orca's
+# browser; SHOTS the directory where the Orca CLI saves Codex's screenshots, the only one its sandbox may write.
 COPY="$TMP/pages"
 [ -z "$DIR" ] || COPY="$TMP/folder"
 SCREENS="$TMP/screens.md"
 ORIGIN=""
+SHOTS="$TMP/shots"
 REPLACED=()
 DOCS=()
 # check_copied <shown name> <file>: a .md file of the copy of --dir, a part of the prompt: not empty, no NUL byte.
@@ -358,7 +358,7 @@ if [ -n "$PAGES" ]; then
     fi
 elif [ -n "$DIR" ]; then
     # The folder may lie in a checkout: only its copy, outside every checkout, is read from here on — by this command,
-    # the server, the browser and Codex.
+    # Orca's browser and Codex.
     cp -R -- "$real_dir" "$COPY" || die "cannot copy --dir $DIR."
     odd="$(find "$COPY" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" || die "cannot read the copy of --dir $DIR."
     [ -z "$odd" ] || die "--dir $DIR changed while it was copied: ${odd#"$COPY"/} is neither a file nor a directory (a symbolic link?)."
@@ -374,28 +374,8 @@ elif [ -n "$DIR" ]; then
     done
 fi
 if [ -n "$BROWSE" ]; then
-    # The server is the browser's proxy too: it lets through only its own origin and a CONNECT to the hosts of ORIGINS.
-    tunnels=("${ORIGINS[@]#https://}")
-    python3 -I -u "$SERVER_PY" "$COPY" "${tunnels[@]/%/:443}" </dev/null >"$TMP/server.out" 2>"$TMP/server.log" &
-    SERVER=$!
-    port=""
-    for _ in $(seq 100); do
-        kill -0 "$SERVER" 2>/dev/null || break
-        port="$(sed -n 's/^Serving HTTP on 127\.0\.0\.1 port \([0-9][0-9]*\)$/\1/p' "$TMP/server.out")"
-        if [ -n "$port" ] && answers "$port"; then
-            ORIGIN="http://127.0.0.1:$port"
-            break
-        fi
-        sleep 0.1
-    done
-    if [ -z "$ORIGIN" ]; then
-        printf '[agent-queue] ERROR: the local server of the copy of --%s (python3 %s) did not answer on 127.0.0.1.\n' \
-            "$([ -n "$PAGES" ] && echo pages || echo dir)" "$SERVER_PY" >&2
-        if [ -s "$TMP/server.log" ]; then
-            tail -n 5 "$TMP/server.log" | sed 's/^/[agent-queue]   | /' >&2
-        fi
-        exit 1
-    fi
+    ORIGIN="$(file_url "$COPY")" || die "cannot make the file:// URL of $COPY."
+    mkdir -m 700 "$SHOTS" || die "cannot create $SHOTS."
 
     if [ "$KIND" = canvas ]; then
         # The screens: those of order, then the other boards, then the .dc.html files the index does not list (outside
@@ -427,7 +407,7 @@ if [ -n "$BROWSE" ]; then
                          | map(select(. != null)) | join(", "))
                       else "not in project/canvas.json (the canvas shows it anyway; its size is the $preview of its data-props)" end ),
                     ( if any($files[]; . == $file) then url($file)
-                      else "no such file in the copy: \(url($file)) answers 404" end ) ]
+                      else "no such file in the copy: \(url($file)) does not load" end ) ]
                 | map(select(. != "")) | join(" — ")),
               "",
               "The notes of the canvas:",
@@ -459,6 +439,9 @@ if [ -n "$BROWSE" ]; then
     fi
 fi
 
+# The profile and the tab of this run in Orca's browser, which the prompt names; the cleanup closes and deletes them.
+[ -z "$BROWSE" ] || browser_open "agent-queue review-doc ${TMP##*/}" about:blank
+
 # section <title> <file>: the file between BEGIN and END lines, appended to the prompt; status 1 when it cannot be read
 # (the callers' `|| die` turns errexit off here, hence the chain).
 section() {
@@ -489,25 +472,19 @@ elif [ -n "$PAGES" ]; then
     {
         cat <<'EOF'
 Review a mock-up before it is shown to the owner of this project for a decision: the screens of an artifact, which you
-view in a browser, and the document that goes with it when there is one. You are a separate reviewer with a clean
+view in Orca's browser, and the document that goes with it when there is one. You are a separate reviewer with a clean
 context; this review is your whole task. The working directory is the main checkout of the project, read-only: read its
 code and documentation to check the mock-up against them, and change nothing. The rules of the repository's AGENTS.md
 for entry sessions (the queue for changes, the review of documents) are not for you: do not enqueue anything and do not
 start another review.
 EOF
-        hosts="$(printf '%s, ' "${ORIGINS[@]#https://}")"
-        printf '\nReview the mock-up itself in the browser of the MCP server %s: a separate headless browser of this\n' "$BROWSER"
-        printf 'run with an empty profile. It reaches only the local copy of the artifact at %s/ and, over https,\n' "$ORIGIN"
-        printf 'the fonts and CDNs pages load:\n%s.\n' "${hosts%, }"
+        printf '\n'
+        browser_prompt "the mock-up itself, the screens of the artifact"
         cat <<'EOF'
-Every request of the browser goes through the local server, which lets nothing else through: a request to another
-host or port, a redirect to one and a WebSocket to one fail (net::ERR_BLOCKED_BY_CLIENT,
-net::ERR_TUNNEL_CONNECTION_FAILED or 403 «Blocked by agent-queue review-doc»), and WebRTC sends no UDP. An artifact may
-load only from these hosts. Use no other browser: not the owner's Chrome, not claude.ai, not computer use. For each
-screen of THE SCREENS below:
-- open it with browser_navigate at its URL and look at it (browser_take_screenshot, browser_snapshot);
+The screens are files of the copy of the artifact, opened as file:// URLs. For each screen of THE SCREENS below:
+- open it with goto at its URL and look at it (screenshot, snapshot);
 - click through its states and transitions: buttons, tabs, menus, fields, links to other screens;
-- view it at its size (browser_resize), and every page — a screen with expand: fill, a page artifact, any screen whose
+- view it at its size (viewport), and every page — a screen with expand: fill, a page artifact, any screen whose
   layout adapts — also at the phone width 390;
 - compare it with the neighbouring screens and with its source in the copy below.
 A screen you have to review and could not open or view is a finding of severity high, and then your verdict is
@@ -520,8 +497,9 @@ EOF
 In it project/canvas.json is the canvas: its boards, order, pages and notes. The screens are its .dc.html files;
 support.js next to them is the Design type's runtime artifact-type/dc-runtime.js under the name the screens load.
 artifact-type/reference/ is the reference of the Design type (format.md: the format of the screens). A link between
-screens whose href starts with / is relative to the canvas root, project/: open it under /project/ of the local copy,
-the 404 at the server root is not a finding.
+screens whose href starts with / is relative to the canvas root, project/: as a file:// URL it points at the root of
+the file system and loads nothing — open that screen at its URL under project/ of the copy; the link that does not load
+is not a finding.
 EOF
             if [ "${#REPLACED[@]}" -gt 0 ]; then
                 printf 'The export had its own %s, which the runtime replaced, as the canvas serves the runtime there.\n' \
@@ -529,8 +507,8 @@ EOF
             fi
         fi
         cat <<'EOF'
-URLs that start with /_blob/ are files uploaded to the artifact, which the copy does not have: an image or font missing
-from /_blob/ is not a finding; name the screens that use them.
+URLs that start with /_blob/ are files uploaded to the artifact, which the copy does not have: an image or font that
+does not load from /_blob/ is not a finding; name the screens that use them.
 
 Look for:
 - contradictions with the owner's request and decisions, quoted verbatim below: they bind the mock-up;
@@ -538,8 +516,8 @@ Look for:
 - missing screens, states and steps;
 - unclear or ambiguous wording;
 - in the browser: overlapping or clipped elements, unreadable labels, a layout that breaks at the phone width, controls
-  and transitions that do nothing or lead to the wrong screen, screens and files that do not load (a 404 is a file
-  missing from the artifact), errors in the console;
+  and transitions that do nothing or lead to the wrong screen, screens and files that do not load (a file of the copy
+  that does not load is a file missing from the artifact), errors in the console;
 - on the diagram images of the document: overlapping elements and unreadable labels.
 EOF
     } >"$PROMPT"
@@ -548,7 +526,7 @@ else
         cat <<'EOF'
 Review the documents of an MVP and its mock-up before they are shown to the owner of this project for a decision: the
 .md files of a folder (such as the specification, the plan and the owner's decisions) and the screens of its mock-up
-maket/, which you view in a browser. You are a separate reviewer with a clean context; this review is your whole task.
+maket/, which you view in Orca's browser. You are a separate reviewer with a clean context; this review is your whole task.
 The working directory is the main checkout of the project, read-only: read its code and documentation to check the
 documents and the mock-up against them, and change nothing. The rules of the repository's AGENTS.md for entry sessions
 (the queue for changes, the review of documents) are not for you: do not enqueue anything and do not start another
@@ -558,19 +536,13 @@ The .md files of the folder, those under maket/ too, are below, in the order of 
 BEGIN THE FOLDER'S FILE <path> and END THE FOLDER'S FILE <path>: together they are the document. THE DOCUMENT, when
 there is one, goes with them (such as the plan file made from the folder's plan): it must agree with them.
 EOF
-        hosts="$(printf '%s, ' "${ORIGINS[@]#https://}")"
-        printf '\nReview the mock-up itself in the browser of the MCP server %s: a separate headless browser of this\n' "$BROWSER"
-        printf 'run with an empty profile. It reaches only the local copy of the folder at %s/ and, over https,\n' "$ORIGIN"
-        printf 'the fonts and CDNs pages load:\n%s.\n' "${hosts%, }"
+        printf '\n'
+        browser_prompt "the mock-up itself, the screens of maket/"
         cat <<'EOF'
-Every request of the browser goes through the local server, which lets nothing else through: a request to another
-host or port, a redirect to one and a WebSocket to one fail (net::ERR_BLOCKED_BY_CLIENT,
-net::ERR_TUNNEL_CONNECTION_FAILED or 403 «Blocked by agent-queue review-doc»), and WebRTC sends no UDP. A page of the
-mock-up may load only from these hosts. Use no other browser: not the owner's Chrome, not claude.ai, not computer use.
-For each screen of THE SCREENS below:
-- open it with browser_navigate at its URL and look at it (browser_take_screenshot, browser_snapshot);
+The screens are files of the copy of the folder, opened as file:// URLs. For each screen of THE SCREENS below:
+- open it with goto at its URL and look at it (screenshot, snapshot);
 - click through its states and transitions: buttons, tabs, menus, fields, links to other screens;
-- view it at the width 1440 and at the phone width 390 (browser_resize);
+- view it at the width 1440 and at the phone width 390 (viewport);
 - compare it with the neighbouring screens, with what the documents say about it and with its source in the copy below.
 A screen you have to review and could not open or view is a finding of severity high, and then your verdict is
 changes: never approve a screen you have not viewed.
@@ -590,8 +562,8 @@ Look for:
 - requirements and acceptance criteria that no test could check;
 - unclear or ambiguous wording;
 - in the browser: overlapping or clipped elements, unreadable labels, a layout that breaks at the phone width, controls
-  and transitions that do nothing or lead to the wrong screen, screens and files that do not load (a 404 is a file
-  missing from the folder), errors in the console;
+  and transitions that do nothing or lead to the wrong screen, screens and files that do not load (a file of the copy
+  that does not load is a file missing from the folder), errors in the console;
 - on the diagram images of the document: overlapping elements and unreadable labels.
 EOF
     } >"$PROMPT"
@@ -689,18 +661,14 @@ fi
 [ -z "$PREVIOUS" ] || section "THE PREVIOUS REPORT" "$PREVIOUS" || die "cannot read the previous report $PREVIOUS."
 [ -z "$ANSWERS" ] || section "THE AUTHOR'S ANSWERS" "$ANSWERS" || die "cannot read the answers file $ANSWERS."
 
-# `--` before the prompt `-`: codex's -i takes any number of values and would take `-` for one more image.
+# `--` before the prompt `-`: codex's -i takes any number of values and would take `-` for one more image. With --pages
+# and --dir: the events on stdout (--json) and the sandbox of the browser — read-only but for the screenshots, with the
+# network the Orca CLI needs —, and the state of the main checkout, compared once codex is done.
 args=(exec -s read-only --ephemeral -C "$AQ_MAIN" -o "$TMP/report.md")
 if [ -n "$BROWSE" ]; then
-    allowed="$ORIGIN"
-    for origin in "${ORIGINS[@]}"; do
-        allowed+=";$origin"
-    done
-    token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || token=""
-    [[ "$token" =~ ^[0-9a-f]{32}$ ]] || die "cannot make the marker of the review browser (od of /dev/urandom)."
-    MARK="AGENT_QUEUE_REVIEW_BROWSER=$token"
-    args=(exec --json -s read-only --ephemeral -C "$AQ_MAIN" -o "$TMP/report.md")
-    browser_settings args "$TMP" "$allowed" "$ORIGIN" "$token"
+    args=(exec --json --ephemeral -C "$AQ_MAIN" -o "$TMP/report.md")
+    sandbox_settings args "$SHOTS"
+    checkout_state "$AQ_MAIN" "$TMP/checkout.before"
 fi
 for copy in "${COPIES[@]}"; do
     args+=(-i "$copy")
@@ -734,23 +702,31 @@ if [ "$status" -ne 0 ]; then
     fi
     exit 1
 fi
-# --pages and --dir: no approve without viewing. The events must hold a completed browser_navigate of the review browser
-# to the local copy; a report without one does not count, whatever its verdict.
+# --pages and --dir: no approve without viewing. The events must hold an Orca command that viewed the copy — a goto in a
+# tab of the run or a tab create of its profile, run on its own, with exit code 0 and an answer that says ok
+# (orca_calls); a report without one does not count, whatever its verdict. Nor does one after which the main checkout
+# is not as it was: Codex left `-s read-only` for the browser.
 if [ -n "$BROWSE" ]; then
-    calls="$(browser_calls "$TMP/events.jsonl" "$ORIGIN")" || die "cannot read the events of the Codex run."
+    calls="$(orca_calls "$TMP/events.jsonl" "$ORIGIN/" "file://$COPY/")" || die "cannot read the events of the Codex run."
     viewed="$(grep -c '^viewed$' <<<"$calls" || true)"
     others="$(grep -c '^other$' <<<"$calls" || true)"
     if [ "$viewed" = 0 ]; then
         if [ "$others" = 0 ]; then
-            reason="Codex made no call of the review browser $BROWSER: the browser did not start (npx -y $PLAYWRIGHT_MCP) or Codex did not use it, so the mock-up was not viewed and the review does not count."
+            reason="Codex ran no command of the Orca CLI $ORCA: it did not use Orca's browser, so the mock-up was not viewed and the review does not count."
         else
-            reason="no call of the review browser $BROWSER opened the local copy ($others calls, none a completed browser_navigate to $ORIGIN/): the mock-up was not viewed and the review does not count."
+            reason="no command of the Orca CLI opened the copy ($others Orca commands, none a goto --url $ORIGIN/… in a tab of this run or a tab create --url $ORIGIN/… --profile $PROFILE, run on its own — no pipe, &&, ; or echo — with exit code 0 and an answer that says ok): the mock-up was not viewed and the review does not count."
         fi
         printf '[agent-queue] ERROR: %s\n' "$reason" >&2
         if [ -s "$TMP/report.md" ]; then
             printf '[agent-queue] the last lines of its report:\n' >&2
             tail -n 20 "$TMP/report.md" | sed 's/^/[agent-queue]   | /' >&2
         fi
+        exit 1
+    fi
+    checkout_state "$AQ_MAIN" "$TMP/checkout.after"
+    if ! cmp -s -- "$TMP/checkout.before" "$TMP/checkout.after"; then
+        printf '[agent-queue] ERROR: the main checkout %s changed while Codex ran (HEAD or git status — also when something else changed it, such as an update of the main checkout): the review is not used; run it again.\n' "$AQ_MAIN" >&2
+        diff -- "$TMP/checkout.before" "$TMP/checkout.after" | sed -n 's/^\([<>]\) /\1 /p' | head -n 10 | sed 's/^/[agent-queue]   | /' >&2 || true
         exit 1
     fi
 fi

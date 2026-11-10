@@ -82,14 +82,14 @@ No design of the code beyond what the owner decided: the stack is the project's 
 Before every showing Codex reviews what is shown — the entry rule's «Codex review of a document for the user»: its rounds, its timeout, the Fable step and the summary, as written there. A showing is every time the owner is shown something to decide on: the ТЗ (this step), the design (step 5), the plan (step 7). The showings are numbered `n` = 1, 2, … across the start, the rounds `k` per showing; in `R`: `s<n>-r<k>.md` the report, `s<n>-r<k>-answers.md` your answers, `s<n>-r<k>.diff` the changes.
 
 - `$R/request.md`: the «Решения владельца» part of `decisions.md`, verbatim — the owner's words only, never your own assessment.
-- Commit first: a round reviews a commit of `W`, with nothing uncommitted in `docs/mvp/`; note its SHA (`git -C "$W" rev-parse HEAD`) — the showing publishes exactly that commit (below). The ТЗ is reviewed as a document: `review-doc --dir` refuses a folder without the design, which comes only in step 5. Round 1 of a showing, in a Bash call with `timeout: 600000` (`TMPDIR=/tmp` in every review of the skill: the review browser of steps 5 and 6 keeps a socket there, and a long TMPDIR is refused):
+- Commit first: a round reviews a commit of `W`, with nothing uncommitted in `docs/mvp/`; note its SHA (`git -C "$W" rev-parse HEAD`) — the showing publishes exactly that commit (below). The ТЗ is reviewed as a document: `review-doc --dir` refuses a folder without the design, which comes only in step 5. Round 1 of a showing, in a Bash call with `timeout: 600000`:
   ```bash
-  TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" "$W/docs/mvp/tz.md" --output "$R/s<n>-r1.md"
+  "$Q" review-doc --request "$R/request.md" "$W/docs/mvp/tz.md" --output "$R/s<n>-r1.md"
   ```
   Showing 2 and later start with `--changed` of the changes since the commit shown last (`git -C "$W" diff <that commit> HEAD -- docs/mvp >"$R/s<n>-r1.diff"`).
 - Exit 4 (`VERDICT: changes`): fix the findings in the files, answer each finding (fixed — how, or why not) in `$R/s<n>-r<k>-answers.md` and in «Ответы на замечания ревью» of `decisions.md`, commit, and review again with `--changed "$R/s<n>-r<k+1>.diff"` (the diff since the commit of round k), `--previous "$R/s<n>-r<k>.md" --answers "$R/s<n>-r<k>-answers.md"`.
 - After the third `VERDICT: changes` of a showing ask Claude Fable 5.1 with effort `max`, once: a new sub-agent (Agent tool with `model: fable` and `effort: max`), never a fork of this session. It gets the paths of `$R/request.md`, of what Codex reviewed — `tz.md`, or the folder `$W/docs/mvp` and the plan file; read only: it changes nothing —, every Codex report and your answers — never your own assessment; for every finding it answers «fix it — and how» or «do not fix — and why». Rounds 4–6 go as 1–3, first per Fable's answer; when Codex repeats a finding Fable answered, the answer to it gives Fable's reasoning itself. Fable is not asked again in this showing.
-- Exit 1: read the reason. Your own cause (a symbolic link or an empty `.md` in the folder, a long TMPDIR) — fix it and run again. Otherwise the showing goes with «Codex не проверял: <причина>», never silently without the review.
+- Exit 1: read the reason. Your own cause (a symbolic link or an empty `.md` in the folder) — fix it and run again. Otherwise the showing goes with «Codex не проверял: <причина>», never silently without the review.
 
 ### The showing: an Orca artifact
 
@@ -148,7 +148,7 @@ The owner answers in the chat: an Orca artifact takes no comments from here. Eve
 Only after «ТЗ: утверждаю»: the screens of «Экраны» drawn on one board page, as on a Figma board — `docs/mvp/maket/index.html`, the only file of `maket/`. The page is what Codex reviews, what the owner is shown (an Orca HTML artifact) and approves, and what the plan, the implementers, the task reviews and the acceptance of the MVP read.
 
 - `maket/` holds `index.html` only: the files of an earlier mock-up there go first (`git -C "$W" rm -rq --ignore-unmatch -- docs/mvp/maket`).
-- Self-contained: CSS, scripts and pictures inside the page (drawings as inline SVG or CSS, no embedded photos) — Orca publishes the one file, and a relative link of it loads nothing. Anything external only from the hosts the review browser lets through (fonts.googleapis.com, fonts.gstatic.com, cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com, cdn.tailwindcss.com, code.jquery.com) — the review blocks every other host, and a frame that does not load is a finding.
+- Self-contained: CSS, scripts and pictures inside the page (drawings as inline SVG or CSS, no embedded photos) — Orca publishes the one file, and a relative link of it loads nothing. Anything external only over https from the font and CDN hosts of the design (fonts.googleapis.com, fonts.gstatic.com, cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com, cdn.tailwindcss.com, code.jquery.com), never another host: the review's browser lets the page load anything, so this list is the board's own rule, and a frame that does not load is a finding.
 - A frame per screen and state of «Экраны» — with data, empty, loading, error and the others it names —, each at the phone width 390 and at the desktop width 1440, labelled with the title of the screen, the state and the width.
 - The transitions between the frames clickable, as «Экраны» names them: a control leads to its target frame (a link to the frame's anchor).
 - Every screen of «Экраны» on the board, and every frame named in the ТЗ.
@@ -157,10 +157,10 @@ Only after «ТЗ: утверждаю»: the screens of «Экраны» drawn o
 
 An MVP without screens (an API, a bot): a frame per main scenario with its requests and answers or messages. A Figma file or another mock-up moved in step 1 is the source of the board: its screens are drawn on it again, never kept as they are.
 
-Codex reviews the folder as in step 4, with `--dir`: it reads the `.md` files of the folder and views `maket/index.html` at 1440 and 390 in a browser of its own. Round 1 of a showing, in a Bash call with `timeout: 600000`:
+Codex reviews the folder as in step 4, with `--dir`: it reads the `.md` files of the folder and views `maket/index.html` at 1440 and 390 in Orca's built-in browser. Round 1 of a showing, in a Bash call with `timeout: 600000`:
 
 ```bash
-TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" --changed "$R/s<n>-r1.diff" --output "$R/s<n>-r1.md"
+"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" --changed "$R/s<n>-r1.diff" --output "$R/s<n>-r1.md"
 ```
 
 The first design review's `--changed` says that `maket/index.html` is new and the ТЗ was approved by the owner; a later showing's is the diff since the commit shown last. The rounds, Fable after the third `VERDICT: changes` and the summary as in step 4. Then the showing of step 4 with `<file>` `maket/index.html`, the owner's comments as there, and AskUserQuestion: «Дизайн: утверждаю?» — «Утверждаю» or «Есть правки». «Утверждаю»: the answer verbatim, with the date, the question and the commit shown, into `decisions.md`, commit, step 6.
@@ -179,7 +179,7 @@ Two files with the same tasks: the plan file `$R/plan.json` for `enqueue-plan` (
 - The last task: key `acceptance-tests`, title «Приёмочные тесты MVP», in the last stage, `depends_on` every other key. `what`: one e2e test per criterion of the ТЗ (`К<n>.<m>`), the criterion's number in the test's name. `acceptance`: a test for every criterion, all of them green in the full `<tests.full>`.
 - `title`: the name of the MVP (the title of `tz.md`); `acceptance`: the MVP's criteria — the functions and criteria of the ТЗ in short; `owner_only`: the items of «Только владелец»; `limits`: only when the owner decided numbers, otherwise the defaults (3 in progress, 20 a day, the plan × 1,5 in all).
 
-Codex reviews the plan as in step 4, the folder (the ТЗ, the design in `maket/`) and the plan file as the document that goes with it: `TMPDIR=/tmp "$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" "$R/plan.json" --changed … --output …`; the first plan review's `--changed` says that `plan.md` and the plan file are new and the ТЗ and the design were approved by the owner. The plan has no «утверждаю» of its own: the answer to the launch question approves it.
+Codex reviews the plan as in step 4, the folder (the ТЗ, the design in `maket/`) and the plan file as the document that goes with it: `"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" "$R/plan.json" --changed … --output …`; the first plan review's `--changed` says that `plan.md` and the plan file are new and the ТЗ and the design were approved by the owner. The plan has no «утверждаю» of its own: the answer to the launch question approves it.
 
 ## 7. The launch question
 
