@@ -46,14 +46,18 @@
 # runs rounds 4–6, a Codex session goes to the user), the kit's own
 # CLAUDE.md and AGENTS.md hold the rule rendered with the kit's config, rules --check compares, the files mode writes
 # only its own block and a repeat changes nothing, the setup hook of the kit's own orca.yaml names a missing tool, and
-# the run-list loop of the adapter, as written there, finds the Runs of this repository only and never reads a failed
-# page as the end. The adapter's other blocks, run as written with a fake orca first in PATH answering in the shapes of
-# Orca 1.4.250, take a worker's state and the agents of the issue's worktrees from `orca worktree ps` (working, done,
-# parked on a prompt, no row; a failing or unreadable answer is an error, never «not working»), find the issue's
+# the run-list loop of the adapter, as written there, finds the Runs of this repository only, with their
+# coordinator_handle, created_at and whole objective — Orca's full view on every page, which a fake run-list gives only
+# to --full (Orca 1.4.254: its short view has a Run's id and objective, cut to 160 characters) —, and never reads a
+# failed page as the end. The adapter's other blocks, run as written with a fake orca first in PATH answering in the
+# shapes of Orca 1.4.250 — run-list, task-list and worker-list as Orca 1.4.254 does: whole with --full, in its short
+# view without it —, take a worker's state and the agents of the issue's worktrees from `orca worktree ps` (working,
+# done, parked on a prompt, no row; a failing or unreadable answer is an error, never «not working»), find the issue's
 # worktrees by Orca's link to the issue among the worktrees of this clone — never the main checkout, another clone or an
 # archived one — and by their path, wait while an agent other than Codex works there, list the agent terminals of the
-# main checkout but one's own and count the lines of one that name the issue, list the tasks of an old Run, classify the
-# receipts of worker-start in Orca's full and short views (a turn not seen starting: wait, never resend; not kept open —
+# main checkout but one's own and the issue's Run whose coordinator_handle is one of them, count the lines of one that
+# name the issue, list the tasks of an old Run with their spec and result (task-list --full), classify the receipts of
+# worker-start in Orca's full and short views (a turn not seen starting: wait, never resend; not kept open —
 # a ready receipt with exit 1, Orca's not_kept_open on stderr only; an outcome Orca does not know; failed; refused; a
 # timeout), decide for a worker that never started (a task Orca took in is never sent twice, whatever ps says of it; a
 # start not kept open is one Orca saw; a retry only when the rendered screen of a worker in a terminal shows a task
@@ -63,8 +67,9 @@
 # covers, the screen read and worker-show of a worker that never started (never a proof, never a recovery), the tasks of
 # a Run, the lines of a terminal, the release of the workers, the count of reclaimable ones and the removal of the
 # worktree; and the adapter reads no worker's screen but in that one proof, has no worker-retain, --spec of a text,
-# --ack or tui-idle on a worker, stops and restarts a worker only after a failed start or on that proof, and starts
-# every worker that gets a next round with --keep-open and the full receipt.
+# --ack or tui-idle on a worker, stops and restarts a worker only after a failed start or on that proof, starts every
+# worker that gets a next round with --keep-open and the full receipt, asks run-list and task-list for Orca's full view
+# and reads the counts of worker-list only with it (the count of reclaimable workers reads its short view).
 #
 #   bash tests/skill-check.sh
 set -euo pipefail
@@ -1082,23 +1087,77 @@ check "setup without make, shellcheck and docker: exit 1, both named" \
 echo "# the run-list loop of the adapter"
 LOOP="$(awk '/^c=""; while :;/ { f = 1 } f { print } f && /; done$/ { exit }' "$ADAPTER" | sed 's|<repo>|acme/shop|g; s/<N>/955/g')"
 check "run-list loop found in orca.md" [ -n "$LOOP" ]
+# Orca's short view — what the CLI of Orca 1.4.254 prints without --full — of an answer of run-list, task-list or
+# worker-list written in its full view ($key: RUNS, TASKS, LIST), for the fake orca CLIs below. A Run keeps its id and
+# its objective on one line, cut to 160 characters (no coordinator_handle, no created_at); a task its id, status and
+# title (no spec, no result); a worker its dispatch, task, state, liveness, terminal, terminalState, workspace and host
+# (no counts). An answer that is not ok, or has no such list, goes out as it is.
+cat >"$T/bin/short-view.jq" <<'JQ'
+def line: gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ") | if length > 160 then (.[0:159] | rtrimstr(" ")) + "…" else . end;
+def present: with_entries(select(.value != null));
+if type != "object" then .
+elif .ok != true then .
+elif $key == "RUNS" and (.result.runs | type) == "array" then
+    {ok, result: ({runs: [.result.runs[] | {id, objective: (.objective | if type == "string" then line else . end)}
+        + (if .legacy == true then {legacy: true} else {} end)]} + (if .result.nextCursor then {nextCursor: .result.nextCursor} else {} end))}
+elif $key == "TASKS" and (.result.tasks | type) == "array" then
+    {ok, result: ({tasks: [.result.tasks[] | {id, status, title: (.display_name // .task_title // ((.spec // "")[0:60])),
+        deps: (if .deps != null and .deps != "[]" then .deps else null end), parentId: .parent_id, dispatchId: .dispatch_id,
+        assignee: .assignee_handle} | present], runId: .result.runId} + (if .result.legacyReadOnly == true then {legacyReadOnly: true} else {} end))}
+elif $key == "LIST" and (.result.workers | type) == "array" then
+    {ok, result: ({workers: [.result.workers[] | {dispatchId, taskId, state: .workerState, liveness: .projection.liveness.verdict,
+        terminal: .agentTerminalHandle, terminalState, workspace: (.projection.workspace.id // .resource.worktreeId),
+        host: .projection.host.id} | present], scope: .result.scope}
+        + (if .result.page.hasMore == true and .result.page.nextCursor then {nextCursor: .result.page.nextCursor} else {} end))}
+else . end
+JQ
+# run_row <id> <objective> <coordinator_handle> <created_at>: a Run of `orca orchestration run-list --full --json` in
+# Orca 1.4.254's full view (ids invented).
+run_row() {
+    jq -nc --arg id "$1" --arg objective "$2" --arg handle "$3" --arg at "$4" '{consumer_generation: 1, coordinator_handle: $handle,
+        created_at: $at, id: $id, legacy: false, objective: $objective, updated_at: $at}'
+}
+# A Run whose objective is longer than the 160 characters of the short view.
+LONG_OBJECTIVE="Issue acme/shop#955: retitled: a reminder an hour before the visit, moving and cancelling a booking from the reminder, the client's booking history on the card and the day's bookings exported"
+jq -nc --argjson runs "[$(run_row run_kit "$LONG_OBJECTIVE" term_kit 2026-01-03T00:00:00Z),$(run_row run_9550 "Issue acme/shop#9550: other" term_9550 2026-01-02T00:00:00Z)]" \
+    '{id: "44444444-0000-4000-8000-000000000001", ok: true, result: {runs: $runs, nextCursor: "page-2"}}' >"$T/bin/runs-1.json"
+jq -nc --argjson runs "[$(run_row run_old "Issue #955: from a project copy" term_old 2026-01-01T00:00:00Z),$(run_row run_other_repo "Issue acme/other#955: other" term_other_repo 2026-01-01T00:00:00Z)]" \
+    '{id: "44444444-0000-4000-8000-000000000002", ok: true, result: {runs: $runs, nextCursor: null}}' >"$T/bin/runs-2.json"
 cat >"$T/bin/orca" <<'STUB'
 #!/usr/bin/env bash
+# orca orchestration run-list as Orca 1.4.254 answers it: runs-1.json, then for --cursor runs-2.json (PAGE2: error or
+# empty in its place), whole with --full and in Orca's short view (short-view.jq) without it; each call logged to
+# LOOP_CALLS.
+printf '%s\n' "$*" >>"$LOOP_CALLS"
+page="${0%/*}/runs-1.json"
 case " $* " in
     *" --cursor "*)
         case "${PAGE2:-}" in
             error) echo '{"ok":false,"error":{"code":"runtime_timeout"}}'; exit 1 ;;
-            empty) echo '{"ok":true,"result":{}}' ;;
-            *) echo '{"ok":true,"result":{"runs":[{"objective":"Issue #955: from a project copy","id":"run_old","coordinator_handle":"term_old","created_at":"2026-01-01T00:00:00Z"},{"objective":"Issue acme/other#955: other","id":"run_other_repo","coordinator_handle":"t","created_at":"2026-01-01T00:00:00Z"}],"nextCursor":null}}' ;;
-        esac ;;
-    *) echo '{"ok":true,"result":{"runs":[{"objective":"Issue acme/shop#955: retitled","id":"run_kit","coordinator_handle":"term_kit","created_at":"2026-01-03T00:00:00Z"},{"objective":"Issue acme/shop#9550: other","id":"run_9550","coordinator_handle":"t","created_at":"2026-01-02T00:00:00Z"}],"nextCursor":"page-2"}}' ;;
+            empty) echo '{"ok":true,"result":{}}'; exit 0 ;;
+        esac
+        page="${0%/*}/runs-2.json" ;;
+esac
+case " $* " in
+    *" --full "*) cat -- "$page" ;;
+    *) jq -c --arg key RUNS -f "${0%/*}/short-view.jq" "$page" ;;
 esac
 STUB
 chmod 700 "$T/bin/orca"
-loop() { PATH="$T/bin:$PATH" PAGE2="$1" bash -c "$LOOP" >"$T/loop.out" 2>"$T/loop.err"; }
+# loop <page 2> [<block>]: the loop (or <block>) with the fake run-list; status, loop.out and loop.calls.
+loop() { : >"$T/loop.calls"; PATH="$T/bin:$PATH" PAGE2="$1" LOOP_CALLS="$T/loop.calls" bash -c "${2:-$LOOP}" >"$T/loop.out" 2>"$T/loop.err"; }
+# runs_found: each Run the loop printed as «<id> <coordinator_handle> <created_at>», on one line.
+runs_found() { jq -rs 'map("\(.id) \(.coordinator_handle) \(.created_at)") | join(",")' "$T/loop.out"; }
 status=0; loop ok || status=$?
-same "0 run_kit,run_old" "$status $(jq -rs 'map(.id) | join(",")' "$T/loop.out")" \
-    "the loop finds this repository's Run and the old one of a project copy, not #9550 or another repository's"
+same "0 run_kit term_kit 2026-01-03T00:00:00Z,run_old term_old 2026-01-01T00:00:00Z" "$status $(runs_found)" \
+    "the loop finds this repository's Run and the old one of a project copy, not #9550 or another repository's — each with its coordinator_handle and created_at, which only Orca's full view has"
+same "$LONG_OBJECTIVE" "$(jq -rs '.[0].objective' "$T/loop.out")" \
+    "a Run's objective is printed whole, not cut to the 160 characters of Orca's short view (${#LONG_OBJECTIVE} characters)"
+same "$(printf '%s\n' "orchestration run-list --limit 100 --full --json" "orchestration run-list --limit 100 --cursor page-2 --full --json")" \
+    "$(cat "$T/loop.calls")" "the loop asks for Orca's full view on every page, the second one by the cursor of the first"
+status=0; loop ok "${LOOP/ --full --json/ --json}" || status=$?
+same "0 run_kit null null,run_old null null" "$status $(runs_found)" \
+    "the same loop without --full gets Orca's short view: the Runs, but no coordinator_handle or created_at — the checks above fail without it"
 status=0; loop error || status=$?
 check "a failing page 2 exits non-zero (not the end of the list)" [ "$status" -ne 0 ]
 status=0; loop empty || status=$?
@@ -1135,6 +1194,16 @@ for start in "${STARTS[@]}"; do
         eval 'contains "$start" " --full --json" && { contains "$start" " --spec-file \"\$S/task-" || contains "$start" " --task <"; } && { contains "$start" " --keep-open " || contains "$start" " --terminal <"; }'
 done
 check "the wait reads Orca's full view of the messages" grep -qE 'orchestration check --wait [^`]* --full --json' "$ADAPTER"
+for cmd in run-list task-list; do
+    # shellcheck disable=SC2034 # read by the check below (eval)
+    calls="$(grep -oE "orca orchestration $cmd --[^\`)]*" "$ADAPTER" || true)"
+    check "every $cmd of the adapter asks for Orca's full view (--full): its short view lacks the fields the adapter reads" \
+        eval '[ -n "$calls" ] && not grep -qv -- " --full " <<<"$calls"'
+done
+# shellcheck disable=SC2034 # read by the check below (eval)
+counts="$(grep -F '.result.counts' "$ADAPTER" || true)"
+check "the adapter reads .result.counts of worker-list only with --full: Orca's short view has no counts" \
+    eval '[ -n "$counts" ] && not grep -qvF "only with \`--full\`" <<<"$counts"'
 for want in 'orca worktree ps --agent-wait --json' 'orca reference find "https://github.com/<repo>/issues/<N>" --json' \
     'orca reference add "https://github.com/<repo>/issues/<N>" --worktree "id:<W>" --json' \
     'Only `working` works: `blocked`, `waiting`, `done` and no row do not.' 'never «not working», never «no agents»' \
@@ -1144,6 +1213,7 @@ for want in 'orca worktree ps --agent-wait --json' 'orca reference find "https:/
     'silent on the hosts it covers (no `hostScope`: Orca calls its coverage unverifiable)' \
     'A timeout is a checkpoint, not a failure: wait again.' \
     '«В `<worktree>` без координатора работает агент `<h>`: остановите его или напишите, что делать»' \
+    'whose `terminalState` is not `released`; a release that answers `retained` with `reason` `identity_unproven` after a restart is bookkeeping' \
     'it does not stop the task: write «worktree не привязан к issue в Orca: <err.code>» into the progress comment'; do
     check "the adapter says «$want»" grep -qF -- "$want" "$ADAPTER"
 done
@@ -1156,7 +1226,9 @@ mkdir -p "$AD/bin" "$AD/s" "$AD/no-git" "$AA"
 # FAKE_<KEY> — or, when that is a directory, with its files 1, 2, … in turn, the last one again — and the exit code
 # FAKE_<KEY>_CODE (0 by default), after FAKE_<KEY>_ERR on stderr. Keys: PS worktree ps, FIND reference find, ADD
 # reference add, START worker-start, CHECK check, TERMS terminal list, RUNS run-list, SHOW worker-show, READ terminal
-# read, LIST worker-list, TASKS task-list, RM worktree rm, RELEASE worker-release.
+# read, LIST worker-list, TASKS task-list, RM worktree rm, RELEASE worker-release. Answers of run-list, task-list and
+# worker-list are written in Orca 1.4.254's full view: a call with --full gets them whole, one without it Orca's short
+# view of them (short-view.jq).
 cat >"$AD/bin/orca" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_CALLS"
@@ -1184,10 +1256,24 @@ if [ -d "$src" ]; then
     [ -f "$src/$n" ] || n="$(find "$src" -name '[0-9]*' -printf '%f\n' | sort -n | tail -n 1)"
     src="$src/$n"
 fi
-[ -z "$src" ] || cat -- "$src"
+full=no
+case " $* " in *" --full "*) full=yes ;; esac
+if [ -n "$src" ]; then
+    case "$key/$full" in
+        RUNS/no | TASKS/no | LIST/no)
+            # Orca's short view of the answer; one that is not JSON goes out as it is.
+            if view="$(jq -c --arg key "$key" -f "${0%/*}/short-view.jq" "$src" 2>/dev/null)" && [ -n "$view" ]; then
+                printf '%s\n' "$view"
+            else
+                cat -- "$src"
+            fi ;;
+        *) cat -- "$src" ;;
+    esac
+fi
 [ -z "${!err:-}" ] || printf '%s\n' "${!err}" >&2
 exit "${!code:-0}"
 STUB
+cp "$T/bin/short-view.jq" "$AD/bin/short-view.jq"
 # A sleep that returns at once: a poll goes on without waiting, and the calls show each pause.
 printf '#!/bin/sh\nprintf "sleep %%s\\n" "$*" >>"$FAKE_CALLS"\n' >"$AD/bin/sleep"
 chmod +x "$AD/bin/orca" "$AD/bin/sleep"
@@ -1397,10 +1483,14 @@ cat >"$AA/terms.json" <<JSON
  {"handle":"term_shell","agentIdentity":null,"worktreePath":"$AM","tabId":"tab-3","leafId":"leaf-3","title":"bash"},
  {"handle":"term_worker","agentIdentity":"claude","worktreePath":"$W955","tabId":"tab-4","leafId":"leaf-4","title":"Claude Code"}]}}
 JSON
-printf '%s\n' '{"ok":true,"result":{"runs":[{"objective":"Issue acme/shop#955: Запись в кофейню","id":"run_kit","coordinator_handle":"term_other","created_at":"2026-11-06T09:00:00Z"}],"nextCursor":null}}' >"$AA/runs.json"
+# The issue's Run, as Orca's full view has it: its coordinator is the terminal term_other of the main checkout.
+jq -nc --argjson run "$(run_row run_kit "Issue acme/shop#955: Запись в кофейню" term_other 2026-11-06T09:00:00Z)" \
+    '{id: "44444444-0000-4000-8000-000000000003", ok: true, result: {runs: [$run], nextCursor: null}}' >"$AA/runs.json"
 adapter_run "$AM" "$LIVE_BLOCK" ORCA_TERMINAL_HANDLE=term_me FAKE_TERMS="$AA/terms.json" FAKE_RUNS="$AA/runs.json"
-check "the agent terminals of the main checkout but one's own, with their pane, then the issue's Run; no worktree's terminal ($CODE: $SAID)" \
+check "the agent terminals of the main checkout but one's own, with their pane, then the issue's Run with its coordinator_handle — term_other there is its coordinator; no worktree's terminal ($CODE: $SAID)" \
     eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "{\"handle\":\"term_other\",\"agent\":\"claude\",\"pane\":\"tab-2:leaf-2\",\"title\":\"Claude Code\"}" "{\"id\":\"run_kit\",\"objective\":\"Issue acme/shop#955: Запись в кофейню\",\"coordinator_handle\":\"term_other\",\"created_at\":\"2026-11-06T09:00:00Z\"}")" ]'
+check "the Runs in Orca's full view: run-list with --full (${CALLS//$'\n'/; })" \
+    eval '[ "$(grep "run-list" <<<"$CALLS")" = "orchestration run-list --limit 100 --full --json" ]'
 for case in "$AA/down.json|1|terminal list failing" "$AA/down.json|0|terminal list answering ok:false" \
     "$AA/not-json.txt|0|terminal list answering no JSON" "|0|terminal list answering nothing with exit 0"; do
     IFS='|' read -r answer code name <<<"$case"
@@ -1429,13 +1519,30 @@ for case in "down.json|1|terminal read failing" "down.json|0|terminal read answe
         eval 'contains "$OUT" "ERROR: orca terminal read failed" && not grep -qxE "[0-9]+" <<<"$OUT"'
 done
 # The tasks of a Run «Issue #<N>:» (whether their specs link this repository's issue), as «Live predecessor» lists them.
-TASKS_CMD="$({ grep -oE '`l="\$\(orca orchestration task-list --run <run> --json\)"[^`]*`' "$ADAPTER" || true; } | tr -d '`' | sed 's/<run>/run_old/g')"
+TASKS_CMD="$({ grep -oE '`l="\$\(orca orchestration task-list --run <run> [^`]*`' "$ADAPTER" || true; } | tr -d '`' | sed 's/<run>/run_old/g')"
 check "«Live predecessor» lists the tasks of an old Run with Orca's answer checked" contains "$TASKS_CMD" '<<<"${l:-null}"'
-printf '%s\n' '{"id":"local","ok":true,"result":{"tasks":[{"task_id":"task_1","task_title":"Implement #955","status":"completed","spec":"Issue: https://github.com/acme/shop/issues/955","result":"done"}]}}' >"$AA/tasks.json"
-printf '%s\n' '{"id":"local","ok":true,"result":{"tasks":[]}}' >"$AA/tasks-none.json"
+# task_row <id> <task_title> <status> <spec> <result or nothing>: a task of `orca orchestration task-list --run <run>
+# --full --json` in Orca 1.4.254's full view (ids invented).
+task_row() {
+    jq -nc --arg id "$1" --arg title "$2" --arg status "$3" --arg spec "$4" --arg result "$5" '{
+        completed_at: (if $status == "completed" then "2026-01-01T02:00:00Z" else null end), created_at: "2026-01-01T00:00:00Z",
+        created_by_pane_key: "tab-9:leaf-9", created_by_process_incarnation: "pty:4242", created_by_run_generation: 1,
+        created_by_terminal_handle: "term_old", deps: "[]", display_name: null, id: $id, parent_id: null,
+        result: (if $result == "" then null else $result end), run_id: "run_old", spec: $spec, status: $status, task_title: $title}'
+}
+SPEC_1="Implement https://github.com/acme/shop/issues/955: a reminder an hour before the visit."
+SPEC_2="Fix the findings of review r1 of https://github.com/acme/shop/issues/955 (report: VERDICT: changes)."
+jq -nc --argjson tasks "[$(task_row task_1 "Implement #955" completed "$SPEC_1" "done: 3 commits"),$(task_row task_2 "Fix #955 r1" dispatched "$SPEC_2" "")]" \
+    '{id: "44444444-0000-4000-8000-000000000004", ok: true, result: {count: ($tasks | length), legacyReadOnly: false, runId: "run_old", tasks: $tasks}}' >"$AA/tasks.json"
+jq -nc '{id: "44444444-0000-4000-8000-000000000005", ok: true, result: {count: 0, legacyReadOnly: false, runId: "run_old", tasks: []}}' >"$AA/tasks-none.json"
+# tasks_read: each task the command printed as «<task_title>|<status>|<result>|<spec>», on one line.
+tasks_read() { jq -rs 'map("\(.task_title)|\(.status)|\(.result)|\(.spec)") | join(";")' <<<"$OUT" 2>&1; }
 adapter_run "$AM" "$TASKS_CMD" FAKE_TASKS="$AA/tasks.json"
-check "a Run's tasks: each with its title, status, spec and result, exit 0 ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$(jq -r .spec <<<"$OUT")" = "Issue: https://github.com/acme/shop/issues/955" ] && [ "$CALLS" = "orchestration task-list --run run_old --json" ]'
+same "0|orchestration task-list --run run_old --full --json|Implement #955|completed|done: 3 commits|$SPEC_1;Fix #955 r1|dispatched|null|$SPEC_2" \
+    "$CODE|$CALLS|$(tasks_read)" "a Run's tasks in Orca's full view (--full): each with its title, status, result and spec, exit 0"
+adapter_run "$AM" "${TASKS_CMD/ --full --json/ --json}" FAKE_TASKS="$AA/tasks.json"
+same "0|null|completed|null|null;null|dispatched|null|null" "$CODE|$(tasks_read)" \
+    "the same command without --full gets Orca's short view: each task's status, but no title, spec or result — the check above fails without it"
 adapter_run "$AM" "$TASKS_CMD" FAKE_TASKS="$AA/tasks-none.json"
 check "a Run without tasks: nothing printed, exit 0 ($CODE: $SAID)" eval '[ "$CODE" = 0 ] && [ -z "$OUT" ]'
 for case in "down.json|1|task-list failing" "down.json|0|task-list answering ok:false" "|1|task-list failing with no answer" \
@@ -1764,14 +1871,29 @@ for case in "down.json|1|a release that fails (exit 1, ok:false)" "|1|a release 
 done
 COUNT_CMD="$(grep -F -- '--terminal-state reclaimable' "$ADAPTER" | sed 's/<run id>/run_0a1b2c3d/')"
 check "the clean-up counts the reclaimable workers of the Run" contains "$COUNT_CMD" "orca orchestration worker-list --run run_0a1b2c3d --terminal-state reclaimable --json"
-for case in '{"id":"local","ok":true,"result":{"workers":[]}}|0|0' '{"id":"local","ok":true,"result":{"workers":[{"dispatchId":"ctx_1"}]}}|0|1' \
-    '{"id":"local","ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running."}}|1|ERROR' \
-    '{"id":"local","ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running."}}|0|ERROR' \
-    '{"id":"local","ok":true,"result":{"workers":[]}}|1|ERROR' '|1|ERROR' '|0|ERROR' 'Orca is starting|0|ERROR'; do
+# list_answer <file> <n>: an answer of `orca orchestration worker-list --run <run> --terminal-state reclaimable --full
+# --json` in Orca 1.4.254's full view (ids invented): <n> workers whose terminal is reclaimable, and their counts.
+list_answer() {
+    jq -nc --argjson n "$2" --arg w "repo-1::$W955" '{id: "55555555-0000-4000-8000-000000000001", ok: true, result: {
+        counts: (if $n > 0 then {reclaimable: $n} else {} end), page: {limit: 100, total: $n, hasMore: false, nextCursor: null},
+        scope: {run: "run_0a1b2c3d", source: "flag"}, workers: [range($n) | {
+            agentTerminalHandle: "structworker_6666666\(.)-7777-8888-9999-000000000000", dispatchId: "ctx_7d8e9f0\(.)",
+            dispatchStatus: "completed", projection: {liveness: {verdict: "exited"}, host: {id: "local"}, workspace: {id: $w}},
+            resource: {worktreeId: $w, ownershipState: "owned", releaseState: "not_requested"}, runId: "run_0a1b2c3d",
+            taskId: "task_5f6a7b8\(.)", terminalState: "reclaimable", workerState: "completed"}]}}' >"$1"
+}
+list_answer "$AA/list-0.json" 0
+list_answer "$AA/list-2.json" 2
+adapter_run "$AD" "orca orchestration worker-list --run run_0a1b2c3d --terminal-state reclaimable --json" FAKE_LIST="$AA/list-2.json"
+same 'null 2 ["dispatchId","host","liveness","state","taskId","terminal","terminalState","workspace"]' \
+    "$(jq -c '.result.counts, (.result.workers | length), (.result.workers[0] | keys)' <<<"$OUT" 2>&1 | paste -sd ' ')" \
+    "the fake answers worker-list without --full in Orca's short view: its workers, but no counts"
+for case in "list-0.json|0|0" "list-2.json|0|2" "down.json|1|ERROR" "down.json|0|ERROR" "list-0.json|1|ERROR" "|1|ERROR" "|0|ERROR" \
+    "not-json.txt|0|ERROR"; do
     IFS='|' read -r answer code want <<<"$case"
-    printf '%s\n' "$answer" >"$AA/list.json"
-    adapter_run "$AD" "$COUNT_CMD" FAKE_LIST="$AA/list.json" FAKE_LIST_CODE="$code"
-    same "$want" "$(grep -vE '^(jq: )?(error|parse error)' <<<"$OUT")" "worker-list answering «${answer:0:60}» with exit $code: the count prints $want — an error or no answer is never «0»"
+    adapter_run "$AD" "$COUNT_CMD" FAKE_LIST="${answer:+$AA/$answer}" FAKE_LIST_CODE="$code"
+    same "$want" "$(grep -vE '^(jq: )?(error|parse error)' <<<"$OUT")" \
+        "worker-list in Orca's short view (the count needs no --full) answering ${answer:-nothing} with exit $code: the count prints $want — an error or no answer is never «0»"
 done
 RM_CMD="$({ grep -F 'x="$(orca worktree rm --worktree id:<W> --run-hooks --json)"' "$ADAPTER" || true; } | sed "s|<W>|repo-1::$W955|")"
 check "the clean-up removes the task worktree with Orca's answer and exit kept" contains "$RM_CMD" "e=\$?"
