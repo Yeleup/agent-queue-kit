@@ -37,8 +37,8 @@
 # earlier check left is replaced; a signal stops the stand and removes the worktree; a starting check removes the record
 # of the one before. save writes only the stand of the last passed check, under the merge lock, from a main checkout on
 # the base branch, clean and at origin — one commit of the config, pushed —, refuses (exit 4) another stand, a dirty,
-# ahead or other checkout and a config with autopilot.app already, waits for a held lock (exit 2), and undoes a failed
-# write, commit or push (a git that fails where told: exit 1, nothing written).
+# ahead or other checkout, a config that is a symbolic link and a config with autopilot.app already, waits for a held
+# lock (exit 2), and undoes a failed write, commit or push (a git that fails where told: exit 1, nothing written).
 #
 #   bash tests/review-app-check.sh
 set -euo pipefail
@@ -958,6 +958,13 @@ check "the config reads: <main> of setup resolved as in every command of the con
     eval '[ "$CODE" = 0 ] && contains "$OUT" "printf %s '"'"'$S'"'"' >"'
 HEAD_S="$(git -C "$S" rev-parse HEAD)"
 not_saved "a second save: the config has autopilot.app already" 4 "has autopilot.app already — the owner's key stays"
+# A config that is a symbolic link: the write would go to its target, never to the file of the commit.
+git -C "$S" mv .agent-queue/config.json .agent-queue/config.real.json
+ln -s config.real.json "$S/.agent-queue/config.json"
+git -C "$S" add .agent-queue/config.json
+git -C "$S" commit -qm "config as a link"
+git -C "$S" push -q origin master
+not_saved "a config that is a symbolic link" 4 "with .agent-queue/config.json a regular file of its commit: nothing written"
 stand_fresh fail
 run_aq autopilot stand check "$T/in/stand.json"
 not_saved "after a check that did not pass, no stand is saved" 4 "no stand passed agent-queue autopilot stand check"

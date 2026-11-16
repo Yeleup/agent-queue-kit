@@ -35,17 +35,17 @@
 # (one that cannot be is named on stderr).
 #
 # save — under the merge lock (as agent-queue-start, waiting up to 60 s — AGENT_QUEUE_STAND_LOCK_WAIT seconds, for the
-# checks of the kit), in the main checkout on <base>, clean and at a
-# freshly fetched origin/<base>, with .agent-queue/config.json a file of that commit and no autopilot.app in it: the key
+# checks of the kit), in the main checkout on <base>, clean and at a freshly fetched origin/<base>, with
+# .agent-queue/config.json a regular file of that commit (no symbolic link) and no autopilot.app in it: the key
 # written (jq: the rest of the config as it was, printed as jq prints it), checked again (lib/config.sh), committed alone
 # and pushed to <base>. Only the stand of the last check, and only when it passed: the file must hold the app of
 # stand-passed.json. Exit 0 and {"saved": true, "commit", "url"}. Exit 4 — refused, nothing written, the reason on
 # stderr: no passed check of this stand, not a valid autopilot.app, autopilot.app in the config already, the main
-# checkout not on <base>, not clean or not at origin/<base>, or the config no file of its commit. Exit 2 — another holds
-# the merge lock (a coordinator merging): nothing written, run it again in a minute. Exit 1 — an error: the lock not
-# taken or not released, git or jq failing while the checkout is read (nothing written), or the write, commit or push
-# failing (the change undone: the checkout back at its commit; when that reset fails too, stderr says so — the main
-# checkout needs the owner).
+# checkout not on <base>, not clean or not at origin/<base>, or the config no regular file of its commit. Exit 2 —
+# another holds the merge lock (a coordinator merging): nothing written, run it again in a minute. Exit 1 — an error:
+# the lock not taken or not released, git or jq failing while the checkout is read (nothing written), or the write,
+# commit or push failing (the change undone: the checkout back at its commit; when that reset fails too, stderr says so
+# — the main checkout needs the owner).
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -299,7 +299,7 @@ save_cleanup() {
 }
 
 cmd_save() {
-    local passed problems status=0 code=0 reason="" branch dirty head base tracked present commit
+    local passed problems status=0 code=0 reason="" branch dirty head base tracked present commit mode path
     TMP="$(mktemp -d)" || die "cannot create a temporary directory."
     trap save_cleanup EXIT
     [ "$APP" != null ] || refused "$(app_problems "$TMP/config.json")"
@@ -327,9 +327,12 @@ cmd_save() {
     elif ! dirty="$(git -C "$MAIN" status --porcelain)"; then error "git status failed: nothing written"
     elif ! head="$(git -C "$MAIN" rev-parse --verify HEAD)"; then error "git rev-parse HEAD failed: nothing written"
     elif ! base="$(git -C "$MAIN" rev-parse --verify "origin/$BASE")"; then error "git rev-parse origin/$BASE failed: nothing written"
-    elif ! tracked="$(git -C "$MAIN" ls-tree --name-only "$head" -- "$CONFIG_REL")"; then error "git ls-tree failed: nothing written"
-    elif [ "$branch" != "$BASE" ] || [ -n "$dirty" ] || [ "$head" != "$base" ] || [ "$tracked" != "$CONFIG_REL" ]; then
-        reason="the main checkout $MAIN is not on $BASE, clean and at origin/$BASE with $CONFIG_REL a file of its commit: nothing written"
+    elif ! tracked="$(git -C "$MAIN" ls-tree "$head" -- "$CONFIG_REL")"; then error "git ls-tree failed: nothing written"
+    elif mode="${tracked%% *}" path="${tracked#*$'\t'}" \
+        && { [ "$branch" != "$BASE" ] || [ -n "$dirty" ] || [ "$head" != "$base" ] || [ "$path" != "$CONFIG_REL" ] \
+            || { [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; } || [ -L "$CONFIG" ] || [ ! -f "$CONFIG" ]; }; then
+        # A symbolic link of the config would have its target written, never the file of the commit.
+        reason="the main checkout $MAIN is not on $BASE, clean and at origin/$BASE with $CONFIG_REL a regular file of its commit: nothing written"
     elif ! present="$(jq -r '.autopilot.app != null' "$CONFIG")"; then error "cannot read $CONFIG (jq): nothing written"
     elif [ "$present" != false ]; then
         reason="$CONFIG_REL has autopilot.app already — the owner's key stays: nothing written"
