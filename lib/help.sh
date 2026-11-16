@@ -610,17 +610,19 @@ agent-queue autopilot resume <mvp-issue>
             должен пройти проверку конфига. check — как его поднимет драйвер: по адресу url до этого никто не
             отвечает (иначе step port), свой worktree <cache_dir>/autopilot/stand-check на только что полученном
             origin/<base>, в нём setup (и после него по адресу никто не отвечает — так review-app проверяет после
-            setup драйвера), потом up с меткой запуска (как review-app), адрес отвечает за --wait
-            секунд (300 по умолчанию) и через 2 с ещё отвечает, down и процессы по метке, адрес замолчал за 10 с,
-            worktree удалён. JSON {passed: true, url, sha, answered_after} — код 0, проверка запоминается в
-            <cache_dir>/autopilot/stand-passed.json; {passed: false, step, reason} — код 4 (step: app, port,
-            setup, up, answer, down, stop, remove; причина и последние строки стенда — в stderr). При любом выходе
-            стенд останавливается, worktree удаляется. save — под блокировкой мержа записать в
+            setup драйвера), потом up с меткой запуска (как review-app), адрес отвечает за --wait секунд (300 по
+            умолчанию) и через 2 с ещё отвечает, down и процессы по метке, адрес замолчал за 10 с (и на пробе после
+            первой, на которую не ответил), worktree удалён. JSON {passed: true, url, sha, answered_after} — код 0,
+            проверка запоминается в <cache_dir>/autopilot/stand-passed.json; {passed: false, step, reason} — код 4
+            (step: app, port, setup, up, answer, down, stop, remove; причина и последние строки стенда — в stderr).
+            При любом выходе стенд останавливается, worktree удаляется. save — под блокировкой мержа записать в
             .agent-queue/config.json основного чекаута ключ autopilot.app (стенд последней прошедшей проверки, и
             только его), коммит одного конфига и push в <base> — когда основной чекаут на <base>, чист и на
             origin/<base>, а ключа ещё нет. JSON {saved, commit, url}; код 4 — отказ (ничего не записано,
             причина в stderr), 2 — блокировку мержа держит координатор: повторить через минуту; 1 — ошибка
-            (запись, коммит или push не прошли — изменение откатывается). GitHub не читает
+            (запись, коммит или push не прошли — изменение откатывается). Прерванное сохранение (HUP, INT, TERM)
+            откатывается до снятия блокировки, если origin/<base> ещё не получил коммит; код 1. Сбой jq на ответе —
+            код 1 (после push — с тем, что ключ сохранён). GitHub не читает
   acceptance  без подкоманды — где приёмка #E, JSON {mvp, title, autopilot, reason, blocked, step, tasks,
             all_closed, open, started, ended, rounds, failed, round, outcome, exhausted, saved, app, request}:
             step — «приёмка <n>» по числу задач; failed — раунды этого цикла (после последнего «готов» или «не

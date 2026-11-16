@@ -19,7 +19,8 @@
 # address after it either (review-app checks it after the driver's setup: exit 4, step port); then `up` — setup and up
 # with the mark of the run in their environment, as review-app starts the stand (lib/stand.sh); the address answers within
 # --wait seconds (300 by default) and still answers 2 s later, while `up` has not failed; `down` (at most 300 s), then
-# every process with the mark; the address silent within 10 s; the worktree removed. Exit 0 and
+# every process with the mark; the address silent within 10 s, and at the probe after the first it did not answer (as in
+# review-app: one connection the stand drops on its way out proves nothing); the worktree removed. Exit 0 and
 # {"passed": true, "url", "sha", "answered_after"} — sha: the commit of origin/<base> it ran on, answered_after: seconds
 # from `up` to the first answer; the check is kept in <cache_dir>/autopilot/stand-passed.json ({app, url, sha, at}), the
 # only stand save writes. Exit 4 and {"passed": false, "step", "reason"} on stdout, the reason and the last lines of
@@ -46,6 +47,12 @@
 # the lock not taken or not released, git or jq failing while the checkout is read (nothing written), or the write,
 # commit or push failing (the change undone: the checkout back at its commit; when that reset fails too, stderr says so
 # — the main checkout needs the owner).
+# The write, the commit and the push are one transaction: a failure in it, or a signal (HUP, INT, TERM) or any other exit
+# before origin confirmed the push, undoes it before the merge lock is released — git reset --hard to the commit the
+# save checked (the config of that commit back, the commit of the save gone) — unless origin/<base> has the commit of
+# the save already: then the key is saved and stays. A signal is exit 1 naming what became of the key; a reset that fails
+# is named on stderr — the main checkout needs the owner. A failing jq or stdout while answering — of check, of a stand
+# that did not pass, of save — is exit 1 too, never another code; after the push it says that the key is saved.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -156,11 +163,15 @@ app_problems() {
 # not_passed <step> <reason> [<log>]: the stand did not pass — the reason and the last lines of <log> on stderr, the
 # answer {"passed": false, "step", "reason"} on stdout, exit 4. The cleanup stops the stand and removes the worktree.
 not_passed() {
+    local answer
     printf '[agent-queue] NOT PASSED (%s): %s\n' "$1" "$2" >&2
     if [ -n "${3:-}" ] && [ -s "$3" ]; then
         tail -n 20 -- "$3" | sed 's/^/[agent-queue]   | /' >&2
     fi
-    jq -cn --arg step "$1" --arg reason "$2" '{passed: false, step: $step, reason: $reason}'
+    # The answer is made, then printed, each checked: a failing jq or stdout is an error (exit 1), never another code.
+    answer="$(jq -cn --arg step "$1" --arg reason "$2" '{passed: false, step: $step, reason: $reason}')" \
+        || die "the stand did not pass ($1), and its answer could not be made (jq)."
+    printf '%s\n' "$answer" || die "the stand did not pass ($1), and its answer could not be printed."
     exit 4
 }
 # stand_failed <step> <reason>: lib/stand.sh found the stand failing (up, answer).
@@ -215,7 +226,7 @@ interrupted() {
 }
 
 cmd_check() {
-    local resolved problems status=0 started sha answered
+    local resolved problems status=0 started sha answered answer
     command -v timeout >/dev/null 2>&1 || die "timeout is missing: the check stops the stand's down after 300 s, as review-app does."
     TMP="$(mktemp -d)" || die "cannot create a temporary directory."
     trap cleanup EXIT
@@ -275,47 +286,126 @@ cmd_check() {
         not_passed remove "the worktree $CHECK_TREE cannot be removed (git worktree remove, rm -rf): the stand left files there that this user cannot delete — the driver could not remove its acceptance worktree either; it stays for a look." "$TMP/remove.log"
     fi
     TREE=no
+    # The answer is made before the record and printed after it, each checked: a stand whose answer cannot be given is
+    # not recorded (exit 1), so save never writes a stand the caller did not see pass.
+    answer="$(jq -cn --arg url "$URL" --arg sha "$sha" --argjson answered "$answered" \
+        '{passed: true, url: $url, sha: $sha, answered_after: $answered}')" \
+        || die "the stand passed, but its answer could not be made (jq): it is not recorded — check it again."
     mkdir -p "$(dirname "$RECORD")" || die "cannot create $(dirname "$RECORD")."
     if ! jq -cn --argjson app "$APP_RAW" --arg url "$URL" --arg sha "$sha" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         '{app: $app, url: $url, sha: $sha, at: $at}' >"$RECORD.tmp" || ! mv -f -- "$RECORD.tmp" "$RECORD"; then
         die "the stand passed, but its record $RECORD was not written: check it again."
     fi
-    jq -cn --arg url "$URL" --arg sha "$sha" --argjson answered "$answered" \
-        '{passed: true, url: $url, sha: $sha, answered_after: $answered}'
+    if ! printf '%s\n' "$answer"; then
+        rm -f -- "$RECORD"
+        die "the stand passed, but its answer could not be printed: it is not recorded — check it again."
+    fi
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
 # save
 # ---------------------------------------------------------------------------------------------------------------------
 
+# The merge lock of the save: no, acquiring (asked for: it may be taken), yes. The transaction of the save: SAVE_HEAD, the
+# commit of the main checkout it checked; SAVE_STEP — none (nothing written yet), written (the config is being written
+# or committed), committed (committed, the push not confirmed), pushed (origin has the commit: saved), undone, failed
+# (the undo failed: the owner resolves it).
 LOCKED=no
+SAVE_HEAD=""
+SAVE_STEP=none
+SAVE_MESSAGE="autopilot.app: стенд приёмки MVP — записал навык старта после «Да» владельца"
+
+# save_undo: an unfinished save undone — written or committed and not pushed: the main checkout back at SAVE_HEAD (git
+# reset --hard; the config of the commit, the commit of the save gone). A commit whose push reached origin before an
+# interruption or a failure is saved, never undone: origin/<base> is asked first (SAVE_STEP pushed). Status 1, the reason
+# on stderr, when the reset fails.
+save_undo() {
+    local local_head remote
+    case "$SAVE_STEP" in
+        written | committed) ;;
+        *) return 0 ;;
+    esac
+    if [ "$SAVE_STEP" = committed ] && local_head="$(git -C "$MAIN" rev-parse --verify HEAD 2>/dev/null)" \
+        && remote="$(git -C "$MAIN" ls-remote origin "refs/heads/$BASE" 2>/dev/null)" \
+        && [ "${remote%%[[:space:]]*}" = "$local_head" ]; then
+        SAVE_STEP=pushed
+        return 0
+    fi
+    if git -C "$MAIN" reset -q --hard "$SAVE_HEAD"; then
+        SAVE_STEP=undone
+        return 0
+    fi
+    # Not tried again by the cleanup: the owner resolves it.
+    SAVE_STEP=failed
+    printf '[agent-queue] ERROR: git reset --hard %s failed: the main checkout needs the owner — it holds the unfinished save of %s (a change or a commit nobody pushed).\n' \
+        "$SAVE_HEAD" "$CONFIG_REL" >&2
+    return 1
+}
+
+# save_cleanup (EXIT): an unfinished save undone first — the merge lock is released through agent-queue, which reads the
+# config —, then the lock released, then the temporary directory removed.
 # shellcheck disable=SC2329 # run by the trap below
 save_cleanup() {
-    if [ "$LOCKED" = yes ]; then
-        (cd "$MAIN" && bash "$QUEUE" merge-lock release "$LOCK_OWNER") >/dev/null 2>&1 \
-            || printf '[agent-queue] WARNING: merge-lock release %s failed: release it (agent-queue merge-lock release %s).\n' "$LOCK_OWNER" "$LOCK_OWNER" >&2
-    fi
+    case "$SAVE_STEP" in
+        written | committed)
+            if save_undo; then
+                if [ "$SAVE_STEP" = pushed ]; then
+                    printf '[agent-queue] the push reached origin/%s: autopilot.app is saved.\n' "$BASE" >&2
+                else
+                    printf '[agent-queue] the unfinished save is undone: the main checkout is back at %s.\n' "$SAVE_HEAD" >&2
+                fi
+            fi
+            ;;
+    esac
+    case "$LOCKED" in
+        yes)
+            (cd "$MAIN" && bash "$QUEUE" merge-lock release "$LOCK_OWNER") >/dev/null 2>&1 \
+                || printf '[agent-queue] WARNING: merge-lock release %s failed: release it (agent-queue merge-lock release %s).\n' "$LOCK_OWNER" "$LOCK_OWNER" >&2
+            ;;
+        # A lock asked for and not confirmed: released when it is this save's, left alone when it is another's.
+        acquiring) (cd "$MAIN" && bash "$QUEUE" merge-lock release "$LOCK_OWNER") >/dev/null 2>&1 || true ;;
+    esac
+    LOCKED=no
     [ -z "$TMP" ] || rm -rf -- "$TMP"
 }
 
+# save_interrupted (HUP, INT, TERM): further signals ignored while the save is undone; then exit 1 naming what became of
+# it (the cleanup releases the lock after the undo).
+# shellcheck disable=SC2329 # run by the trap below
+save_interrupted() {
+    trap '' HUP INT TERM
+    save_undo || die "interrupted: the unfinished save is not undone (above)."
+    case "$SAVE_STEP" in
+        pushed) die "interrupted after its push reached origin/$BASE: autopilot.app is saved there and in the main checkout." ;;
+        undone) die "interrupted: autopilot.app is not saved — what was written or committed of it is undone, the main checkout is back at $SAVE_HEAD." ;;
+        *) die "interrupted: nothing was written." ;;
+    esac
+}
+
 cmd_save() {
-    local passed problems status=0 code=0 reason="" branch dirty head base tracked present commit mode path
+    local passed problems status=0 code=0 reason="" branch dirty head base tracked present commit="" mode path answer
     TMP="$(mktemp -d)" || die "cannot create a temporary directory."
     trap save_cleanup EXIT
+    trap save_interrupted HUP INT TERM
     [ "$APP" != null ] || refused "$(app_problems "$TMP/config.json")"
     [ -f "$RECORD" ] || refused "no stand passed agent-queue autopilot stand check in this project since the last check started: check $FILE first."
     passed="$(jq -cS '.app' "$RECORD")" || die "cannot read $RECORD (jq)."
     [ "$passed" = "$APP" ] || refused "$FILE is not the stand the last check passed ($RECORD): check it first — only a stand that passed is written."
 
     cd "$MAIN" || die "cannot enter $MAIN."
+    LOCKED=acquiring
     bash "$QUEUE" merge-lock acquire "$LOCK_OWNER" "$LOCK_WAIT" >&2 || code=$?
     case "$code" in
         0) LOCKED=yes ;;
         2)
+            LOCKED=no
             printf '[agent-queue] the merge lock is held (a coordinator merging): nothing written — run agent-queue autopilot stand save again in a minute.\n' >&2
             exit 2
             ;;
-        *) die "merge-lock acquire $LOCK_OWNER failed (exit $code): nothing written." ;;
+        *)
+            LOCKED=no
+            die "merge-lock acquire $LOCK_OWNER failed (exit $code): nothing written."
+            ;;
     esac
     # Every read of the checkout is checked on its own: a failing git or jq is an error, never a clean checkout.
     error() {
@@ -339,18 +429,36 @@ cmd_save() {
     elif ! problems="$(app_problems "$TMP/config.json")"; then error "cannot check the config with the stand: nothing written"
     elif [ -n "$problems" ]; then
         reason="$CONFIG_REL with this stand does not pass the config's check: $(paste -sd ';' - <<<"$problems" | sed 's/;/; /g') — nothing written"
-    elif ! cat -- "$TMP/config.json" >"$CONFIG" \
-        || ! git -C "$MAIN" commit -q -m "autopilot.app: стенд приёмки MVP — записал навык старта после «Да» владельца" -- "$CONFIG_REL" \
-        || ! git -C "$MAIN" push -q origin "HEAD:$BASE"; then
-        if git -C "$MAIN" reset -q --hard "$head"; then error "$CONFIG_REL not written, committed or pushed: the change is undone"
-        else error "$CONFIG_REL not written, committed or pushed, and git reset --hard $head failed: the main checkout needs the owner"; fi
-    elif ! commit="$(git -C "$MAIN" rev-parse --verify HEAD)"; then error "git rev-parse HEAD failed after the push: autopilot.app is written and pushed"
+    else
+        # The transaction: from the write on, a failure or an interruption (save_interrupted, save_cleanup) undoes it —
+        # back to the commit checked above — until origin confirms the push.
+        SAVE_HEAD="$head"
+        SAVE_STEP=written
+        if cat -- "$TMP/config.json" >"$CONFIG" && git -C "$MAIN" commit -q -m "$SAVE_MESSAGE" -- "$CONFIG_REL" \
+            && SAVE_STEP=committed && git -C "$MAIN" push -q origin "HEAD:$BASE"; then
+            SAVE_STEP=pushed
+        elif ! save_undo; then
+            error "$CONFIG_REL not written, committed or pushed, and the unfinished save is not undone (above)"
+        elif [ "$SAVE_STEP" != pushed ]; then
+            error "$CONFIG_REL not written, committed or pushed: the change is undone"
+        fi
+        if [ "$SAVE_STEP" = pushed ] && ! commit="$(git -C "$MAIN" rev-parse --verify HEAD)"; then
+            error "git rev-parse HEAD failed after the push: autopilot.app is written, committed and pushed to $BASE"
+        fi
+    fi
+    # LOCKED turns no only once the release ran: a signal before it leaves the release to the cleanup.
+    if ! bash "$QUEUE" merge-lock release "$LOCK_OWNER" >&2; then
+        LOCKED=no
+        error "merge-lock release $LOCK_OWNER failed"
     fi
     LOCKED=no
-    bash "$QUEUE" merge-lock release "$LOCK_OWNER" >&2 || error "merge-lock release $LOCK_OWNER failed"
     [ "$status" = 0 ] || exit 1
     [ -z "$reason" ] || refused "$reason"
-    jq -cn --arg commit "$commit" --argjson app "$APP" '{saved: true, commit: $commit, url: $app.url}'
+    # The key is saved: a failing jq or stdout now is an error (exit 1) that says so, never another code.
+    answer="$(jq -cn --arg commit "$commit" --argjson app "$APP" '{saved: true, commit: $commit, url: $app.url}')" \
+        || die "autopilot.app is written, committed and pushed to $BASE ($commit), but the answer could not be made (jq)."
+    printf '%s\n' "$answer" \
+        || die "autopilot.app is written, committed and pushed to $BASE ($commit), but the answer could not be printed."
 }
 
 case "$ACTION" in

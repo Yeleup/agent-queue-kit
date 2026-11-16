@@ -28,7 +28,8 @@
 #                                  answer <reason>
 #   stop_stand                     `down` in the checkout (at most 300 s), then every process with the mark; status 1 when
 #                                  `down` failed; run once (STAND := stopped)
-#   stand_silent                   the address stops answering within 10 s; status 1 when it still answers
+#   stand_silent                   the address stops answering within 10 s and stays silent at the probe after the first
+#                                  one it does not answer; status 1 when it still answers
 #
 # stand_failed <step> <reason> is the script's: the stand failed at <step> (up: its command ended with a non-zero
 # status; answer: it did not answer in time) for <reason>; it never returns — the output of the stand is
@@ -164,9 +165,11 @@ stop_stand() {
     return "$status"
 }
 
+# stand_silent: probed every 0.1 s until a probe gets no answer, at most 10 s, then once more — a single connection the
+# stand drops on its way out proves nothing: the probe after it must find the address silent too.
 stand_silent() {
     for _ in $(seq 100); do
-        answers "$PORT" "$HOST" "$STAND_PATH" || return 0
+        answers "$PORT" "$HOST" "$STAND_PATH" || break
         sleep 0.1
     done
     ! answers "$PORT" "$HOST" "$STAND_PATH"
