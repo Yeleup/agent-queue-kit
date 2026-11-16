@@ -514,8 +514,10 @@ agent-queue autopilot parts <issue> <answer-file|->
 agent-queue autopilot divide <issue>
 agent-queue autopilot summary <mvp-issue>
 agent-queue autopilot block <issue> <reason-file|->
-agent-queue autopilot automation
+agent-queue autopilot automation [--check]
 agent-queue autopilot worktree <mvp-issue> [--remove]
+agent-queue autopilot stand check <app-file> [--wait <seconds>]
+agent-queue autopilot stand save <app-file>
 agent-queue autopilot acceptance <mvp-issue> [fixes|ready|stop <text-file|->]
 agent-queue autopilot accept <mvp-issue>
 agent-queue autopilot resume <mvp-issue>
@@ -594,12 +596,33 @@ agent-queue autopilot resume <mvp-issue>
             agent:split и agent:in-progress снимаются. JSON {issue, comment}; код 4 — это ни то ни другое
   automation  команда создания автоматизации драйвера «<project>: автопилот» для этого проекта: раз в 30 минут,
             claude, основной чекаут, свежая сессия, проверка «agent-queue autopilot has-work» — та же, что
-            выполняет agent-queue init (он создаёт эту автоматизацию сам)
+            выполняет agent-queue init (он создаёт эту автоматизацию сам). --check — она в Orca (orca automations
+            list, как её читает doctor): JSON {name, state, id, problems}; state enabled — код 0 (problems —
+            настройки, которые расходятся с шаблоном, словами doctor), disabled или missing — код 4; Orca не
+            прочитана — код 1. Навык старта проверяет её перед запуском автопилота
 
 Приёмка MVP (шаг драйвера «приёмка <n>», когда закрыты все задачи MVP; docs/autopilot.md, «Приёмка»):
   worktree  свой worktree драйвера <cache_dir>/autopilot/acceptance-<E>: прежний удаляется, новый — на только что
             полученном origin/<base> (без ветки), в нём выполняется autopilot.app.setup конфига. JSON {mvp, path,
             sha}; --remove — удалить его, JSON {mvp, path, removed}. GitHub не читает
+  stand     стенд приёмки до записи в конфиг (навык старта, вопрос о запуске). <app-file> — стенд, как его держит
+            autopilot.app конфига: один объект JSON {setup?, up, url, down} без других ключей; конфиг проекта с ним
+            должен пройти проверку конфига. check — как его поднимет драйвер: по адресу url до этого никто не
+            отвечает (иначе step port), свой worktree <cache_dir>/autopilot/stand-check на только что полученном
+            origin/<base>, в нём setup (и после него по адресу никто не отвечает — так review-app проверяет после
+            setup драйвера), потом up с меткой запуска (как review-app), адрес отвечает за --wait секунд (300 по
+            умолчанию) и через 2 с ещё отвечает, down и процессы по метке, адрес замолчал за 10 с (и на пробе после
+            первой, на которую не ответил), worktree удалён. JSON {passed: true, url, sha, answered_after} — код 0,
+            проверка запоминается в <cache_dir>/autopilot/stand-passed.json; {passed: false, step, reason} — код 4
+            (step: app, port, setup, up, answer, down, stop, remove; причина и последние строки стенда — в stderr).
+            При любом выходе стенд останавливается, worktree удаляется. save — под блокировкой мержа записать в
+            .agent-queue/config.json основного чекаута ключ autopilot.app (стенд последней прошедшей проверки, и
+            только его), коммит одного конфига и push в <base> — когда основной чекаут на <base>, чист и на
+            origin/<base>, а ключа ещё нет. JSON {saved, commit, url}; код 4 — отказ (ничего не записано,
+            причина в stderr), 2 — блокировку мержа держит координатор: повторить через минуту; 1 — ошибка
+            (запись, коммит или push не прошли — изменение откатывается). Прерванное сохранение (HUP, INT, TERM)
+            откатывается до снятия блокировки, если origin/<base> ещё не получил коммит; код 1. Сбой jq на ответе —
+            код 1 (после push — с тем, что ключ сохранён). GitHub не читает
   acceptance  без подкоманды — где приёмка #E, JSON {mvp, title, autopilot, reason, blocked, step, tasks,
             all_closed, open, started, ended, rounds, failed, round, outcome, exhausted, saved, app, request}:
             step — «приёмка <n>» по числу задач; failed — раунды этого цикла (после последнего «готов» или «не
@@ -635,7 +658,9 @@ limits — и нет такого issue).
 Меняет: decide, split, defer — комментарии и метки задачи (decide — и задачи «MVP»), метку agent:split; step,
 summary, block, divide, acceptance fixes|ready|stop, accept, resume — комментарии, метки, задачи и PR на GitHub;
 lease — файл аренды; parts — файл плана в кэше; acceptance fixes — и файл задач приёмки; worktree — worktree
-драйвера (git); task, limits, has-work, state, automation, acceptance без подкоманды — ничего.
+драйвера (git); stand check — свой worktree на время проверки и то, что делают команды стенда, файл проверки в
+кэше; stand save — .agent-queue/config.json: коммит и push в <base>; task, limits, has-work, state, automation
+(и --check), acceptance без подкоманды — ничего.
 EOF
             ;;
         version)

@@ -54,14 +54,32 @@
 #                                     hand an MVP issue or a task of an MVP over to the owner: the reason as a comment
 #                                     (once), the label agent:blocked, agent:split and agent:in-progress removed; JSON
 #                                     {issue, comment}; exit 4 for an issue that is neither
-#   autopilot automation              print the command that creates the driver's automation «<project>: автопилот» —
-#                                     the one `agent-queue init` runs (both fill the template in lib/automation.sh)
+#   autopilot automation [--check]    print the command that creates the driver's automation «<project>: автопилот» —
+#                                     the one `agent-queue init` runs (both fill the template in lib/automation.sh).
+#                                     --check: that automation in Orca (`orca automations list` through the shim
+#                                     ~/.config/orca/linux-orca-cli-shim/orca, as init and doctor read it): JSON {name,
+#                                     state, id, problems} — state enabled (exit 0; problems: its settings that differ
+#                                     from the template, in doctor's words, "" when none), disabled or missing (id
+#                                     null; exit 4); exit 1 when Orca cannot be read. GitHub is not read
 #   autopilot worktree <mvp-issue> [--remove]
 #                                     the driver's worktree of the acceptance of #E, <cache_dir>/autopilot/
 #                                     acceptance-<E>: one an earlier run left removed, a new one detached at a
 #                                     freshly fetched origin/<base>, autopilot.app.setup of the config run in it;
 #                                     JSON {mvp, path, sha}. --remove: removed (git worktree remove), JSON {mvp,
 #                                     path, removed}. GitHub is not read
+#   autopilot stand check <app-file> [--wait <seconds>]
+#                                     check a stand of the acceptance before it goes into the config (the start skill,
+#                                     step 7): <app-file> as autopilot.app holds it; a worktree of the check at a
+#                                     freshly fetched origin/<base>, setup, nothing at the address yet, up, the
+#                                     address answers, down, the address silent, the worktree removed, as the driver
+#                                     runs it (lib/stand.sh) —
+#                                     JSON {passed: true, url, sha, answered_after} (exit 0; kept for save), or
+#                                     {passed: false, step, reason} (exit 4). lib/autopilot-stand.sh; GitHub is not
+#                                     read
+#   autopilot stand save <app-file>   the stand the last check passed written as autopilot.app of .agent-queue/
+#                                     config.json in the main checkout — under the merge lock, committed alone and
+#                                     pushed to <base>: JSON {saved, commit, url}; exit 4 refused (nothing written),
+#                                     2 the merge lock held. lib/autopilot-stand.sh
 #   autopilot acceptance <mvp-issue> [fixes|ready|stop <text-file|->]
 #                                     the acceptance of #E (docs/autopilot.md, «Приёмка»). Without a subcommand:
 #                                     where it stands, JSON {mvp, title, autopilot, reason, blocked, step, tasks,
@@ -1048,15 +1066,81 @@ cmd_autopilot_block() {
 # The command is the one `agent-queue init` runs: both fill the template in lib/automation.sh, never a copy of it.
 cmd_autopilot_automation() {
     local template="$DRIVER_KIT/templates/orca-autopilot.txt" text
-    [ "$#" -eq 0 ] || die "usage: agent-queue autopilot automation"
+    case "$#:${1:-}" in
+        0:) ;;
+        1:--check) ;;
+        *) die "usage: agent-queue autopilot automation [--check]" ;;
+    esac
     [ -f "$template" ] && [ -r "$template" ] || die "$template is missing or unreadable: the kit copy is incomplete."
     # shellcheck source=lib/config.sh
     . "$DRIVER_KIT/lib/config.sh" || die "Cannot read $DRIVER_KIT/lib/config.sh: the kit copy is incomplete."
     # shellcheck source=lib/automation.sh
     . "$DRIVER_KIT/lib/automation.sh" || die "Cannot read $DRIVER_KIT/lib/automation.sh: the kit copy is incomplete."
+    if [ "$#" -eq 1 ]; then
+        driver_automation_check
+        return 0
+    fi
     text="$(aq_automation_text "$DRIVER_KIT" driver "$AQ_MAIN" "$(aq_driver_name "$AQ_PROJECT")" "$AQ_DRIVER_TRIGGER")" \
         || die "Cannot fill $template."
     printf '%s\n' "$text"
+}
+
+# The Orca CLI of the automations: the shim Orca puts into ~/.config/orca/linux-orca-cli-shim, as `agent-queue init`,
+# `doctor` and the watchdog run it — never another `orca` (on Linux the system's one is GNOME's screen reader).
+DRIVER_ORCA_CLI="$HOME/.config/orca/linux-orca-cli-shim/orca"
+
+# driver_automation_check: the driver's automation «<project>: автопилот» in `orca automations list`, read as doctor
+# reads it (the first automation of that name; enabled only when Orca says so; its settings compared with the template,
+# as init creates it): the answer {name, state: enabled|disabled|missing, id, problems}, exit 0 when it is enabled, 4
+# when it is disabled or missing; Orca not answering, its answer not ok or without a list, jq failing — an error.
+driver_automation_check() {
+    local name settings out err status=0 reason auto id enabled problems state
+    local -a words=()
+    name="$(aq_driver_name "$AQ_PROJECT")"
+    if ! aq_automation_words words "$DRIVER_KIT" driver "$AQ_MAIN" "$name" "$AQ_DRIVER_TRIGGER" \
+        || ! settings="$(aq_automation_settings "${words[@]}")"; then
+        die "Cannot read the template of the driver's automation in $DRIVER_KIT/templates: the kit copy is broken."
+    fi
+    [ -x "$DRIVER_ORCA_CLI" ] \
+        || die "No Orca CLI $DRIVER_ORCA_CLI: install and start the Orca app — the automation «$name» was not read."
+    err="$(mktemp)"
+    if command -v timeout >/dev/null 2>&1; then
+        out="$(timeout 20 "$DRIVER_ORCA_CLI" automations list --json 2>"$err")" || status=$?
+    else
+        out="$("$DRIVER_ORCA_CLI" automations list --json 2>"$err")" || status=$?
+    fi
+    if [ "$status" != 0 ] || ! jq -e '.ok == true and (.result.automations | type) == "array"' >/dev/null 2>&1 <<<"$out"; then
+        reason="$(jq -r '.error.message // empty | tostring' 2>/dev/null <<<"$out" | head -n 1)" || reason=""
+        [ -n "$reason" ] || reason="$(grep -m 1 -v '^[[:space:]]*$' "$err")" || reason=""
+        [ "$status" != 124 ] || reason="Orca did not answer within 20 s"
+        [ -n "$reason" ] || reason="exit $status, no list of automations"
+        rm -f "$err"
+        die "orca automations list failed (${reason:0:200}): the automation «$name» was not read."
+    fi
+    rm -f "$err"
+    auto="$(jq -c --arg n "$name" '[.result.automations[] | select(.name == $n)] | first // empty' <<<"$out")" \
+        || die "Cannot read the listing of the Orca automations (jq failed)."
+    if [ -z "$auto" ]; then
+        jq -cn --arg name "$name" '{name: $name, state: "missing", id: null, problems: ""}'
+        answer 4
+    fi
+    if ! id="$(jq -r '.id // ""' <<<"$auto")" || ! enabled="$(jq -r '.enabled == true' <<<"$auto")" \
+        || ! problems="$(aq_automation_problems "$auto" "$settings" "в шаблоне")"; then
+        die "Cannot read the automation «$name» (jq failed)."
+    fi
+    state=disabled
+    [ "$enabled" != true ] || state=enabled
+    jq -cn --arg name "$name" --arg state "$state" --arg id "$id" --arg problems "$problems" \
+        '{name: $name, state: $state, id: $id, problems: $problems}'
+    [ "$state" = enabled ] || answer 4
+}
+
+# The stand of the acceptance before it goes into the config: lib/autopilot-stand.sh, a script of its own — its traps
+# stop the stand and remove its worktree at any exit, also on a signal.
+cmd_autopilot_stand() {
+    local script="$DRIVER_KIT/lib/autopilot-stand.sh"
+    [ -f "$script" ] && [ -r "$script" ] || die "$script is missing or unreadable: the kit copy is incomplete."
+    exec "$BASH" "$script" "$@"
 }
 
 # --- the acceptance of an MVP (docs/autopilot.md, «Приёмка») -----------------------------------------------------

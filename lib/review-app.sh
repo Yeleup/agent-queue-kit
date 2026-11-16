@@ -27,7 +27,8 @@
 # The command waits until the address answers (any HTTP status), at most --wait seconds. `up` ending with a non-zero
 # status is exit 1 whenever it ends before the stand is stopped — before the address answers, once it does, or while
 # Codex runs (a stand whose command failed is not the app the project starts); an `up` that returned 0 or still runs
-# in the foreground passes, and the stop ends the latter.
+# in the foreground passes, and the stop ends the latter. The stand is started, waited for and stopped by lib/stand.sh,
+# as `agent-queue autopilot stand check` (lib/autopilot-stand.sh) does it for the start skill before the key is written.
 #
 # The mock-up maket/ and tz.md are copied to a temporary directory, whose screens Codex opens as file:// URLs. Codex uses
 # the app in Orca's built-in browser as `review-doc --pages` does (lib/review-browser.sh): Orca must answer before the
@@ -77,10 +78,14 @@ die() {
 
 LIB="$(readlink -f -- "${BASH_SOURCE[0]}")" || die "cannot resolve ${BASH_SOURCE[0]}."
 LIB="${LIB%/*}"
-[ -f "$LIB/review-browser.sh" ] && [ -r "$LIB/review-browser.sh" ] \
-    || die "$LIB/review-browser.sh is missing or unreadable: the kit copy is incomplete."
+for lib in review-browser.sh stand.sh; do
+    [ -f "$LIB/$lib" ] && [ -r "$LIB/$lib" ] || die "$LIB/$lib is missing or unreadable: the kit copy is incomplete."
+done
 # shellcheck source=lib/review-browser.sh
 . "$LIB/review-browser.sh" || die "cannot read $LIB/review-browser.sh."
+# The stand: started, waited for and stopped as the stand check of the start skill does it (lib/stand.sh).
+# shellcheck source=lib/stand.sh
+. "$LIB/stand.sh" || die "cannot read $LIB/stand.sh."
 
 USAGE="usage: agent-queue review-app --request <file> [--output <file>] [--timeout <seconds>] [--wait <seconds>] <checkout>"
 declare -A OPT=()
@@ -123,15 +128,7 @@ WAIT=$((10#$WAIT))
 # The stand: autopilot.app of the config (lib/config.sh checks its form; <main> is replaced in the commands).
 APP="$(jq -c '.autopilot.app // empty' <<<"$AQ_RESOLVED")" || die "cannot read autopilot.app of the config."
 [ -n "$APP" ] || die "the project's config has no autopilot.app — how to start the stand of the acceptance, its address and how to stop it: the owner adds it to .agent-queue/config.json (README of agent-queue-kit, «Настройки проекта»)."
-UP="$(jq -j .up <<<"$APP")" || die "cannot read autopilot.app.up."
-DOWN="$(jq -j .down <<<"$APP")" || die "cannot read autopilot.app.down."
-URL="$(jq -r .url <<<"$APP")" || die "cannot read autopilot.app.url."
-[[ "$URL" =~ ^http://(127\.0\.0\.1|localhost):([0-9]{1,5})(/[^[:space:]]*)?$ ]] \
-    || die "autopilot.app.url «$URL» is not http://127.0.0.1:<port> or http://localhost:<port>."
-HOST="${BASH_REMATCH[1]}"
-PORT="$((10#${BASH_REMATCH[2]}))"
-STAND_PATH="${BASH_REMATCH[3]:-/}"
-STANDS=("http://127.0.0.1:$PORT" "http://localhost:$PORT")
+stand_app "$APP"
 
 check_text "the request file" "$REQUEST"
 [ -e "$CHECKOUT" ] || die "the checkout $CHECKOUT does not exist."
@@ -170,23 +167,14 @@ if answers "$PORT" "$HOST" "$STAND_PATH"; then
 fi
 
 TMP="$(mktemp -d -p "$real_base")" || die "cannot create a temporary directory in $real_base."
-STAND_MARK=""
-UP_PID=""
-STAND=no
-# stop_stand: `down` in the checkout (at most 300 s), then every process of the stand (its mark); status 1 when `down`
-# failed. Run once.
-# shellcheck disable=SC2329 # run by cleanup and after codex
-stop_stand() {
-    local status=0
-    [ "$STAND" = yes ] || return 0
-    STAND=stopped
-    (cd "$REAL_CHECKOUT" && exec env "$STAND_MARK" timeout --kill-after=10 300 bash -c "$DOWN") </dev/null >>"$TMP/stand.log" 2>&1 \
-        || status=$?
-    stop_marked "$STAND_MARK" || true
-    if [ -n "$UP_PID" ]; then
-        wait "$UP_PID" 2>/dev/null || true
+# stand_failed <step> <reason>: the stand failed (lib/stand.sh) — the reason and the last lines of its output, exit 1.
+# shellcheck disable=SC2329 # run by lib/stand.sh
+stand_failed() {
+    printf '[agent-queue] ERROR: %s\n' "$2" >&2
+    if [ -s "$TMP/stand.log" ]; then
+        tail -n 20 "$TMP/stand.log" | sed 's/^/[agent-queue]   | /' >&2
     fi
-    return "$status"
+    exit 1
 }
 # shellcheck disable=SC2329 # run by the trap below
 cleanup() {
@@ -218,14 +206,6 @@ trap interrupted HUP INT TERM
 ORCA_LOG="$TMP/orca.log"
 orca_ready
 
-# token: a random hex token of this run, the value of a mark.
-token() {
-    local t
-    t="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || t=""
-    [[ "$t" =~ ^[0-9a-f]{32}$ ]] || die "cannot make the marker of $1 (od of /dev/urandom)."
-    printf '%s\n' "$t"
-}
-
 # The copy of the mock-up and the specification, outside every checkout; only it is read from here on — Codex opens its
 # screens as file:// URLs. SHOTS: where the Orca CLI saves Codex's screenshots, the only directory its sandbox writes.
 COPY="$TMP/folder"
@@ -239,48 +219,12 @@ odd="$(find "$COPY" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null)" |
 chmod -R u+rwX -- "$COPY" || die "cannot copy $CHECKOUT/docs/mvp."
 check_text "the copy of the specification" "$COPY/tz.md"
 
-# The stand, started in the checkout with its mark; ready once its address answers. The subshell writes the status of
-# `up` to up.status when it ends — read by up_check, never by polling the process, so that an `up` that started the
-# server and then failed is caught however soon the address answered.
-STAND_MARK="AGENT_QUEUE_REVIEW_STAND=$(token "the stand")"
-STAND=yes
-(
-    up=0
-    cd "$REAL_CHECKOUT" && env "$STAND_MARK" bash -c "$UP" || up=$?
-    printf '%s\n' "$up" >"$TMP/up.status"
-) </dev/null >"$TMP/stand.log" 2>&1 &
-UP_PID=$!
-# up_check: exit 1 when `up` has ended with a non-zero status, its output named; an `up` that returned 0 (make up,
-# docker compose up -d) or still runs (a dev server in the foreground — stop_stand stops it) passes. Run before the
-# address counts as ready, once it does, and after Codex, before the answer.
-up_check() {
-    local status
-    [ -s "$TMP/up.status" ] || return 0
-    status="$(cat -- "$TMP/up.status")" || die "cannot read the status of autopilot.app.up."
-    [ "$status" != 0 ] || return 0
-    printf '[agent-queue] ERROR: the command that starts the stand (autopilot.app.up) failed (exit %s) in %s.\n' "$status" "$CHECKOUT" >&2
-    tail -n 20 "$TMP/stand.log" | sed 's/^/[agent-queue]   | /' >&2
-    exit 1
-}
-ready=no
-deadline=$((SECONDS + WAIT))
-while [ "$SECONDS" -lt "$deadline" ]; do
-    up_check
-    if answers "$PORT" "$HOST" "$STAND_PATH"; then
-        ready=yes
-        break
-    fi
-    sleep 0.2
-done
-if [ "$ready" != yes ]; then
-    up_check
-    printf '[agent-queue] ERROR: the stand did not answer at %s within %s s (--wait) after autopilot.app.up started in %s.\n' "$URL" "$WAIT" "$CHECKOUT" >&2
-    if [ -s "$TMP/stand.log" ]; then
-        tail -n 20 "$TMP/stand.log" | sed 's/^/[agent-queue]   | /' >&2
-    fi
-    exit 1
-fi
-up_check
+# The stand, started in the checkout with its mark; ready once its address answers (lib/stand.sh). up_check — `up`
+# ended with a non-zero status: exit 1, its output named — runs before the address counts as ready, once it does, and
+# after Codex, before the answer.
+stand_prepare "$TMP" "$REAL_CHECKOUT" "$CHECKOUT"
+stand_start
+stand_wait "$WAIT"
 
 # The profile and the tab of this run in Orca's browser, which the prompt names; the cleanup closes and deletes them.
 browser_open "agent-queue review-app ${TMP##*/}" about:blank
@@ -425,18 +369,9 @@ esac
 # An `up` that failed while Codex ran: the stand Codex used was not the one the project's command starts.
 up_check
 # The stand goes before the answer: one that cannot be stopped would answer the next acceptance in place of its app.
-if ! stop_stand; then
-    printf '[agent-queue] ERROR: the command that stops the stand (autopilot.app.down) failed in %s; the acceptance is not used.\n' "$CHECKOUT" >&2
-    tail -n 20 "$TMP/stand.log" | sed 's/^/[agent-queue]   | /' >&2
-    exit 1
-fi
-for _ in $(seq 100); do
-    answers "$PORT" "$HOST" "$STAND_PATH" || break
-    sleep 0.1
-done
-if answers "$PORT" "$HOST" "$STAND_PATH"; then
-    die "the stand still answers at $URL after autopilot.app.down and its processes were stopped: stop it, the next acceptance would use it; this acceptance is not used."
-fi
+stop_stand || stand_failed down "the command that stops the stand (autopilot.app.down) failed in $CHECKOUT; the acceptance is not used."
+stand_silent \
+    || die "the stand still answers at $URL after autopilot.app.down and its processes were stopped: stop it, the next acceptance would use it; this acceptance is not used."
 
 if [ -n "$OUTPUT" ]; then
     cp -- "$TMP/report.md" "$OUTPUT" || die "cannot write the report to $OUTPUT."

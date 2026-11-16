@@ -26,7 +26,10 @@
 # returns; the lines of the autopilot in `doctor` (every open MVP issue, its label, limits and counts, a broken block,
 # a label agent, the driver's automation «shop: автопилот» — missing, disabled or with settings other than its template's
 # — only while one has the label, one «--» line without an open
-# MVP issue, «!!» for a failed read — also of the answer of `autopilot limits` or of the automations by the local jq).
+# MVP issue, «!!» for a failed read — also of the answer of `autopilot limits` or of the automations by the local jq);
+# `autopilot automation --check`, the start skill's check of the driver: enabled (with the settings that differ from the
+# template named) exit 0, disabled or missing exit 4, a failed read of Orca — no CLI, a failure, not ok, no list, no
+# JSON, the local jq failing — exit 1, never «missing»; no GitHub read; without --check the command of init as before.
 #
 #   bash tests/autopilot-check.sh
 set -euo pipefail
@@ -948,6 +951,7 @@ chmod +x "$T/jqdoctor/jq"
 # with «all» all its output, then «exit <code>».
 doctor_jq_failing() {
     (
+        # shellcheck disable=SC2030 # this subshell's own jq, as the check of automation --check below has its own
         export JQ_FAIL_ON="$1" PATH="$T/jqdoctor:$PATH"
         if [ "${2:-}" = all ]; then
             code=0
@@ -975,5 +979,57 @@ for app in none stand; do
         eval '[ "$(tail -n 1 <<<"$OUT")" = "exit 1" ] && contains "$OUT" "doctor could not read autopilot.app of" && ! grep -q "стенд приёмки\|нет autopilot.app" <<<"$OUT"'
 done
 cp "$T/config.saved" .agent-queue/config.json
+
+echo "# autopilot automation --check: the driver's automation in Orca, read as doctor reads it — the start skill's check"
+# check_driver <name> <exit> <answer>: autopilot automation --check answers <answer> (compact JSON) with <exit>, and
+# reads neither GitHub nor anything but `orca automations list`.
+check_driver() {
+    local code="$2" answer="$3"
+    : >"$FAKE/calls"
+    run_aq autopilot automation --check
+    check "$1: exit $code, $answer (exit $CODE: $OUT${ERR:+; $(head -n 1 <<<"$ERR")})" \
+        eval '[ "$CODE" = "$code" ] && [ "$(jq -c . <<<"$OUT")" = "$answer" ] && [ ! -s "$FAKE/calls" ]'
+}
+driver true
+check_driver "enabled, as its template" 0 '{"name":"shop: автопилот","state":"enabled","id":"auto-2","problems":""}'
+driver true '*/10 * * * *'
+check_driver "enabled, its schedule changed by the owner — named in doctor's words, no failure" 0 \
+    '{"name":"shop: автопилот","state":"enabled","id":"auto-2","problems":"расписание */10 * * * *, в шаблоне */30 * * * *"}'
+driver false
+check_driver "disabled" 4 '{"name":"shop: автопилот","state":"disabled","id":"auto-2","problems":""}'
+jq '.result.automations |= map(select(.name != "shop: автопилот"))' "$FAKE/automations.json" >"$T/automations.json"
+mv "$T/automations.json" "$FAKE/automations.json"
+check_driver "missing" 4 '{"name":"shop: автопилот","state":"missing","id":null,"problems":""}'
+# not_read <name> <want>: exit 1, the reason on stderr, nothing on stdout — never «missing».
+not_read() {
+    local want="$2"
+    run_aq autopilot automation --check
+    check "$1: exit 1, «$want», nothing on stdout (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "$want"'
+}
+touch "$FAKE/orca-fail"
+not_read "Orca fails" "orca automations list failed (exit 1, no list of automations)"
+rm -f "$FAKE/orca-fail"
+printf '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running"}}\n' >"$FAKE/automations.json"
+not_read "Orca answers not ok" "orca automations list failed (Orca is not running)"
+printf '{"ok":true,"result":{}}\n' >"$FAKE/automations.json"
+not_read "an answer without its list" "orca automations list failed"
+printf 'not json\n' >"$FAKE/automations.json"
+not_read "an answer that is no JSON" "orca automations list failed"
+driver true
+mv "$SHIM" "$T/shim.away"
+not_read "no Orca CLI" "No Orca CLI $SHIM"
+mv "$T/shim.away" "$SHIM"
+CODE=0
+# shellcheck disable=SC2016,SC2031 # the jq program of the check, as written; PATH of this one call
+OUT="$(JQ_FAIL_ON='select(.name == $n)' PATH="$T/jqdoctor:$PATH" bash "$AQ" autopilot automation --check 2>"$T/jq.err")" \
+    || CODE=$?
+check "jq failing on the listing: exit 1, never «missing» (exit $CODE: $(head -n 1 "$T/jq.err"))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$(cat "$T/jq.err")" "Cannot read the listing of the Orca automations (jq failed)"'
+run_aq autopilot automation --check --all
+check "an unknown argument: exit 1, the usage (exit $CODE)" eval '[ "$CODE" = 1 ] && contains "$ERR" "usage: agent-queue autopilot automation [--check]"'
+run_aq autopilot automation
+check "without --check: the command of init as before (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [[ "$OUT" == "orca automations create --name '"'"'shop: автопилот'"'"' "* ]]'
 
 finish

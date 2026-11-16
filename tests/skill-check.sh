@@ -31,7 +31,11 @@
 # of its step 8, run as written with the kit's merge-lock and a git that fails where told, writes, commits and pushes
 # the line only from a main checkout it read without an error (a failing fetch, branch, status, rev-parse or ls-tree:
 # exit 1, nothing written, no commit, push or reset, the lock released), refuses a checkout off the base branch, dirty
-# or ahead (exit 2), undoes a failed commit or push and says when the undo failed too, and waits for a held lock; the
+# or ahead (exit 2), undoes a failed commit or push and says when the undo failed too, and waits for a held lock; step 7
+# reads the owner's autopilot.app, checks a stand it picked (autopilot stand check, in a Bash block of its own run in the
+# background) and reads the driver's automation (autopilot automation --check) before the launch question, and after
+# «Да» and the push runs init and that check, writes the stand (autopilot stand save), then enqueue-plan --autopilot —
+# nothing enqueued without the driver, the launch going on without the stand's key; the
 # entry rule (v6) renders for the three projects of the design without a placeholder or an old path to queue.sh,
 # names the start skill and /agent-queue-start, offers it in one line in a new project (no docs/mvp/ in the main
 # checkout, never an issue labelled agent, open or closed, by a gh call naming the project's repository) and starts it
@@ -117,7 +121,7 @@ mapfile -t ALL_COMMANDS < <(sed -n '/^case "\$COMMAND" in$/,/^esac$/p' "$AQ" | s
     | sed -nE 's/^    ([^ ][^)]*)\).*$/\1/p' | tr '|' '\n' | tr -d " '" | sed '/^$/d' | grep -vxE 'help|-h|--help|\*')
 mapfile -t named < <(grep -ohE '"\$Q" [a-z-]+' "$START" | awk '{ print $2 }' | sort -u)
 check "the start skill names the commands it runs (${named[*]})" \
-    eval '[ "$(printf "%s\n" "${named[@]}" | grep -cxE "doctor|config|version|review-doc|enqueue-plan|merge-lock")" = 6 ]'
+    eval '[ "$(printf "%s\n" "${named[@]}" | grep -cxE "doctor|config|version|review-doc|enqueue-plan|merge-lock|init|autopilot")" = 8 ]'
 for cmd in "${named[@]}"; do
     check "\"\$Q\" $cmd is a command of bin/agent-queue" contains " ${ALL_COMMANDS[*]} " " $cmd "
 done
@@ -303,6 +307,57 @@ after() { local first="$1" n; shift; [ "$#" -gt 0 ] || return 1; for n in "$@"; 
 # shellcheck disable=SC2086 # the lists of line numbers are split on purpose
 check "the links taken down right after the launch question, before the push, enqueue-plan and each removal of the worktree (question $ASK_LINE, take-down $DOWN_LINES, push $PUSH_LINE, enqueue-plan $ENQUEUE_LINE, removals $REMOVE_LINES)" \
     eval '[ "$(wc -w <<<"$ASK_LINE $DOWN_LINES $PUSH_LINE $ENQUEUE_LINE")" = 5 ] && after $ASK_LINE $DOWN_LINES && after ${DOWN_LINES##* } $PUSH_LINE $ENQUEUE_LINE $REMOVE_LINES'
+
+echo "# the start skill: the stand of the acceptance and the driver's automation of a launch with the autopilot"
+# Before the question: the stand checked (or the owner's key read) and the driver's automation read; after «Да» and the
+# push: init and the check of the driver, then the stand written, then enqueue-plan --autopilot.
+STAND_CONFIG_LINE="$(lines_of '"$Q" config autopilot.app' | cut -d' ' -f1)"
+STAND_CHECK_LINE="$(lines_of '"$Q" autopilot stand check "$R/stand.json"' | cut -d' ' -f1)"
+DRIVER_LINES="$(lines_of '"$Q" autopilot automation --check')"
+INIT_LINE="$(lines_of '"$Q" init' | cut -d' ' -f1)"
+SAVE_LINE="$(lines_of '"$Q" autopilot stand save "$R/stand.json"' | cut -d' ' -f1)"
+# shellcheck disable=SC2086 # the lists of line numbers are split on purpose
+check "before the question: the owner's key read, the stand checked, the driver's automation read (key $STAND_CONFIG_LINE, check $STAND_CHECK_LINE, driver $DRIVER_LINES, question $ASK_LINE)" \
+    eval '[ "$(wc -w <<<"$STAND_CONFIG_LINE $STAND_CHECK_LINE $DRIVER_LINES")" = 4 ] && after $STAND_CONFIG_LINE $STAND_CHECK_LINE && after ${DRIVER_LINES%% *} $ASK_LINE && after $STAND_CHECK_LINE $ASK_LINE'
+# shellcheck disable=SC2086 # the lists of line numbers are split on purpose
+check "after «Да» and the push: init, the check of the driver, the stand written, then enqueue-plan --autopilot (push $PUSH_LINE, init $INIT_LINE, check ${DRIVER_LINES##* }, save $SAVE_LINE, enqueue-plan $ENQUEUE_LINE)" \
+    eval '[ "$(wc -w <<<"$INIT_LINE $SAVE_LINE")" = 2 ] && after $PUSH_LINE $INIT_LINE && [ "$INIT_LINE" = "${DRIVER_LINES##* }" ] && after $INIT_LINE $SAVE_LINE && after $SAVE_LINE $ENQUEUE_LINE'
+# The ```bash block of the start skill that runs the stand check.
+# shellcheck disable=SC2034 # read by the check below (eval)
+STAND_BLOCK="$(awk '/^ *```bash$/ { f = 1; body = ""; next } f && /^ *```$/ { f = 0; if (body ~ /autopilot stand check/) { print body; exit } next }
+    f { body = body $0 "\n" }' "$START")"
+check "the stand check runs in a Bash block of its own, which sets M, Q and R and runs it in the main checkout" \
+    eval 'contains "$STAND_BLOCK" "M=\"<main checkout>\"; Q=\"\$HOME/.local/bin/agent-queue\"; R=\"<cache>/mvp-start\"" && contains "$STAND_BLOCK" "cd \"\$M\" && \"\$Q\" autopilot stand check \"\$R/stand.json\""'
+AUTOPILOT_HELP="$(bash "$AQ" autopilot --help)"
+for synopsis in "agent-queue autopilot automation [--check]" "agent-queue autopilot stand check <app-file> [--wait <seconds>]" \
+    "agent-queue autopilot stand save <app-file>"; do
+    check "the help of autopilot has «$synopsis», as the start skill runs it" grep -qxF -- "$synopsis" <<<"$AUTOPILOT_HELP"
+done
+for want in 'the stand of the acceptance (`autopilot.app` of the config) and the driver'"'"'s automation — the skill sees to itself at the launch question (step 7)' \
+    'checks a stand of the acceptance in a worktree of the check (step 7)' \
+    'of `config.json` it writes only the key `autopilot.app` — the stand its check passed, none the owner wrote — in step 7, item 5, after the owner'"'"'s «Да» to the launch question.' \
+    '`"$Q" config autopilot.app`: not `null` — the owner'"'"'s key: its `url` goes into the summary, nothing more.' \
+    'Check it, in a Bash call run in the background (`run_in_background: true`' \
+    'never the port of the owner'"'"'s stack or of another checkout of the project' \
+    '`up` makes the data ready first — migrations, seed — and only then starts the app' \
+    'what the stand writes into the worktree is ignored by git' \
+    'and check it again, three times at most.' \
+    '«Да» launches without it, as before — the driver blocks the «MVP» issue at the acceptance until the owner adds the key.' \
+    'Exit 4, `state` `missing` (a project connected before `agent-queue init` created it): the summary says that «Да» creates it' \
+    'Exit 4, `state` `disabled`: the owner turned it off, and only the owner turns it on' \
+    'the stand of the acceptance — its commands, `url` and the check, the owner'"'"'s key, or why there is none — and the driver'"'"'s automation' \
+    '4. «Да» only — the driver: in `$M`, `"$Q" init` (it creates only what is missing — the driver'"'"'s automation among them —, never enables an automation the owner disabled and commits nothing' \
+    'Exit 4 or 1: nothing is enqueued — the autopilot is not launched without its driver.' \
+    'and keep `W`: the start continues from here (step 2). Once the owner has fixed it, run this item again.' \
+    'When the owner answers «В обычную очередь» instead: that answer verbatim into `decisions.md`, commit and `<SHA>` as in item 1, the push of item 3, then item 6 without `--autopilot`.' \
+    '5. «Да» only, when the stand check passed (exit 0 above) and the config has no `autopilot.app`' \
+    'Exit 2: a coordinator holds the merge lock — run it again in a minute.' \
+    'tell the owner and give the key as text to add by hand' \
+    'The launch goes on either way: without the key the driver blocks the «MVP» issue at the acceptance until the owner adds it.'; do
+    check "the start skill says «$want»" grep -qF -- "$want" "$START"
+done
+check "the stand check and the driver are for «Да» only: «В обычную очередь» needs neither" \
+    grep -qF '«В обычную очередь» needs neither.' "$START"
 
 echo "# the start skill: its Orca blocks run as written, with fake Orca CLIs"
 # block_with <text>: the first ```bash block of the start skill holding the text, de-indented.

@@ -29,6 +29,11 @@
 #   autopilot-done-<E>     #E is closed or has agent:blocked while it still has agent:autopilot (the owner's acceptance,
 #                      `agent-queue autopilot accept`, removes the label before it closes #E, so it is silent; a ready
 #                      MVP — blocked for the owner's acceptance — notifies, and the text names accept)
+#   autopilot-driver-<E>   #E is open (blocked or not) and the driver's automation «<project>: автопилот» is missing or
+#                      disabled in `orca automations list` (read as `agent-queue doctor` reads it: the first automation
+#                      of that name, enabled only when Orca says so): nobody runs the driver — no summary, no split, no
+#                      acceptance; the text names `agent-queue init` or `orca automations edit <id> --enabled`. A listing
+#                      that was not read (Orca unreachable, its answer not ok or without a list) neither sets nor clears it
 # A project without an issue labelled agent:autopilot gets none of them. A marker of an #E that lost its label is cleared.
 #
 # A claim made between two checks (and finished before the next) still restarts the claimable countdown: claim writes
@@ -55,6 +60,9 @@ shopt -s inherit_errexit
 # The kit this script belongs to (the agent-queue next to it): its own location finds the kit, never the project.
 KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 QUEUE="$KIT/bin/agent-queue"
+# The name of the driver's automation (aq_driver_name): the one place init, doctor and this script take it from.
+# shellcheck source=lib/automation.sh
+. "$KIT/lib/automation.sh"
 PROJECT="$AQ_PROJECT"
 REPO="$AQ_REPO"
 MAIN_CHECKOUT="$AQ_MAIN"
@@ -243,12 +251,26 @@ AUTOMATION_HOLDS=unknown
 AUTOMATION_TITLE=""
 AUTOMATION_BODY=""
 AUTOMATION_SUMMARY="?"
+# The driver's automation of the autopilot in the same listing: DRIVER_STATE enabled, disabled (DRIVER_ID its id) or
+# missing — unknown while the listing is not read.
+DRIVER_NAME="$(aq_driver_name "$PROJECT")"
+DRIVER_STATE=unknown
+DRIVER_ID=""
 check_automation() {
-    local list runs latest kind run repair
+    local list runs latest kind run repair driver
     [ "$ORCA_REACHABLE" = yes ] || return 0
     if ! list="$(timeout 20 "$ORCA_CLI" automations list --json 2>/dev/null)" || ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$list"; then
         log "ОШИБКА: orca automations list не ответил"
         return 0
+    fi
+    # As doctor reads it: a listing with its list, the first automation of the name, enabled only when Orca says so.
+    if driver="$(jq -r --arg name "$DRIVER_NAME" '.result.automations | if type != "array" then error("no list")
+        else [.[] | select(.name == $name)] | first | if . == null then "missing"
+            elif .enabled == true then "enabled" else "disabled\t\(.id // "")" end end' <<<"$list" 2>/dev/null)"; then
+        DRIVER_STATE="${driver%%$'\t'*}"
+        [ "$DRIVER_STATE" != disabled ] || DRIVER_ID="${driver#*$'\t'}"
+    else
+        log "ОШИБКА: в ответе orca automations list нет списка автоматизаций — автоматизация драйвера не прочитана"
     fi
     AUTOMATION_ID="$(jq -r --arg name "$AUTOMATION_NAME" \
         '[(.result.automations // [])[] | select(.name == $name)] | first | .id // empty' <<<"$list")"
@@ -415,9 +437,32 @@ autopilot_unread() {
     signal "autopilot-limit-$1" unknown
 }
 
-# autopilot-stalled-<E>, autopilot-limit-<E>, autopilot-done-<E> for every MVP issue of the autopilot. The counts of an
-# open one come from `agent-queue autopilot limits <E>`: the answer and every value of the two conditions are read
-# first, each with its status checked, and only then signalled — any failed read keeps the state of both.
+# autopilot-driver-<E> of the MVP issue #E <state> «<title>»: an open #E — blocked or not — needs the driver's automation
+# enabled; a closed one clears it, a listing that was not read keeps it.
+evaluate_driver() {
+    local number="$1" state="$2" title="$3" key="autopilot-driver-$1"
+    if [ "$state" != OPEN ]; then
+        signal "$key" no
+        return 0
+    fi
+    case "$DRIVER_STATE" in
+        enabled) signal "$key" no ;;
+        missing)
+            signal "$key" yes "MVP #$number: нет автоматизации драйвера" \
+                "У задачи «MVP» #$number «$title» стоит agent:autopilot, а автоматизации «$DRIVER_NAME» в orca automations list нет: драйвер автопилота никто не запускает — ни сводок, ни деления застрявших задач, ни приёмки. Создать: agent-queue init в основном чекауте $MAIN_CHECKOUT (он создаёт только недостающее); проверка — agent-queue doctor."
+            ;;
+        disabled)
+            signal "$key" yes "MVP #$number: автоматизация драйвера выключена" \
+                "У задачи «MVP» #$number «$title» стоит agent:autopilot, а автоматизация «$DRIVER_NAME» выключена: драйвер автопилота не запускается — ни сводок, ни деления застрявших задач, ни приёмки. Включить: orca automations edit ${DRIVER_ID:-<id>} --enabled --json (agent-queue init выключенную не включает); проверка — agent-queue doctor."
+            ;;
+        *) signal "$key" unknown ;;
+    esac
+}
+
+# autopilot-stalled-<E>, autopilot-limit-<E>, autopilot-done-<E> and autopilot-driver-<E> for every MVP issue of the
+# autopilot. The counts of an open one come from `agent-queue autopilot limits <E>`: the answer and every value of the
+# two conditions are read first, each with its status checked, and only then signalled — any failed read keeps the state
+# of both.
 evaluate_autopilot() {
     local err="$STATE_DIR/autopilot.err" line number state blocked title out fields status what held=" " marker age
     local in_progress since since_kind limits_read limit_text problem
@@ -428,6 +473,7 @@ evaluate_autopilot() {
         [ -n "$line" ] || continue
         IFS=$'\t' read -r number state blocked title <<<"$line"
         held="$held$number "
+        evaluate_driver "$number" "$state" "$title"
         if [ "$state" != OPEN ] || [ "$blocked" = yes ]; then
             if [ "$state" != OPEN ]; then what="закрыта"; else what="заблокирована (agent:blocked)"; fi
             signal "autopilot-done-$number" yes "MVP #$number: автопилот остановлен" \

@@ -7,7 +7,8 @@
 # install both skills it links, of autopilot its subcommands (limits too) and the comments they write, of list and claim
 # the holds of the limits of an MVP, of enqueue-plan the limit total, of review-doc each of its
 # options (--dir too) and Orca's browser it views mock-ups in (no npx, python3 or headless browser any more), of
-# review-app its options, the stand, Orca's browser and its codes, of autopilot the subcommands of the acceptance; the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# review-app its options, the stand, Orca's browser and its codes, of autopilot the subcommands of the acceptance, the
+# check of the driver's automation (automation --check) and the stand check of the start skill (stand check|save); the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
@@ -225,7 +226,10 @@ help_is autopilot autopilot divide 5 -h
 help_is autopilot autopilot summary 5 --help
 help_is autopilot autopilot block 5 - -h
 help_is autopilot autopilot automation --help
+help_is autopilot autopilot automation --check -h
 help_is autopilot autopilot worktree 5 --remove --help
+help_is autopilot autopilot stand check "$T/body.md" --wait 5 --help
+help_is autopilot autopilot stand save "$T/body.md" -h
 help_is autopilot autopilot acceptance 5 fixes - -h
 help_is autopilot autopilot accept 5 --help
 help_is autopilot autopilot resume 5 -h
@@ -375,6 +379,16 @@ for want in "agent-queue autopilot worktree <mvp-issue> [--remove]" "agent-queue
     "agent-queue autopilot accept <mvp-issue>" "agent-queue autopilot resume <mvp-issue>" "accept-<n>-<k>" \
     "🤖 Приёмка MVP не прошла: раунд" "🤖 MVP готов к вашей приёмке" "🤖 MVP принят владельцем" "не прошла за 2 раунда" \
     "autopilot.app.setup" "already true"; do
+    check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
+done
+
+echo "# the help of autopilot names the check of the driver's automation and the stand check of the start skill"
+for want in "agent-queue autopilot automation [--check]" "{name, state, id, problems}" "disabled или missing — код 4" \
+    "agent-queue autopilot stand check <app-file> [--wait <seconds>]" "agent-queue autopilot stand save <app-file>" \
+    "<cache_dir>/autopilot/stand-check" "{passed: true, url, sha, answered_after}" "{passed: false, step, reason}" \
+    "(step: app, port," "setup, up, answer, down, stop, remove;" "<cache_dir>/autopilot/stand-passed.json" \
+    "(стенд последней прошедшей проверки, и" "2 — блокировку мержа держит координатор" \
+    "stand save — .agent-queue/config.json: коммит и push в <base>"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
 done
 

@@ -26,7 +26,24 @@
 # tab once the stand answered (browser_host_unavailable): exit 1, `down` ran, the profile deleted; `up` failing or the
 # stand never answering within --wait: exit 1, `down` ran, nothing left; `up` failing after the stand answered — at
 # once, or while codex runs —: exit 1, nothing on stdout or in --output, `down` ran, nothing left; `down` failing after
-# the review: exit 1, the report not used; the command itself needs neither python3 nor npx.
+# the review: exit 1, the report not used; the command itself needs neither python3 nor npx. And, with the same stand,
+# `agent-queue autopilot stand check|save` (lib/autopilot-stand.sh, the start skill's stand, through lib/stand.sh as
+# review-app): a working stand passes — setup and up with one mark of the run in a worktree of the check at a freshly
+# fetched origin/<base>, <main> resolved, the address answered, down, the worktree removed, the passed stand recorded;
+# a stand in the foreground whose down does nothing is stopped by its mark and passes; exit 4 naming the step — the port
+# taken (nothing started), setup failing (down runs for what it made), up failing (at once, or right after the answer),
+# no answer within --wait, down failing, a stand down does not stop (no mark), files the stand left that cannot be
+# removed (the worktree kept; the next check exit 1), a file that is no autopilot.app — and nothing left; a worktree an
+# earlier check left is replaced; a signal stops the stand and removes the worktree; a starting check removes the record
+# of the one before. save writes only the stand of the last passed check, under the merge lock, from a main checkout on
+# the base branch, clean and at origin — one commit of the config, pushed —, refuses (exit 4) another stand, a dirty,
+# ahead or other checkout, a config that is a symbolic link and a config with autopilot.app already, waits for a held
+# lock (exit 2), and undoes a failed write, commit or push (a git that fails where told: exit 1, nothing written); a
+# save interrupted (TERM) while the config is written, or after the commit and before the push, is undone before the
+# lock is released — the config, HEAD, origin, a clean checkout and the lock as before —, one interrupted once its push
+# reached origin is saved and stays; a stand that drops the first probe after down and answers the next is still there
+# (review-app exit 1, stand check step stop); a jq that fails on the answer — of a stand that passed or did not, of a
+# save that pushed — is exit 1 (the save saying the key is saved), never jq's own code.
 #
 #   bash tests/review-app-check.sh
 set -euo pipefail
@@ -61,9 +78,14 @@ free_port() {
 # --- the stand: systemd-socket-activate (of systemd, as systemd-escape of the setup tools) on 127.0.0.1, a bash handler
 # per connection — GET answers «Магазин <path>», POST echoes its body, HEAD the head only; every request line goes to
 # $FAKE/stand-requests and, as an app writes its logs, to var/requests.log of its working directory — the checkout,
-# where git ignores var/ ---------------------------------------------------------------------------------------------
+# where git ignores var/; with $FAKE/stand-skip-after-down it drops the first connection after down ran, unanswered (as a
+# stand on its way out may), and answers the next ones ($FAKE/stand-skipped says it did) --------------------------------
 cat >"$T/stand-handler.sh" <<'EOF'
 #!/usr/bin/env bash
+if [ -e "$FAKE/stand-skip-after-down" ] && grep -q '^down ' "$FAKE/updown" 2>/dev/null && [ ! -e "$FAKE/stand-skipped" ]; then
+    : >"$FAKE/stand-skipped"
+    exit 0
+fi
 IFS= read -r line || exit 0
 line="${line%$'\r'}"
 method="${line%% *}"
@@ -98,8 +120,10 @@ mkdir -p var
 exec systemd-socket-activate -l "127.0.0.1:$1" --inetd -a -E FAKE bash "$STAND_HANDLER" </dev/null >/dev/null 2>&1
 EOF
 # The stand's commands, as $FAKE/stand-mode says: background (up returns, the server stays), foreground (up is the
-# server), fail (up fails), never (up returns, nothing answers), answer-fail (up starts the server, waits until it
-# answers, then fails), late-fail (up starts the server, then fails once codex has started — $FAKE/up-exited says so);
+# server), fail (up fails), never (up returns, nothing answers), unmarked (as background, but the server lacks the mark
+# of the run, as a container started by a daemon does), locked (as background, after it left a directory in its
+# checkout that this user cannot delete from), answer-fail (up starts the server, waits until it answers, then fails),
+# late-fail (up starts the server, then fails once codex has started — $FAKE/up-exited says so);
 # down logs itself and stops the server it started — unless $FAKE/down-mode says ignore (it does nothing) or fail
 # (exit 5).
 cat >"$T/stand.sh" <<'EOF'
@@ -112,6 +136,11 @@ case "$1" in
             foreground) exec bash "$STAND_RUN" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 ;;
             fail) echo "stand: no docker here" >&2; exit 3 ;;
             never) ;;
+            unmarked) env -u AGENT_QUEUE_REVIEW_STAND bash "$STAND_RUN" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 & ;;
+            locked)
+                mkdir -p locked && : >locked/file && chmod a-w locked
+                bash "$STAND_RUN" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
+                ;;
             answer-fail | late-fail)
                 bash "$STAND_RUN" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
                 for _ in $(seq 100); do
@@ -258,11 +287,43 @@ case "$(cat "$FAKE/git-fail" 2>/dev/null) $* " in
         exit 128
         ;;
 esac
+# $FAKE/git-fail-args: glob patterns, one per line — a call whose arguments match one fails as on a broken repository.
+if [ -s "$FAKE/git-fail-args" ]; then
+    while IFS= read -r pattern; do
+        # shellcheck disable=SC2053 # the pattern is a glob
+        if [ -n "$pattern" ] && [[ "$*" == $pattern ]]; then
+            echo "fatal: broken on purpose (fake)" >&2
+            exit 128
+        fi
+    done <"$FAKE/git-fail-args"
+fi
+# $FAKE/git-hang-args: «before|<glob>» or «after|<glob>», one per line — a call whose arguments match hangs (its process id
+# in $FAKE/git-hanging) before it runs, or after it ran, until it is killed: an interruption of the caller right there.
+if [ -s "$FAKE/git-hang-args" ]; then
+    while IFS='|' read -r when pattern; do
+        # shellcheck disable=SC2053 # the pattern is a glob
+        if [ -n "$pattern" ] && [[ "$*" == $pattern ]]; then
+            [ "$when" != after ] || "$REAL_GIT" "$@" || true
+            printf '%s\n' "$$" >"$FAKE/git-hanging"
+            exec sleep 60
+        fi
+    done <"$FAKE/git-hang-args"
+fi
 exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$T/bin/git"
 # jq: the jq of PATH, but an input without any JSON value read as jq 1.6 reads it (tests/lib.sh).
 jq_v16 "$T/bin/jq"
+# $T/jqfail/jq: that jq, failing as on a write error (exit 2) on a program that holds $JQ_FAIL_ON.
+mkdir -p "$T/jqfail"
+cat >"$T/jqfail/jq" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${JQ_FAIL_ON:-}" ]; then
+    case "\$*" in *"\$JQ_FAIL_ON"*) echo "jq: error: write error (fake)" >&2; exit 2 ;; esac
+fi
+exec "$T/bin/jq" "\$@"
+EOF
+chmod +x "$T/jqfail/jq"
 export PATH="$T/bin:$PATH" TMPDIR="$T/tmp"
 mode() { printf '%s\n' "$1" >"$FAKE/mode"; }
 calls() { if [ -f "$FAKE/calls" ]; then wc -l <"$FAKE/calls"; else echo 0; fi; }
@@ -319,7 +380,7 @@ fresh() {
     rm -f "$FAKE/updown" "$FAKE/stand-requests" "$FAKE/stand-pids" "$FAKE/stand-env" "$FAKE/down-mode" "$FAKE/got" \
         "$FAKE/codex-started" "$FAKE/wait-up" "$FAKE/up-exited" "$FAKE/orca-status" "$FAKE/orca-fail" "$FAKE/orca/calls" \
         "$FAKE/events" "$FAKE/during-tabs" "$FAKE/during-profiles" "$FAKE/orca-lost" "$FAKE/last-output" "$FAKE/git-fail" \
-        "$FAKE/git-fail-after"
+        "$FAKE/git-fail-after" "$FAKE/stand-skip-after-down" "$FAKE/stand-skipped" "$FAKE/git-hang-args" "$FAKE/git-hanging"
     [ ! -d "$P/.agent-queue" ] || set_stand "http://${2:-127.0.0.1}:$(cat "$FAKE/port")/"
 }
 
@@ -596,6 +657,18 @@ check "down fails: exit 1, nothing on stdout or in --output, the failure named (
     eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/down.md" ] && contains "$ERR" "autopilot.app.down) failed" && contains "$ERR" "cannot stop"'
 check "down fails: the stand's processes are stopped by their mark, nothing left" all_gone
 
+echo "# a stand that drops one connection after down and answers the next is still there: the report is not used"
+fresh unmarked
+printf 'ignore\n' >"$FAKE/down-mode"
+: >"$FAKE/stand-skip-after-down"
+mode browse
+run_aq review-app --request "$T/in/request.md" --output "$T/elsewhere/still.md" "$W"
+check "the first probe after down unanswered, the next one answered: exit 1, «still answers», nothing on stdout or in --output (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ ! -e "$T/elsewhere/still.md" ] && contains "$ERR" "the stand still answers at http://127.0.0.1:$(cat "$FAKE/port")/" && [ -e "$FAKE/stand-skipped" ]'
+xargs -r kill <"$FAKE/stand-pids" 2>/dev/null || true
+for _ in $(seq 50); do stand_answers || break; sleep 0.1; done
+check "… once stopped by hand, nothing left" all_gone
+
 echo "# refusals before anything starts"
 fresh background
 mode browse
@@ -656,5 +729,363 @@ check "no Orca CLI (orca-ide) in PATH: exit 1 before anything, the bare orca not
     eval '[ "$CODE" = 1 ] && contains "$(cat "$T/noorca.err")" "missing tools: orca-ide" && [ ! -e "$FAKE/updown" ] && [ ! -e "$FAKE/bare-orca" ]'
 check "the main checkout and the checkout under acceptance stay clean" \
     eval '[ -z "$(git -C "$P" status --porcelain --untracked-files=all)" ] && [ -z "$(git -C "$W" status --porcelain --untracked-files=all)" ]'
+
+echo "# autopilot stand check: the stand the start skill picked, run as the driver runs it, before it goes into the config"
+# A project of its own whose config has no autopilot.app yet: the start skill checks a stand for it.
+S="$T/flowers"
+new_project "$S" "$(jq -n '{version: 1, project: "flowers", repo: "acme/flowers", tests: {full: "make test"},
+    data_rule: "No real data.", automation: {name: "flowers: очередь агентов", trigger: "*/5 * * * *"}}')"
+printf '/var/\n' >"$S/.gitignore"
+git -C "$S" add -A
+git -C "$S" commit -qm "gitignore"
+git -C "$S" push -q origin master
+SCACHE="$HOME/.cache/agent-queue-kit/flowers"
+CHECK_TREE="$SCACHE/autopilot/stand-check"
+RECORD="$SCACHE/autopilot/stand-passed.json"
+cat >"$T/setup.sh" <<'EOF'
+#!/usr/bin/env bash
+# Fake setup of a worktree: logs where it ran and with which mark; fails (fail) or starts the app itself (serve) as
+# $FAKE/setup-mode says.
+printf 'setup %s %s\n' "$PWD" "${AGENT_QUEUE_REVIEW_STAND:-}" >>"$FAKE/setup-log"
+case "$(cat "$FAKE/setup-mode" 2>/dev/null)" in
+    fail)
+        echo "setup: composer install failed" >&2
+        exit 2
+        ;;
+    serve)
+        bash "$STAND_RUN" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
+        for _ in $(seq 100); do
+            (exec 3<>"/dev/tcp/127.0.0.1/$(cat "$FAKE/port")") 2>/dev/null && break
+            sleep 0.1
+        done
+        ;;
+esac
+mkdir -p var && : >var/.env
+EOF
+# app <file> [<jq edit>]: a stand for the check at the port of the run — setup (with <main>, written to
+# $FAKE/setup-main), up and down of the fake stand —, the jq edit applied.
+app() {
+    jq -n --arg t "$T" --arg url "http://127.0.0.1:$(cat "$FAKE/port")/" '{setup: "bash \($t)/setup.sh && printf %s <main> >\"$FAKE/setup-main\"",
+        up: "bash \($t)/stand.sh up", url: $url, down: "bash \($t)/stand.sh down"}' | jq "${2:-.}" >"$1"
+}
+# stand_fresh <stand mode>: as fresh, and the stand of the check written to $T/in/stand.json at the new port.
+stand_fresh() {
+    fresh "$1"
+    rm -f "$FAKE/setup-log" "$FAKE/setup-mode" "$FAKE/setup-main" "$FAKE/git-fail-args"
+    app "$T/in/stand.json"
+}
+# check_gone: as all_gone, and the worktree of the check removed — no directory, not listed by git.
+check_gone() { all_gone && [ ! -e "$CHECK_TREE" ] && not grep -qF "$CHECK_TREE" <<<"$(git -C "$S" worktree list --porcelain)"; }
+step_is() { [ "$CODE" = 4 ] && [ "$(jq -r '.passed, .step' <<<"$OUT" | paste -sd ' ')" = "false $1" ] && contains "$ERR" "NOT PASSED ($1): "; }
+cd "$S"
+stand_fresh background
+# shellcheck disable=SC2034 # read by the checks below (eval)
+SHA_S="$(git -C "$S" rev-parse origin/master)"
+run_aq autopilot stand check "$T/in/stand.json"
+check "a working stand: exit 0, passed, its url and the commit of origin/master it ran on (exit $CODE: $OUT${ERR:+; $(tail -n 2 <<<"$ERR" | tr '\n' ' ')})" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c "{passed, url, sha}" <<<"$OUT")" = "$(jq -cn --arg url "http://127.0.0.1:$(cat "$FAKE/port")/" --arg sha "$SHA_S" "{passed: true, url: \$url, sha: \$sha}")" ] && jq -e ".answered_after | type == \"number\" and . >= 0" <<<"$OUT" >/dev/null'
+same "setup $CHECK_TREE" "$(cut -d' ' -f1-2 "$FAKE/setup-log")" "setup ran once, in the worktree of the check"
+same "up $CHECK_TREE|down $CHECK_TREE" "$(paste -sd '|' "$FAKE/updown")" "up and then down ran once each, in the worktree of the check"
+check "setup and the stand carried the same mark of the run, as review-app gives it; the stand ran in the worktree" \
+    eval '[[ "$(head -n 1 "$FAKE/stand-env")" =~ ^[0-9a-f]{32}$ ]] && [ "$(cut -d" " -f3 "$FAKE/setup-log")" = "$(head -n 1 "$FAKE/stand-env")" ] && [ "$(sed -n 2p "$FAKE/stand-env")" = "$CHECK_TREE" ]'
+same "$S" "$(cat "$FAKE/setup-main")" "<main> in a command is the path of the main checkout, quoted as the config resolves it"
+check "the stand answered the check at its address" grep -q '^HEAD / ' "$FAKE/stand-requests"
+check "nothing is left: no process of the stand, the address silent, the worktree of the check removed, Orca untouched" check_gone
+check "the record of the passed check: the stand of the file, its url and the commit" \
+    eval '[ "$(jq -cS .app "$RECORD")" = "$(jq -cS . "$T/in/stand.json")" ] && [ "$(jq -r .url "$RECORD")" = "http://127.0.0.1:$(cat "$FAKE/port")/" ] && [ "$(jq -r .sha "$RECORD")" = "$SHA_S" ]'
+check "the main checkout is untouched" eval '[ -z "$(git -C "$S" status --porcelain --untracked-files=all)" ] && [ "$(git -C "$S" rev-parse HEAD)" = "$SHA_S" ]'
+
+echo "# the stand check: a stand in the foreground whose down does nothing is stopped by its mark and passes"
+stand_fresh foreground
+printf 'ignore\n' >"$FAKE/down-mode"
+run_aq autopilot stand check "$T/in/stand.json"
+check "exit 0, passed (exit $CODE${ERR:+: $(tail -n 1 <<<"$ERR")})" eval '[ "$CODE" = 0 ] && [ "$(jq -r .passed <<<"$OUT")" = true ]'
+check "down ran once; the stand that ignored it is gone all the same; nothing left" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && check_gone'
+
+echo "# the stand check refuses a port something answers at, and starts nothing"
+stand_fresh background
+bash "$T/stand-run.sh" "$(cat "$FAKE/port")" </dev/null >/dev/null 2>&1 &
+squatter=$!
+for _ in $(seq 50); do stand_answers && break; sleep 0.1; done
+run_aq autopilot stand check "$T/in/stand.json"
+check "the port taken: exit 4, step port, nothing started — no worktree, no setup, up or down, no record (exit $CODE: $OUT)" \
+    eval 'step_is port && contains "$(jq -r .reason <<<"$OUT")" "something answers at http://127.0.0.1:$(cat "$FAKE/port")/ already" && [ ! -e "$FAKE/setup-log" ] && [ ! -e "$FAKE/updown" ] && [ ! -e "$CHECK_TREE" ] && [ ! -e "$RECORD" ] && tmp_clean'
+check "a check that starts removes the record of the one before it" [ ! -e "$RECORD" ]
+check "the process that held the port is not touched" kill -0 "$squatter"
+kill "$squatter"
+wait "$squatter" 2>/dev/null || true
+rm -f "$FAKE/stand-pids"
+
+echo "# the stand check: setup, up, the answer, down — each failing is exit 4 naming its step, and nothing is left"
+stand_fresh background
+printf 'fail\n' >"$FAKE/setup-mode"
+run_aq autopilot stand check "$T/in/stand.json"
+check "setup fails: exit 4, step setup, its exit code and output named, up never ran (exit $CODE: $OUT)" \
+    eval 'step_is setup && contains "$(jq -r .reason <<<"$OUT")" "(autopilot.app.setup) failed (exit 2)" && contains "$ERR" "composer install failed" && not grep -q "^up " "$FAKE/updown"'
+check "setup fails: down ran in the worktree for what setup made, nothing left, no record" \
+    eval '[ "$(cat "$FAKE/updown")" = "down $CHECK_TREE" ] && check_gone && [ ! -e "$RECORD" ]'
+stand_fresh background
+printf 'serve\n' >"$FAKE/setup-mode"
+run_aq autopilot stand check "$T/in/stand.json"
+check "setup starts the app itself: exit 4, step port — as review-app after the driver's setup, nothing may answer before up (exit $CODE: $OUT)" \
+    eval 'step_is port && contains "$(jq -r .reason <<<"$OUT")" "after autopilot.app.setup, before up" && not grep -q "^up " "$FAKE/updown"'
+check "… down ran, the app setup started is stopped, nothing left" eval '[ "$(cat "$FAKE/updown")" = "down $CHECK_TREE" ] && check_gone'
+stand_fresh fail
+run_aq autopilot stand check "$T/in/stand.json"
+check "up fails: exit 4, step up, its output named (exit $CODE: $OUT)" \
+    eval 'step_is up && contains "$(jq -r .reason <<<"$OUT")" "(autopilot.app.up) failed (exit 3)" && contains "$ERR" "no docker here"'
+check "up fails: down ran, nothing left" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && check_gone'
+stand_fresh never
+run_aq autopilot stand check --wait 2 "$T/in/stand.json"
+check "nothing answers within --wait: exit 4, step answer (exit $CODE: $OUT)" \
+    eval 'step_is answer && contains "$(jq -r .reason <<<"$OUT")" "did not answer at http://127.0.0.1:$(cat "$FAKE/port")/ within 2 s (--wait)"'
+check "no answer: down ran, nothing left" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && check_gone'
+stand_fresh answer-fail
+run_aq autopilot stand check "$T/in/stand.json"
+check "up fails right after the stand answered: exit 4, step up — the stand runs on for 2 s first (exit $CODE: $OUT)" \
+    eval 'step_is up && contains "$ERR" "migrations failed"'
+check "up failed after the answer: nothing left" check_gone
+stand_fresh background
+printf 'fail\n' >"$FAKE/down-mode"
+run_aq autopilot stand check "$T/in/stand.json"
+check "down fails: exit 4, step down, its output named (exit $CODE: $OUT)" eval 'step_is down && contains "$ERR" "cannot stop"'
+check "down fails: the stand's processes stopped by their mark, nothing left" check_gone
+stand_fresh unmarked
+printf 'ignore\n' >"$FAKE/down-mode"
+run_aq autopilot stand check "$T/in/stand.json"
+check "a stand down does not stop (without the mark, as a container of a daemon): exit 4, step stop (exit $CODE: $OUT)" \
+    eval 'step_is stop && contains "$(jq -r .reason <<<"$OUT")" "still answers at http://127.0.0.1:$(cat "$FAKE/port")/ after autopilot.app.down"'
+check "… its worktree removed all the same, no record" eval '[ ! -e "$CHECK_TREE" ] && [ ! -e "$RECORD" ]'
+xargs -r kill <"$FAKE/stand-pids" 2>/dev/null || true
+for _ in $(seq 50); do stand_answers || break; sleep 0.1; done
+check "… once stopped by hand, nothing left" check_gone
+stand_fresh unmarked
+printf 'ignore\n' >"$FAKE/down-mode"
+: >"$FAKE/stand-skip-after-down"
+run_aq autopilot stand check "$T/in/stand.json"
+check "a stand that drops the first probe after down and answers the next: exit 4, step stop — one silent probe proves nothing (exit $CODE: $OUT)" \
+    eval 'step_is stop && [ -e "$FAKE/stand-skipped" ] && [ ! -e "$RECORD" ]'
+xargs -r kill <"$FAKE/stand-pids" 2>/dev/null || true
+for _ in $(seq 50); do stand_answers || break; sleep 0.1; done
+check "… once stopped by hand, nothing left" check_gone
+if [ "$(id -u)" != 0 ]; then
+    stand_fresh locked
+    run_aq autopilot stand check "$T/in/stand.json"
+    check "a stand that leaves files its user cannot delete: exit 4, step remove, the worktree kept for a look (exit $CODE: $OUT)" \
+        eval 'step_is remove && contains "$(jq -r .reason <<<"$OUT")" "cannot be removed" && [ -d "$CHECK_TREE/locked" ] && [ ! -e "$RECORD" ]'
+    check "… the stand itself stopped" eval '! alive "$FAKE/stand-pids" && ! stand_answers && ! marked_left AGENT_QUEUE_REVIEW_STAND'
+    run_aq autopilot stand check "$T/in/stand.json"
+    check "… the next check cannot remove it either: exit 1 naming it, nothing started (exit $CODE: $(tail -n 1 <<<"$ERR"))" \
+        eval '[ "$CODE" = 1 ] && contains "$ERR" "left by an earlier check, cannot be removed" && [ "$(grep -c "^up " "$FAKE/updown")" = 1 ]'
+    chmod -R u+w "$CHECK_TREE"
+    rm -rf "$CHECK_TREE"
+    git -C "$S" worktree prune
+    check "… once the owner removed it, nothing left" check_gone
+fi
+
+echo "# the stand check: a worktree an earlier check left is replaced; a signal stops the stand and removes the worktree"
+stand_fresh background
+mkdir -p "$(dirname "$CHECK_TREE")"
+git -C "$S" worktree add -q --detach "$CHECK_TREE" master
+printf 'left\n' >"$CHECK_TREE/left.txt"
+run_aq autopilot stand check "$T/in/stand.json"
+check "a worktree left by an earlier check: exit 0, replaced and removed, nothing left (exit $CODE: $OUT)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -r .passed <<<"$OUT")" = true ] && check_gone'
+stand_fresh never
+(cd "$S" && exec bash "$AQ" autopilot stand check --wait 120 "$T/in/stand.json") >"$T/stand-signal.out" 2>"$T/stand-signal.err" &
+pid=$!
+for _ in $(seq 100); do
+    grep -q '^up ' "$FAKE/updown" 2>/dev/null && break
+    sleep 0.1
+done
+kill -TERM "$pid"
+code=0
+wait "$pid" || code=$?
+check "TERM while it waits for the stand: exit 1, interrupted (exit $code: $(tail -n 1 "$T/stand-signal.err"))" \
+    eval '[ "$code" = 1 ] && contains "$(cat "$T/stand-signal.err")" "interrupted: the stand check did not finish"'
+check "TERM: down ran, nothing left, no record" eval '[ "$(grep -c "^down " "$FAKE/updown")" = 1 ] && check_gone && [ ! -e "$RECORD" ]'
+
+echo "# the stand check refuses a file that is no autopilot.app, and starts nothing"
+stand_fresh background
+# not_app <name> <reason wanted> <file>: exit 4, step app, nothing started.
+not_app() {
+    local want="$2"
+    run_aq autopilot stand check "$3"
+    check "$1: exit 4, step app, «$want», nothing started (exit $CODE: $OUT)" \
+        eval 'step_is app && contains "$(jq -r .reason <<<"$OUT")" "$want" && [ ! -e "$FAKE/setup-log" ] && [ ! -e "$FAKE/updown" ] && [ ! -e "$CHECK_TREE" ] && tmp_clean'
+}
+app "$T/in/bad.json" '. + {port: 8080}'
+not_app "a key autopilot.app has not" "is not one JSON object of the keys setup (optional), up, url and down" "$T/in/bad.json"
+printf 'up: make up\n' >"$T/in/bad.json"
+not_app "not JSON" "is not one JSON object" "$T/in/bad.json"
+printf '{"up": "a"}\n{"up": "b"}\n' >"$T/in/bad.json"
+not_app "two JSON values" "is not one JSON object" "$T/in/bad.json"
+app "$T/in/bad.json" '.url = "http://example.org:8080/"'
+not_app "an address off this computer" "autopilot.app.url: the address of the stand" "$T/in/bad.json"
+app "$T/in/bad.json" 'del(.down)'
+not_app "no down" "autopilot.app.down: the command that stops the stand expected" "$T/in/bad.json"
+app "$T/in/bad.json" '.setup = ""'
+not_app "an empty setup" "autopilot.app.setup: a command expected" "$T/in/bad.json"
+for case in "no file|the app file $T/in/none.json does not exist|check $T/in/none.json" \
+    "no argument|usage: agent-queue autopilot stand check <app-file>|check" \
+    "two files|one app file expected|check $T/in/stand.json $T/in/bad.json" \
+    "--wait 0|--wait: a number of seconds above 0|check --wait 0 $T/in/stand.json" \
+    "another subcommand|usage: agent-queue autopilot stand check|start $T/in/stand.json" \
+    "save without a file|usage: agent-queue autopilot stand check|save"; do
+    IFS='|' read -r name want args <<<"$case"
+    # shellcheck disable=SC2086 # the arguments of the case, one per word
+    run_aq autopilot stand $args
+    check "$name: exit 1, «$want», nothing started (exit $CODE: $(head -n 1 <<<"$ERR"))" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "$want" && [ ! -e "$FAKE/updown" ] && [ ! -e "$CHECK_TREE" ]'
+done
+
+echo "# the stand check: a failing jq while answering is exit 1 — never jq's own code, nor 4"
+stand_fresh background
+CODE=0
+OUT="$(JQ_FAIL_ON='passed: true' PATH="$T/jqfail:$PATH" bash "$AQ" autopilot stand check "$T/in/stand.json" 2>"$T/jq.err")" || CODE=$?
+check "jq failing on the answer of a stand that passed: exit 1, nothing on stdout, not recorded, nothing left (exit $CODE: $(grep ERROR "$T/jq.err" | head -n 1))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$(cat "$T/jq.err")" "the stand passed, but its answer could not be made (jq): it is not recorded" && [ ! -e "$RECORD" ] && check_gone'
+app "$T/in/bad.json" '. + {port: 8080}'
+CODE=0
+OUT="$(JQ_FAIL_ON='passed: false' PATH="$T/jqfail:$PATH" bash "$AQ" autopilot stand check "$T/in/bad.json" 2>"$T/jq.err")" || CODE=$?
+check "jq failing on the answer of a stand that did not pass: exit 1, nothing on stdout (exit $CODE: $(grep ERROR "$T/jq.err" | head -n 1))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$(cat "$T/jq.err")" "NOT PASSED (app): " && contains "$(cat "$T/jq.err")" "the stand did not pass (app), and its answer could not be made (jq)"'
+
+echo "# autopilot stand save: the stand of the last passed check, under the merge lock, committed and pushed to the base"
+stand_fresh background
+run_aq autopilot stand check "$T/in/stand.json"
+check "a passed check first (exit $CODE)" [ "$CODE" = 0 ]
+# shellcheck disable=SC2034 # read by the checks below (eval)
+CONFIG_S="$(cat "$S/.agent-queue/config.json")"
+HEAD_S="$(git -C "$S" rev-parse HEAD)"
+# state_s: the config, HEAD and origin's base of the project, its git status and its merge lock — compared before and
+# after a save that must write nothing.
+state_s() {
+    cksum <"$S/.agent-queue/config.json"
+    "$REAL_GIT" -C "$S" rev-parse HEAD
+    "$REAL_GIT" -C "$S.origin.git" rev-parse master
+    "$REAL_GIT" -C "$S" status --porcelain
+    cat "$S/.git/agent-merge.lock" 2>/dev/null || echo "no lock"
+}
+# not_saved <name> <code> <want> [<file>]: exit <code>, <want> on stderr, nothing on stdout, nothing written, the merge
+# lock as it was.
+not_saved() {
+    local before code="$2" want="$3"
+    # shellcheck disable=SC2034 # read by the check below (eval)
+    before="$(state_s)"
+    run_aq autopilot stand save "${4:-$T/in/stand.json}"
+    check "$1: exit $code, «$want», nothing written, the merge lock as it was (exit $CODE: $(grep -v 'Merge lock' <<<"$ERR" | head -n 1))" \
+        eval '[ "$CODE" = "$code" ] && [ -z "$OUT" ] && contains "$ERR" "$want" && [ "$(state_s)" = "$before" ]'
+}
+app "$T/in/other.json" '.down = "bash '"$T"'/stand.sh down; true"'
+not_saved "another stand than the one the check passed" 4 "is not the stand the last check passed" "$T/in/other.json"
+printf 'x\n' >"$T/in/bad.json"
+not_saved "a file that is no autopilot.app" 4 "is not one JSON object" "$T/in/bad.json"
+printf 'draft\n' >"$S/notes.txt"
+not_saved "an untracked file in the main checkout" 4 "REFUSED: the main checkout $S is not on master, clean and at origin/master"
+rm "$S/notes.txt"
+git -C "$S" commit -q --allow-empty -m "local"
+not_saved "a main checkout ahead of origin" 4 "is not on master, clean and at origin/master"
+git -C "$S" reset -q --hard "$HEAD_S"
+git -C "$S" checkout -q -b other
+not_saved "a main checkout off the base branch" 4 "is not on master, clean and at origin/master"
+git -C "$S" checkout -q master
+git -C "$S" branch -q -D other
+printf 'orca:term_other\n' >"$S/.git/agent-merge.lock"
+AGENT_QUEUE_STAND_LOCK_WAIT=0 not_saved "the merge lock held by a coordinator" 2 "the merge lock is held"
+check "… the lock stays the coordinator's" eval '[ "$(cat "$S/.git/agent-merge.lock")" = orca:term_other ]'
+rm "$S/.git/agent-merge.lock"
+for case in "fetch|-C $S fetch *|git fetch origin master failed: nothing written" \
+    "status|-C $S status --porcelain|git status failed: nothing written" \
+    "ls-tree|-C $S ls-tree *|git ls-tree failed: nothing written" \
+    "commit|-C $S commit *|not written, committed or pushed: the change is undone" \
+    "push|-C $S push *|not written, committed or pushed: the change is undone"; do
+    IFS='|' read -r name pattern want <<<"$case"
+    printf '%s\n' "$pattern" >"$FAKE/git-fail-args"
+    not_saved "a failing git $name" 1 "$want"
+done
+printf '%s\n' "-C $S push *" "-C $S reset *" >"$FAKE/git-fail-args"
+run_aq autopilot stand save "$T/in/stand.json"
+check "a failing push and reset: exit 1, the owner is needed, the lock released, origin unchanged (exit $CODE: $(grep ERROR <<<"$ERR" | head -n 1))" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "git reset --hard $HEAD_S failed: the main checkout needs the owner" && [ ! -e "$S/.git/agent-merge.lock" ] && [ "$(git -C "$S.origin.git" rev-parse master)" = "$HEAD_S" ]'
+rm -f "$FAKE/git-fail-args"
+git -C "$S" reset -q --hard "$HEAD_S"
+check "everything as it was before the successful save" eval '[ "$(cat "$S/.agent-queue/config.json")" = "$CONFIG_S" ] && [ -z "$(git -C "$S" status --porcelain)" ]'
+# save_hung <when|glob>: save in the background, its git hanging where the pattern says (see the fake git); TERM to the
+# save while it waits for that git, then the hanging git ended — an interruption right there. CODE, OUT and ERR of it.
+save_hung() {
+    local pid
+    printf '%s\n' "$1" >"$FAKE/git-hang-args"
+    rm -f "$FAKE/git-hanging"
+    (cd "$S" && exec bash "$AQ" autopilot stand save "$T/in/stand.json") >"$T/save.out" 2>"$T/save.err" &
+    pid=$!
+    for _ in $(seq 200); do
+        [ -s "$FAKE/git-hanging" ] && break
+        sleep 0.1
+    done
+    kill -TERM "$pid" 2>/dev/null || true
+    sleep 0.2
+    kill -TERM "$(cat "$FAKE/git-hanging" 2>/dev/null)" 2>/dev/null || true
+    CODE=0
+    wait "$pid" || CODE=$?
+    OUT="$(cat "$T/save.out")"
+    ERR="$(cat "$T/save.err")"
+    rm -f "$FAKE/git-hang-args" "$FAKE/git-hanging"
+}
+# shellcheck disable=SC2034 # read by the checks below (eval)
+BEFORE_S="$(state_s)"
+save_hung "before|-C $S commit *"
+check "TERM while the config is written and not committed: exit 1, «not saved» — undone before the lock is released: the config, HEAD, origin, a clean checkout and the lock as before (exit $CODE: $(grep -v 'Merge lock' <<<"$ERR" | tail -n 1))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "interrupted: autopilot.app is not saved — what was written or committed of it is undone" && [ "$(state_s)" = "$BEFORE_S" ]'
+save_hung "before|-C $S push *"
+check "TERM after the commit, before the push: exit 1, «not saved» — the commit undone, everything as before, the lock released (exit $CODE: $(grep -v 'Merge lock' <<<"$ERR" | tail -n 1))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "interrupted: autopilot.app is not saved — what was written or committed of it is undone" && [ "$(state_s)" = "$BEFORE_S" ]'
+run_aq autopilot stand save "$T/in/stand.json"
+check "the stand the check passed: exit 0, saved, the commit and the url (exit $CODE: $OUT${ERR:+; $(grep -v 'Merge lock' <<<"$ERR" | head -n 1)})" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c . <<<"$OUT")" = "$(jq -cn --arg commit "$(git -C "$S" rev-parse HEAD)" --arg url "http://127.0.0.1:$(cat "$FAKE/port")/" "{saved: true, commit: \$commit, url: \$url}")" ]'
+check "autopilot.app of the config is the file as it is (<main> left for the config to resolve), the rest of the config as before" \
+    eval '[ "$(jq -cS .autopilot.app "$S/.agent-queue/config.json")" = "$(jq -cS . "$T/in/stand.json")" ] && [ "$(jq -S "del(.autopilot)" "$S/.agent-queue/config.json")" = "$(jq -S . <<<"$CONFIG_S")" ]'
+check "one commit of the config only, pushed to origin's base; the checkout clean, the lock released" \
+    eval '[ "$(git -C "$S" rev-parse HEAD^)" = "$HEAD_S" ] && [ "$(git -C "$S" diff --name-only HEAD^ HEAD)" = .agent-queue/config.json ] && [ "$(git -C "$S" log -1 --format=%s)" = "autopilot.app: стенд приёмки MVP — записал навык старта после «Да» владельца" ] && [ "$(git -C "$S.origin.git" rev-parse master)" = "$(git -C "$S" rev-parse HEAD)" ] && [ -z "$(git -C "$S" status --porcelain)" ] && [ ! -e "$S/.git/agent-merge.lock" ]'
+run_aq config autopilot.app.setup
+check "the config reads: <main> of setup resolved as in every command of the config (exit $CODE: $OUT)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "printf %s '"'"'$S'"'"' >"'
+# remove_key: autopilot.app taken out of the config again, committed and pushed — the project as before a save (a
+# config without it — a save that failed before — has nothing to commit: the scenarios after it say what went wrong).
+remove_key() {
+    jq 'del(.autopilot)' "$S/.agent-queue/config.json" >"$T/config.json"
+    cat "$T/config.json" >"$S/.agent-queue/config.json"
+    git -C "$S" commit -qm "без autopilot.app" -- .agent-queue/config.json || true
+    git -C "$S" push -q origin master || true
+}
+# saved_s: the key of the stand in the config, committed by the save, pushed — origin's base and HEAD the same —, the
+# checkout clean, the merge lock free.
+saved_s() {
+    [ "$(jq -cS .autopilot.app "$S/.agent-queue/config.json")" = "$(jq -cS . "$T/in/stand.json")" ] \
+        && [ "$(git -C "$S" log -1 --format=%s)" = "autopilot.app: стенд приёмки MVP — записал навык старта после «Да» владельца" ] \
+        && [ "$(git -C "$S.origin.git" rev-parse master)" = "$(git -C "$S" rev-parse HEAD)" ] \
+        && [ -z "$(git -C "$S" status --porcelain)" ] && [ ! -e "$S/.git/agent-merge.lock" ]
+}
+remove_key
+save_hung "after|-C $S push *"
+check "TERM once the push reached origin: exit 1 saying autopilot.app is saved — nothing undone, the lock released (exit $CODE: $(grep -v 'Merge lock' <<<"$ERR" | tail -n 1))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "interrupted after its push reached origin/master: autopilot.app is saved" && saved_s'
+remove_key
+CODE=0
+OUT="$(JQ_FAIL_ON='saved: true' PATH="$T/jqfail:$PATH" bash "$AQ" autopilot stand save "$T/in/stand.json" 2>"$T/jq.err")" || CODE=$?
+check "jq failing on the answer once the key is pushed: exit 1 — not jq's 2, which save means for a held lock — saying the key is saved, and it is (exit $CODE: $(grep ERROR "$T/jq.err" | head -n 1))" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$(cat "$T/jq.err")" "autopilot.app is written, committed and pushed to master (" && contains "$(cat "$T/jq.err")" "but the answer could not be made (jq)" && saved_s'
+HEAD_S="$(git -C "$S" rev-parse HEAD)"
+not_saved "a second save: the config has autopilot.app already" 4 "has autopilot.app already — the owner's key stays"
+# A config that is a symbolic link: the write would go to its target, never to the file of the commit.
+git -C "$S" mv .agent-queue/config.json .agent-queue/config.real.json
+ln -s config.real.json "$S/.agent-queue/config.json"
+git -C "$S" add .agent-queue/config.json
+git -C "$S" commit -qm "config as a link"
+git -C "$S" push -q origin master
+not_saved "a config that is a symbolic link" 4 "with .agent-queue/config.json a regular file of its commit: nothing written"
+stand_fresh fail
+run_aq autopilot stand check "$T/in/stand.json"
+not_saved "after a check that did not pass, no stand is saved" 4 "no stand passed agent-queue autopilot stand check"
 
 finish
