@@ -2219,10 +2219,11 @@ cmd_autopilot() {
         block) cmd_autopilot_block "${@:2}" ;;
         automation) cmd_autopilot_automation "${@:2}" ;;
         worktree) cmd_autopilot_worktree "${@:2}" ;;
+        stand) cmd_autopilot_stand "${@:2}" ;;
         acceptance) cmd_autopilot_acceptance "${@:2}" ;;
         accept) cmd_autopilot_accept "${@:2}" ;;
         resume) cmd_autopilot_resume "${@:2}" ;;
-        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package|review> <body-file|-> | split <issue> <reason-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | parts <issue> <answer-file|-> | divide <issue> | summary <mvp-issue> | block <issue> <reason-file|-> | automation; the acceptance: autopilot worktree <mvp-issue> [--remove] | acceptance <mvp-issue> [fixes|ready|stop <text-file|->] | accept <mvp-issue> | resume <mvp-issue>" ;;
+        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package|review> <body-file|-> | split <issue> <reason-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | parts <issue> <answer-file|-> | divide <issue> | summary <mvp-issue> | block <issue> <reason-file|-> | automation [--check]; the acceptance: autopilot worktree <mvp-issue> [--remove] | stand check <app-file> [--wait <seconds>] | stand save <app-file> | acceptance <mvp-issue> [fixes|ready|stop <text-file|->] | accept <mvp-issue> | resume <mvp-issue>" ;;
     esac
 }
 
@@ -2780,8 +2781,8 @@ merge_cleanup() {
 # The config and the GitHub user are read (under the startup trap): from here on each command's own trap.
 case "$command" in
     setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge) init_github ;;
-    # The lease, the automation's command and the worktree of the acceptance need no GitHub.
-    autopilot) case "$subcommand" in lease | automation | worktree) ;; *) init_github ;; esac ;;
+    # The lease, the automation's command and its check, the worktree of the acceptance and the stand check need no GitHub.
+    autopilot) case "$subcommand" in lease | automation | worktree | stand) ;; *) init_github ;; esac ;;
 esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;

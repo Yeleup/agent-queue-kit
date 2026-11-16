@@ -13,10 +13,6 @@
 #   check_text <what> <file>       a readable, non-empty text file (no NUL byte), or die
 #   review_checkouts <main>        TREES := every checkout of the clone (the main one and its worktrees), canonical
 #   checkout_of <canonical path>   the checkout the path lies in (stdout), status 1 when it lies in none
-#   marked <mark>                  the ids of the processes whose environment has the entry <mark>, equal to it as a whole
-#   stop_marked <mark>             TERM, then KILL, every such process (a process group it leads too) and wait for them
-#   answers <port> [<host> [<path>]]
-#                                  an HTTP server answers HEAD <path> (/ by default) on <host> (127.0.0.1) and <port>
 #   toml_string <text>             a TOML string for codex -c
 #   file_url <absolute path>       its file:// URL, each name percent-encoded
 #   orca_cli                       ORCA := the Orca CLI — ORCA_CLI_COMMAND when it is set, otherwise orca-ide, never a
@@ -95,44 +91,6 @@ checkout_of() {
         esac
     done
     return 1
-}
-
-# marked <mark>: the ids of the processes whose environment has <mark>, an entry equal to it as a whole. A mark is the
-# name and a hex token of the run, never a path: grep takes each line of a pattern for a pattern of its own.
-# shellcheck disable=SC2329 # run by the cleanup of review-app
-marked() {
-    grep -lzxF -- "$1" /proc/[0-9]*/environ 2>/dev/null | sed -n 's|^/proc/\([0-9]*\)/environ$|\1|p' || true
-}
-# stop_marked <mark>: TERM, then KILL, every process with the mark — the processes of a stand, whatever started them; a
-# process that leads a process group of its own takes its whole group along, never this command's — and waits for them.
-# shellcheck disable=SC2329 # run by the cleanup of review-app
-stop_marked() {
-    local signal pids pid group own
-    own="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')" || own=""
-    for signal in TERM KILL; do
-        pids="$(marked "$1")"
-        [ -n "$pids" ] || return 0
-        for pid in $pids; do
-            group="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" || group=""
-            if [ "$group" = "$pid" ] && [ "$group" != "$own" ]; then
-                kill "-$signal" -- "-$group" 2>/dev/null || true
-            fi
-            kill "-$signal" "$pid" 2>/dev/null || true
-        done
-        for _ in $(seq 50); do
-            [ -n "$(marked "$1")" ] || return 0
-            sleep 0.1
-        done
-    done
-}
-
-# answers <port> [<host> [<path>]]: an HTTP server answers a request on <host>:<port> (127.0.0.1 by default) — any
-# status line counts.
-answers() {
-    local reply host="${2:-127.0.0.1}" path="${3:-/}"
-    reply="$({ exec 3<>"/dev/tcp/$host/$1" && printf 'HEAD %s HTTP/1.0\r\n\r\n' "$path" >&3 && timeout 5 head -n 1 <&3; } 2>/dev/null)" \
-        || return 1
-    [[ "$reply" == HTTP/* ]]
 }
 
 # toml_string <text>: a TOML value for codex -c (a JSON string is a TOML basic string).

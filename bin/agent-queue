@@ -251,9 +251,10 @@ agent-queue — очередь агентов проекта (README.md кита
               sync-main [<owner>] | after-merge-done <owner> <SHA> [--failed <i>...] | sync-open
               autopilot task <issue> | autopilot decide <issue> <question|package|review> <file|->
               autopilot split <issue> <file|-> | autopilot defer <issue> [minutes]   (координатор под автопилотом)
-              autopilot limits <E> | autopilot has-work | autopilot state [<E>] | autopilot automation
+              autopilot limits <E> | autopilot has-work | autopilot state [<E>] | autopilot automation [--check]
               autopilot lease|step|parts|divide|summary|block …                      (драйвер автопилота)
               autopilot worktree|acceptance … | autopilot accept <E> | autopilot resume <E>   (приёмка MVP)
+              autopilot stand check|save <app-file> …          (стенд приёмки до записи в конфиг, навык старта)
   agent-queue install | init | doctor [--all]
   agent-queue watchdog <main checkout>
   agent-queue rules [--check]

@@ -5,8 +5,10 @@
 # 1 none, 2 the queue could not be read; the conditions of an MVP under the autopilot — autopilot-stalled-<E> (6 hours
 # without a task in progress or a merge, from the creation of #E or the last merge of the pull request of a task; a
 # task closed without a merge does not count), autopilot-limit-<E> (per_day or total reached), autopilot-done-<E>
-# (#E closed or blocked with the label on; its text names `autopilot accept`), none without the label, their state kept over a failed read — of GitHub, or of
-# the answer of `autopilot limits` by the local jq; and, for the kit, a copy run from outside the project, two projects side by side without
+# (#E closed or blocked with the label on; its text names `autopilot accept`), autopilot-driver-<E> (#E open, blocked
+# or not, and the driver's automation «<project>: автопилот» missing or disabled in orca automations list; its text names
+# agent-queue init or the command that enables it), none without the label, their state kept over a failed read — of GitHub, of
+# the answer of `autopilot limits` by the local jq, or of Orca's listing; and, for the kit, a copy run from outside the project, two projects side by side without
 # WATCHDOG_STATE_DIR, and the project's name in notify-send --app-name.
 #
 #   bash tests/watchdog-test.sh
@@ -192,8 +194,10 @@ orca_up() {
 orca_unreachable() { echo '{"ok":true,"result":{"runtime":{"state":"unavailable","reachable":false}}}' >"$FAKE/status.json"; }
 orca_down() { touch "$FAKE/orca-down"; }
 
+# The automations of the project: the queue's and the driver's of the autopilot, enabled (the driver_automation below
+# changes the latter).
 automation_present() {
-    echo '{"ok":true,"result":{"automations":[{"id":"auto-other","name":"sala: очередь агентов"},{"id":"auto-satu","name":"satu-plus: очередь агентов"}]}}' >"$FAKE/automations.json"
+    echo '{"ok":true,"result":{"automations":[{"id":"auto-other","name":"sala: очередь агентов"},{"id":"auto-satu","name":"satu-plus: очередь агентов"},{"id":"auto-driver","name":"satu-plus: автопилот","enabled":true}]}}' >"$FAKE/automations.json"
 }
 automation_missing() { echo '{"ok":true,"result":{"automations":[{"id":"auto-other","name":"sala: очередь агентов"}]}}' >"$FAKE/automations.json"; }
 
@@ -724,6 +728,76 @@ issues "$(mvp agent:mvp 27000)" "$(task 701 agent 27000)"
 check $((T3 + 3600 * 12))
 expect 0 "" "an MVP without agent:autopilot, nothing in progress for hours: never stalled"
 same "автопилот=нет" "$(grep -o 'автопилот=[^ ]*' "$STATE/watchdog.log" | tail -n 1)" "the check line: no MVP under the autopilot"
+issues
+pulls
+
+echo "# the autopilot of an MVP: the driver's automation missing or disabled — one notification, until it is there and on"
+# driver_automation enabled|disabled|missing: the automations of Orca — the queue's, and the driver's «satu-plus:
+# автопилот» in that state.
+driver_automation() {
+    jq -n --arg state "$1" '{ok: true, result: {automations: ([{id: "auto-other", name: "sala: очередь агентов"},
+        {id: "auto-satu", name: "satu-plus: очередь агентов"}]
+        + (if $state == "missing" then [] else [{id: "auto-driver", name: "satu-plus: автопилот", enabled: ($state == "enabled")}] end))}}' \
+        >"$FAKE/automations.json"
+}
+D0=$((T3 + 3600 * 13))
+issues "$(mvp agent:mvp,agent:autopilot "$D0")"
+driver_automation missing
+check "$D0"
+expect 1 "MVP #700: нет автоматизации драйвера.*«MVP» #700 «MVP: Магазин» стоит agent:autopilot.*«satu-plus: автопилот».*agent-queue init в основном чекауте $MAIN" \
+    "an open MVP under the autopilot without the driver's automation: one notification naming agent-queue init"
+marker autopilot-driver-700 present "the condition holds"
+check $((D0 + 300))
+expect 0 "" "same state: silent"
+driver_automation disabled
+check $((D0 + 600))
+expect 0 "" "the automation is there now, but disabled: the same condition, no second notification"
+marker autopilot-driver-700 present "… it holds"
+driver_automation enabled
+check $((D0 + 900))
+expect 0 "" "the automation enabled: silent"
+marker autopilot-driver-700 absent "the condition is cleared"
+driver_automation disabled
+check $((D0 + 1200))
+expect 1 "MVP #700: автоматизация драйвера выключена.*orca automations edit auto-driver --enabled --json" \
+    "disabled again: one notification, naming the command that enables it"
+orca_down
+check $((D0 + 1500))
+expect 0 "" "Orca down: silent"
+marker autopilot-driver-700 present "Orca down — the listing not read: the condition kept, not cleared"
+orca_up
+driver_automation enabled
+printf '{"ok":false,"error":{"code":"runtime_unavailable","message":"busy"}}\n' >"$FAKE/automations.json"
+check $((D0 + 1800))
+marker autopilot-driver-700 present "orca automations list not ok: the condition kept"
+printf '{"ok":true,"result":{"automations":null}}\n' >"$FAKE/automations.json"
+check $((D0 + 2100))
+expect 1 "Автоматизация очереди не найдена" "a listing without its list: the queue's automation counts it as none, as before"
+marker autopilot-driver-700 present "… and the driver's condition is kept, never cleared by it"
+driver_automation enabled
+check $((D0 + 2400))
+expect 0 "" "the listing again, the driver enabled: silent"
+marker autopilot-driver-700 absent "the driver's condition cleared"
+marker automation absent "… and the queue's"
+issues "$(mvp agent:mvp,agent:autopilot,agent:blocked "$D0")"
+driver_automation missing
+check $((D0 + 2700))
+expect 2 "MVP #700: " "a blocked MVP under the autopilot without the driver: stopped, and no driver — two notifications"
+marker autopilot-driver-700 present "a blocked MVP issue needs the driver too (after the owner's remarks it goes on)"
+issues "$(mvp agent:mvp,agent:autopilot "$D0" | jq -c '.state = "CLOSED"')"
+check $((D0 + 3000))
+marker autopilot-driver-700 absent "a closed MVP issue: the driver's condition cleared"
+issues "$(mvp agent:mvp,agent:autopilot "$D0")"
+check $((D0 + 3300))
+expect 1 "нет автоматизации драйвера" "reopened, still no driver: notifies again"
+issues "$(mvp agent:mvp "$D0")"
+check $((D0 + 3600))
+marker autopilot-driver-700 absent "the label removed: the condition cleared"
+issues
+check $((D0 + 3900))
+expect 0 "" "no MVP issue, no driver: silent"
+same "" "$(find "$STATE/active" -name 'autopilot-*' -printf '%f\n')" "no condition of the autopilot is left"
+automation_present
 issues
 pulls
 

@@ -5,15 +5,15 @@ description: "MVP start of a new project of the agent queue (agent-queue-kit), i
 
 # Agent queue: start of an MVP
 
-The owner prepares a new project (stack, `agent-queue init` — it creates the Orca automations of the queue and enables the watchdog —, the test recorder) and runs `/agent-queue-start` in a Claude session in Orca. This skill takes the owner from there to an approved specification (ТЗ), design and MVP plan — files in `docs/mvp/` that Claude and Codex both read — and ends with one question: launch the MVP without stops? The ТЗ comes first, its screens in words; once the owner approves it, the design: one self-contained board page `docs/mvp/maket/index.html`, every screen and state a labelled frame, as on a Figma board. Codex reviews every version, and the owner is shown the version the last review saw as an Orca artifact — a public link to the file, taken down after the launch question. The owner is needed five times in all: to prepare the project, to approve the ТЗ («ТЗ: утверждаю»), to approve the design («Дизайн: утверждаю»), to say «да» to the plan (the launch question), and to accept the MVP at the end.
+The owner prepares a new project (stack, `agent-queue init` — it creates the Orca automations of the queue and enables the watchdog —, the test recorder) and runs `/agent-queue-start` in a Claude session in Orca; what a launch with the autopilot needs beyond that — the stand of the acceptance (`autopilot.app` of the config) and the driver's automation — the skill sees to itself at the launch question (step 7). This skill takes the owner from there to an approved specification (ТЗ), design and MVP plan — files in `docs/mvp/` that Claude and Codex both read — and ends with one question: launch the MVP without stops? The ТЗ comes first, its screens in words; once the owner approves it, the design: one self-contained board page `docs/mvp/maket/index.html`, every screen and state a labelled frame, as on a Figma board. Codex reviews every version, and the owner is shown the version the last review saw as an Orca artifact — a public link to the file, taken down after the launch question. The owner is needed five times in all: to prepare the project, to approve the ТЗ («ТЗ: утверждаю»), to approve the design («Дизайн: утверждаю»), to say «да» to the plan (the launch question), and to accept the MVP at the end.
 
 How the whole autopilot works, the plan file and the «MVP» issue: `docs/autopilot.md` of the kit (path below).
 
 ## Rules
 
-- **Nothing goes into the queue and no application code is written before the owner's «Да» or «В обычную очередь» to the launch question (step 7).** Until then the skill only asks, writes the files of `docs/mvp/` in its own worktree, commits them there, has Codex review them and shows them to the owner as Orca artifacts. No `enqueue`, `enqueue-plan` or issue, no push.
-- **The main checkout stays clean.** Every file is written in the skill's worktree `W` on the branch `mvp/spec`, outside the main checkout; in `W` only `docs/mvp/` changes. `docs/mvp/` reaches the base branch only through the first task of the plan (a queue task with a Codex review), never through a commit or push to the base branch. The one exception is step 8, on the owner's explicit «да».
-- **`.agent-queue/` is the owner's**: the skill reads `task-rules.md` and writes it only in step 8, on the owner's «да» in this conversation.
+- **Nothing goes into the queue and no application code is written before the owner's «Да» or «В обычную очередь» to the launch question (step 7).** Until then the skill only asks, writes the files of `docs/mvp/` in its own worktree, commits them there, has Codex review them, shows them to the owner as Orca artifacts and, for the launch question, checks a stand of the acceptance in a worktree of the check (step 7). No `enqueue`, `enqueue-plan` or issue, no push.
+- **The main checkout stays clean.** Every file is written in the skill's worktree `W` on the branch `mvp/spec`, outside the main checkout; in `W` only `docs/mvp/` changes. `docs/mvp/` reaches the base branch only through the first task of the plan (a queue task with a Codex review), never through a commit or push to the base branch. The exceptions are the stand's key of step 7 and the line of step 8, each on the owner's explicit «Да» or «да».
+- **`.agent-queue/` is the owner's**: the skill reads `task-rules.md` and writes it only in step 8, on the owner's «да» in this conversation; of `config.json` it writes only the key `autopilot.app` — the stand its check passed, none the owner wrote — in step 7, item 5, after the owner's «Да» to the launch question.
 - **No production data.** `docs/mvp/` goes to GitHub and into every task of the MVP, and every showing is a public link: `data_rule` of the config holds for it as for any issue — real names, phone numbers, message texts, ids, tokens and keys never go in; examples use invented names and numbers. When the owner pastes real data, describe the case in general terms.
 - **The links stay out of the repository.** An Orca artifact link opens the document for anyone who has it: the skill gives it to the owner in the chat, never writes it into `docs/mvp/`, an issue or a commit, and takes it down after the launch question (step 7). Only the committed version the last Codex review saw is published (step 4).
 - **The owner's words verbatim.** Every answer, comment and decision of the owner goes into `docs/mvp/decisions.md` as written, with the date and the question it answers; documents never put words in the owner's mouth.
@@ -183,7 +183,40 @@ Codex reviews the plan as in step 4, the folder (the ТЗ, the design in `maket/
 
 ## 7. The launch question
 
-First show the plan: the showing of step 4 with `<file>` `plan.md`, a Markdown artifact; the links of the ТЗ and the design stay as the owner has them. Then AskUserQuestion «Запустить MVP без остановки?», the summary in the question itself: the number of tasks and stages (the first «Утверждённые документы MVP», the last «Приёмочные тесты MVP»); the limits; when the autopilot calls the owner — the items of «Только владелец» and which tasks wait for them, the acceptance at the end, and what else `docs/autopilot.md` names for this version. The options:
+Before the question, what a launch with the autopilot needs beyond the queue: the stand of the acceptance and the driver's automation (`docs/autopilot.md` of the kit, «Стенд» and «Автоматизация драйвера»). The summary of the question names both; «В обычную очередь» needs neither.
+
+### The stand of the acceptance
+
+`"$Q" config autopilot.app`: not `null` — the owner's key: its `url` goes into the summary, nothing more. `null` — pick a stand for the project's stack and check it as the driver will run it at the acceptance:
+
+- Read how the project runs — its README, `orca.yaml` (`setup`), Makefile, compose files, `.env.example`, package files — and write `$R/stand.json`: the key `autopilot.app` of the kit's README («Настройки проекта»), `{"setup": …, "up": …, "url": …, "down": …}`, `setup` optional, `<main>` in a command the main checkout.
+  - `setup` prepares a new worktree at `origin/<base>` as `setup` of `orca.yaml` does — dependencies, its own `.env` —, gives the stand a fixed port of its own — never the port of the owner's stack or of another checkout of the project — and its own database, and builds the front-end assets: no dev server on a port of its own;
+  - `up` makes the data ready first — migrations, seed — and only then starts the app: the acceptance starts Codex as soon as the address answers. It may return at once (`docker compose up -d --wait`) or stay in the foreground (a dev server);
+  - `url`: `http://127.0.0.1:<port>` or `http://localhost:<port>`, the address the app itself names (`APP_URL`);
+  - `down` takes everything of the stand away — its processes, containers, volumes, images, databases —, also when the names of the worktree's compose project are its own;
+  - what the stand writes into the worktree is ignored by git: an acceptance during which the checkout changed does not count.
+- Check it, in a Bash call run in the background (`run_in_background: true`: it lasts as long as the project's setup), and read its output when it ends:
+  ```bash
+  M="<main checkout>"; Q="$HOME/.local/bin/agent-queue"; R="<cache>/mvp-start"
+  cd "$M" && "$Q" autopilot stand check "$R/stand.json"
+  ```
+  It runs the stand as the driver does: nothing may answer at `url` before, nor after `setup`; a worktree of the check at a freshly fetched `origin/<base>`, `setup`, `up`, the address answers, `down`, the address silent, the worktree removed.
+  - Exit 0, `{"passed": true, "url", "sha", "answered_after"}`: the stand works — its commands, its `url` and the check (on `origin/<base>` at `sha`, answered after `answered_after` s, stopped) go into the summary.
+  - Exit 4, `{"passed": false, "step", "reason"}`, the last lines of the stand's output on stderr: fix the stand by the reason — another port for `port`, the step that is missing or fails for `setup`, `up` and `answer`, a `down` that takes everything away for `down`, `stop` and `remove` — and check it again, three times at most. Still failing, or exit 1 (an error, its reason on stderr): the summary says why there is no stand, and «Да» launches without it, as before — the driver blocks the «MVP» issue at the acceptance until the owner adds the key.
+  - There is no app yet: the check proves the stack only; the data Codex logs in with at the acceptance (demo accounts of the roles) comes from the seed of the MVP's own tasks, which `up` runs.
+
+### The driver's automation
+
+`"$Q" autopilot automation --check` — «<project>: автопилот» in Orca, read as `agent-queue doctor` reads it:
+
+- Exit 0, `state` `enabled`: nothing to add; `problems` not empty — name the settings that differ from the template.
+- Exit 4, `state` `missing` (a project connected before `agent-queue init` created it): the summary says that «Да» creates it — item 4 below runs `agent-queue init`.
+- Exit 4, `state` `disabled`: the owner turned it off, and only the owner turns it on — in Orca's automations, or `"$O" automations edit <id> --enabled --json` on the owner's word; the summary says so: while it is off, «Да» launches nothing.
+- Exit 1: Orca could not be read — the summary names the reason; item 4 checks it again.
+
+### The question
+
+First show the plan: the showing of step 4 with `<file>` `plan.md`, a Markdown artifact; the links of the ТЗ and the design stay as the owner has them. Then AskUserQuestion «Запустить MVP без остановки?», the summary in the question itself: the number of tasks and stages (the first «Утверждённые документы MVP», the last «Приёмочные тесты MVP»); the limits; when the autopilot calls the owner — the items of «Только владелец» and which tasks wait for them, the acceptance at the end, and what else `docs/autopilot.md` names for this version; the stand of the acceptance — its commands, `url` and the check, the owner's key, or why there is none — and the driver's automation, as above. The options:
 
 - «Да» — the plan with the autopilot;
 - «В обычную очередь» — the same plan without it: the tasks' questions go to the owner as in any queue;
@@ -220,11 +253,18 @@ First show the plan: the showing of step 4 with `<file>` `plan.md`, a Markdown a
    - Exit 3, `UNCONFIRMED:` — Orca has no record of that file, but a share of it was started and cut off between the public link and Orca's record of it (or the marks cannot be read): its link may be public. Tell the owner to look for the file in Orca's artifacts panel — it lists every artifact of their Orca account, under the file's name — and delete it there. The mark stays until the owner says it is gone, or was never there: then `rm -f -- "$R/sharing/<mark>"`, `<mark>` the file's path under `docs/mvp/` with `_` for `/`. A later showing of that file — the start continued or begun again — finishes the share cut off, and the next take-down takes its link down.
    - Exit 1, `ERROR:` — a link taken down, but its mark not removed: tell the owner; a later take-down names that file unconfirmed until the mark goes.
 3. `git -C "$W" push origin mvp/spec`, never forced. Refused (the branch on `origin` has other commits): stop and tell the owner.
-4. In `$M`: `"$Q" enqueue-plan --autopilot "$R/plan.json"` for «Да», `"$Q" enqueue-plan "$R/plan.json"` for «В обычную очередь».
+4. «Да» only — the driver: in `$M`, `"$Q" init` (it creates only what is missing — the driver's automation among them —, never enables an automation the owner disabled and commits nothing; its other lines are no business of the launch), then `"$Q" autopilot automation --check`:
+   - Exit 0: item 5. `problems` not empty: tell the owner the settings that differ from the template; the driver runs all the same.
+   - Exit 4 or 1: nothing is enqueued — the autopilot is not launched without its driver. Tell the owner what is wrong — `missing`: `init` did not create it (its line about «<project>: автопилот» says why); `disabled`: only the owner turns it on, `init` never does (above); exit 1: Orca's error — and keep `W`: the start continues from here (step 2). Once the owner has fixed it, run this item again. When the owner answers «В обычную очередь» instead: that answer verbatim into `decisions.md`, commit and `<SHA>` as in item 1, the push of item 3, then item 6 without `--autopilot`.
+5. «Да» only, when the stand check passed (exit 0 above) and the config has no `autopilot.app`: in `$M`, `"$Q" autopilot stand save "$R/stand.json"` — under the merge lock it writes that stand as `autopilot.app` into `.agent-queue/config.json` of the main checkout, commits the config alone and pushes it to `<base>`; only the stand of the last check, and only when it passed; only from a main checkout on `<base>`, clean and at `origin/<base>`.
+   - Exit 0: written, committed and pushed (`commit`).
+   - Exit 2: a coordinator holds the merge lock — run it again in a minute.
+   - Exit 4 (refused, nothing written; the reason on stderr) or 1 (an error: the change undone — or, said first, the reset failed too and the main checkout needs the owner): tell the owner and give the key as text to add by hand — `"autopilot": {"app": …}` with the content of `$R/stand.json`. The launch goes on either way: without the key the driver blocks the «MVP» issue at the acceptance until the owner adds it.
+6. In `$M`: `"$Q" enqueue-plan --autopilot "$R/plan.json"` for «Да», `"$Q" enqueue-plan "$R/plan.json"` for «В обычную очередь».
    - Exit 0: the JSON names the «MVP» issue (`mvp`) and the tasks — give the owner `https://github.com/<repo>/issues/<mvp>` and the number of tasks created.
    - Exit 4: refused, nothing created (`REFUSED: …` on stderr): fix the plan file and `plan.md` together, commit, review the change (step 6), push, show the plan again (step 4: its link was taken down, so it is shared anew), and ask the launch question again.
    - Exit 1: run the same command once more — it delivers only what is missing and creates nothing twice. Failing again: tell the owner the error and the command; keep `W` — the start continues from here (step 2).
-5. `git -C "$M" worktree remove "$W"`. The branch `mvp/spec` stays: the first task carries `docs/mvp/` from it. `R` stays as the record of the reviews.
+7. `git -C "$M" worktree remove "$W"`. The branch `mvp/spec` stays: the first task carries `docs/mvp/` from it. `R` stays as the record of the reviews.
 
 «Нет»: nothing is enqueued or pushed. The answer into `decisions.md`, commit, the links taken down (item 2), then `git -C "$M" worktree remove "$W"`; the branch `mvp/spec` keeps every round. Tell the owner: `/agent-queue-start` continues from it (the showings are shared anew), `git branch -D mvp/spec` drops it.
 
@@ -273,4 +313,4 @@ Every other file of `.agent-queue/` stays the owner's.
 
 ## At the end
 
-Tell the owner what is where: the «MVP» issue (or that nothing was enqueued), the branch `mvp/spec` and whether it is pushed, the design in `docs/mvp/maket/index.html`, the Orca links taken down (or which are still open or unconfirmed, to check and delete in Orca's artifacts panel), `R` with the reviews, what is left to the owner (the items of «Только владелец», the line of step 8 when it was not written).
+Tell the owner what is where: the «MVP» issue (or that nothing was enqueued), the branch `mvp/spec` and whether it is pushed, the design in `docs/mvp/maket/index.html`, the Orca links taken down (or which are still open or unconfirmed, to check and delete in Orca's artifacts panel), `R` with the reviews, the stand of the acceptance (written into the config, the key given as text, or why there is none) and the driver's automation (created, or what keeps the autopilot from starting), what is left to the owner (the items of «Только владелец», the key `autopilot.app` and the line of step 8 when they were not written).
