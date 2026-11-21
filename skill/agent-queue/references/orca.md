@@ -271,16 +271,13 @@ case "$A:$s" in
 esac
 e=0; d="$("$O" artifacts delete "$ID" --json)" || e=$?
 k="$(jq -sre 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true and .[0].result.deleted == true then "deleted"
-  elif length == 1 and (.[0] | type) == "object" and .[0].ok == false then "refused" else "unconfirmed" end' <<<"$d")" || k=unconfirmed
-case "$e:$k" in
-  0:deleted) echo "DELETED: $ID"; exit 0 ;;
-  *:refused) echo "NOT DELETED: $ID — Orca refused the delete (exit $e): ${d:0:400}"; exit 2 ;;
-  *) echo "ERROR: Orca's delete of $ID is not confirmed (exit $e): ${d:0:400}"; exit 1 ;;
-esac
+  else "unconfirmed" end' <<<"$d")" || k=unconfirmed
+if [ "$e:$k" = 0:deleted ]; then echo "DELETED: $ID"; exit 0; fi
+echo "ERROR: Orca's delete of $ID is not confirmed (exit $e): ${d:0:400}"; exit 1
 ```
 
 - `A=check`: exit 0 `PRESENT` — the artifact of the id has the task's link and its link has not expired (`expiresAt` a real date, later than now to the fraction of a second, or none): go on. Exit 4 `NOT AVAILABLE` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3). Exit 1 `ERROR` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error.
-- `A=delete`: exit 0 `DELETED` — Orca confirmed it (`ok` true, `deleted` true, exit 0). Exit 4 `NOT DELETED` — no artifact of the account has the id, or it has another link: nothing is deleted. Exit 2 `NOT DELETED` — Orca refused the delete (one answer with `ok` false). Exit 1 `ERROR` — the list failed as above, or Orca's delete gave no confirmation (no answer, not one JSON object, `ok` true without `deleted`, a non-zero exit): run it once more; failing again, as exit 2. Anything but `DELETED` deletes nothing more, never undoes the merge and blocks nothing (SKILL step 7).
+- `A=delete`: exit 0 `DELETED` — Orca confirmed it (`ok` true, `deleted` true, exit 0). Exit 4 `NOT DELETED` — no artifact of the account has the id, or it has another link: nothing is deleted, no delete is run. Exit 1 `ERROR` — the list failed as above, or Orca's delete gave no confirmation: any error of Orca (`ok` false, whatever its code — `runtime_error`, `runtime_timeout`, `authentication_required` —, and whatever the exit), no answer, not one JSON object, `ok` true without `deleted`, a non-zero exit: run it once more (SKILL step 7). Anything but `DELETED` deletes nothing more, never undoes the merge and blocks nothing.
 
 ### How to open the link
 

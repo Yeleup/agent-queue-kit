@@ -82,13 +82,18 @@
 # and reads the counts of worker-list only with it (the count of reclaimable workers reads its short view). For a task
 # with the section «Утверждённый макет» the coordinator checks the artifact before step 3 and before every review round
 # (blocked when it is gone, has another link or expired), carries the section and the way to open its link into both
-# task texts, the reviewer comparing by the rules of the issue, and deletes it right after the merge, before sync-main —
-# and so does one that finishes another's update, for the merged issues the merge commits of old..target name; the
-# adapter's block for it, run as written with a fake orca-ide (and ORCA_CLI_COMMAND) first in PATH and a bare orca that
-# must never run, pages artifacts list by --cursor, finds the artifact by its id and link, tells an expired link, one
-# with no expiry and a deleted one, deletes only on a match of id and link, and takes every failing, missing or
-# incomplete answer of Orca — a page, the delete, an expiry that is no date, a list without end — as an error, never as
-# «missing» or «deleted».
+# task texts, the reviewer comparing by the rules of the issue, and deletes it right after the merge, before sync-main;
+# a marker <cache>/mockups/issue-<N>.json, written right before each merge call of such a task only and removed once the
+# deletion is done, lets the next coordinator — started by has-work for it with nothing to claim, from the real kit —
+# finish a deletion a coordinator left (it died after its merge, before sync-main; or blocked after the merge) by the
+# pull request GitHub has merged into the base (never a commit message): delete, nothing to delete, give up after three
+# starts, a broken marker set aside; a task without the section meets nothing new (a look at the directory, no gh, git or
+# jq). The adapter's block, run as written — plainly and under set -euo pipefail — with a fake orca-ide (and
+# ORCA_CLI_COMMAND) first in PATH and a bare orca that must never run, pages artifacts list by --cursor, finds the
+# artifact by its id and link, tells an expired link to the fraction of a second, one with no expiry and a deleted one,
+# deletes only on a match of id and link, and takes every failing, missing or incomplete answer of Orca — a page, the
+# delete with any error of Orca, an answer of blanks as jq 1.6 reads it, a jq that fails, an expiry that is no real
+# date, a list without end — as an error (exit 1), never as «missing» or «deleted».
 #
 #   bash tests/skill-check.sh
 set -euo pipefail
@@ -2101,19 +2106,24 @@ for want in '- **Approved mock-up.** A task whose thread has a section `## Ут�
     'This is a review of the changes, not a check of the running result in a browser.' \
     '`DELETED` (exit 0): post `🤖 Макет удалён из Orca (id <id>)`.' \
     'Any other line: nothing more is deleted, the merge is never undone and nothing is blocked — post `🤖 ⚠ Макет не удалён (id <id>): <the line> — удалите ссылку в панели артефактов Orca` and put the same into the final comment.' \
-    '**Approved mock-ups first** — right after the merge, before `sync-main`, under the merge lock' \
-    '1. Your task, when step 6 merged it and it has an approved mock-up (Rules): the block of the adapter, «Approved mock-up», with `A=delete`' \
+    '**Approved mock-up first** — right after the merge, before `sync-main`: when step 6 merged your task and it has an approved mock-up (Rules), the block of the adapter, «Approved mock-up», with `A=delete`' \
     'Exit 1: run it once more. Any other line: nothing more is deleted' \
-    '2. Then the mock-ups other coordinators left: one that died after its merge, before its item 1 was done, may leave no open update of the main checkout (`sync-open` then answers 3), so every step 7 looks for them' \
-    'Its candidates are the issues still labelled `agent:in-progress`, open or closed (`merge` closes an issue and leaves the label; step 8 removes it)' \
-    'a candidate counts only when GitHub has a pull request of this repository (not a fork) from `agent/issue-<K>` into `<base>`, merged, whose merge commit `origin/<base>` contains — never by a commit message.' \
-    'A queue without mock-ups pays one `gh issue list --repo <repo>` here.' \
-    'Skip the line of your own task (item 1 handled it).' \
-    '`id` or `link` null — post `🤖 ⚠ Макет не удалён (id ?): в разделе «Утверждённый макет» нет id или ссылки — удалите ссылку в панели артефактов Orca`.' \
-    'Exit 1: an error of gh, git or jq — never «nothing to delete»; act on nothing it printed, run it again; failing again, put it into the final comment (`⚠`) and go on: the next coordinator'"'"'s step 7 runs it again.' \
-    'A coordinator that finishes the update of another one — Start with `abandoned` true, or a `pending` refusal of step 6.5 — runs item 2 the same way first.' \
-    'as step 7 does (`merge-lock acquire "<owner>"`, the approved mock-ups left behind (step 7, item 2), `sync-main "<owner>"`' \
-    '(step 7 from its item 2 — the approved mock-ups left behind — and `sync-main` up to `after-merge-done`' \
+    'Then remove its marker (`rm -f -- <cache>/mockups/issue-<N>.json`), also when the comment could not be posted' \
+    'a marker in `<cache>/mockups/` keeps that deletion from right before the merge until it is done, so that a coordinator dying in between leaves it to the next one (steps 6.5 and 7, Start).' \
+    'A task with an approved mock-up (Rules) — only such a task — first writes its marker, right before every merge call, in a tool call of its own' \
+    'Exit 1: run it again; failing again, release the lock and block (step 9) with the error — a merge without its marker could leave the public link behind.' \
+    '- exit 4 — `refused`, nothing merged: a task with an approved mock-up removes its marker (`rm -f -- <cache>/mockups/issue-<N>.json`)' \
+    'Then the deletions of approved mock-ups left unfinished. Before it merges a task with an approved mock-up (Rules), a coordinator writes a marker `<cache>/mockups/issue-<N>.json` and removes it once the deletion is done (steps 6.5 and 7)' \
+    'and `has-work` answers «work» for it, with nothing to claim too. Look at the directory only (no gh, git or jq):' \
+    '`none`: go on — nothing more. Exit 1: an error — stop. Markers listed: `"$Q" merge-lock acquire "<owner>" 0`' \
+    'Exit 2: a coordinator is merging — its own marker may be among them: go on to claim; `has-work` brings a coordinator back once the lock is free.' \
+    '- `DELETE {file, issue, pr, id, link}` — the pull request of the task (GitHub'"'"'s PR of this repository from `agent/issue-<N>`) is merged into `<base>` and its merge commit is in `origin/<base>`: the adapter'"'"'s block «Approved mock-up» with `A=delete`' \
+    '- `DROP {file, issue, pr, id, reason}` — that pull request is not merged into `<base>`: nothing to delete, `rm -f -- <file>`' \
+    '- `GIVE UP {file, issue, id, link, attempts}` — three starts did not finish it (Orca or GitHub failing): post `🤖 ⚠ Макет не удалён (id <id>): удалить не вышло за 3 попытки — удалите ссылку в панели артефактов Orca`' \
+    '- `BROKEN {file}` — no marker of this project' \
+    'Exit 1: an error of gh, git or jq — act on nothing it printed: release the lock and go on to claim; the start it counted stays in the marker, and the next start tries again, until `GIVE UP`.' \
+    'as step 7 does (`merge-lock acquire "<owner>"`, `sync-main "<owner>"`, its steps, `after-merge-done`, `merge-lock release`' \
+    '`pending` — keep the lock, finish the open update first (step 7 from `sync-main` up to `after-merge-done`, without its final release of the lock)' \
     'the approved mock-up deleted (its id) or the `⚠` to delete its link (step 7)' \
     'an approved mock-up gone, with another link or expired (step 3)'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
@@ -2122,12 +2132,16 @@ done
 skill_at() { grep -boF -- "$1" "$SKILL" | head -n 1 | cut -d: -f1; }
 CHECK3="$(skill_at 'first check that it is there — the block of the adapter')" TASK3="$(skill_at 'Write a self-contained task (English or Russian) with:')"
 CHECK4="$(skill_at 'Before every round of a task with an approved mock-up, check it first')" TEXT4="$(skill_at 'Its task text must contain:')"
-DELETE7="$(skill_at '**Approved mock-ups first**')" SUCC7="$(skill_at '2. Then the mock-ups other coordinators left')" SYNC7="$(skill_at 'Renew the lock (`"$Q" merge-lock acquire "<owner>"`), then `"$Q" sync-main "<owner>"`.')"
+DELETE7="$(skill_at '**Approved mock-up first**')" MARK6="$(skill_at 'first writes its marker, right before every merge call')" MERGE65="$(skill_at '"$Q" merge "<owner>" <N> <tested SHA>')" SYNC7="$(skill_at 'Renew the lock (`"$Q" merge-lock acquire "<owner>"`), then `"$Q" sync-main "<owner>"`.')"
 MERGE6="$(skill_at '### 6. Merge')" STEP7="$(skill_at '### 7. Update the main checkout')"
 check "the mock-up is checked before the implementer's task (step 3: check at $CHECK3, task at $TASK3) and before the reviewer's (step 4: check at $CHECK4, its text at $TEXT4)" \
     eval 'after "$CHECK3" "$TASK3" && after "$CHECK4" "$TEXT4"'
-check "the mock-up is deleted right after the merge, before sync-main (byte offsets: merge $MERGE6, step 7 $STEP7, deletion $DELETE7, successors $SUCC7, sync-main $SYNC7)" \
-    eval 'after "$MERGE6" "$STEP7" && after "$STEP7" "$DELETE7" && after "$DELETE7" "$SUCC7" && after "$SUCC7" "$SYNC7"'
+check "the marker is written right before the merge call, the mock-up deleted right after the merge, before sync-main (byte offsets: merge $MERGE6, marker $MARK6, merge call $MERGE65, step 7 $STEP7, deletion $DELETE7, sync-main $SYNC7)" \
+    eval 'after "$MERGE6" "$MARK6" && after "$MARK6" "$MERGE65" && after "$MERGE65" "$STEP7" && after "$STEP7" "$DELETE7" && after "$DELETE7" "$SYNC7"'
+# shellcheck disable=SC2034 # read by the check below (eval)
+STEP7_TEXT="$(awk '/^### 7\. Update the main checkout/ { f = 1 } /^### 8\./ { f = 0 } f' "$SKILL")"
+check "step 7 holds no search of its own for a task without the section: its one Bash block is after-merge-done, no gh, no listing of markers" \
+    eval '[ "$(grep -cF "\`\`\`bash" <<<"$STEP7_TEXT")" = 1 ] && contains "$STEP7_TEXT" "\"\$Q\" after-merge-done \"<owner>\" <new>" && not grep -qE "gh (issue|pr) " <<<"$STEP7_TEXT" && not grep -qF "find " <<<"$STEP7_TEXT"'
 MOCKUP_ADAPTER="$(awk '/^## Approved mock-up/ { f = 1 } f && /^## Clean up/ { exit } f' "$ADAPTER")"
 for want in "## Approved mock-up (SKILL steps 3, 4 and 7)" \
     "Orca's artifact commands run as \`\"\$O\"\`, \`$O_LINE\` — never a bare \`orca\`: on Linux outside an Orca terminal that is GNOME's screen reader." \
@@ -2136,8 +2150,8 @@ for want in "## Approved mock-up (SKILL steps 3, 4 and 7)" \
     "Exit 1 \`ERROR\` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date" \
     "It runs as written with and without \`set -euo pipefail\`: every answer of Orca and every jq is checked on its own, and an answer counts only as exactly one JSON object of the expected shape" \
     "\`expiresAt\` a real date, later than now to the fraction of a second, or none" \
-    "Exit 2 \`NOT DELETED\` — Orca refused the delete (one answer with \`ok\` false). Exit 1 \`ERROR\` — the list failed as above, or Orca's delete gave no confirmation" \
-    "Anything but \`DELETED\` deletes nothing more, never undoes the merge and blocks nothing (SKILL step 7)." \
+    "Exit 1 \`ERROR\` — the list failed as above, or Orca's delete gave no confirmation: any error of Orca (\`ok\` false, whatever its code — \`runtime_error\`, \`runtime_timeout\`, \`authentication_required\` —, and whatever the exit)" \
+    "Anything but \`DELETED\` deletes nothing more, never undoes the merge and blocks nothing." \
     "### How to open the link" "Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up." \
     "the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex" \
     '1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.' \
@@ -2154,7 +2168,8 @@ mapfile -t ADAPTER_ARTIFACTS < <(grep -oE '[^ (`]+ artifacts (share|update|unsha
 check "the adapter runs artifacts list and delete only, each as \"\$O\" (${ADAPTER_ARTIFACTS[*]})" \
     eval '[ -z "$(printf "%s\n" "${ADAPTER_ARTIFACTS[@]}" | grep -v "^\"\$O\" artifacts ")" ] && [ "$(printf "%s\n" "${ADAPTER_ARTIFACTS[@]}" | sed "s/.* //" | sort -u | paste -sd " ")" = "delete list" ]'
 check "SKILL.md runs no Orca artifact command itself: the adapter's block does" not grep -qE 'artifacts (share|update|unshare|list|delete)' "$SKILL"
-check "SKILL.md never takes the merged tasks from commit messages (no git log --merges)" not grep -qF 'log --merges' "$SKILL"
+check "SKILL.md never takes the merged tasks from commit messages (no git log --merges) or from the label agent:in-progress" \
+    eval 'not grep -qF "log --merges" "$SKILL" && not grep -qF -- "--label agent:in-progress" "$SKILL"'
 # Every ```bash block of the adapter that runs "$O" binds it itself.
 o_blocks=0 o_missing=0 o_block=""
 while IFS= read -r line; do
@@ -2379,16 +2394,12 @@ mock_run delete Kf3mPq8ZrT2w
 check "delete: no artifact of the id — exit 4 «NOT DELETED … missing», no delete run ($CODE: $SAID)" \
     eval '[ "$CODE" = 4 ] && contains "$OUT" "NOT DELETED: Kf3mPq8ZrT2w — missing" && not contains "$ACALLS" "artifacts delete"'
 art_page c2 "" "$(art_row Kf3mPq8ZrT2w 2099-01-01T00:00:00.000Z "$LINK")"
-for case in '{"id":"local","ok":false,"error":{"code":"authentication_required","message":"Sign in to Orca and try again."}}|1|Orca refusing the delete' \
-    '{"id":"local","ok":false,"error":{"code":"runtime_error"}}|0|a delete answering ok:false with exit 0'; do
-    IFS='|' read -r answer code name <<<"$case"
-    printf '%s' "$answer" >"$MD/art/delete.json"
-    echo "$code" >"$MD/art/delete.code"
-    mock_run delete Kf3mPq8ZrT2w
-    check "delete: $name — exit 2 «NOT DELETED … Orca refused the delete», never «DELETED» ($CODE: $SAID)" \
-        eval '[ "$CODE" = 2 ] && contains "$OUT" "NOT DELETED: Kf3mPq8ZrT2w — Orca refused the delete (exit $code)" && not grep -q "^DELETED" <<<"$OUT"'
-done
-for case in "|0|a delete answering nothing" '{"id":"local","ok":true,"result":{}}|0|a delete without «deleted»' \
+for case in '{"id":"local","ok":false,"error":{"code":"authentication_required","message":"Sign in to Orca and try again."}}|1|Orca answering authentication_required' \
+    '{"id":"local","ok":false,"error":{"code":"runtime_error","message":"Orca failed."}}|1|Orca failing with runtime_error and exit 1' \
+    '{"id":"local","ok":false,"error":{"code":"runtime_timeout","message":"Orca did not answer in time."}}|1|Orca failing with runtime_timeout and exit 1' \
+    '{"id":"local","ok":false,"error":{"code":"runtime_error"}}|0|a runtime_error answered with exit 0' \
+    '{"id":"local","ok":false,"error":{"code":"runtime_timeout"}}|0|a runtime_timeout answered with exit 0' \
+    "|0|a delete answering nothing" '{"id":"local","ok":true,"result":{}}|0|a delete without «deleted»' \
     "$DELETED_ANSWER|1|a delete answering ok with exit 1" "$DELETED_ANSWER $DELETED_ANSWER|0|a delete answering twice" \
     "deleted|0|a delete answering no JSON" '[]|0|a delete answering an array'; do
     IFS='|' read -r answer code name <<<"$case"
@@ -2404,7 +2415,7 @@ JQ_DIR="$MD/jq16" mock_run delete Kf3mPq8ZrT2w
 check "delete with jq 1.6: Orca's answer of blanks, exit 0 — exit 1 «ERROR … not confirmed», never «DELETED» ($CODE: $SAID)" \
     eval '[ "$CODE" = 1 ] && contains "$OUT" "is not confirmed (exit 0)" && not grep -q "^DELETED" <<<"$OUT"'
 printf '%s\n' "$DELETED_ANSWER" >"$MD/art/delete.json"
-mock_run delete Kf3mPq8ZrT2w FAKE_JQ_FAIL='"refused"'
+mock_run delete Kf3mPq8ZrT2w FAKE_JQ_FAIL='.result.deleted == true'
 check "delete: the jq of Orca's answer failing — exit 1 «ERROR … not confirmed», never «DELETED» ($CODE: $SAID)" \
     eval '[ "$CODE" = 1 ] && contains "$OUT" "is not confirmed" && not grep -q "^DELETED" <<<"$OUT"'
 printf '%s\n' '{"id":"local","ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running."}}' >"$MD/art/c2.json"
@@ -2415,249 +2426,320 @@ check "delete: the list failing — exit 1 «ERROR», no delete run ($CODE: $SAI
 check "every run of the block gives the same exit, output and Orca calls under set -euo pipefail with inherit_errexit ($STRICT_RUNS runs${STRICT_DIFF:+, differ: $STRICT_DIFF})" \
     eval '[ "$STRICT_RUNS" -ge 40 ] && [ -z "$STRICT_DIFF" ]'
 
-echo "# SKILL.md step 7, item 2: the approved mock-ups other coordinators left, by the merged pull request, never by a commit message"
+echo "# SKILL.md: the marker of a mock-up's deletion — written before the merge, looked for at the start, finished by the next coordinator"
 # skill_block <text>: the first ```bash block of SKILL.md holding the text, de-indented.
 skill_block() {
     awk -v want="$1" '/^ *```bash$/ { f = 1; match($0, /^ */); ind = RLENGTH; body = ""; next }
         f && /^ *```$/ { f = 0; if (index(body, want)) { printf "%s", body; exit } next }
         f { body = body substr($0, ind + 1) "\n" }' "$SKILL"
 }
-LEFT_BLOCK="$(skill_block 'gh issue list --repo "$R" --state all --label agent:in-progress')"
-check "step 7, item 2 has its block, with the repository and the base branch of the config" \
-    eval 'contains "$LEFT_BLOCK" "R=\"<repo>\"; B=\"<base>\"" && not contains "$LEFT_BLOCK" "log --merges"'
-LEFT_BLOCK="${LEFT_BLOCK//<repo>/acme/shop}"
-LEFT_BLOCK="${LEFT_BLOCK//<base>/master}"
-LR="$T/left"
-mkdir -p "$LR/gh" "$LR/git" "$LR/answers"
-LM="$LR/shop"
-new_project "$LM" "$(config shop acme/shop master "make test" "No real data.")"
-# merged <branch> <subject> [<from>]: a commit on a new branch from <from> (HEAD by default), merged with --no-ff
-# under that subject into the branch checked out; prints the merge commit.
-merged() {
-    git -C "$LM" branch -q "$1" "${3:-HEAD}"
-    git -C "$LM" commit -q --allow-empty -m "change of $1" >/dev/null
-    git -C "$LM" checkout -q "$1"
-    git -C "$LM" commit -q --allow-empty -m "work of $1"
-    git -C "$LM" checkout -q -
-    git -C "$LM" merge -q --no-ff -m "$2" "$1"
-    git -C "$LM" rev-parse HEAD
+LOOK_BLOCK="$(skill_block 'then echo none; exit 0; fi')"
+MARK_BLOCK="$(skill_block 'echo "MARKED: $f"')"
+RECOVER_BLOCK="$(skill_block 'gh pr view "$n" --repo "$R"')"
+check "Start has the look at the markers, step 6.5 the marker, Start the recovery block" \
+    eval '[ -n "$LOOK_BLOCK" ] && [ -n "$MARK_BLOCK" ] && [ -n "$RECOVER_BLOCK" ] && not contains "$LOOK_BLOCK" "jq" && not contains "$LOOK_BLOCK" "gh " && not contains "$LOOK_BLOCK" "git "'
+MR="$T/marks"
+mkdir -p "$MR/gh" "$MR/git" "$MR/tools" "$MR/answers"
+MM="$MR/shop"
+new_project "$MM" "$(config shop acme/shop master "make test" "No real data.")"
+MC_CACHE="$(cd "$MM" && bash "$AQ" config cache_dir)"
+MK="$MC_CACHE/mockups"
+# merged_into <branch> <into> <subject>: a commit on a new branch from <into>, merged into <into> with --no-ff under that
+# subject; prints the merge commit.
+merged_into() {
+    git -C "$MM" checkout -q "$2"
+    git -C "$MM" checkout -q -b "$1"
+    git -C "$MM" commit -q --allow-empty -m "work of $1"
+    git -C "$MM" checkout -q "$2"
+    git -C "$MM" commit -q --allow-empty -m "before $1" >/dev/null
+    git -C "$MM" merge -q --no-ff -m "$3" "$1"
+    git -C "$MM" rev-parse HEAD
 }
-# #61: merged under a subject that names no PR; #70: merged as GitHub names it.
-MC61="$(merged agent/issue-61 "Merge branch 'agent/issue-61' into master")"
-MC70="$(merged agent/issue-70 "Merge pull request #90 from acme/agent/issue-70")"
-# #62: a real merge nested in a side branch, with the subject of a PR of agent/issue-62, merged into master under another
-# subject — while GitHub has no merged PR of agent/issue-62.
-git -C "$LM" checkout -q -b side-work
-NESTED62="$(merged agent/issue-62 "Merge pull request #82 from acme/agent/issue-62")"
-git -C "$LM" checkout -q master
-git -C "$LM" merge -q --no-ff -m "Merge pull request #83 from acme/side-work" side-work
-# #66: a merge commit on a branch of origin that master does not contain.
-git -C "$LM" checkout -q -b release
-MC66="$(merged agent/issue-66 "Merge pull request #86 from acme/agent/issue-66")"
-git -C "$LM" checkout -q master
-git -C "$LM" push -q origin master release
-# A fake gh: `issue list` answers $FAKE_GH/list.json, `issue view <K>` $FAKE_GH/view-<K>.json, `pr list --head
-# agent/issue-<K>` $FAKE_GH/pr-<K>.json (none: «[]», as for a branch without a merged PR); <answer>.code beside an answer
-# is its exit code. Each call is logged to FAKE_GH_CALLS.
-cat >"$LR/gh/gh" <<'STUB'
+git -C "$MM" branch -q release
+MC61="$(merged_into agent/issue-61 master "Merge branch 'agent/issue-61' into master")"
+MC62="$(merged_into agent/issue-62 master "Merge pull request #92 from acme/agent/issue-62")"
+MC66="$(merged_into agent/issue-66 release "Merge pull request #86 from acme/agent/issue-66")"
+git -C "$MM" checkout -q master
+git -C "$MM" push -q origin master release
+# A fake gh: as agent-queue has-work reads an empty queue (the owner as the user), `pr view <n>` answers
+# $FAKE_GH/pr-<n>.json (none: «no pull request», exit 1; <n>.code beside it: its exit code), `issue comment` and
+# `issue edit` (agent-queue block) answer nothing; each call logged to FAKE_GH_CALLS.
+cat >"$MR/gh/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_GH_CALLS"
 case "$1 ${2:-}" in
-    "issue list") name=list ;;
-    "issue view") name="view-$3" ;;
-    "pr list") name="pr-$(sed -E 's/.* --head agent\/issue-([0-9]+) .*/\1/' <<<" $* ")"
-        [ -f "$FAKE_GH/$name.json" ] || { echo '[]'; exit 0; } ;;
-    *) echo "gh: not in this fake: $*" >&2; exit 1 ;;
+    "api user") echo owner ;;
+    "issue list" | "pr list") if [[ "$*" == *from_entries* ]]; then echo '{}'; else echo '[]'; fi ;;
+    "issue comment" | "issue edit") ;;
+    "pr view")
+        [ -f "$FAKE_GH/pr-$3.json" ] || { echo "GraphQL: Could not resolve to a PullRequest with the number of $3." >&2; exit 1; }
+        cat -- "$FAKE_GH/pr-$3.json"
+        exit "$(cat -- "$FAKE_GH/pr-$3.code" 2>/dev/null || echo 0)" ;;
+    *) echo "gh: not in this fake: $*" >&2; exit 99 ;;
 esac
-[ -f "$FAKE_GH/$name.json" ] || { echo "gh: no answer for $name" >&2; exit 1; }
-cat -- "$FAKE_GH/$name.json"
-exit "$(cat -- "$FAKE_GH/$name.code" 2>/dev/null || echo 0)"
 STUB
-# A git that logs its calls to FAKE_GIT_CALLS and fails (exit 128) on those matching the glob FAKE_GIT_FAIL, after
-# printing a line on stdout when FAKE_GIT_PARTIAL is set.
-cat >"$LR/git/git" <<STUB
+# A git that logs its calls to FAKE_GIT_CALLS and fails (exit 128) on those matching the glob FAKE_GIT_FAIL.
+cat >"$MR/git/git" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"\$FAKE_GIT_CALLS"
 # the pattern is a glob, unquoted
-if [ -n "\${FAKE_GIT_FAIL:-}" ] && [[ "\$*" == \$FAKE_GIT_FAIL ]]; then
-    [ -z "\${FAKE_GIT_PARTIAL:-}" ] || echo "\$FAKE_GIT_PARTIAL"
-    echo "fatal: broken on purpose" >&2; exit 128
-fi
+if [ -n "\${FAKE_GIT_FAIL:-}" ] && [[ "\$*" == \$FAKE_GIT_FAIL ]]; then echo "fatal: broken on purpose" >&2; exit 128; fi
 exec "$(command -v git)" "\$@"
 STUB
-chmod +x "$LR/gh/gh" "$LR/git/git"
-LA="$LR/answers"
-# issue <number> <body> [<author>|<comment>]...: an issue of `gh issue list|view --json number,author,body,comments`
-# by the owner, its comments in order (author «owner» unless named).
-issue() {
-    local number="$1" body="$2"
-    shift 2
-    jq -nc --argjson n "$number" --arg body "$body" '{number: $n, author: {login: "owner"}, body: $body,
-        comments: [$ARGS.positional[] | (if test("^[a-z-]+\\|") then {author: {login: (split("|")[0])}, body: (split("|")[1:] | join("|"))}
-            else {author: {login: "owner"}, body: .} end) | . + {createdAt: "2026-11-21T10:00:00Z"}]}' --args "$@"
+# gh, git and jq that must not run: each logs its call to FAKE_TOOL_CALLS and fails.
+for tool in gh git jq; do
+    printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >>"$FAKE_TOOL_CALLS"\nexit 1\n' "$tool" >"$MR/tools/$tool"
+done
+chmod +x "$MR/gh/gh" "$MR/git/git" "$MR/tools/"*
+MA="$MR/answers"
+# pr_answer <n> <issue> <state> <merge commit or null> [<base>] [<cross>] [<head>]: gh pr view <n> --json … of a PR.
+pr_answer() {
+    jq -nc --argjson n "$1" --arg head "${7:-agent/issue-$2}" --arg state "$3" --arg c "$4" --arg b "${5:-master}" --argjson x "${6:-false}" \
+        '{number: $n, state: $state, mergeCommit: (if $c == "null" then null else {oid: $c} end), isCrossRepository: $x, headRefName: $head, baseRefName: $b}' \
+        >"$MA/pr-$1.json"
+    rm -f "$MA/pr-$1.code"
 }
-# section <id or ""> <link or "">: the section «Утверждённый макет» as the entry rule writes it.
-section() {
-    printf '## Запрос пользователя\n\n> поменять экран\n\n## Утверждённый макет\n\n'
-    [ -z "$2" ] || printf -- '- Ссылка: %s\n' "$2"
-    [ -z "$1" ] || printf -- '- id: `%s`\n' "$1"
-    printf -- '- Срок: 2099-01-01T00:00:00.000Z\n- Экраны и состояния: запись — пусто, заполнено\n\n## Решения пользователя\n\n1. Да.\n'
-}
-link_of() { printf 'https://share.example.invalid/q/%s' "$1"; }
-# pr <K> <number> <merge commit or null> [<base>] [<cross>]: the answer of gh pr list for agent/issue-<K>.
-pr() {
-    jq -nc --argjson n "$2" --arg c "$3" --arg h "agent/issue-$1" --arg b "${4:-master}" --argjson x "${5:-false}" \
-        '[{number: $n, mergeCommit: (if $c == "null" then null else {oid: $c} end), isCrossRepository: $x, headRefName: $h, baseRefName: $b}]' >"$LA/pr-$1.json"
-}
-CLAIMED="🤖 Взял в работу (orca:term_11111111-2222-3333-4444-555555555555). Ветка: \`agent/issue-61\`."
-I61="$(issue 61 "$(section Kf61Aa61Bb61 "$(link_of Kf61Aa61Bb61)")" "$CLAIMED")"
-I62="$(issue 62 "$(section Kf62Aa62Bb62 "$(link_of Kf62Aa62Bb62)")")"
-I63="$(issue 63 "$(section Kf63Aa63Bb63 "$(link_of Kf63Aa63Bb63)")")"
-I64="$(issue 64 "$(section Kf64Aa64Bb64 "$(link_of Kf64Aa64Bb64)")")"
-I65="$(issue 65 "$(section Kf65Aa65Bb65 "$(link_of Kf65Aa65Bb65)")")"
-I66="$(issue 66 "$(section Kf66Aa66Bb66 "$(link_of Kf66Aa66Bb66)")")"
-I67="$(issue 67 "$(section Kf67Aa67Bb67 "$(link_of Kf67Aa67Bb67)")")"
-I68="$(issue 68 "$(section Kf68Aa68Bb68 "$(link_of Kf68Aa68Bb68)")" "🤖 Макет удалён из Orca (id Kf68Aa68Bb68)")"
-I69="$(issue 69 "## Запрос пользователя" "someone-else|$(section Kf69Aa69Bb69 "$(link_of Kf69Aa69Bb69)")")"
-I70="$(issue 70 "$(section Kf70Old00000 "$(link_of Kf70Old00000)")" "$(section Kf70New11111 "$(link_of Kf70New11111)")" \
-    "someone-else|🤖 Макет удалён из Orca (id Kf70New11111)")"
-mapfile -t C71 < <(for k in $(seq 1 100); do printf '🤖 Всё ещё в работе: шаг %s\n' "$k"; done)
-I71_LIST="$(issue 71 "$(section Kf71Aa71Bb71 "$(link_of Kf71Aa71Bb71)")" "${C71[@]}")"
-I71_FULL="$(issue 71 "$(section Kf71Aa71Bb71 "$(link_of Kf71Aa71Bb71)")" "${C71[@]}" "🤖 ⚠ Макет не удалён (id Kf71Aa71Bb71): missing")"
-I72="$(issue 72 "## Запрос пользователя\n\nбез макета")"
-I73="$(issue 73 "$(section "" "$(link_of Kf73Aa73Bb73)")")"
-jq -n '$ARGS.positional | map(fromjson)' --args "$I61" "$I62" "$I63" "$I64" "$I65" "$I66" "$I67" "$I68" "$I69" "$I70" "$I71_LIST" "$I72" "$I73" >"$LA/list.json"
-for k in 61 62 63 64 65 66 67 68 69 70 72 73; do v="I$k"; printf '%s\n' "${!v}" >"$LA/view-$k.json"; done
-printf '%s\n' "$I71_FULL" >"$LA/view-71.json"
-pr 61 81 "$MC61"
-pr 64 84 "$MC61" release
-pr 65 85 "$MC61" master true
-pr 66 86 "$MC66"
-pr 67 87 0123456789abcdef0123456789abcdef01234567
-pr 70 90 "$MC70"
-pr 73 93 "$MC61"
-# left_run [<variable>=<value>...]: the block in the main checkout, as a Claude Code Bash call runs it, twice — plainly
-# and under set -euo pipefail with inherit_errexit —, the fake gh and the logging git first in PATH (JQ_DIR before
-# them); CODE, OUT, GHCALLS and GITCALLS of the plain run, a strict run that differs counted in LEFT_DIFF.
-LEFT_RUNS=0 LEFT_DIFF=""
-left_once() {
-    : >"$LR/gh.calls"
-    : >"$LR/git.calls"
+mark_link() { printf 'https://share.example.invalid/q/Kf%sAa%sBb%s' "$1" "$1" "$1"; }
+# mark <issue> <pr>: the block of step 6.5 for that task, as a Claude Code Bash call runs it; CODE and OUT.
+mark() {
+    local b="${MARK_BLOCK//<cache>/$MC_CACHE}"
+    b="${b//<N>/$1}"
+    b="${b//<pr>/$2}"
+    b="${b//<repo>/acme/shop}"
+    b="${b//<base>/master}"
+    b="${b//<id>/Kf$1Aa$1Bb$1}"
+    b="${b//<link>/$(mark_link "$1")}"
+    b="${b//<owner>/orca:term_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"
     CODE=0
-    OUT="$(cd "$LM" && env PATH="${JQ_DIR:+$JQ_DIR:}$LR/gh:$LR/git:$PATH" FAKE_GH="$LA" FAKE_GH_CALLS="$LR/gh.calls" FAKE_GIT_CALLS="$LR/git.calls" \
-        "${@:2}" bash -c "$1$LEFT_BLOCK" 2>&1)" || CODE=$?
-    GHCALLS="$(cat "$LR/gh.calls")"
-    GITCALLS="$(cat "$LR/git.calls")"
+    OUT="$(cd "$MM" && bash -c "$b" 2>&1)" || CODE=$?
 }
-left_run() {
-    local strict
-    left_once 'set -euo pipefail; shopt -s inherit_errexit; ' "$@"
+# look: the look of Start, with gh, git and jq that must not run first in PATH; CODE, OUT and TOOLS (their calls).
+look() {
+    : >"$MR/tools.calls"
+    CODE=0
+    OUT="$(cd "$MM" && env PATH="$MR/tools:$PATH" FAKE_TOOL_CALLS="$MR/tools.calls" bash -c "${LOOK_BLOCK//<cache>/$MC_CACHE}" 2>&1)" || CODE=$?
+    TOOLS="$(cat "$MR/tools.calls")"
+}
+# recover [<variable>=<value>...]: the recovery block in the main checkout, twice — plainly and under set -euo pipefail
+# with inherit_errexit, each on a copy of the markers as they were —, the fake gh and the logging git first in PATH
+# (JQ_DIR before them); CODE, OUT (its lines sorted: they follow the directory's order), GHCALLS and GITCALLS of the
+# plain run, the markers left as the plain run left them; a strict run that differs is counted in RECOVER_DIFF.
+RECOVER_RUNS=0 RECOVER_DIFF=""
+recover_once() {
+    : >"$MR/gh.calls"
+    : >"$MR/git.calls"
+    CODE=0
+    OUT="$(cd "$MM" && env PATH="${JQ_DIR:+$JQ_DIR:}$MR/gh:$MR/git:$PATH" FAKE_GH="$MA" FAKE_GH_CALLS="$MR/gh.calls" FAKE_GIT_CALLS="$MR/git.calls" \
+        "${@:2}" bash -c "$1$RB" 2>&1 | LC_ALL=C sort; exit "${PIPESTATUS[0]}")" || CODE=$?
+    GHCALLS="$(LC_ALL=C sort "$MR/gh.calls")"
+    # shellcheck disable=SC2034 # read by the checks below (eval)
+    GITCALLS="$(cat "$MR/git.calls")"
+}
+recover() {
+    local strict RB="${RECOVER_BLOCK//<cache>/$MC_CACHE}"
+    RB="${RB//<repo>/acme/shop}"
+    RB="${RB//<base>/master}"
+    rm -rf "$MR/keep"
+    cp -a "$MK" "$MR/keep"
+    recover_once 'set -euo pipefail; shopt -s inherit_errexit; ' "$@"
     strict="$CODE|$OUT|$GHCALLS"
-    left_once "" "$@"
-    LEFT_RUNS=$((LEFT_RUNS + 1))
-    [ "$strict" = "$CODE|$OUT|$GHCALLS" ] || LEFT_DIFF+="«${strict:0:80}» vs «$CODE|${OUT:0:60}»; "
+    rm -rf "$MK"
+    cp -a "$MR/keep" "$MK"
+    recover_once "" "$@"
+    RECOVER_RUNS=$((RECOVER_RUNS + 1))
+    [ "$strict" = "$CODE|$OUT|$GHCALLS" ] || RECOVER_DIFF+="«${strict:0:80}» vs «$CODE|${OUT:0:60}»; "
     SAID="$(printf '%s | %s' "$(tr '\n' ';' <<<"$GHCALLS")" "$OUT" | tr '\n' ' ')"
 }
-# found: the tasks the block printed, «<issue> <id> <pr> <merge commit>» on one line each.
-found() { jq -r '"\(.issue) \(.id) \(.pr) \(.merge_commit)"' <<<"$OUT" 2>&1; }
-# viewed, prs: the issues gh issue view and gh pr list were run for, on one line.
-viewed() { { grep -oE '^issue view [0-9]+' <<<"$GHCALLS" || true; } | awk '{ print $3 }' | paste -sd ' '; }
-prs() { { grep -oE '^pr list .* --head agent/issue-[0-9]+' <<<"$GHCALLS" || true; } | sed 's/.*issue-//' | paste -sd ' '; }
-left_run
-same "0|61 Kf61Aa61Bb61 81 $MC61
-70 Kf70New11111 90 $MC70
-73 null 93 $MC61" "$CODE|$(found)" \
-    "the tasks left: #61 (merged under a subject that names no PR), #70 (its newest section, in a comment of the issue author) and #73 (a section without an id: id null) — not #62 (a nested merge naming it, no merged PR), #63 (closed without a merge), #64 (merged into another base), #65 (from a fork), #66 (its merge commit not in origin/master), #67 (a merge commit git does not have), #68 (its deletion already noted), #69 (a section by someone else), #71 (noted after its first 100 comments) or #72 (no mock-up)"
-same "61 62 63 64 65 66 67 70 71 73|61 62 63 64 65 66 67 70 73" "$(viewed)|$(prs)" \
-    "each issue with a section and no note of the deletion read whole, and so is #71 with 100 comments in the list; a PR looked up only for those still without a note — not for #68, #69 or #72"
-same "gh issue list --repo acme/shop --state all --label agent:in-progress --limit 1000 --json number,author,body,comments|gh pr list --repo acme/shop --head agent/issue-61 --base master --state merged --limit 100 --json number,mergeCommit,isCrossRepository,headRefName,baseRefName" \
-    "$(grep -E '^issue list' <<<"$GHCALLS" | sed 's/^/gh /')|$(grep -E 'head agent/issue-61 ' <<<"$GHCALLS" | sed 's/^/gh /')" \
-    "gh is asked for the issues still in progress of this repository, open or closed, and for the merged PRs of agent/issue-<K> into the base"
-check "git fetches the base once, by a fully qualified refspec, before telling whether a merge commit is in it ($(grep -c . <<<"$GITCALLS") git calls)" \
+# lines: the lines printed, «<kind> <issue> <id> <reason>» each.
+lines() { sed -E 's/^(DELETE|DROP|GIVE UP|BROKEN) (\{.*\})$/\1\t\2/' <<<"$OUT" | while IFS=$'\t' read -r kind j; do
+    printf '%s %s\n' "$kind" "$(jq -r '"\(.issue // "-") \(.id // "-") \(.reason // "-")"' <<<"$j" 2>&1)"; done; }
+attempts() { jq -r .attempts "$MK/issue-$1.json" 2>&1; }
+
+echo "# the look at Start: the marker directory only, no gh, git or jq"
+look
+same "0|none|" "$CODE|$OUT|$TOOLS" "no marker directory: «none», exit 0, no other call"
+mkdir -p "$MK"
+look
+same "0|none|" "$CODE|$OUT|$TOOLS" "an empty marker directory: «none», nothing more"
+printf '{}\n' >"$MK/issue-74.json.broken"
+printf '{}\n' >"$MK/issue-75.json.Ab12Cd"
+look
+same "0|none|" "$CODE|$OUT|$TOOLS" "a marker set aside (.broken) and one half-written (a temporary name): not markers, «none»"
+mark 61 81
+same "0|MARKED: $MK/issue-61.json" "$CODE|$OUT" "step 6.5 writes the marker of the task"
+same '{"issue":61,"pr":81,"repo":"acme/shop","base":"master","id":"Kf61Aa61Bb61","link":"https://share.example.invalid/q/Kf61Aa61Bb61","owner":"orca:term_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","attempts":0}' \
+    "$(jq -c . "$MK/issue-61.json" 2>&1)" "the marker names the task, its PR, the repository, the base, the id and the link of its section, the coordinator, no attempt yet"
+look
+same "0|$MK/issue-61.json|" "$CODE|$OUT|$TOOLS" "a marker: the look lists it — and still runs no gh, git or jq"
+jq -c '.attempts = 2' "$MK/issue-61.json" >"$MR/m.tmp" && mv "$MR/m.tmp" "$MK/issue-61.json"
+mark 61 81
+same "0 0" "$CODE $(attempts 61)" "the marker written again before the next merge call starts its count anew"
+check "no temporary file left beside it" eval '[ "$(find "$MK" -name "issue-61.json.*" | wc -l)" = 0 ]'
+chmod 500 "$MK"
+mark 62 92
+chmod 700 "$MK"
+check "a marker directory that cannot be written: step 6.5 exits 1, «ERROR», no marker ($CODE: $OUT)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: $MK/issue-62.json not written" && [ ! -e "$MK/issue-62.json" ]'
+chmod 000 "$MK"
+look
+chmod 700 "$MK"
+check "a marker directory that cannot be read: the look exits 1, «ERROR», never «none» ($CODE: $OUT)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: $MK cannot be read" && not contains "$OUT" none'
+rm -f "$MK/issue-74.json.broken" "$MK/issue-75.json.Ab12Cd"
+
+echo "# the recovery: by the pull request GitHub has merged into the base, never by a commit message; every marker ends"
+for k in 62 63 64 65 66 67 68; do mark "$k" "$((k + 20))"; done
+mark 69 89
+jq -c '.attempts = 3' "$MK/issue-69.json" >"$MR/m.tmp" && mv "$MR/m.tmp" "$MK/issue-69.json"
+printf 'not a marker\n' >"$MK/issue-70.json"
+mark 71 91
+jq -c '.repo = "acme/other"' "$MK/issue-71.json" >"$MR/m.tmp" && mv "$MR/m.tmp" "$MK/issue-71.json"
+mark 72 93
+mv "$MK/issue-72.json" "$MK/issue-99.json"
+mark 73 94
+jq -c 'del(.link)' "$MK/issue-73.json" >"$MR/m.tmp" && mv "$MR/m.tmp" "$MK/issue-73.json"
+pr_answer 81 61 MERGED "$MC61"
+pr_answer 82 62 OPEN null
+pr_answer 83 63 CLOSED null
+pr_answer 84 64 MERGED "$MC66" release
+pr_answer 85 65 MERGED "$MC61" master true
+pr_answer 86 66 MERGED "$MC66"
+pr_answer 87 67 MERGED 0123456789abcdef0123456789abcdef01234567
+pr_answer 88 68 MERGED "$MC62" master false agent/issue-99
+recover
+same "0|BROKEN - - -
+BROKEN - - -
+BROKEN - - -
+BROKEN - - -
+DELETE 61 Kf61Aa61Bb61 -
+DROP 62 Kf62Aa62Bb62 the pull request is not merged into master
+DROP 63 Kf63Aa63Bb63 the pull request is not merged into master
+DROP 64 Kf64Aa64Bb64 the pull request is not merged into master
+DROP 65 Kf65Aa65Bb65 the pull request is not merged into master
+DROP 66 Kf66Aa66Bb66 its merge commit is not in origin/master
+DROP 67 Kf67Aa67Bb67 its merge commit is not in origin/master
+DROP 68 Kf68Aa68Bb68 the pull request is not merged into master
+GIVE UP 69 Kf69Aa69Bb69 -" "$CODE|$(lines)" \
+    "#61 merged into master under a subject that names no PR: delete; open (#62), closed without a merge (#63), merged into another base (#64), from a fork (#65), its merge commit not in master (#66) or unknown to git (#67), another branch (#68): nothing to delete; three starts spent (#69): give up; no JSON, another repository, a name that is not its issue, no link: broken"
+same "$(printf '%s\n' "pr view 81" "pr view 82" "pr view 83" "pr view 84" "pr view 85" "pr view 86" "pr view 87" "pr view 88" | LC_ALL=C sort)" \
+    "$(sed -E 's/^(pr view [0-9]+) .*/\1/' <<<"$GHCALLS")" "gh is asked for the pull request of each marker only — not for one given up, or one broken"
+check "gh pr view names the repository and the fields it reads" \
+    grep -qxF "pr view 81 --repo acme/shop --json number,state,mergeCommit,isCrossRepository,headRefName,baseRefName" <<<"$GHCALLS"
+check "git fetches the base once, by a fully qualified refspec" \
     eval '[ "$(grep -c " fetch " <<<"$GITCALLS")" = 1 ] && grep -qF -- "fetch -q origin +refs/heads/master:refs/remotes/origin/master" <<<"$GITCALLS"'
-jq -n '$ARGS.positional | map(fromjson)' --args "$I72" "$(issue 74 "Поправить опечатку")" "$I68" >"$LA/list.json"
-left_run
-same "0||issue list --repo acme/shop --state all --label agent:in-progress --limit 1000 --json number,author,body,comments|" \
-    "$CODE|$OUT|$GHCALLS|$(grep -vE '^rev-parse --path-format' <<<"$GITCALLS")" \
-    "a queue without mock-ups left: nothing printed, exit 0, one gh issue list and no other gh or git call"
-# A coordinator stopped right after its merge, before its deletion and before the first sync-main: no open update of
-# the main checkout, so sync-open answers 3 — and the block still finds the task, whose mock-up the adapter's block
-# then deletes.
-jq -n '$ARGS.positional | map(fromjson)' --args "$I61" >"$LA/list.json"
-cd "$LM"
-run_aq sync-open
-same 3 "$CODE" "a coordinator stopped after its merge and before sync-main leaves no open update: sync-open answers 3"
-left_run
-LEFT_ID="$(jq -r .id <<<"$OUT" 2>/dev/null)" LEFT_LINK="$(jq -r .link <<<"$OUT" 2>/dev/null)"
-check "the next coordinator's step 7 finds that task all the same: #61, its id and link ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$LEFT_ID" = Kf61Aa61Bb61 ] && [ "$LEFT_LINK" = "$(link_of Kf61Aa61Bb61)" ]'
-art_reset
-art_page first "" "$OTHER1" "$(art_row "$LEFT_ID" 2099-01-01T00:00:00.000Z "$LEFT_LINK")"
-printf '%s\n' "$DELETED_ANSWER" >"$MD/art/delete.json"
-LINK_KEEP="$LINK"
-LINK="$LEFT_LINK"
-mock_run delete "$LEFT_ID"
-LINK="$LINK_KEEP"
-check "…and the adapter's block deletes its mock-up by that id and link: «DELETED» ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$OUT" = "DELETED: Kf61Aa61Bb61" ] && contains "$ACALLS" "artifacts delete Kf61Aa61Bb61 --json"'
-# Every failure of gh, git or jq is an error: exit 1, «ERROR», nothing printed for the coordinator to act on.
-jq -n '$ARGS.positional | map(fromjson)' --args "$I61" "$I70" >"$LA/list.json"
-cp "$LA/list.json" "$LA/list.good"
-left_fails() {
+same "1 1 1 1 1 1 1 1 4" "$(for k in 61 62 63 64 65 66 67 68 69; do attempts "$k"; done | paste -sd ' ')" \
+    "every marker read counts its start in the marker itself; the one given up has counted four"
+same "not a marker|acme/other|72" "$(cat "$MK/issue-70.json")|$(jq -r .repo "$MK/issue-71.json")|$(jq -r .issue "$MK/issue-99.json")" \
+    "the block itself changes no marker it calls broken — the coordinator sets those aside"
+rm -f "$MK"/*
+for case in "1|pr view of the task failing" "0|pr view answering no JSON|HTTP 502" "0|pr view answering another pull request|other" \
+    "0|a merged pull request without its merge commit|nomc"; do
+    IFS='|' read -r code name how <<<"$case"
+    mark 61 81
+    pr_answer 81 61 MERGED "$MC61"
+    case "$how" in
+        "HTTP 502") printf 'HTTP 502\n' >"$MA/pr-81.json" ;;
+        other) pr_answer 81 61 MERGED "$MC61" && jq -c '.number = 80' "$MA/pr-81.json" >"$MR/p.tmp" && mv "$MR/p.tmp" "$MA/pr-81.json" ;;
+        nomc) pr_answer 81 61 MERGED null ;;
+    esac
+    echo "$code" >"$MA/pr-81.code"
+    recover
+    check "$name — exit 1, «ERROR», no line to act on, the marker kept with its start counted ($CODE: $SAID)" \
+        eval '[ "$CODE" = 1 ] && grep -q "^ERROR: " <<<"$OUT" && not grep -qE "^(DELETE|DROP|GIVE UP|BROKEN) " <<<"$OUT" && [ "$(attempts 61)" = 1 ]'
+done
+pr_answer 81 61 MERGED "$MC61"
+printf '   \n' >"$MA/pr-81.json"
+mark 61 81
+JQ_DIR="$MD/jq16" recover
+check "with jq 1.6, a pull request answered by blanks — exit 1, «ERROR», no line ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && grep -q "^ERROR: " <<<"$OUT" && not grep -qE "^(DELETE|DROP)" <<<"$OUT"'
+pr_answer 81 61 MERGED "$MC61"
+recover_fails() {
     local name="$1"
     shift
-    left_run "$@"
-    check "$name — exit 1, «ERROR», no task printed, never «nothing to delete» ($CODE: $SAID)" \
-        eval '[ "$CODE" = 1 ] && grep -q "^ERROR: " <<<"$OUT" && not grep -q "^{" <<<"$OUT"'
+    mark 61 81
+    recover "$@"
+    check "$name — exit 1, «ERROR», no line to act on, the marker kept ($CODE: $SAID)" \
+        eval '[ "$CODE" = 1 ] && grep -q "^ERROR: " <<<"$OUT" && not grep -qE "^(DELETE|DROP|GIVE UP|BROKEN) " <<<"$OUT" && [ -f "$MK/issue-61.json" ]'
 }
-echo 1 >"$LA/list.code"
-left_fails "gh issue list failing after printing its whole list"
-printf '%s\n' '{"message":"API rate limit exceeded"}' >"$LA/list.json"
-left_fails "gh issue list failing with an error"
-rm -f "$LA/list.code"
-printf 'Bad credentials\n' >"$LA/list.json"
-left_fails "gh issue list answering no JSON"
-printf '%s\n' '{"items":[]}' >"$LA/list.json"
-left_fails "gh issue list answering no list"
-printf '  \n' >"$LA/list.json"
-JQ_DIR="$MD/jq16" left_fails "gh issue list answering blanks, read by jq 1.6"
-jq -c . "$LA/list.good" "$LA/list.good" >"$LA/list.json"
-left_fails "gh issue list answering two lists"
-jq -n '[range(1000) | {number: (. + 1000), author: {login: "owner"}, body: "", comments: []}]' >"$LA/list.json"
-left_fails "gh issue list cut short at its 1000 issues"
-cp "$LA/list.good" "$LA/list.json"
-echo 1 >"$LA/view-70.code"
-left_fails "gh issue view of #70 failing"
-rm -f "$LA/view-70.code"
-cp "$LA/view-70.json" "$LA/view-70.good"
-printf '%s\n' "$I61" >"$LA/view-70.json"
-left_fails "gh issue view of #70 answering another issue"
-cp "$LA/view-70.good" "$LA/view-70.json"
-echo 1 >"$LA/pr-70.code"
-left_fails "gh pr list of agent/issue-70 failing"
-rm -f "$LA/pr-70.code"
-cp "$LA/pr-70.json" "$LA/pr-70.good"
-printf 'HTTP 502\n' >"$LA/pr-70.json"
-left_fails "gh pr list answering no JSON"
-pr 70 90 null
-left_fails "a merged PR without its merge commit"
-jq -n '[range(100) | {number: (. + 900), mergeCommit: null, isCrossRepository: false, headRefName: "agent/issue-70", baseRefName: "release"}]' >"$LA/pr-70.json"
-left_fails "gh pr list cut short at its 100 pull requests"
-cp "$LA/pr-70.good" "$LA/pr-70.json"
-left_fails "git fetch of the base failing" FAKE_GIT_FAIL="-C * fetch *"
-left_fails "git failing where it resolves a merge commit" FAKE_GIT_FAIL="-C * rev-parse -q --verify *"
-left_fails "git merge-base failing after a line of output" FAKE_GIT_FAIL="-C * merge-base *" FAKE_GIT_PARTIAL="$MC61"
-left_fails "git failing to find the main checkout" FAKE_GIT_FAIL="rev-parse --path-format=absolute *"
-JQ_DIR="$MD/jq" left_fails "the jq of the list failing" FAKE_JQ_FAIL="cut short"
-JQ_DIR="$MD/jq" left_fails "the jq of an issue failing" FAKE_JQ_FAIL="not the issue"
-JQ_DIR="$MD/jq" left_fails "the jq of the pull requests failing" FAKE_JQ_FAIL="not one list of pull requests"
-JQ_DIR="$MD/jq" left_fails "the jq of a task found failing" FAKE_JQ_FAIL="merge_commit:"
-left_run
-same "0|61 Kf61Aa61Bb61 81 $MC61
-70 Kf70New11111 90 $MC70" "$CODE|$(found)" "the same answers without a failure: #61 and #70"
-check "every run of the block gives the same exit, output and gh calls under set -euo pipefail with inherit_errexit ($LEFT_RUNS runs${LEFT_DIFF:+, differ: $LEFT_DIFF})" \
-    eval '[ "$LEFT_RUNS" -ge 20 ] && [ -z "$LEFT_DIFF" ]'
-check "the nested merge naming agent/issue-62 is in master all the same: only GitHub's merged PR tells the task" \
-    git -C "$LM" merge-base --is-ancestor "$NESTED62" master
+recover_fails "git fetch of the base failing" FAKE_GIT_FAIL="-C * fetch *"
+recover_fails "git failing where it resolves the merge commit" FAKE_GIT_FAIL="-C * rev-parse -q --verify *"
+recover_fails "git merge-base failing" FAKE_GIT_FAIL="-C * merge-base *"
+recover_fails "git failing to find the main checkout" FAKE_GIT_FAIL="rev-parse --path-format=absolute *"
+JQ_DIR="$MD/jq" recover_fails "the jq of the marker failing (never «broken»)" FAKE_JQ_FAIL='"broken"'
+JQ_DIR="$MD/jq" recover_fails "the jq of the pull request failing" FAKE_JQ_FAIL="not the pull request"
+JQ_DIR="$MD/jq" recover_fails "the jq of the line failing" FAKE_JQ_FAIL="file: \$f, issue, pr, id, link"
+mark 61 81
+chmod 444 "$MK/issue-61.json"
+recover
+chmod 644 "$MK/issue-61.json"
+check "a marker that cannot be written (its start not counted) — exit 1, «ERROR», no line ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: $MK/issue-61.json cannot be read or written" && not grep -qE "^(DELETE|DROP)" <<<"$OUT" && [ -z "$GHCALLS" ]'
+recover
+same "0|DELETE 61 Kf61Aa61Bb61 -" "$CODE|$(lines)" "the same marker without a failure: delete"
+check "every run of the recovery gives the same exit, lines and gh calls under set -euo pipefail with inherit_errexit ($RECOVER_RUNS runs${RECOVER_DIFF:+, differ: $RECOVER_DIFF})" \
+    eval '[ "$RECOVER_RUNS" -ge 14 ] && [ -z "$RECOVER_DIFF" ]'
+rm -f "$MK"/*
+
+echo "# a coordinator stopped after its merge, before the deletion and before sync-main, with nothing else in the queue"
+# has_work: agent-queue has-work of the project with the fake gh of an empty queue, as the automation's precheck runs it.
+has_work() { CODE=0; (cd "$MM" && PATH="$MR/gh:$PATH" FAKE_GH="$MA" FAKE_GH_CALLS="$MR/gh.calls" bash "$AQ" has-work) >/dev/null 2>"$MR/hw.err" || CODE=$?; }
+has_work
+same 1 "$CODE" "an empty queue without a marker: has-work answers 1, as before"
+OWNER_DEAD="orca:term_dddddddd-0000-4000-8000-000000000001" OWNER_NEXT="orca:term_eeeeeeee-0000-4000-8000-000000000002"
+(cd "$MM" && bash "$AQ" merge-lock acquire "$OWNER_DEAD" 0) >/dev/null 2>&1
+mark 61 81
+pr_answer 81 61 MERGED "$MC61"
+has_work
+same 1 "$CODE" "while the coordinator that wrote it holds the merge lock: the marker is no work for another one"
+# The coordinator dies right after its merge: no deletion, no sync-main — its lease runs out.
+touch -d '-2 hours' "$MM/.git/agent-merge.lock"
+CODE=0
+(cd "$MM" && bash "$AQ" sync-open) >/dev/null 2>&1 || CODE=$?
+same 3 "$CODE" "it never reached sync-main: no open update, sync-open answers 3"
+has_work
+same 0 "$CODE" "has-work answers «work» for the marker left behind, with nothing to claim: the automation starts a coordinator"
+look
+same "0|$MK/issue-61.json" "$CODE|$OUT" "the next coordinator's start finds the marker"
+CODE=0
+(cd "$MM" && bash "$AQ" merge-lock acquire "$OWNER_NEXT" 0) >/dev/null 2>&1 || CODE=$?
+same 0 "$CODE" "…takes the merge lock the dead one held (its lease run out)"
+recover
+same "0|DELETE 61 Kf61Aa61Bb61 -" "$CODE|$(lines)" "…and the recovery tells it to delete that mock-up"
+art_reset
+art_page first "" "$OTHER1" "$(art_row Kf61Aa61Bb61 2099-01-01T00:00:00.000Z "$(mark_link 61)")"
+printf '%s\n' "$DELETED_ANSWER" >"$MD/art/delete.json"
+LINK_KEEP="$LINK"
+LINK="$(mark_link 61)"
+mock_run delete Kf61Aa61Bb61
+LINK="$LINK_KEEP"
+check "the adapter's block deletes it by that id and link: «DELETED» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "DELETED: Kf61Aa61Bb61" ] && contains "$ACALLS" "artifacts delete Kf61Aa61Bb61 --json"'
+rm -f -- "$MK/issue-61.json"
+(cd "$MM" && bash "$AQ" merge-lock release "$OWNER_NEXT") >/dev/null 2>&1
+has_work
+same 1 "$CODE" "the marker removed: has-work answers 1 again, no endless start"
+
+echo "# a merge whose check failed and led to a block"
+(cd "$MM" && bash "$AQ" merge-lock acquire "$OWNER_DEAD" 0) >/dev/null 2>&1
+mark 62 82
+pr_answer 82 62 MERGED "$MC62"
+# merge answered an error after merging; its check failed again, so the coordinator released the lock and blocked.
+(cd "$MM" && bash "$AQ" merge-lock release "$OWNER_DEAD") >/dev/null 2>&1
+CODE=0
+(cd "$MM" && PATH="$MR/gh:$PATH" FAKE_GH="$MA" FAKE_GH_CALLS="$MR/gh.calls" bash "$AQ" block 62 - <<<"🤖 merge: проверка после влития не прошла") >/dev/null 2>&1 || CODE=$?
+same "0 yes" "$CODE $([ -f "$MK/issue-62.json" ] && echo yes)" "the block leaves the marker in place"
+has_work
+same 0 "$CODE" "has-work answers «work» for it"
+recover
+same "0|DELETE 62 Kf62Aa62Bb62 -" "$CODE|$(lines)" "the next coordinator finds the PR merged into the base and deletes the mock-up"
+rm -f -- "$MK/issue-62.json"
+
+echo "# a task without an approved mock-up: nothing new on its way"
+rm -rf "$MK"
+look
+same "0|none|" "$CODE|$OUT|$TOOLS" "no marker: the start looks at the directory and calls nothing — not even with gh, git and jq unusable"
+has_work
+same 1 "$CODE" "…and has-work answers as before"
 
 finish
