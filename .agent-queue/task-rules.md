@@ -24,8 +24,8 @@
 - Bash 4.4 и jq 1.6: `set -euo pipefail` и `shopt -s inherit_errexit`, как в соседних скриптах; shellcheck через
   `tests/shellcheck.sh` (`.shellcheckrc`; без своего shellcheck — образ koalaman/shellcheck в Docker).
 - Worktree готовит `orca.yaml` setup: только проверяет инструменты (bash, git, gh, jq, flock, tar, make, script,
-  systemd-escape, shellcheck или docker); после задачи убирать нечего — сценарии чистят свои временные каталоги сами.
-  `tests/review-doc-check.sh` нужен ещё настоящий `python3`: setup его не проверяет.
+  systemd-escape, systemd-socket-activate, shellcheck или docker); после задачи убирать нечего — сценарии чистят свои
+  временные каталоги сами.
 - В worktree кит запускают только сценарии tests/ и `bin/agent-queue` этого worktree. Нельзя: `bin/activate`,
   `agent-queue install`, `systemctl`, `orca` (кроме того, что даёт координатор), команды очереди против настоящего
   GitHub (`enqueue`, `claim`, `merge` и другие) и всё, что меняет `~/.local/share/agent-queue-kit`, `~/.local/bin`,
