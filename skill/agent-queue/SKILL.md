@@ -30,7 +30,7 @@ No `$M/.agent-queue/config.json`: this is not a project of the queue — tell th
 | `rebase_ignore` | paths a clean rebase may change on its own (step 6) |
 | `worktree_cleanup` | the clean-up after a worktree is removed (step 8) |
 
-Then `"$Q" sync-open`. Exit 3: nothing unfinished. Exit 0 prints `{record, abandoned}`: an update of the main checkout was recorded and not closed. With `abandoned` true no coordinator holds the merge lock — the one that merged died in its step 7: finish that update first, as step 7 does (`merge-lock acquire "<owner>"`, the approved mock-ups of the tasks it merged, `sync-main "<owner>"`, its steps, `after-merge-done`, `merge-lock release`; a `pending` answer: tell the user, or with no user — an automation run — end with the notes in your last output), then go on to claim. With `abandoned` false another coordinator is in its step 7: go on. (`has-work` answers «work» for an abandoned update too, so an automation run may find nothing to claim after it.) Any other exit: an error — stop.
+Then `"$Q" sync-open`. Exit 3: nothing unfinished. Exit 0 prints `{record, abandoned}`: an update of the main checkout was recorded and not closed. With `abandoned` true no coordinator holds the merge lock — the one that merged died in its step 7: finish that update first, as step 7 does (`merge-lock acquire "<owner>"`, the approved mock-ups left behind (step 7, item 2), `sync-main "<owner>"`, its steps, `after-merge-done`, `merge-lock release`; a `pending` answer: tell the user, or with no user — an automation run — end with the notes in your last output), then go on to claim. With `abandoned` false another coordinator is in its step 7: go on. (`has-work` answers «work» for an abandoned update too, so an automation run may find nothing to claim after it.) Any other exit: an error — stop.
 
 `$M/.agent-queue/task-rules.md` holds the project's rules for workers — which docs to read, its commands, what a worktree must never do. Read it once and copy it whole into both task texts.
 
@@ -220,7 +220,7 @@ A task resumed after a human unblocked it starts a new count; the human's answer
    `merge` checks, in this order: the merge lock names you (it renews the lease, never takes the lock), no update of the main checkout is left open (`last-sync.json`), `origin/<branch>` is the tested SHA, `origin/<base>` is its ancestor, the branch does not touch `.agent-queue/`, the review file approves this issue, `test-result` has a full green run of the tested SHA, and — when the tested SHA is not the reviewed one — the rebased change equals the reviewed one apart from `rebase_ignore` (moved hunks, changed context lines and edits of `<base>` carried into a file the branch renamed are allowed; a file that `<base>` renamed under the branch's change is refused, and 4 decides). Then it sets the PR body, marks the PR ready, checks the base again, merges with `--match-head-commit <tested SHA>` and checks the result — the PR MERGED into `<base>` at the tested SHA, which `origin/<base>` contains (the base can change up to the merge) — and only then deletes the branch and closes the issue with a `🤖` comment when `Closes #N` did not. It prints `{issue, pr, outcome, check, reason, merge_commit, …}`:
    - exit 0 — `merged`, or `already-merged` by an earlier attempt: go on to 6; `branch_moved` not null — someone pushed to the branch after the tested SHA: the branch is kept, name its SHA in the final comment (`⚠`);
    - exit 5 — `bad-merge`: the PR is MERGED, but not as the tested SHA into `<base>` (`reason`; also when an earlier attempt merged it); the branch and the issue are left as they are: release the lock and block (step 9) with the PR, its base and `reason` — a `MERGED` PR never overrides it;
-   - exit 4 — `refused`, nothing merged: release the lock (the rule below) unless `check` is `pending`, fix what `check` and `reason` name, then start again from 1: `branch` or `base` — the branch or `<base>` moved, 2 leads to the rebase; `rebase` — the review round of 4; `tests` — the implementer runs the full `<tests.full>` at the tested SHA; `review` — the reviewer writes or corrects `review-r<k>.json`; `lock` — nothing to fix; `pending` — keep the lock, finish the open update first (step 7 from the approved mock-ups of the tasks that update merged and `sync-main` up to `after-merge-done`, without its final release of the lock), then go back to 1 with the lock still yours; `config` — the branch changes `.agent-queue/`: block (step 9) and ask the owner; `pr` — block (step 9) with `reason`;
+   - exit 4 — `refused`, nothing merged: release the lock (the rule below) unless `check` is `pending`, fix what `check` and `reason` name, then start again from 1: `branch` or `base` — the branch or `<base>` moved, 2 leads to the rebase; `rebase` — the review round of 4; `tests` — the implementer runs the full `<tests.full>` at the tested SHA; `review` — the reviewer writes or corrects `review-r<k>.json`; `lock` — nothing to fix; `pending` — keep the lock, finish the open update first (step 7 from its item 2 — the approved mock-ups left behind — and `sync-main` up to `after-merge-done`, without its final release of the lock), then go back to 1 with the lock still yours; `config` — the branch changes `.agent-queue/`: block (step 9) and ask the owner; `pr` — block (step 9) with `reason`;
    - any other exit — an error, perhaps after the merge: run the same command again (it finishes a merged PR and never merges twice). If it fails again: when `gh pr view <pr> --repo <repo> --json state,baseRefName,headRefOid --jq '.state + " " + .baseRefName + " " + .headRefOid'` prints `MERGED <base> <tested SHA>` and `git fetch -q origin <base> && git merge-base --is-ancestor <tested SHA> origin/<base>` succeeds, go on to 6 and name the error in the final comment (`⚠`); otherwise release the lock and block (step 9) with the error, the PR and its base — `MERGED` alone is not enough.
 6. Keep the merge lock through step 7: it serialises every change to the shared main checkout. Keep both workers until step 8.
 
@@ -228,9 +228,61 @@ If any sub-step fails, release the merge lock first, then start again from 1 or 
 
 ### 7. Update the main checkout
 
-**Approved mock-ups first** — right after the merge, before `sync-main`. Step 6 merged your task and it has an approved mock-up (Rules): run the block of the adapter, «Approved mock-up», with `A=delete` and the id and link of its section. `DELETED` (exit 0): post `🤖 Макет удалён из Orca (id <id>)`. Any other line: nothing more is deleted, the merge is never undone and nothing is blocked — post `🤖 ⚠ Макет не удалён (id <id>): <the line> — удалите ссылку в панели артефактов Orca` and put the same into the final comment. A task without the section skips this.
+**Approved mock-ups first** — right after the merge, before `sync-main`, under the merge lock (renew it first: `"$Q" merge-lock acquire "<owner>"`):
 
-A coordinator that finishes the update of another one — Start with `abandoned` true, or a `pending` refusal of step 6.5 — does the same for the tasks that update merged, first: `"$Q" sync-open` prints its `record`; `git -C "$M" log --merges --format=%s <record.old>..<record.target> | sed -nE 's#^Merge pull request \#[0-9]+ from [^ ]+/agent/issue-([0-9]+)$#\1#p'` prints their issue numbers. For each issue whose thread has the section «Утверждённый макет» and no comment `🤖 Макет удалён` or `🤖 ⚠ Макет не удалён` of its id yet, run the block with that section's id and link and post the result in that issue as above (a closed issue takes comments too).
+1. Your task, when step 6 merged it and it has an approved mock-up (Rules): the block of the adapter, «Approved mock-up», with `A=delete` and the id and link of its section. `DELETED` (exit 0): post `🤖 Макет удалён из Orca (id <id>)`. Exit 1: run it once more. Any other line: nothing more is deleted, the merge is never undone and nothing is blocked — post `🤖 ⚠ Макет не удалён (id <id>): <the line> — удалите ссылку в панели артефактов Orca` and put the same into the final comment. A task without the section skips this item.
+2. Then the mock-ups other coordinators left: one that died after its merge, before its item 1 was done, may leave no open update of the main checkout (`sync-open` then answers 3), so every step 7 looks for them — with the block below, in a Bash call of its own, `<repo>` and `<base>` of the config. Its candidates are the issues still labelled `agent:in-progress`, open or closed (`merge` closes an issue and leaves the label; step 8 removes it), whose newest section «Утверждённый макет» (body or a comment of the issue author) has no comment of the issue author `🤖 Макет удалён из Orca…` or `🤖 ⚠ Макет не удалён…` yet; a candidate counts only when GitHub has a pull request of this repository (not a fork) from `agent/issue-<K>` into `<base>`, merged, whose merge commit `origin/<base>` contains — never by a commit message. A queue without mock-ups pays one `gh issue list --repo <repo>` here.
+   ```bash
+   g="$(git rev-parse --path-format=absolute --git-common-dir)" || { echo "ERROR: git rev-parse failed"; exit 1; }
+   M="$(dirname "$g")"; R="<repo>"; B="<base>"; out=""; fetched=no
+   J='def heading: test("^## Утвержд[её]нный макет\\s*$");
+     def section: [splits("\r?\n")] as $l | ([range($l | length) | select($l[.] | heading)] | last) as $h
+       | if $h == null then null else $l[$h + 1:] | ([range(length) as $k | select(.[$k] | test("^#{1,2} ")) | $k] | first) as $e
+         | if $e == null then . else .[:$e] end end;
+     def value($n): [.[] | capture("^\\s*[-*]\\s*" + $n + "\\s*:\\s*[<`]*(?<v>[^<>`\\s]+)[>`]*\\s*$"; "i") | .v] | first;
+     def mockup: .author.login as $a | [.comments[]? | select(.author.login == $a) | .body | strings] as $own
+       | ([(.body, $own[]) | strings | section | select(. != null)] | last) as $s
+       | {issue: .number, section: ($s != null), comments: (.comments | length),
+          done: any($own[]; test("^🤖 (Макет удалён из Orca|⚠ Макет не удалён)")),
+          id: (if $s then $s | value("id") else null end), link: (if $s then $s | value("Ссылка") else null end)};'
+   e=0; j="$(gh issue list --repo "$R" --state all --label agent:in-progress --limit 1000 --json number,author,body,comments)" || e=$?
+   [ "$e" = 0 ] || { echo "ERROR: gh issue list failed (exit $e)"; exit 1; }
+   v="$(jq -sr "$J"' if length == 1 and (.[0] | type) == "array" and (.[0] | length) < 1000 then .[0][] | mockup
+     | select((.section and (.done | not)) or .comments >= 100) | .issue else error("not one list of issues, or one cut short") end' <<<"$j")" \
+     || { echo "ERROR: the issues labelled agent:in-progress cannot be read: ${j:0:400}"; exit 1; }
+   for k in $v; do
+     e=0; i="$(gh issue view "$k" --repo "$R" --json number,author,body,comments)" || e=$?
+     [ "$e" = 0 ] || { echo "ERROR: gh issue view $k failed (exit $e)"; exit 1; }
+     m="$(jq -sc --argjson k "$k" "$J"' if length == 1 and (.[0] | type) == "object" and .[0].number == $k then .[0] | mockup
+       | select(.section and (.done | not)) | {issue, id, link} else error("not the issue") end' <<<"$i")" \
+       || { echo "ERROR: issue #$k cannot be read: ${i:0:400}"; exit 1; }
+     [ -n "$m" ] || continue
+     e=0; p="$(gh pr list --repo "$R" --head "agent/issue-$k" --base "$B" --state merged --limit 100 \
+       --json number,mergeCommit,isCrossRepository,headRefName,baseRefName)" || e=$?
+     [ "$e" = 0 ] || { echo "ERROR: gh pr list for agent/issue-$k failed (exit $e)"; exit 1; }
+     o="$(jq -sr --arg h "agent/issue-$k" --arg b "$B" 'if length == 1 and (.[0] | type) == "array" and (.[0] | length) < 100 then .[0][]
+       | select(.headRefName == $h and .baseRefName == $b and .isCrossRepository == false)
+       | "\(.number) \(.mergeCommit.oid | if type == "string" and test("^[0-9a-f]{40}$") then . else error("no merge commit") end)"
+       else error("not one list of pull requests") end' <<<"$p")" || { echo "ERROR: the pull requests of agent/issue-$k cannot be read: ${p:0:400}"; exit 1; }
+     [ -n "$o" ] || continue
+     if [ "$fetched" = no ]; then
+       git -C "$M" fetch -q origin "+refs/heads/$B:refs/remotes/origin/$B" || { echo "ERROR: git fetch origin $B failed"; exit 1; }
+       fetched=yes
+     fi
+     hit=""
+     while read -r pr oid; do
+       e=0; git -C "$M" rev-parse -q --verify "$oid^{commit}" >/dev/null || e=$?
+       if [ "$e" = 0 ]; then git -C "$M" merge-base --is-ancestor "$oid" "refs/remotes/origin/$B" || e=$?; fi
+       case "$e" in 0) hit="$pr $oid"; break ;; 1) ;; *) echo "ERROR: git cannot tell whether $oid is in origin/$B (exit $e)"; exit 1 ;; esac
+     done <<<"$o"
+     [ -n "$hit" ] || continue
+     out+="$(jq -c --argjson pr "${hit% *}" --arg c "${hit#* }" '. + {pr: $pr, merge_commit: $c}' <<<"$m")"$'\n' || { echo "ERROR: jq failed"; exit 1; }
+   done
+   printf '%s' "$out"
+   ```
+   Exit 0: each line is such a task, `{"issue","id","link","pr","merge_commit"}`; none — nothing to do. Skip the line of your own task (item 1 handled it). For each other line: with its `id` and `link`, the adapter's block with `A=delete` and its result posted in issue #<K> as in item 1 (a closed issue takes comments); `id` or `link` null — post `🤖 ⚠ Макет не удалён (id ?): в разделе «Утверждённый макет» нет id или ссылки — удалите ссылку в панели артефактов Orca`. Exit 1: an error of gh, git or jq — never «nothing to delete»; act on nothing it printed, run it again; failing again, put it into the final comment (`⚠`) and go on: the next coordinator's step 7 runs it again.
+
+A coordinator that finishes the update of another one — Start with `abandoned` true, or a `pending` refusal of step 6.5 — runs item 2 the same way first.
 
 Renew the lock (`"$Q" merge-lock acquire "<owner>"`), then `"$Q" sync-main "<owner>"`. It prints `{"action","branch","old","new",…,"steps":[{"i","run","cwd"}],"notes":[…]}`: `pulled` (on `<base>`, clean, fast-forwarded), `up-to-date`, `ref-only` (another branch is checked out; only the local `<base>` ref moved), `dirty` or `diverged` (nothing changed — say so in the final comment), `pending` (the update is recorded but its steps could not be decided, or an earlier open update cannot be finished: `notes` say why). An earlier update that an interrupted coordinator left open is finished first; `notes` then say so.
 
