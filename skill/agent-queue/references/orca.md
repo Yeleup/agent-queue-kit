@@ -236,6 +236,54 @@ The hand-off text gives everything the old conversation held: the original task 
 
 After an Orca or machine restart the implementer may be gone (`terminal_missing`, `terminal_handle_stale` for `H1`), possibly with work it never committed. Before a new implementer starts in the same worktree, save that work: `"$Q" salvage <N>` (it writes the uncommitted changes, untracked files and unpushed commits of the issue's worktrees under `<cache>/issue-<N>/salvage-<time>/` and removes nothing). The new implementer starts as above with the hand-off text and «the uncommitted changes in this worktree are an unverified draft of the previous agent: check and test them, commit what is right, drop the rest; the salvage copy is in `<dir>`». Post one comment with the salvage directory and what the worktree held (names only).
 
+## Approved mock-up (SKILL steps 3 and 4)
+
+Only for a task with the section «Утверждённый макет» (SKILL, «Rules for the coordinator»): a public Orca artifact the owner approved before the task was enqueued. The coordinator only checks it: it never changes or removes it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel. Orca's artifact commands run as `"$O"`, `O="${ORCA_CLI_COMMAND:-orca-ide}"` — never a bare `orca`: on Linux outside an Orca terminal that is GNOME's screen reader. `artifacts list` pages the artifacts of the owner's Orca account (`result.artifacts[]`: `artifact.slug` — the id —, `artifact.expiresAt`, `artifact.deletedAt`, `shareUrl` — the link; `result.nextCursor` while there is a next page, for `--cursor`).
+
+The block — before step 3 and before every review round; `<id>` and `<link>` from the section (`- id:`, `- Ссылка:`). It runs as written with and without `set -euo pipefail`: every answer of Orca and every jq is checked on its own, and an answer counts only as exactly one JSON object of the expected shape (jq 1.6 reads an answer of blanks as no value at all):
+
+```bash
+O="${ORCA_CLI_COMMAND:-orca-ide}"; ID="<id>"; L="<link>"; f=""; c=""; n=0
+while :; do
+  n=$((n + 1)); [ "$n" -le 100 ] || { echo "ERROR: Orca's list of artifacts gave more than 100 pages"; exit 1; }
+  e=0; r="$("$O" artifacts list ${c:+--cursor "$c"} --json)" || e=$?
+  [ "$e" = 0 ] || { echo "ERROR: Orca's list of artifacts failed (exit $e): ${r:0:400}"; exit 1; }
+  p="$(jq -sce --arg id "$ID" 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true and (.[0].result.artifacts | type) == "array"
+    then .[0].result | {c: (.nextCursor | if . == null then "" elif type == "string" and . != "" then . else error("cursor") end),
+      a: [.artifacts[] | select(.artifact.slug == $id and .artifact.deletedAt == null)]} else error("no list") end' <<<"$r")" \
+    || { echo "ERROR: Orca's list of artifacts is not one answer with a list: ${r:0:400}"; exit 1; }
+  a="$(jq -c '.a[]' <<<"$p")" && c="$(jq -r '.c' <<<"$p")" || { echo "ERROR: jq failed on a page of artifacts"; exit 1; }
+  f+="$a"$'\n'; [ -n "$c" ] || break; done
+s="$(jq -rse --arg l "$L" 'def instant: if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+    then (.[0:19] + "Z") as $s | ($s | fromdateiso8601) as $t | if ($t | todate) == $s
+      then $t + (.[19:] | rtrimstr("Z") | if . == "" then 0 else "0" + . | tonumber end) else error("no date") end
+    else error("no date") end;
+  if length == 0 then "missing: no artifact of the Orca account has this id"
+  elif any(.[]; .shareUrl == $l) | not then "other link: the artifact of this id has another link than the task names"
+  else (first(.[] | select(.shareUrl == $l)) | .artifact.expiresAt) as $x | if $x == null then "present: no expiry"
+    elif ($x | instant) > now then "present: expires \($x)" else "expired: its link expired \($x)" end end' <<<"$f")" \
+  || { echo "ERROR: the artifact $ID cannot be read (an expiry that is no date, or jq failed)"; exit 1; }
+case "$s" in
+  present*) echo "PRESENT: $ID — $s"; exit 0 ;;
+  *) echo "NOT AVAILABLE: $ID — $s"; exit 4 ;;
+esac
+```
+
+Exit 0 `PRESENT` — the artifact of the id has the task's link and its link has not expired (`expiresAt` a real date, later than now to the fraction of a second, or none): go on. Exit 4 `NOT AVAILABLE` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3). Exit 1 `ERROR` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error.
+
+### How to open the link
+
+The owner saw the mock-up at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the mock-up in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up. Copy this text into both task texts (SKILL steps 3 and 4), `<link>` replaced by the link of the section — the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex:
+
+```text
+Open the approved mock-up in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the mock-up. The Orca CLI is O="${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca); run each command on its own:
+1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.
+2. "$O" screenshot --page <P> --json and look at the PNG it names: the mock-up as the owner saw it, inside Orca's frame. snapshot and exec read of this page show only the frame.
+3. "$O" eval --page <P> --expression "document.querySelector('iframe').src" --json — result.result is the address of the mock-up's own file (the same bytes the frame shows); "$O" goto --page <P> --url "<that address>" --json opens it alone in your tab. Read it with "$O" exec --page <P> --command read --json or "$O" snapshot --page <P>, click through its states ("$O" click --page <P> --element <ref> --json), and look at it with "$O" screenshot --page <P> --json at the widths it shows: "$O" viewport --page <P> --width 390 --height 844 --mobile --json, "$O" viewport --page <P> --width 1440 --height 900 --json (a goto or reload resets it).
+4. When done: "$O" tab close --page <P> --json. Never touch another tab.
+If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the mock-up.
+```
+
 ## Clean up (SKILL step 8, and step 9 when blocking)
 
 Every worker was kept open: release the latest dispatch of each — the implementer's and the reviewer's, and of a worker a hand-off replaced (a release of an earlier dispatch of the same worker answers `retained`: bookkeeping):

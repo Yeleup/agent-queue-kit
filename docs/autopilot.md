@@ -433,6 +433,9 @@ MVP: #41
   `agent-queue enqueue`: уточнить с владельцем, файл плана с `tasks`, `agent-queue enqueue-plan --mvp <E> <файл>`, затем
   `agent-queue autopilot resume <E>`; отказ по `total` — владелец поднимает `total` ([«Приёмка»](#замечания-владельца)).
 - Остальное правило — очередь, ревью Codex документов для владельца, «Reviewing a queue task» — в v5 не меняется.
+- С v7 задачу про дизайн сессия ставит только после «Утверждаю» владельца её макету (README кита, «Навык и правило
+  входа»). К MVP этот шаг не относится: ни к замечаниям владельца (`enqueue-plan --mvp` — раздел «Acceptance of an MVP»
+  говорит это явно), ни к навыку старта — у MVP своя доска дизайна `docs/mvp/maket/`.
 
 В проекты очереди v5 попадает после включения версии кита: `agent-queue rules` (или `agent-queue rules >
 .ai/guidelines/agent-queue.md` и пересборка Boost командой проекта) в каждом проекте, затем `agent-queue doctor --all`.

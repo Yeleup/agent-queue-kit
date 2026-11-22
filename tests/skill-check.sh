@@ -36,7 +36,13 @@
 # background) and reads the driver's automation (autopilot automation --check) before the launch question, and after
 # «Да» and the push runs init and that check, writes the stand (autopilot stand save), then enqueue-plan --autopilot —
 # nothing enqueued without the driver, the launch going on without the stand's key; the
-# entry rule (v6) renders for the three projects of the design without a placeholder or an old path to queue.sh,
+# entry rule (v7) renders for the three projects of the design without a placeholder or an old path to queue.sh,
+# has a design task enqueued only after the owner's «Утверждаю» to its mock-up (section «Mock-up of a design task»: the
+# criterion, «без макета» and «покажи макет», «сразу» included, never «сделай сам», «без очереди», the owner's remarks
+# to an MVP — said in «Acceptance of an MVP» too — or the start skill; a self-contained page with invented data in a
+# directory of its own, reviewed with review-doc --pages, shown by "$O" artifacts share and update, never a bare orca,
+# «Макет: утверждаю?», a failed publishing named, the section «Утверждённый макет» in the issue, the approved
+# publication never changed and never deleted by the kit — its link stays until the owner deletes it),
 # names the start skill and /agent-queue-start, offers it in one line in a new project (no docs/mvp/ in the main
 # checkout, never an issue labelled agent, open or closed, by a gh call naming the project's repository) and starts it
 # only on the owner's «да», offers nothing when the check fails, and has a Codex session advise Claude instead (and
@@ -73,7 +79,17 @@
 # worktree; and the adapter reads no worker's screen but in that one proof, has no worker-retain, --spec of a text,
 # --ack or tui-idle on a worker, stops and restarts a worker only after a failed start or on that proof, starts every
 # worker that gets a next round with --keep-open and the full receipt, asks run-list and task-list for Orca's full view
-# and reads the counts of worker-list only with it (the count of reclaimable workers reads its short view).
+# and reads the counts of worker-list only with it (the count of reclaimable workers reads its short view). For a task
+# with the section «Утверждённый макет» the coordinator checks the artifact before step 3 and before every review round
+# (blocked when it is gone, has another link or expired), carries the section and the way to open its link into both
+# task texts, the reviewer comparing by the rules of the issue, and never deletes it — merged or not: Start and steps 6
+# and 7 hold nothing of the mock-up, step 8 names it «not deleted» in the final comment, and neither the rule, the skill
+# nor the adapter runs artifacts delete or keeps a marker <cache>/mockups/. The adapter's block, run as written —
+# plainly and under set -euo pipefail — with a fake orca-ide (and ORCA_CLI_COMMAND) first in PATH and a bare orca that
+# must never run, pages artifacts list by --cursor, finds the artifact by its id and link, tells an expired link to the
+# fraction of a second, one with no expiry and a deleted one, runs nothing but artifacts list, and takes every failing,
+# missing or incomplete answer of Orca — a page, an answer of blanks as jq 1.6 reads it, a jq that fails, an expiry that
+# is no real date, a list without end — as an error (exit 1), never as «missing» or «present».
 #
 #   bash tests/skill-check.sh
 set -euo pipefail
@@ -923,7 +939,7 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v6 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v7 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
     check "$name: sends a change of the queue itself to the kit's queue" \
         eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
@@ -1000,8 +1016,8 @@ done
 review_section() { awk '/^## Codex review of a document/ { f = 1 } /^## Reviewing/ { f = 0 } f' <<<"$1"; }
 check "the review section is the same in the three projects" \
     eval '[ "$(review_section "$SATU_RULE")" = "$(review_section "$SALA_RULE")" ] && [ "$(review_section "$ESEP_RULE")" = "$(review_section "$SALA_RULE")" ]'
-check "the sections in order: the start of an MVP, its acceptance, the review of documents, «Reviewing a queue task»" \
-    eval '[ "$(grep -n "^## " <<<"$SALA_RULE" | cut -d: -f2- | paste -sd "|" -)" = "## Start of an MVP|## Acceptance of an MVP|## Codex review of a document for the user|## Reviewing a queue task" ]'
+check "the sections in order: the mock-up of a design task, the start of an MVP, its acceptance, the review of documents, «Reviewing a queue task»" \
+    eval '[ "$(grep -n "^## " <<<"$SALA_RULE" | cut -d: -f2- | paste -sd "|" -)" = "## Mock-up of a design task|## Start of an MVP|## Acceptance of an MVP|## Codex review of a document for the user|## Reviewing a queue task" ]'
 acceptance_section() { awk '/^## Acceptance of an MVP/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
 ACCEPT_RULE="$(acceptance_section "$SALA_RULE")"
 for want in "«принимаю»" 'run `agent-queue autopilot accept <E>`' "Exit 4: tell the owner why" "never issues of \`agent-queue enqueue\`" \
@@ -1023,6 +1039,59 @@ for option in "${RULE_OPTIONS[@]}"; do
     check "the option $option of the rule is in agent-queue review-doc --help" grep -qE -- "^ +$option " <<<"$REVIEW_HELP"
 done
 
+echo "# the entry rule: the mock-up of a design task, approved by the owner as an Orca artifact before enqueue (v7)"
+mockup_section() { awk '/^## Mock-up of a design task$/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
+MOCKUP_RULE="$(mockup_section "$SALA_RULE")"
+check "the rule has the section «Mock-up of a design task»" [ -n "$MOCKUP_RULE" ]
+for want in "A task about the design is enqueued only after the user approved its mock-up: «Mock-up of a design task» below." \
+    "If the user says «сразу» (now): enqueue it (a task about the design once its mock-up is approved)."; do
+    check "the rule's first section says «$want»" contains "$SALA_RULE" "$want"
+done
+for want in "the request changes what the user sees: a new screen or a new state of a screen, a layout, new elements — is enqueued only after the user approved its mock-up." \
+    "No mock-up for a typo, a change with nothing visible (backend) or a bug whose fix makes the screen look as designed." \
+    "The user may always say «без макета» (the task is enqueued without one) or «покажи макет» (a mock-up also where this criterion asks for none)." \
+    "Where: before \`agent-queue enqueue\` of such a task, «сразу» included." \
+    "Not with «сделай сам» or «без очереди»: the session makes the change as before" \
+    "Never for the user's remarks to an MVP (\`agent-queue enqueue-plan --mvp\`, «Acceptance of an MVP») and never in the start skill \`agent-queue-start\`: an MVP has its own design board." \
+    "a temporary directory of its own for each mock-up, outside every checkout (\`mktemp -d\`), holding only the page \`<dir>/index.html\`" \
+    "The page is self-contained — its CSS and images inside the file" "Orca publishes that one file, never files beside it" \
+    "It shows only the screens and states the request changes, each at the widths 390 and 1440" "(«было → станет»)" \
+    "Invented data only — the link is public: nothing from the databases, logs, coordinator caches or production servers of the projects, no screenshots of the running app." \
+    "Codex reviews it as «Codex review of a document for the user» says, with \`agent-queue review-doc --pages <dir>\` on that directory as it is — no \`Artifact read\` export: the file is local already." \
+    "The user is shown the version the last review saw, unchanged, with the summary of the review." \
+    "Showing: \`$O_LINE\`, never a bare \`orca\` (on Linux outside an Orca terminal that is GNOME's screen reader)." \
+    'The first version: `"$O" artifacts share <dir>/index.html --json`' \
+    "Orca's answer gives the link (\`result.shareUrl\`), the artifact id (\`result.artifact.slug\`) and the link's expiry (\`result.artifact.expiresAt\`, when not null)." \
+    'A next version of the same mock-up: `"$O" artifacts update <dir>/index.html --json` — the same path keeps the link; an update moves the expiry, so take it from that answer.' \
+    "Give the user the link and its expiry, if any, then AskUserQuestion «Макет: утверждаю?» with «Утверждаю» and «Есть правки». Remarks: a new version, its review, a new showing." \
+    "Publishing fails — \`artifact_sharing_disabled\` (publishing is off: only the user turns it on, Orca Settings → Artifacts), Orca does not answer, any other error of \`artifacts\`: tell the user the reason and enqueue nothing until the user says «без макета» or removes the cause." \
+    "After «Утверждаю»: \`agent-queue enqueue\` with a section \`## Утверждённый макет\` in the issue body — \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (only when there is one) and the screens and states the mock-up shows." \
+    "The approved publication never changes again, no \`update\` of it: the implementer and the reviewer see the very version the user approved" \
+    "The kit never deletes the approved mock-up, merged or not: its link stays until the user deletes it in Orca's artifacts panel (the id is in the task) — Orca itself closes it at its expiry (\`- Срок:\`, 30 days after the last \`share\` or \`update\`)." \
+    "A coordinator that finds the approved mock-up gone or expired blocks the task (\`agent:blocked\`)" \
+    "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`; the newest section counts)"; do
+    check "the mock-up section says «$want»" contains "$MOCKUP_RULE" "$want"
+done
+check "the acceptance section says that the owner's remarks to an MVP get no mock-up, as the «as above» there does not" \
+    contains "$ACCEPT_RULE" "never issues of \`agent-queue enqueue\`, and get no mock-up («Mock-up of a design task» is not for an MVP). Settle them with the owner as above"
+mapfile -t RULE_ORCA < <(grep -oE '[^ (`]+ artifacts (share|update|unshare|list|delete)' <<<"$SALA_RULE")
+check "the rule runs artifacts share and update only, each as \"\$O\" (${RULE_ORCA[*]})" \
+    eval '[ -z "$(printf "%s\n" "${RULE_ORCA[@]}" | grep -v "^\"\$O\" artifacts ")" ] && [ "$(printf "%s\n" "${RULE_ORCA[@]}" | sed "s/.* //" | sort -u | paste -sd " ")" = "share update" ]'
+check "«сделай сам» and «без очереди» with «покажи макет»: the mock-up shown, nothing enqueued, the link left to the owner (no unshare by the session)" \
+    eval 'contains "$MOCKUP_RULE" "«покажи макет» there gets the mock-up made, reviewed and shown as below up to «Утверждаю», and nothing is enqueued." && not contains "$MOCKUP_RULE" "takes the link down"'
+check "the kit never deletes the approved mock-up: no coordinator deletes it after the merge, the user alone deletes its link in Orca's artifacts panel" \
+    eval 'not contains "$SALA_RULE" "deletes the artifact" && not contains "$SALA_RULE" "right after the merge" && not contains "$SALA_RULE" "mockups/" &&
+        contains "$MOCKUP_RULE" "its link stays until the user deletes it in Orca'"'"'s artifacts panel"'
+bare="$(grep -nE '(^|[^-a-zA-Z_./])orca ' <<<"$SALA_RULE" || true)"
+check "no bare orca command in the rule${bare:+: $(head -n 1 <<<"$bare")}" [ -z "$bare" ]
+check "the mock-up section is the same in the three projects but for the repository" \
+    eval '[ "$(mockup_section "$SATU_RULE" | sed "s|Yeleup/satu-plus|<repo>|g")" = "$(sed "s|Yeleup/sala|<repo>|g" <<<"$MOCKUP_RULE")" ] &&
+        [ "$(mockup_section "$ESEP_RULE" | sed "s|Yeleup/eseply|<repo>|g")" = "$(sed "s|Yeleup/sala|<repo>|g" <<<"$MOCKUP_RULE")" ]'
+check "the option --pages of the mock-up section is in agent-queue review-doc --help" grep -qE -- "^ +--pages " <<<"$REVIEW_HELP"
+check "the kit's CLAUDE.md and AGENTS.md hold the mock-up section with the kit's repository" \
+    eval '[ "$(grep -lF "## Mock-up of a design task" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
+        [ "$(grep -lF "gh issue comment <N> --repo Yeleup/agent-queue-kit --body-file <file>" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
+
 echo "# the kit's own CLAUDE.md and AGENTS.md hold the rule rendered with the kit's config"
 K="$T/kit-copy"
 new_project "$K" "$(cat "$KIT_ROOT/.agent-queue/config.json")"
@@ -1031,7 +1100,7 @@ cd "$K"
 run_aq rules --check
 check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
-check "the kit's rule is v6" eval 'grep -qx "<!-- agent-queue rule v6 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v6 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's rule is v7" eval 'grep -qx "<!-- agent-queue rule v7 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v7 -->" "$KIT_ROOT/AGENTS.md"'
 check "the kit's CLAUDE.md and AGENTS.md offer the start skill by a check of the kit's own repository" \
     eval '[ "$(grep -lF "\`gh issue list --repo Yeleup/agent-queue-kit --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "\`/agent-queue-start\` starts it in any project" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
@@ -2013,5 +2082,277 @@ check "a worker_done with a non-zero exit of orca: shown, but exit 1 ($CODE: $SA
 wait_run check-history
 check "the mailbox history (check --all): a payload object and its sender read, a payload that is not JSON kept as text ($CODE: $SAID)" \
     eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.m[] | [.from, (if (.p | type) == \"object\" then .p.dispatchId else .p end)]]" <<<"$OUT")" = "[[\"$H_CHAT\",\"ctx_8c9d0e1f\"],[\"$H_CHAT\",\"not JSON\"]]" ]'
+
+
+echo "# the coordinator: the approved mock-up of a design task (v7) — checked, carried into both task texts, never deleted"
+for want in '- **Approved mock-up.** A task whose thread has a section `## Утверждённый макет`' \
+    '`- Ссылка: <link>`, `- id: <id>`, `- Срок: <expiry>` (when the link has one) and the screens and states it shows; a newer one in a comment of the issue author replaces it' \
+    'Only for such a task: check that the artifact is there before step 3 and before every review round (step 4) — adapter, «Approved mock-up» — and carry the section into both task texts (steps 3 and 4).' \
+    'A task without the section goes exactly as before.' 'Never `update` that artifact: the workers must see the version the owner approved.' \
+    "Never delete it either, merged or not: whether its link goes or stays the owner decides in Orca's artifacts panel — the final comment names its id (step 8)." \
+    '- The newest section «Утверждённый макет» of the thread, when there is one' \
+    'A task with an approved mock-up (Rules): first check that it is there — the block of the adapter, «Approved mock-up», with the id and link of the section.' \
+    'Exit 4 (`NOT AVAILABLE`: gone, another link or expired): block (step 9) with its line and «🤖 Утверждённого макета нет в Orca: <причина из строки>.' \
+    '— without the mock-up nothing of the task is done.' 'Exit 1: run it again; failing again, block (step 9) with the error.' \
+    'The same check runs before every review round (step 4), and again when a worker reports that the mock-up does not open.' \
+    '- **Approved mock-up** (only a task with the section) — the section: its link and the screens and states; the text «How to open the link» of the adapter' \
+    'build the look of these screens and states by it — layout, elements and interface texts (labels, buttons, headings). Its data are invented: never copy them into the code or the fixtures.' \
+    'Before every round of a task with an approved mock-up, check it first, as in step 3.' \
+    '- a task with an approved mock-up, as an item of its own: the section (its link and the screens and states), the text «How to open the link» of the adapter' \
+    'compare it with the changes: the screens and states of the section, their layout, elements and interface texts (labels, buttons, headings) — a difference is a finding.' \
+    'The invented data of the mock-up and frames of the current look («было») are not compared.' \
+    'A difference the changes do not show is a question in the report, not a finding.' \
+    'This is a review of the changes, not a check of the running result in a browser.' \
+    'an approved mock-up gone, with another link or expired (step 3)'; do
+    check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
+done
+# skill_at <text>: the byte offset of the first place in SKILL.md that holds the text.
+skill_at() { grep -boF -- "$1" "$SKILL" | head -n 1 | cut -d: -f1; }
+CHECK3="$(skill_at 'first check that it is there — the block of the adapter')" TASK3="$(skill_at 'Write a self-contained task (English or Russian) with:')"
+CHECK4="$(skill_at 'Before every round of a task with an approved mock-up, check it first')" TEXT4="$(skill_at 'Its task text must contain:')"
+check "the mock-up is checked before the implementer's task (step 3: check at $CHECK3, task at $TASK3) and before the reviewer's (step 4: check at $CHECK4, its text at $TEXT4)" \
+    eval 'after "$CHECK3" "$TASK3" && after "$CHECK4" "$TEXT4"'
+# skill_part <from> <to>: SKILL.md from the line that starts with <from> up to the line that starts with <to>.
+skill_part() { awk -v a="$1" -v z="$2" 'index($0, a) == 1 { f = 1 } f && index($0, z) == 1 { exit } f' "$SKILL"; }
+START_PART="$(skill_part '## Start' '## Rules for the coordinator')"
+MERGE_PART="$(skill_part '### 6. Merge' '### 8. Clean up and report')"
+STEP8_PART="$(skill_part '### 8. Clean up and report' '### 9. Block')"
+check "Start and steps 6 and 7 hold nothing of the mock-up — no deletion after the merge, no marker for a successor: they go for a task with the section as for any other (Start ${#START_PART}, steps 6 and 7 ${#MERGE_PART} bytes)" \
+    eval '[ -n "$START_PART" ] && [ -n "$MERGE_PART" ] && not grep -qiE "mock-?ups?|макет|artifact" <<<"$START_PART$MERGE_PART"'
+check "step 8: the final comment of a task with the section says that its mock-up was not deleted, with its id, and that the owner decides in Orca's artifacts panel" \
+    contains "$STEP8_PART" "review summary, for a task with an approved mock-up (Rules) the line «Макет не удалялся (id <id>): удалить или оставить — решает владелец в панели артефактов Orca», «Не проверено»"
+check "step 8 deletes no mock-up and runs no Orca artifact command" not grep -qE "artifacts |Макет удалён|удалите ссылку" <<<"$STEP8_PART"
+mapfile -t KIT_DELETES < <(grep -nE 'artifacts (delete|unshare)|mockups/' "$KIT_ROOT/templates/agent-queue.md" "$SKILL" "$ADAPTER" || true)
+check "neither the rule's template, SKILL.md nor the adapter runs artifacts delete or unshare, or keeps a marker in <cache>/mockups/${KIT_DELETES[0]:+: ${KIT_DELETES[0]}}" \
+    [ "${#KIT_DELETES[@]}" = 0 ]
+MOCKUP_ADAPTER="$(awk '/^## Approved mock-up/ { f = 1 } f && /^## Clean up/ { exit } f' "$ADAPTER")"
+for want in "## Approved mock-up (SKILL steps 3 and 4)" \
+    "The coordinator only checks it: it never changes or removes it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel." \
+    "Orca's artifact commands run as \`\"\$O\"\`, \`$O_LINE\` — never a bare \`orca\`: on Linux outside an Orca terminal that is GNOME's screen reader." \
+    "\`artifacts list\` pages the artifacts of the owner's Orca account (\`result.artifacts[]\`: \`artifact.slug\` — the id —, \`artifact.expiresAt\`, \`artifact.deletedAt\`, \`shareUrl\` — the link; \`result.nextCursor\` while there is a next page, for \`--cursor\`)." \
+    "The block — before step 3 and before every review round; \`<id>\` and \`<link>\` from the section (\`- id:\`, \`- Ссылка:\`)." \
+    "It runs as written with and without \`set -euo pipefail\`: every answer of Orca and every jq is checked on its own, and an answer counts only as exactly one JSON object of the expected shape" \
+    "Exit 0 \`PRESENT\` — the artifact of the id has the task's link and its link has not expired (\`expiresAt\` a real date, later than now to the fraction of a second, or none): go on." \
+    "Exit 4 \`NOT AVAILABLE\` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3)." \
+    "Exit 1 \`ERROR\` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error." \
+    "### How to open the link" "Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up." \
+    "the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex" \
+    '1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.' \
+    '2. "$O" screenshot --page <P> --json and look at the PNG it names: the mock-up as the owner saw it, inside Orca'"'"'s frame.' \
+    '3. "$O" eval --page <P> --expression "document.querySelector('"'"'iframe'"'"').src" --json — result.result is the address of the mock-up'"'"'s own file' \
+    '"$O" goto --page <P> --url "<that address>" --json opens it alone in your tab.' \
+    '4. When done: "$O" tab close --page <P> --json. Never touch another tab.' \
+    "If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the mock-up."; do
+    check "the adapter's «Approved mock-up» says «$want»" contains "$MOCKUP_ADAPTER" "$want"
+done
+bare="$(grep -nE '(^|[^-a-zA-Z_./])orca ' <<<"$MOCKUP_ADAPTER" || true)"
+check "no bare orca command in «Approved mock-up»${bare:+: $(head -n 1 <<<"$bare")}" [ -z "$bare" ]
+mapfile -t ADAPTER_ARTIFACTS < <(grep -oE '[^ (`]+ artifacts (share|update|unshare|list|delete)' "$ADAPTER")
+check "the adapter runs artifacts list only, as \"\$O\" (${ADAPTER_ARTIFACTS[*]})" \
+    eval '[ -z "$(printf "%s\n" "${ADAPTER_ARTIFACTS[@]}" | grep -v "^\"\$O\" artifacts ")" ] && [ "$(printf "%s\n" "${ADAPTER_ARTIFACTS[@]}" | sed "s/.* //" | sort -u | paste -sd " ")" = "list" ]'
+check "SKILL.md runs no Orca artifact command itself: the adapter's block does" not grep -qE 'artifacts (share|update|unshare|list|delete)' "$SKILL"
+# Every ```bash block of the adapter that runs "$O" binds it itself.
+o_blocks=0 o_missing=0 o_block=""
+while IFS= read -r line; do
+    if [ "$line" != "@@END@@" ]; then o_block+="$line"$'\n'; continue; fi
+    if contains "$o_block" '"$O"'; then o_blocks=$((o_blocks + 1)); contains "$o_block" "$O_LINE" || o_missing=$((o_missing + 1)); fi
+    o_block=""
+done < <(awk '/^ *```bash$/ { f = 1; match($0, /^ */); ind = RLENGTH; next } f && /^ *```$/ { f = 0; print "@@END@@"; next } f { print substr($0, ind + 1) }' "$ADAPTER")
+check "every Bash block of the adapter that runs \"\$O\" sets $O_LINE itself ($o_blocks blocks, $o_missing without)" eval '[ "$o_blocks" = 1 ] && [ "$o_missing" = 0 ]'
+
+echo "# the adapter's «Approved mock-up» block, run as written with a fake Orca CLI of artifacts list"
+MOCK_BLOCK="$(adapter_block 'ID="<id>"; L="<link>"')"
+check "«Approved mock-up» has its block" eval 'contains "$MOCK_BLOCK" "$O_LINE; ID=\"<id>\"; L=\"<link>\""'
+MD="$AD/mockup"
+mkdir -p "$MD/ide" "$MD/shim" "$MD/art" "$MD/jq" "$MD/jq16"
+# A fake Orca CLI of `artifacts list`, as Orca 1.4.261 answers it: list without --cursor answers $FAKE_ART/first.json,
+# list --cursor <c> answers $FAKE_ART/<c>.json; a file <name>.code beside an answer is its exit code (0 by default), no
+# answer file: nothing on stdout, exit 1; any other command (artifacts delete among them) an error of Orca. Each call is
+# logged as «<its path>: <arguments>» to FAKE_ART_CALLS.
+cat >"$MD/ide/orca-ide" <<'STUB'
+#!/usr/bin/env bash
+printf '%s: %s\n' "$0" "$*" >>"$FAKE_ART_CALLS"
+case "$1 ${2:-}" in
+    "artifacts list")
+        name=first
+        case " $* " in *" --cursor "*) name="$(sed -E 's/.* --cursor ([^ ]+) .*/\1/' <<<" $* ")" ;; esac ;;
+    *) printf '{"ok":false,"error":{"code":"invalid_argument","message":"not in this fake"}}\n'; exit 1 ;;
+esac
+[ -f "$FAKE_ART/$name.json" ] || exit 1
+cat -- "$FAKE_ART/$name.json"
+exit "$(cat -- "$FAKE_ART/$name.code" 2>/dev/null || echo 0)"
+STUB
+chmod +x "$MD/ide/orca-ide"
+cp "$MD/ide/orca-ide" "$MD/shim/orca"
+# A jq that runs the jq of PATH, but fails (exit 5, no output) when an argument holds FAKE_JQ_FAIL or is FAKE_JQ_ARG,
+# and reads every «now» of its arguments as FAKE_NOW (seconds since the epoch) when that is set: a failure of each jq
+# of the block on its own, and a fixed now for the expiry.
+cat >"$MD/jq/jq" <<STUB
+#!/usr/bin/env bash
+args=()
+for a in "\$@"; do
+    if { [ -n "\${FAKE_JQ_FAIL:-}" ] && [[ "\$a" == *"\$FAKE_JQ_FAIL"* ]]; } || { [ -n "\${FAKE_JQ_ARG:-}" ] && [ "\$a" = "\$FAKE_JQ_ARG" ]; }; then
+        echo "jq: failure injected" >&2; exit 5
+    fi
+    if [ -n "\${FAKE_NOW:-}" ]; then args+=("\${a//now/\$FAKE_NOW}"); else args+=("\$a"); fi
+done
+exec "$(command -v jq)" "\${args[@]}"
+STUB
+chmod +x "$MD/jq/jq"
+jq_v16 "$MD/jq16/jq"
+LINK="https://share.example.invalid/q/Kf3mPq8ZrT2w"
+# art_row <slug> <expiresAt or null> [<shareUrl>] [<deletedAt>]: an artifact of `artifacts list --json` as Orca 1.4.261
+# answers it (dates and ids invented).
+art_row() {
+    local x=null del=null
+    [ "$2" = null ] || x="$(jq -n --arg x "$2" '$x')"
+    [ -z "${4:-}" ] || del="$(jq -n --arg d "$4" '$d')"
+    jq -nc --arg slug "$1" --argjson x "$x" --arg url "${3:-https://share.example.invalid/q/$1}" --argjson del "$del" \
+        '{artifact: {version: 1, slug: $slug, title: null, originalFileName: "index.html", sourceContentType: "text/html",
+            renderedContentType: "text/html", createdAt: "2026-11-01T09:00:00.000Z", updatedAt: "2026-11-01T09:00:00.000Z",
+            expiresAt: $x, byteSize: 4096, deletedAt: $del}, shareUrl: $url}'
+}
+# art_page <name> <nextCursor or ""> <row>...: the answer file of a page.
+art_page() {
+    local name="$1" next="$2"
+    shift 2
+    jq -nc --arg next "$next" '{id: "66666666-0000-4000-8000-000000000001", ok: true,
+        result: ({artifacts: [$ARGS.positional[] | fromjson]} + (if $next == "" then {} else {nextCursor: $next} end)),
+        _meta: {runtimeId: "77777777-0000-4000-8000-000000000001"}}' --args "$@" >"$MD/art/$name.json"
+    rm -f "$MD/art/$name.code"
+}
+art_reset() { rm -f "$MD/art/"*; }
+# mock_run <A> <id> [<variable>=<value>...]: the block for A, the id and $LINK, run twice as a Claude Code Bash call runs
+# it — plainly, and under set -euo pipefail with inherit_errexit —, with the fake orca-ide and the jq of $MD/jq (JQ_DIR
+# replaces it) first in PATH, then the bare fake orca of the adapter (which must never run), and no ORCA_CLI_COMMAND
+# unless given. CODE, OUT, ACALLS (the calls of the artifact CLIs) and BARE (the calls of the bare orca) of the plain run;
+# a strict run that differs in any of them is counted in STRICT_DIFF.
+STRICT_RUNS=0 STRICT_DIFF=""
+mock_once() {
+    local b="$1" pre="$2"
+    shift 2
+    : >"$MD/calls"
+    : >"$AD/calls"
+    CODE=0
+    OUT="$(env -u ORCA_CLI_COMMAND PATH="$MD/ide:${JQ_DIR:-$MD/jq}:$AD/bin:$PATH" FAKE_ART="$MD/art" FAKE_ART_CALLS="$MD/calls" \
+        FAKE_CALLS="$AD/calls" "$@" bash -c "$pre$b" 2>&1)" || CODE=$?
+    ACALLS="$(sed "s|^$MD/||" "$MD/calls")"
+    cat "$MD/calls" >>"$MD/all-calls"
+    # shellcheck disable=SC2034 # read by the checks below (eval)
+    BARE="$(cat "$AD/calls")"
+}
+mock_run() {
+    local b="${MOCK_BLOCK/ID=\"<id>\"/ID=\"$1\"}" strict
+    b="${b/L=\"<link>\"/L=\"$LINK\"}"
+    shift
+    mock_once "$b" 'set -euo pipefail; shopt -s inherit_errexit; ' "$@"
+    strict="$CODE|$OUT|$ACALLS|$BARE"
+    mock_once "$b" "" "$@"
+    STRICT_RUNS=$((STRICT_RUNS + 1))
+    [ "$strict" = "$CODE|$OUT|$ACALLS|$BARE" ] || STRICT_DIFF+="«${strict:0:80}» vs «$CODE|${OUT:0:60}»; "
+    SAID="$(printf '%s | %s' "$ACALLS" "$OUT" | tr '\n' ' ')"
+}
+# shellcheck disable=SC2034 # read by the checks below (eval)
+TWO_PAGES="$(printf '%s\n' "ide/orca-ide: artifacts list --json" "ide/orca-ide: artifacts list --cursor c2 --json")"
+OTHER1="$(art_row Ab12Cd34Ef56 2026-12-30T08:00:00.000Z)" OTHER2="$(art_row Zz99Yy88Xx77 null)"
+art_page first c2 "$OTHER1" "$OTHER2"
+art_page c2 "" "$(art_row Kf3mPq8ZrT2w 2099-01-01T00:00:00.000Z "$LINK")"
+mock_run Kf3mPq8ZrT2w
+check "check: the approved mock-up on page 2, its link, not expired — exit 0 «PRESENT» with its expiry, both pages read and no other call of Orca, the bare orca never run ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "PRESENT: Kf3mPq8ZrT2w — present: expires 2099-01-01T00:00:00.000Z" ] && [ "$ACALLS" = "$TWO_PAGES" ] && [ -z "$BARE" ]'
+mock_run Kf3mPq8ZrT2w ORCA_CLI_COMMAND="$MD/shim/orca"
+check "check in an Orca terminal: ORCA_CLI_COMMAND runs, not orca-ide ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(cut -d: -f1 <<<"$ACALLS" | sort -u)" = "shim/orca" ] && [ -z "$BARE" ]'
+art_page c2 "" "$(art_row Kf3mPq8ZrT2w null "$LINK")"
+mock_run Kf3mPq8ZrT2w
+check "check: a link with no expiry — exit 0 «PRESENT: … no expiry» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "PRESENT: Kf3mPq8ZrT2w — present: no expiry" ]'
+art_page c2 "" "$(art_row Kf3mPq8ZrT2w 2020-05-01T10:00:00.000Z "$LINK")"
+mock_run Kf3mPq8ZrT2w
+check "check: the link expired — exit 4 «NOT AVAILABLE … expired» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && [ "$OUT" = "NOT AVAILABLE: Kf3mPq8ZrT2w — expired: its link expired 2020-05-01T10:00:00.000Z" ]'
+# The expiry against a fixed now, to the fraction of a second: now is 0.1 s past a whole second S.
+NOW_S=1795003200
+NOW_AT="$(jq -rn --argjson s "$NOW_S" '$s | todate')" NEXT_AT="$(jq -rn --argjson s "$NOW_S" '$s + 1 | todate')"
+for case in "${NOW_AT%Z}.900Z|0|present: expires|0.8 s after now, within the same second" "${NOW_AT%Z}.000Z|4|expired: its link expired|0.1 s before now, in the same second" \
+    "${NEXT_AT%Z}.000Z|0|present: expires|in the next second, no fraction" "$NOW_AT|4|expired: its link expired|the whole second before now, no fraction"; do
+    IFS='|' read -r at code want name <<<"$case"
+    art_page c2 "" "$(art_row Kf3mPq8ZrT2w "$at" "$LINK")"
+    mock_run Kf3mPq8ZrT2w FAKE_NOW="$NOW_S.1"
+    check "check: an expiry $name (now $NOW_AT + 0.1 s, expiresAt $at) — exit $code «$want» ($CODE: $SAID)" \
+        eval '[ "$CODE" = "$code" ] && contains "$OUT" "— $want $at"'
+done
+for at in 2099-99-99T00:00:00.000Z 2099-02-31T00:00:00.000Z 2099-01-01T24:00:00.000Z soon 2099-01-01 1798761600; do
+    art_page c2 "" "$(art_row Kf3mPq8ZrT2w "$at" "$LINK")"
+    mock_run Kf3mPq8ZrT2w
+    check "check: an expiry that is no real date ($at) — exit 1 «ERROR», never «PRESENT» or «NOT AVAILABLE» ($CODE: $SAID)" \
+        eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: the artifact Kf3mPq8ZrT2w cannot be read" && not contains "$OUT" PRESENT && not contains "$OUT" AVAILABLE'
+done
+art_page c2 "" "$OTHER1"
+mock_run Kf3mPq8ZrT2w
+check "check: no artifact of the id on any page — exit 4 «NOT AVAILABLE … missing» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "NOT AVAILABLE: Kf3mPq8ZrT2w — missing: no artifact of the Orca account has this id" && [ "$ACALLS" = "$TWO_PAGES" ]'
+art_page c2 "" "$(art_row Kf3mPq8ZrT2w 2099-01-01T00:00:00.000Z https://share.example.invalid/q/Other)"
+mock_run Kf3mPq8ZrT2w
+check "check: the id with another link — exit 4 «NOT AVAILABLE … other link» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "NOT AVAILABLE: Kf3mPq8ZrT2w — other link"'
+art_page c2 "" "$(art_row Kf3mPq8ZrT2w 2099-01-01T00:00:00.000Z "$LINK" 2026-11-20T10:00:00.000Z)"
+mock_run Kf3mPq8ZrT2w
+check "check: the artifact marked deleted (deletedAt) — exit 4, missing ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && contains "$OUT" "missing"'
+art_page c2 "" "$(art_row Kf3mPq8ZrT2w 2099-01-01T00:00:00.000Z "$LINK")"
+cp "$MD/art/c2.json" "$MD/art/c2.good"
+printf '%s\n' '{"id":"local","ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running."}}' >"$MD/art/c2.json"
+echo 1 >"$MD/art/c2.code"
+mock_run Kf3mPq8ZrT2w
+check "check: page 2 failing — exit 1 «ERROR», never «NOT AVAILABLE» (a failed page is not the end of the list) ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: Orca'"'"'s list of artifacts failed (exit 1)" && not contains "$OUT" "NOT AVAILABLE"'
+for case in "|0|page 2 answering nothing with exit 0" '{"id":"local","ok":false,"error":{"code":"runtime_error"}}|0|page 2 answering ok:false with exit 0' \
+    '{"id":"local","ok":true,"result":{}}|0|page 2 without its list of artifacts' 'Orca is starting|0|page 2 answering no JSON' \
+    "$(jq -c . "$MD/art/c2.good") $(jq -c . "$MD/art/c2.good")|0|page 2 answering its list twice" \
+    "$(jq -c '.result.nextCursor = 7' "$MD/art/c2.good")|0|page 2 with a cursor that is no string" \
+    "$(jq -c . "$MD/art/c2.good")|1|page 2 answering its list with exit 1"; do
+    IFS='|' read -r answer code name <<<"$case"
+    printf '%s' "$answer" >"$MD/art/c2.json"
+    echo "$code" >"$MD/art/c2.code"
+    mock_run Kf3mPq8ZrT2w
+    check "check: $name — exit 1 «ERROR», never «NOT AVAILABLE» or «PRESENT» ($CODE: $SAID)" \
+        eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: " && not contains "$OUT" "AVAILABLE" && not contains "$OUT" PRESENT'
+done
+rm -f "$MD/art/c2.json" "$MD/art/c2.code"
+mock_run Kf3mPq8ZrT2w
+check "check: Orca answering nothing for page 2 (exit 1) — exit 1 «ERROR» ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: "'
+# jq 1.6 reads an answer of blanks as no value: with -e it exits 0 and runs no filter. The block must still call it an
+# error — on the first page and on a next one.
+cp "$MD/art/c2.good" "$MD/art/c2.json"
+cp "$MD/art/first.json" "$MD/art/first.good"
+printf '  \n\t\n' >"$MD/art/first.json"
+JQ_DIR="$MD/jq16" mock_run Kf3mPq8ZrT2w
+check "check with jq 1.6: page 1 of blanks, exit 0 — exit 1 «ERROR», never «NOT AVAILABLE» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: Orca'"'"'s list of artifacts is not one answer with a list" && not contains "$OUT" AVAILABLE'
+cp "$MD/art/first.good" "$MD/art/first.json"
+printf '   \n' >"$MD/art/c2.json"
+JQ_DIR="$MD/jq16" mock_run Kf3mPq8ZrT2w
+check "check with jq 1.6: page 2 of blanks, exit 0 — exit 1 «ERROR», never «missing» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: " && not contains "$OUT" missing && [ "$ACALLS" = "$TWO_PAGES" ]'
+cp "$MD/art/c2.good" "$MD/art/c2.json"
+JQ_DIR="$MD/jq16" mock_run Kf3mPq8ZrT2w
+check "check with jq 1.6: the same pages with real answers — exit 0 «PRESENT» ($CODE: $SAID)" eval '[ "$CODE" = 0 ] && contains "$OUT" "PRESENT: Kf3mPq8ZrT2w"'
+# Each jq of the block failing on its own: an error, never a verdict on the artifact.
+for case in "FAKE_JQ_FAIL=artifact.slug|the page's answer" "FAKE_JQ_ARG=.a[]|the artifacts of a page" "FAKE_JQ_ARG=.c|the cursor of a page" \
+    "FAKE_JQ_FAIL=def instant|the verdict on the artifact"; do
+    IFS='|' read -r inject name <<<"$case"
+    mock_run Kf3mPq8ZrT2w "$inject"
+    check "check: the jq of $name failing ($inject) — exit 1 «ERROR», never «PRESENT» or «NOT AVAILABLE» ($CODE: $SAID)" \
+        eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: " && not contains "$OUT" PRESENT && not contains "$OUT" AVAILABLE'
+done
+art_page loop loop "$OTHER1"
+cp "$MD/art/loop.json" "$MD/art/first.json"
+mock_run Kf3mPq8ZrT2w
+check "check: Orca handing out a next page without end — exit 1 after 100 pages, never an endless loop ($CODE: $(grep -c 'artifacts list' <<<"$ACALLS") calls)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: " && contains "$OUT" "more than 100 pages" && [ "$(grep -c "artifacts list" <<<"$ACALLS")" = 100 ]'
+check "the block runs nothing but artifacts list — never artifacts delete, update or unshare — in all its runs ($(grep -c . "$MD/all-calls") calls of Orca)" \
+    eval '[ -s "$MD/all-calls" ] && not grep -vE ": artifacts list (--cursor [^ ]+ )?--json$" "$MD/all-calls"'
+check "every run of the block gives the same exit, output and Orca calls under set -euo pipefail with inherit_errexit ($STRICT_RUNS runs${STRICT_DIFF:+, differ: $STRICT_DIFF})" \
+    eval '[ "$STRICT_RUNS" -ge 34 ] && [ -z "$STRICT_DIFF" ]'
 
 finish
