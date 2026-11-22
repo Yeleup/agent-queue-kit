@@ -24,12 +24,9 @@
 #                                     command creates only what is missing
 #   list                              show open queue issues with their state and open dependencies (waits:#N), a
 #                                     deferral (deferred:<time>) and a hold by the limits of an MVP (held:<limit>)
-#   has-work                          exit 0 if an issue can be claimed, an update of the main checkout was left
-#                                     unfinished (sync-open) or the deletion of an approved mock-up was (a marker
-#                                     <cache>/mockups/issue-<N>.json, SKILL.md of the agent-queue skill, step 6) while
-#                                     nobody holds the merge lock (scheduler precheck), 1 if none, 2 if the queue could not
-#                                     be read (gh or jq failed, or the directory of the markers); a task held by the limits
-#                                     of its MVP is no work
+#   has-work                          exit 0 if an issue can be claimed or an update of the main checkout was left
+#                                     unfinished (sync-open; scheduler precheck), 1 if neither, 2 if the queue could not
+#                                     be read (gh or jq failed); a task held by the limits of its MVP is no work
 #   claim <owner> [issue]             claim the oldest claimable issue (or the given one), print JSON;
 #                                     exit 3 when the queue is empty; a task held by the limits of its MVP is not taken
 #   owner <issue> [wait-seconds]      who leads the issue according to its thread, print JSON
@@ -1008,7 +1005,7 @@ cmd_list() {
 }
 
 cmd_has_work() {
-    local states candidates line number state mvp abandoned mockups work=no seen=""
+    local states candidates line number state mvp abandoned work=no seen=""
     local -a lines mvps=()
     states="$(issue_states)"
     candidates="$(claimable "$states")"
@@ -1037,18 +1034,22 @@ cmd_has_work() {
         done
     fi
     # An update of the main checkout that a coordinator left unfinished is work too, with no issue open for it: the
-    # skill finishes it before it claims (sync-open). So is the deletion of an approved mock-up a coordinator left
-    # unfinished after its merge (its marker): the skill finishes it at its start, before it claims.
+    # skill finishes it before it claims (sync-open).
     abandoned="$(sync_abandoned)"
-    mockups="$(mockups_abandoned)"
     trap - EXIT
-    [ "$work" = yes ] || [ "$abandoned" = true ] || [ "$mockups" = true ]
+    [ "$work" = yes ] || [ "$abandoned" = true ]
 }
 
-# merge_lock_idle: «true» when no coordinator holds the merge lock (it is free, or its lease ran out), «false»
-# otherwise. A lock that cannot be read is an error.
-merge_lock_idle() {
-    local lock holder
+# sync_abandoned: «true» when last-sync.json holds an open record and no coordinator holds the merge lock (it is free,
+# or its lease ran out) — nobody is in step 7 to finish it; «false» otherwise. A record or a lock that cannot be read is
+# an error.
+sync_abandoned() {
+    local record lock holder
+    record="$(open_sync_record)"
+    if [ -z "$record" ]; then
+        echo false
+        return 0
+    fi
     lock="$(common_dir)/agent-merge.lock"
     holder="$(read_lock_holder "$lock")" || die "Cannot read $lock."
     if [ -n "$holder" ] && [ -z "$(find "$lock" -maxdepth 0 -mmin +"$MERGE_LOCK_STALE_MINUTES" 2>/dev/null)" ]; then
@@ -1056,37 +1057,6 @@ merge_lock_idle() {
     else
         echo true
     fi
-}
-
-# sync_abandoned: «true» when last-sync.json holds an open record and no coordinator holds the merge lock (it is free,
-# or its lease ran out) — nobody is in step 7 to finish it; «false» otherwise. A record or a lock that cannot be read is
-# an error.
-sync_abandoned() {
-    local record
-    record="$(open_sync_record)"
-    if [ -z "$record" ]; then
-        echo false
-        return 0
-    fi
-    merge_lock_idle
-}
-
-# mockups_abandoned: «true» when <cache>/mockups holds a marker of the deletion of an approved mock-up
-# (issue-<N>.json: the skill writes it before the merge of a task with a mock-up and removes it once the deletion is
-# done, SKILL.md step 6) and no coordinator holds the merge lock; «false» otherwise. Without a marker this is one look
-# at the directory and nothing more; a directory that cannot be read, or a lock that cannot, is an error.
-mockups_abandoned() {
-    local dir="$CACHE_DIR/mockups" found
-    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
-        echo false
-        return 0
-    fi
-    found="$(find "$dir/" -maxdepth 1 -type f -name 'issue-*.json' -print -quit)" || die "Cannot read $dir."
-    if [ -z "$found" ]; then
-        echo false
-        return 0
-    fi
-    merge_lock_idle
 }
 
 # sync-open: the open record of an update of the main checkout as JSON {record, abandoned}, exit 0; exit 3 when there is

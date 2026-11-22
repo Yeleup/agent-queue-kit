@@ -236,15 +236,14 @@ The hand-off text gives everything the old conversation held: the original task 
 
 After an Orca or machine restart the implementer may be gone (`terminal_missing`, `terminal_handle_stale` for `H1`), possibly with work it never committed. Before a new implementer starts in the same worktree, save that work: `"$Q" salvage <N>` (it writes the uncommitted changes, untracked files and unpushed commits of the issue's worktrees under `<cache>/issue-<N>/salvage-<time>/` and removes nothing). The new implementer starts as above with the hand-off text and «the uncommitted changes in this worktree are an unverified draft of the previous agent: check and test them, commit what is right, drop the rest; the salvage copy is in `<dir>`». Post one comment with the salvage directory and what the worktree held (names only).
 
-## Approved mock-up (SKILL steps 3, 4 and 7)
+## Approved mock-up (SKILL steps 3 and 4)
 
-Only for a task with the section «Утверждённый макет» (SKILL, «Rules for the coordinator»): a public Orca artifact the owner approved before the task was enqueued. Orca's artifact commands run as `"$O"`, `O="${ORCA_CLI_COMMAND:-orca-ide}"` — never a bare `orca`: on Linux outside an Orca terminal that is GNOME's screen reader. `artifacts list` pages the artifacts of the owner's Orca account (`result.artifacts[]`: `artifact.slug` — the id —, `artifact.expiresAt`, `artifact.deletedAt`, `shareUrl` — the link; `result.nextCursor` while there is a next page, for `--cursor`). `artifacts delete <id>` deletes any artifact of the account — no file, no edit token needed —, so the block deletes only the artifact whose id **and** link are the task's.
+Only for a task with the section «Утверждённый макет» (SKILL, «Rules for the coordinator»): a public Orca artifact the owner approved before the task was enqueued. The coordinator only checks it: it never changes or removes it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel. Orca's artifact commands run as `"$O"`, `O="${ORCA_CLI_COMMAND:-orca-ide}"` — never a bare `orca`: on Linux outside an Orca terminal that is GNOME's screen reader. `artifacts list` pages the artifacts of the owner's Orca account (`result.artifacts[]`: `artifact.slug` — the id —, `artifact.expiresAt`, `artifact.deletedAt`, `shareUrl` — the link; `result.nextCursor` while there is a next page, for `--cursor`).
 
-The block — `A=check` before step 3 and before every review round, `A=delete` right after the merge (SKILL step 7); `<id>` and `<link>` from the section (`- id:`, `- Ссылка:`). It runs as written with and without `set -euo pipefail`: every answer of Orca and every jq is checked on its own, and an answer counts only as exactly one JSON object of the expected shape (jq 1.6 reads an answer of blanks as no value at all):
+The block — before step 3 and before every review round; `<id>` and `<link>` from the section (`- id:`, `- Ссылка:`). It runs as written with and without `set -euo pipefail`: every answer of Orca and every jq is checked on its own, and an answer counts only as exactly one JSON object of the expected shape (jq 1.6 reads an answer of blanks as no value at all):
 
 ```bash
-O="${ORCA_CLI_COMMAND:-orca-ide}"; A="<check or delete>"; ID="<id>"; L="<link>"; f=""; c=""; n=0
-case "$A" in check | delete) ;; *) echo "ERROR: A is neither check nor delete"; exit 1 ;; esac
+O="${ORCA_CLI_COMMAND:-orca-ide}"; ID="<id>"; L="<link>"; f=""; c=""; n=0
 while :; do
   n=$((n + 1)); [ "$n" -le 100 ] || { echo "ERROR: Orca's list of artifacts gave more than 100 pages"; exit 1; }
   e=0; r="$("$O" artifacts list ${c:+--cursor "$c"} --json)" || e=$?
@@ -264,20 +263,13 @@ s="$(jq -rse --arg l "$L" 'def instant: if type == "string" and test("^[0-9]{4}-
   else (first(.[] | select(.shareUrl == $l)) | .artifact.expiresAt) as $x | if $x == null then "present: no expiry"
     elif ($x | instant) > now then "present: expires \($x)" else "expired: its link expired \($x)" end end' <<<"$f")" \
   || { echo "ERROR: the artifact $ID cannot be read (an expiry that is no date, or jq failed)"; exit 1; }
-case "$A:$s" in
-  check:present*) echo "PRESENT: $ID — $s"; exit 0 ;;
-  check:*) echo "NOT AVAILABLE: $ID — $s"; exit 4 ;;
-  delete:missing* | delete:other*) echo "NOT DELETED: $ID — $s"; exit 4 ;;
+case "$s" in
+  present*) echo "PRESENT: $ID — $s"; exit 0 ;;
+  *) echo "NOT AVAILABLE: $ID — $s"; exit 4 ;;
 esac
-e=0; d="$("$O" artifacts delete "$ID" --json)" || e=$?
-k="$(jq -sre 'if length == 1 and (.[0] | type) == "object" and .[0].ok == true and .[0].result.deleted == true then "deleted"
-  else "unconfirmed" end' <<<"$d")" || k=unconfirmed
-if [ "$e:$k" = 0:deleted ]; then echo "DELETED: $ID"; exit 0; fi
-echo "ERROR: Orca's delete of $ID is not confirmed (exit $e): ${d:0:400}"; exit 1
 ```
 
-- `A=check`: exit 0 `PRESENT` — the artifact of the id has the task's link and its link has not expired (`expiresAt` a real date, later than now to the fraction of a second, or none): go on. Exit 4 `NOT AVAILABLE` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3). Exit 1 `ERROR` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error.
-- `A=delete`: exit 0 `DELETED` — Orca confirmed it (`ok` true, `deleted` true, exit 0). Exit 4 `NOT DELETED` — no artifact of the account has the id, or it has another link: nothing is deleted, no delete is run. Exit 1 `ERROR` — the list failed as above, or Orca's delete gave no confirmation: any error of Orca (`ok` false, whatever its code — `runtime_error`, `runtime_timeout`, `authentication_required` —, and whatever the exit), no answer, not one JSON object, `ok` true without `deleted`, a non-zero exit: run it once more (SKILL step 7). Anything but `DELETED` deletes nothing more, never undoes the merge and blocks nothing.
+Exit 0 `PRESENT` — the artifact of the id has the task's link and its link has not expired (`expiresAt` a real date, later than now to the fraction of a second, or none): go on. Exit 4 `NOT AVAILABLE` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3). Exit 1 `ERROR` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error.
 
 ### How to open the link
 

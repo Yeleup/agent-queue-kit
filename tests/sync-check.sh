@@ -3,9 +3,7 @@
 # a clean status its working tree, on another branch only the local <base> ref — and the JSON names what changed. With
 # the owner of the merge lock the update is recorded in last-sync.json, the after_merge steps of the config come back
 # (if_changed, if_running against a fake docker, notes), an interrupted update is finished by the next call, and
-# after-merge-done closes the record only for its owner, its target and the main checkout at it. has-work counts an
-# update left open, and a marker of an approved mock-up's deletion (<cache>/mockups/issue-<N>.json), as work only while
-# nobody holds the merge lock; a marker directory or a lock it cannot read is exit 2, never «nothing».
+# after-merge-done closes the record only for its owner, its target and the main checkout at it.
 #
 #   bash tests/sync-check.sh                  base branch master
 #   CHECK_BASE=main bash tests/sync-check.sh  base branch main
@@ -246,51 +244,6 @@ lock "$OWNER_ID"
 done_ "$OWNER_ID" "$target"
 so
 same 3 "$CODE" "closed: sync-open exits 3"
-
-echo "# has-work and the marker of an approved mock-up's deletion (<cache>/mockups/issue-<N>.json)"
-MK="$AGENT_QUEUE_CACHE_DIR/mockups"
-hw() { CODE=0; (cd "$M" && bash "$AQ" has-work) >/dev/null 2>"$T/hw.err" || CODE=$?; }
-hw
-same 1 "$CODE" "no marker directory, nothing to claim: has-work answers 1, as before"
-mkdir -p "$MK"
-hw
-same 1 "$CODE" "an empty marker directory: 1"
-printf '{}\n' >"$MK/issue-77.json.broken"
-printf '{}\n' >"$MK/issue-78.json.Ab12Cd"
-mkdir "$MK/issue-79.json"
-hw
-same 1 "$CODE" "a marker set aside (.broken), one half-written (a temporary name) and a directory of a marker's name: 1"
-printf '{"issue":77}\n' >"$MK/issue-77.json"
-lock "$OWNER_ID"
-hw
-same 1 "$CODE" "a marker while a coordinator holds the merge lock (it is between its marker and its deletion): 1"
-rm -f "$M/.git/agent-merge.lock"
-hw
-same 0 "$CODE" "a marker and nobody holding the merge lock: «work», though gh has nothing to claim"
-lock "$OWNER_ID"
-touch -d '-2 hours' "$M/.git/agent-merge.lock"
-hw
-same 0 "$CODE" "a marker and a merge lock not renewed for 60 minutes: «work» too"
-rm -f "$M/.git/agent-merge.lock"
-chmod 000 "$MK"
-hw
-chmod 700 "$MK"
-check "a marker directory that cannot be read: has-work exits 2 and says so, never «nothing» (exit $CODE)" \
-    eval '[ "$CODE" = 2 ] && grep -q "Cannot read $MK" "$T/hw.err"'
-printf 'garbage\n' >"$M/.git/agent-merge.lock"
-chmod 000 "$M/.git/agent-merge.lock"
-hw
-chmod 600 "$M/.git/agent-merge.lock"
-rm -f "$M/.git/agent-merge.lock"
-same 2 "$CODE" "a marker and a merge lock that cannot be read: has-work exits 2"
-rm -rf "$MK"
-printf 'not a directory\n' >"$MK"
-hw
-same 2 "$CODE" "a file where the marker directory belongs: has-work exits 2"
-rm -f "$MK"
-hw
-same 1 "$CODE" "the marker gone: 1 again"
-lock "$OWNER_ID"
 cp "$RECORD" "$T/record.keep"
 printf 'broken\n' >"$RECORD"
 so
