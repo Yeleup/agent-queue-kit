@@ -2,10 +2,13 @@
 # Check of the skills, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
 # them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists; the
 # review of every task, under the autopilot or not, runs rounds 1–3, Fable once per count — asked as SKILL.md step 5
-# says, the one place both modes use, which names the transitions that start and continue a count, has the call
-# traced in the thread («🤖 Спрашиваю Fable …») and its answer saved before it is posted, so that a successor posts
-# it or blocks but never asks again, and starts the decision with its count's line «**Раунд 3:** …»; the decision
-# posted by review-decision or, under the autopilot, autopilot decide —, rounds 4–6 and then a block (under the
+# says, the one place both modes use, which names the transitions that start and continue a count, fixes the mode of
+# the call (`autopilot task` right before it) to the end of the count, has the call traced in the thread («🤖
+# Спрашиваю Fable …» with that mode and an answer file of its own) and its answer saved before it is posted, so that a
+# successor posts that call's answer or blocks but never asks again, and starts the decision with the call's line
+# «**Раунд 3:** …»; the decision posted by the mode of the call — review-decision, or autopilot decide, which falls
+# back to review-decision once the autopilot is off, the reference keeping its own steps for questions and packages
+# only —, rounds 4–6 and then a block (under the
 # autopilot a split, and a task started anew twice blocked before Fable, as before), the extra minor/nit round of the
 # old normal mode gone; a
 # task under the autopilot of an MVP goes to references/autopilot.md before every block (Fable with effort max asked by
@@ -997,7 +1000,7 @@ done
 for want in 'Only you ask Fable, never a worker, as SKILL step 5 says («Fable on the review»: the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`, a new sub-agent, never a fork of this session).' \
     '«Fable не отвечал: <причина>»' 'Run it right before every decision below, never from an earlier answer' \
     'Splitting happens once.' 'Do **not** remove the task'"'"'s worktrees' 'Never merge without the approving review file of Codex' \
-    '"$Q" autopilot decide <N> <question|package|review>' '"$Q" autopilot split <N> -' '"$Q" autopilot defer <N>' \
+    '"$Q" autopilot decide <N> <question|package>' '"$Q" autopilot split <N> -' '"$Q" autopilot defer <N>' \
     '`attempts` 0 → one new attempt of the same task' \
     'about an item of `owner_only` → block' '## Looping: a task split once or started anew twice' \
     'when `returns` ≥ 2: block instead (SKILL step 9), with the history of attempts in the comment' \
@@ -1017,28 +1020,36 @@ for want in 'One sequence in every task, under the autopilot of an MVP or not: r
     '1. Round 3 is not `approve` — critical, major or only minor/nit findings: ask Fable about the findings round 3 left («Fable on the review», below).' \
     '2. Rounds 4, 5 and 6 run like rounds 1–3 (the review task text of step 4 from round 2 on): first the implementer fixes per Fable'"'"'s answer' \
     'its task text gives Fable'"'"'s reasoning for every finding Fable said not to fix (step 4). Fable is not asked about the review again, not even about new findings of rounds 4–6;' \
-    '3. Still not `approve` after round 6 → block (step 9): the comment says what was done, which findings remain and what Fable decided about them. Under the autopilot step 9 hands the task over to splitting instead' \
+    '3. Still not `approve` after round 6 → block (step 9): the comment says what was done, which findings remain and what Fable decided about them. A count whose Fable call had the mode `автопилот` (below) is handed over to splitting instead, by step 9' \
+    'and so is a count without that call (item 1) when the task is under the autopilot then.' \
     '**The count.** A count of rounds starts when the task is claimed first, when it is claimed after the owner unblocked it (removed `agent:blocked` after step 9; the owner'"'"'s answer defines the scope of the new count) and, under the autopilot, with a new attempt («🤖 Новая попытка»). A takeover (step 1), a resumed coordinator, the claim after a deferral (`autopilot defer`) and a review of step 6.4 continue the count.' \
     'Every count runs rounds 1–3, Fable, rounds 4–6 again, and asks Fable about the review once: the comments «🤖 Спрашиваю Fable …» and «🤖 Решение по #<N>: ревью» posted after the count started are its traces' \
-    '- a decision «🤖 Решение по #<N>: ревью» → Fable has answered: rounds 4–6 per it;' \
-    '- «🤖 Спрашиваю Fable …» and no decision after it → a coordinator asked Fable and stopped before posting the answer: the file that comment names holds a decision → post it (item 2 below; a re-run posts only what is missing); no such file, or no decision in it → item 3. Never ask Fable about the review a second time in a count;' \
-    '- neither → ask Fable now. When the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` right before: `autopilot` true → [references/autopilot.md](references/autopilot.md), «Review after round 3», first (a task started anew twice is blocked there, and Fable is not asked).' \
-    'gh issue comment <N> --repo <repo> --body "🤖 Спрашиваю Fable по замечаниям раунда 3 (ревью <round 3'"'"'s reviewed SHA>, <owner>, <T>): ответ — в <S>/decision-<k>.md"' \
-    '1. As soon as Fable answers, before anything else, write the answer into `<S>/decision-<k>.md` — a decision in four parts' \
-    '**Раунд 3:** ревью `<round 3'"'"'s reviewed SHA>`, Fable спрошен <T>' \
-    'The first line makes the text this count'"'"'s own: the same answer of an earlier count is another comment, and posting this file again posts nothing twice.' \
+    '**The mode of the call** is fixed right before the Agent call and holds to the end of the count: `автопилот` when the issue body has a line `MVP: #E` and `"$Q" autopilot task <N>`, run then, says `autopilot` true (it fails twice → block, step 9, with the error); otherwise `обычный`.' \
+    'Before the call the limit of that mode applies — `автопилот`: [references/autopilot.md](references/autopilot.md), «Review after round 3», first (a task started anew twice is blocked there, and Fable is not asked).' \
+    'After the call only the mode of its trace counts, whatever `autopilot task` says later: `обычный` → `review-decision` and, after round 6, a block; `автопилот` → `autopilot decide … review` and, after round 6, a split — when the autopilot was switched off meanwhile they refuse (exit 4), and the count goes on as `обычный`.' \
+    '- a decision «🤖 Решение по #<N>: ревью» → Fable has answered: rounds 4–6 per it, in the mode of its trace;' \
+    '- a trace «🤖 Спрашиваю Fable …» and no decision after it → a coordinator asked Fable and stopped before posting the answer: the file the trace names holds that call'"'"'s decision — its first line names the trace'"'"'s SHA, `<T>` and mode → post it (item 2 below; a re-run posts only what is missing); otherwise → item 3. Never ask Fable about the review a second time in a count;' \
+    '- neither → fix the mode of the call and ask Fable now.' \
+    'Right before the Agent call, after the ownership check: `<T>` = `date -u +%Y%m%dT%H%M%SZ`, the answer file `<S>/fable-review-<T>.md` — a new one for every call — and the trace of the call, which names both:' \
+    'gh issue comment <N> --repo <repo> --body "🤖 Спрашиваю Fable по замечаниям раунда 3 (ревью <round 3'"'"'s reviewed SHA>, <owner>, <T>, режим <обычный|автопилот>): ответ — в <S>/fable-review-<T>.md"' \
+    '1. As soon as Fable answers, before anything else, write the answer into `<S>/fable-review-<T>.md` — a decision in four parts' \
+    '**Раунд 3:** ревью `<round 3'"'"'s reviewed SHA>`, Fable спрошен <T>, режим <обычный|автопилот>' \
+    'The first line makes the text this call'"'"'s own: the same answer of an earlier count is another comment, and posting this file again posts nothing twice.' \
     '**Fable on the review.** Only you ask Fable, never a worker. Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session.' \
     'The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».' \
     '> <S>/fable-task.json' 'git -C <worktree> diff origin/<base>...<round 3'"'"'s reviewed SHA> > <S>/fable-diff.patch' \
     '`review-r1.md` … `review-r3.md` and of the implementer'"'"'s answers to the findings' \
     'For every finding round 3 left answer in Russian «исправить — и как» or «не исправлять — и почему»' \
-    'answer only «Только владелец: <why>».»' \
-    '`autopilot` true → `"$Q" autopilot decide <N> review <S>/decision-<k>.md`' \
-    'its exit 4 — the autopilot was switched off meanwhile — → the next item' \
-    '- otherwise → `"$Q" review-decision <N> <S>/decision-<k>.md`: it posts «🤖 Решение по #<N>: ревью» with the decision into the task, once' \
-    'Any other exit, of `autopilot task` too → run the same command again; failed again → block (step 9) with the error.' \
-    '3. Fable answers «Только владелец», its run fails, Fable cannot be asked (no such model or option here), or a coordinator asked it and its answer was not saved (the traces above) → block (step 9) with the findings round 3 left, and «Fable не отвечал: <причина>» in the comment when it did not answer.'; do
+    'answer only «Только владелец: <why>».»' 'In the mode `автопилот` the prompt is the one of [references/autopilot.md](references/autopilot.md), «Asking Fable».' \
+    '2. After the ownership check, post it by the mode of the call; exit 0 → rounds 4–6:' \
+    '- `автопилот` → `"$Q" autopilot decide <N> review <S>/fable-review-<T>.md` (into the MVP'"'"'s decision log and the task); its exit 4 — the autopilot was switched off meanwhile — → the next item, and the count goes on as `обычный`;' \
+    '- `обычный` → `"$Q" review-decision <N> <S>/fable-review-<T>.md`: it posts «🤖 Решение по #<N>: ревью» with the decision into the task, once' \
+    'Any other exit → run the same command again; failed again → block (step 9) with the error.' \
+    '3. Fable answers «Только владелец», its run fails, Fable cannot be asked (no such model or option here), or a coordinator asked it and that call'"'"'s answer was not saved (the traces above) → block (step 9) with the findings round 3 left, and «Fable не отвечал: <причина>» in the comment when it did not answer.'; do
     check "SKILL.md step 5 says «$want»" contains "$STEP5" "$want"
+done
+for gone in 'decision-<k>.md' 'Any other exit, of `autopilot task` too' 'Under the autopilot step 9 hands the task over to splitting instead'; do
+    check "SKILL.md step 5 no longer says «$gone»: the mode of the call and a file of its own decide" not contains "$STEP5" "$gone"
 done
 for gone in 'minor/nit findings, run one more fix round' '..HEAD` only (round 4)' 'At most **3 review rounds**' 'Normal mode (`autopilot` false' \
     'no extra minor/nit round' 'When round 3 is not `approve` and the issue body has a line `MVP: #E`'; do
@@ -1055,27 +1066,32 @@ check "SKILL.md names review-decision among the queue commands" grep -qF '"$Q" r
 check "the comment SKILL.md names, «🤖 Решение по #<N>: ревью», is the one review-decision writes" \
     grep -qF "printf '🤖 Решение по #%s: ревью\n\n%s\n\n" "$KIT_ROOT/lib/queue.sh"
 for want in '## Review after round 3 (step 5)' \
-    'The rounds are those of SKILL step 5, in every task: rounds 1–3 → Fable → rounds 4–6 (`review-r4` … `review-r6`). The autopilot changes three things only, and `autopilot task`, run right before each, decides them:' \
-    '1. Before Fable is asked: `returns` ≥ 2 → block with the history of attempts (looping, above), as before — Fable is not asked. A task without the autopilot asks Fable whatever its returns.' \
-    '(the file of step 5: «Раунд 3:» — round 3'"'"'s reviewed SHA and the time Fable was asked;' \
-    '`autopilot` false, or exit 4 of `decide` → `"$Q" review-decision`, as in every task.' \
-    '3. The end: still not `approve` after round 6 → `autopilot` true: split (a part → block); false: block (step 9), as in every task.' \
-    'a count has one Fable and rounds 4–6 in either mode, and Fable asked in one mode is not asked again in the other.' \
-    '| review still `changes` after round 6 (step 5: rounds 1–3, Fable, rounds 4–6, as in every task) | split |' \
-    'the review → `"$Q" review-decision <N> <S>/decision-<k>.md`, as in every task (SKILL step 5), then rounds 4–6;' \
-    'exit 4 → the autopilot was switched off meanwhile: a question or a package → block, and put Fable'"'"'s answer into the comment as a proposal;' \
+    'What the autopilot changes follows the mode of the Fable call (step 5: fixed by `autopilot task` right before the call, it holds to the end of the count):' \
+    '1. Before the call, in the mode `автопилот`: `returns` ≥ 2 → block with the history of attempts (looping, above), as before — Fable is not asked. The mode `обычный` asks Fable whatever the returns.' \
+    '2. A call of the mode `автопилот`: Fable gets the three files of «Asking Fable» besides those of step 5, and step 5 posts its answer with `"$Q" autopilot decide <N> review <S>/fable-review-<T>.md` into the decision log and the task.' \
+    '3. The end: still not `approve` after round 6 → a call of the mode `автопилот`, or no call (step 5, item 1): split (a part → block); `обычный`: block (step 9), also when the autopilot was switched on since.' \
+    'Switching the autopilot on or off after the call keeps the count, the call and its mode: an answer of the mode `обычный` never goes into the decision log. Switched off, `autopilot decide` and `autopilot split` refuse (exit 4), and the count goes on as `обычный` (step 5).' \
+    '| review still `changes` after round 6 (step 5: rounds 1–3, Fable, rounds 4–6, as in every task) of a count whose Fable call had the mode `автопилот` or that had no call (step 5, item 1) | split; a call of the mode `обычный` → block |' \
+    'The review'"'"'s answer is saved and posted by SKILL step 5 (the trace, `<S>/fable-review-<T>.md`, `autopilot decide <N> review`), never by the steps below.' \
+    'Then, on a question or a package:' \
+    '2. After the ownership check: `"$Q" autopilot decide <N> <question|package> <S>/decision-<k>.md`.' \
+    '- exit 4 → the autopilot was switched off meanwhile: block, and put Fable'"'"'s answer into the comment as a proposal;' \
     'Fable on a question, a package or the review, a new attempt, a split — when `returns` ≥ 2: block instead'; do
     check "references/autopilot.md says «$want»" grep -qF -- "$want" "$AUTOPILOT"
 done
 for gone in 'extra minor/nit' 'the normal mode allows no more rounds' 'the three rounds after it are 5–7' 'replaces no block' \
-    'Where step 5 would block' 'Use the Agent tool with'; do
+    'Where step 5 would block' 'Use the Agent tool with' 'changes neither the rounds nor Fable' '<question|package|review>' \
+    'the review → `"$Q" review-decision'; do
     check "references/autopilot.md no longer says «$gone»" not grep -qF -- "$gone" "$AUTOPILOT"
 done
-check "docs/autopilot.md: the same rounds in every task, after round 6 a split under the autopilot, no extra minor/nit round" \
-    eval 'grep -qF "| ревью \`changes\` после шестого раунда (шаг 5) | на деление." "$KIT_ROOT/docs/autopilot.md" \
+check "docs/autopilot.md: the same rounds in every task, the mode of the call to the end of the count, no extra minor/nit round" \
+    eval 'grep -qF "| ревью \`changes\` после шестого раунда (шаг 5) | на деление, если Fable в этом счёте спрашивали под автопилотом (вызов обычного режима — блокировка)." "$KIT_ROOT/docs/autopilot.md" \
         && grep -qF "задачу, которую дважды начинали заново, автопилот блокирует ещё до Fable" "$KIT_ROOT/docs/autopilot.md" \
-        && grep -qF "**Раунд 3:** ревью \`<SHA>\`, Fable спрошен <YYYY-MM-DDTHH:MM:SSZ>" "$KIT_ROOT/docs/autopilot.md" \
+        && grep -qF "**Раунд 3:** ревью \`<SHA>\`, Fable спрошен <YYYYMMDDTHHMMSSZ>, режим <обычный|автопилот>" "$KIT_ROOT/docs/autopilot.md" \
+        && grep -qF "Режим вызова — под автопилотом или обычный — фиксируется прямо перед вызовом" "$KIT_ROOT/docs/autopilot.md" \
+        && contains "$DOCS_COORD" "Счёт без вызова (кроме выбора технологии, замечаний после третьего раунда не осталось) после шестого раунда без одобрения под автопилотом тоже уходит на деление." \
         && grep -qF "Порядок один, и с 23.11.2026 — в каждой" "$KIT_ROOT/docs/autopilot.md" \
+        && not grep -qF "ни раунды, ни Fable не меняет" "$KIT_ROOT/docs/autopilot.md" \
         && not grep -qF "Дополнительного четвёртого раунда по minor/nit, как в обычном режиме, нет." "$KIT_ROOT/docs/autopilot.md"'
 check "README records the owner's decision of 23.11.2026 and no longer names the extra round" \
     eval 'grep -qF "Приняты 23.11.2026 (#39, ревью задачи очереди" "$KIT_ROOT/README.md" && not grep -qF "дополнительного четвёртого раунда по minor/nit обычного режима" "$KIT_ROOT/README.md"'

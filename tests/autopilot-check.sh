@@ -375,7 +375,7 @@ same 1 "$CODE" "a missing body file: exit 1"
 
 echo "# review-decision: Fable's decision on the review after round 3 in the task itself, never in an MVP's log"
 cat >"$T/review-decision.md" <<'EOF'
-**Раунд 3:** ревью `1111111111111111111111111111111111111111`, Fable спрошен 2026-01-01T10:00:00Z
+**Раунд 3:** ревью `1111111111111111111111111111111111111111`, Fable спрошен 20260101T100000Z, режим обычный
 **Вопрос:** замечания третьего раунда: 1) major — нет проверки пустого списка заказов; 2) nit — имя переменной.
 **Решение:** 1) исправить — и как: вернуть пустой ответ до запроса; 2) не исправлять — имя принято в модуле.
 **Обоснование:** пустой список ломает страницу; имя переменной — стиль соседнего кода.
@@ -461,14 +461,14 @@ done
 echo "# review-decision: one comment per count of rounds — the same answer of another count is another comment"
 world
 # The same answer of Fable in a later count: only its first line (round 3's SHA, the time Fable was asked) differs.
-sed '1s/.*/**Раунд 3:** ревью `2222222222222222222222222222222222222222`, Fable спрошен 2026-01-02T10:00:00Z/' \
+sed '1s/.*/**Раунд 3:** ревью `2222222222222222222222222222222222222222`, Fable спрошен 20260102T100000Z, режим обычный/' \
     "$T/review-decision.md" >"$T/review-decision-2.md"
 run_aq review-decision 43 "$T/review-decision.md"
 run_aq review-decision 43 "$T/review-decision-2.md"
 same '0 {"issue":43,"posted":[43],"present":[]}|2' "$CODE $OUT|$(comments_of 43)" \
     "the same answer in the next count: posted, not taken for the earlier count's comment"
 check "… the comment of the later count names its round 3 and the time Fable was asked" \
-    contains "$(last_comment 43)" '**Раунд 3:** ревью `2222222222222222222222222222222222222222`, Fable спрошен 2026-01-02T10:00:00Z'
+    contains "$(last_comment 43)" '**Раунд 3:** ревью `2222222222222222222222222222222222222222`, Fable спрошен 20260102T100000Z, режим обычный'
 : >"$FAKE/calls"
 review_once 43 "$T/review-decision-2.md"
 : >"$FAKE/calls"

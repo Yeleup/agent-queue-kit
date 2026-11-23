@@ -35,7 +35,7 @@ The autopilot takes a task apart at most this far: a task that was already split
 |---|---|
 | a question the issue and docs cannot answer (step 2, a worker's question), a choice of technology they do not fix included | Fable decides (`question`, below). A question about keys, payment, accounts, access or deploy, or about an item of `owner_only` → block |
 | a new or updated package (step 2, a worker's report) | `packages_in_task` true: a package in `packages` is installed in the task; another one — Fable decides (`package`). `packages_in_task` false → block |
-| review still `changes` after round 6 (step 5: rounds 1–3, Fable, rounds 4–6, as in every task) | split |
+| review still `changes` after round 6 (step 5: rounds 1–3, Fable, rounds 4–6, as in every task) of a count whose Fable call had the mode `автопилот` or that had no call (step 5, item 1) | split; a call of the mode `обычный` → block |
 | 3 failed attempts of the same step of the work (an implementer that cannot make the tests pass or keeps failing the same check) | split |
 | a rebase conflict the implementer cannot resolve (steps 3 and 6) | `returns` ≥ 2 → block (looping); `attempts` 0 → a new attempt from a fresh `origin/<base>`; otherwise → split |
 | exhausted agent limits (a worker, or its start, stops on the agent's usage limit) | defer |
@@ -59,9 +59,9 @@ gh issue view <E> --repo <repo> --json author,title,body --jq '{author: .author.
 gh api "repos/<repo>/issues/<E>/comments?per_page=100" --paginate --jq '.[] | select(.user.login == "<author of #E>" and (.body | startswith("🤖 Решение по #"))) | {created_at, body}' > <S>/fable-log.jsonl
 ```
 
-The prompt: «You decide for the owner of this project, who handed this MVP to the autopilot.» Then the question, precisely: what is unclear, what the issue, the docs and the decision log already say, the options you see; the paths of the three files; `data_rule`; «You may read the files of the repository in `<M>` (the spec, the plan and the mock-up are in `docs/mvp/`); change nothing — no file edits, no commands that change git, GitHub or the system — and publish nothing. Answer in Russian: **Решение:** — what to do; **Обоснование:** — why, in a few sentences. If the question is about keys, payment, accounts, access or deploy, or about an item of «Только владелец», answer only «Только владелец: <why>».» On the review the question is that of SKILL step 5 — the findings round 3 left, per finding «исправить — и как» or «не исправлять — и почему» — with its files besides the three: `fable-diff.patch`, `review-r1.md` … `review-r3.md` and the implementer's answers.
+The prompt: «You decide for the owner of this project, who handed this MVP to the autopilot.» Then the question, precisely: what is unclear, what the issue, the docs and the decision log already say, the options you see; the paths of the three files; `data_rule`; «You may read the files of the repository in `<M>` (the spec, the plan and the mock-up are in `docs/mvp/`); change nothing — no file edits, no commands that change git, GitHub or the system — and publish nothing. Answer in Russian: **Решение:** — what to do; **Обоснование:** — why, in a few sentences. If the question is about keys, payment, accounts, access or deploy, or about an item of «Только владелец», answer only «Только владелец: <why>».» On the review the question is that of SKILL step 5 — the findings round 3 left, per finding «исправить — и как» or «не исправлять — и почему» — with its files besides the three: `fable-diff.patch`, `review-r1.md` … `review-r3.md` and the implementer's answers. The review's answer is saved and posted by SKILL step 5 (the trace, `<S>/fable-review-<T>.md`, `autopilot decide <N> review`), never by the steps below.
 
-Then:
+Then, on a question or a package:
 
 1. Write the decision into `<S>/decision-<k>.md` — three parts, each at the start of a line, in Russian, without data that `data_rule` forbids:
    ```markdown
@@ -69,9 +69,9 @@ Then:
    **Решение:** <Fable's decision>
    **Обоснование:** <Fable's reasoning>
    ```
-2. After the ownership check: `"$Q" autopilot decide <N> <question|package|review> <S>/decision-<k>.md`. It posts the same comment «🤖 Решение по #<N>: <kind>» into the decision log (#E) and into the task, each once (a re-run posts nothing twice).
+2. After the ownership check: `"$Q" autopilot decide <N> <question|package> <S>/decision-<k>.md`. It posts the same comment «🤖 Решение по #<N>: <kind>» into the decision log (#E) and into the task, each once (a re-run posts nothing twice).
    - exit 0 → act on the decision;
-   - exit 4 → the autopilot was switched off meanwhile: a question or a package → block, and put Fable's answer into the comment as a proposal; the review → `"$Q" review-decision <N> <S>/decision-<k>.md`, as in every task (SKILL step 5), then rounds 4–6;
+   - exit 4 → the autopilot was switched off meanwhile: block, and put Fable's answer into the comment as a proposal;
    - another exit → run it again; failed again → block with the error.
 3. Fable answers «Только владелец», its run fails, or Fable cannot be asked (no such model or option here) → block as SKILL step 9, with «Fable не отвечал: <причина>» in the comment when it did not answer.
 
@@ -83,13 +83,13 @@ Then:
 
 ## Review after round 3 (step 5)
 
-The rounds are those of SKILL step 5, in every task: rounds 1–3 → Fable → rounds 4–6 (`review-r4` … `review-r6`). The autopilot changes three things only, and `autopilot task`, run right before each, decides them:
+The rounds are those of SKILL step 5, in every task: rounds 1–3 → Fable → rounds 4–6 (`review-r4` … `review-r6`). What the autopilot changes follows the mode of the Fable call (step 5: fixed by `autopilot task` right before the call, it holds to the end of the count):
 
-1. Before Fable is asked: `returns` ≥ 2 → block with the history of attempts (looping, above), as before — Fable is not asked. A task without the autopilot asks Fable whatever its returns.
-2. Fable's decision: `autopilot` true → Fable gets the three files of «Asking Fable» besides those of step 5, and the decision goes into the decision log and the task: `"$Q" autopilot decide <N> review <S>/decision-<k>.md` (the file of step 5: «Раунд 3:» — round 3's reviewed SHA and the time Fable was asked; «Вопрос:» — the findings left after round 3; «Решение:» — per finding; «Обоснование:»). `autopilot` false, or exit 4 of `decide` → `"$Q" review-decision`, as in every task.
-3. The end: still not `approve` after round 6 → `autopilot` true: split (a part → block); false: block (step 9), as in every task.
+1. Before the call, in the mode `автопилот`: `returns` ≥ 2 → block with the history of attempts (looping, above), as before — Fable is not asked. The mode `обычный` asks Fable whatever the returns.
+2. A call of the mode `автопилот`: Fable gets the three files of «Asking Fable» besides those of step 5, and step 5 posts its answer with `"$Q" autopilot decide <N> review <S>/fable-review-<T>.md` into the decision log and the task.
+3. The end: still not `approve` after round 6 → a call of the mode `автопилот`, or no call (step 5, item 1): split (a part → block); `обычный`: block (step 9), also when the autopilot was switched on since.
 
-The autopilot switched off or on between rounds changes neither the rounds nor Fable: a count has one Fable and rounds 4–6 in either mode, and Fable asked in one mode is not asked again in the other.
+Switching the autopilot on or off after the call keeps the count, the call and its mode: an answer of the mode `обычный` never goes into the decision log. Switched off, `autopilot decide` and `autopilot split` refuse (exit 4), and the count goes on as `обычный` (step 5).
 
 ## Rebase conflict
 

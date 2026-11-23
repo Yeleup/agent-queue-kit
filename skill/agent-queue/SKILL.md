@@ -213,17 +213,19 @@ One sequence in every task, under the autopilot of an MVP or not: rounds 1–3 �
 
 1. Round 3 is not `approve` — critical, major or only minor/nit findings: ask Fable about the findings round 3 left («Fable on the review», below). A finding that is a choice of technology is not one of them: it went to step 9 first (step 4). None left → Fable is not asked about the review and there is no review decision: rounds 4–6 review the change against the decision on that choice.
 2. Rounds 4, 5 and 6 run like rounds 1–3 (the review task text of step 4 from round 2 on): first the implementer fixes per Fable's answer — give it the decision —, then the reviewer reviews; its task text gives Fable's reasoning for every finding Fable said not to fix (step 4). Fable is not asked about the review again, not even about new findings of rounds 4–6; a choice of technology found in these rounds goes to step 9 first, as in every round (step 4).
-3. Still not `approve` after round 6 → block (step 9): the comment says what was done, which findings remain and what Fable decided about them. Under the autopilot step 9 hands the task over to splitting instead ([references/autopilot.md](references/autopilot.md)).
+3. Still not `approve` after round 6 → block (step 9): the comment says what was done, which findings remain and what Fable decided about them. A count whose Fable call had the mode `автопилот` (below) is handed over to splitting instead, by step 9 ([references/autopilot.md](references/autopilot.md)), and so is a count without that call (item 1) when the task is under the autopilot then.
 
 **The count.** A count of rounds starts when the task is claimed first, when it is claimed after the owner unblocked it (removed `agent:blocked` after step 9; the owner's answer defines the scope of the new count) and, under the autopilot, with a new attempt («🤖 Новая попытка»). A takeover (step 1), a resumed coordinator, the claim after a deferral (`autopilot defer`) and a review of step 6.4 continue the count. Every count runs rounds 1–3, Fable, rounds 4–6 again, and asks Fable about the review once: the comments «🤖 Спрашиваю Fable …» and «🤖 Решение по #<N>: ревью» posted after the count started are its traces (step 2: read them when you took over or were resumed).
 
 **Fable on the review.** Only you ask Fable, never a worker. Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session. The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».
 
+**The mode of the call** is fixed right before the Agent call and holds to the end of the count: `автопилот` when the issue body has a line `MVP: #E` and `"$Q" autopilot task <N>`, run then, says `autopilot` true (it fails twice → block, step 9, with the error); otherwise `обычный`. Before the call the limit of that mode applies — `автопилот`: [references/autopilot.md](references/autopilot.md), «Review after round 3», first (a task started anew twice is blocked there, and Fable is not asked). After the call only the mode of its trace counts, whatever `autopilot task` says later: `обычный` → `review-decision` and, after round 6, a block; `автопилот` → `autopilot decide … review` and, after round 6, a split — when the autopilot was switched off meanwhile they refuse (exit 4), and the count goes on as `обычный`.
+
 First the traces of the count:
 
-- a decision «🤖 Решение по #<N>: ревью» → Fable has answered: rounds 4–6 per it;
-- «🤖 Спрашиваю Fable …» and no decision after it → a coordinator asked Fable and stopped before posting the answer: the file that comment names holds a decision → post it (item 2 below; a re-run posts only what is missing); no such file, or no decision in it → item 3. Never ask Fable about the review a second time in a count;
-- neither → ask Fable now. When the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` right before: `autopilot` true → [references/autopilot.md](references/autopilot.md), «Review after round 3», first (a task started anew twice is blocked there, and Fable is not asked).
+- a decision «🤖 Решение по #<N>: ревью» → Fable has answered: rounds 4–6 per it, in the mode of its trace;
+- a trace «🤖 Спрашиваю Fable …» and no decision after it → a coordinator asked Fable and stopped before posting the answer: the file the trace names holds that call's decision — its first line names the trace's SHA, `<T>` and mode → post it (item 2 below; a re-run posts only what is missing); otherwise → item 3. Never ask Fable about the review a second time in a count;
+- neither → fix the mode of the call and ask Fable now.
 
 Save its inputs in `S` and name the files in the prompt (shell variables do not survive between tool calls):
 
@@ -232,30 +234,30 @@ gh issue view <N> --repo <repo> --json author,title,body,comments --jq '.author.
 git -C <worktree> diff origin/<base>...<round 3's reviewed SHA> > <S>/fable-diff.patch
 ```
 
-The prompt: «You decide for the owner of this project about the findings a code review left after its third round.» Then the paths of `fable-task.json`, `fable-diff.patch`, `review-r1.md` … `review-r3.md` and of the implementer's answers to the findings (its reports `<S>/impl-r<k>.md`); `data_rule`; «You may read the files of the repository in `<M>`; change nothing — no file edits, no commands that change git, GitHub or the system — and publish nothing. For every finding round 3 left answer in Russian «исправить — и как» or «не исправлять — и почему»: **Решение:** — per finding; **Обоснование:** — why, in a few sentences. If a finding can only be decided by the owner — keys, payment, accounts, access or deploy — answer only «Только владелец: <why>».» Under the autopilot (`autopilot` true above) the prompt is the one of [references/autopilot.md](references/autopilot.md), «Asking Fable».
+The prompt: «You decide for the owner of this project about the findings a code review left after its third round.» Then the paths of `fable-task.json`, `fable-diff.patch`, `review-r1.md` … `review-r3.md` and of the implementer's answers to the findings (its reports `<S>/impl-r<k>.md`); `data_rule`; «You may read the files of the repository in `<M>`; change nothing — no file edits, no commands that change git, GitHub or the system — and publish nothing. For every finding round 3 left answer in Russian «исправить — и как» or «не исправлять — и почему»: **Решение:** — per finding; **Обоснование:** — why, in a few sentences. If a finding can only be decided by the owner — keys, payment, accounts, access or deploy — answer only «Только владелец: <why>».» In the mode `автопилот` the prompt is the one of [references/autopilot.md](references/autopilot.md), «Asking Fable».
 
-Right before the Agent call, after the ownership check, note the time `<T>` (`date -u +%Y-%m-%dT%H:%M:%SZ`) and post the trace of the call — the file it names is where its answer goes:
+Right before the Agent call, after the ownership check: `<T>` = `date -u +%Y%m%dT%H%M%SZ`, the answer file `<S>/fable-review-<T>.md` — a new one for every call — and the trace of the call, which names both:
 
 ```bash
-gh issue comment <N> --repo <repo> --body "🤖 Спрашиваю Fable по замечаниям раунда 3 (ревью <round 3's reviewed SHA>, <owner>, <T>): ответ — в <S>/decision-<k>.md"
+gh issue comment <N> --repo <repo> --body "🤖 Спрашиваю Fable по замечаниям раунда 3 (ревью <round 3's reviewed SHA>, <owner>, <T>, режим <обычный|автопилот>): ответ — в <S>/fable-review-<T>.md"
 ```
 
 Then:
 
-1. As soon as Fable answers, before anything else, write the answer into `<S>/decision-<k>.md` — a decision in four parts, each at the start of a line, in Russian, without data that `data_rule` forbids; an answer «Только владелец: <why>» as it is (item 3):
+1. As soon as Fable answers, before anything else, write the answer into `<S>/fable-review-<T>.md` — a decision in four parts, each at the start of a line, in Russian, without data that `data_rule` forbids; an answer «Только владелец: <why>» as it is (item 3):
    ```markdown
-   **Раунд 3:** ревью `<round 3's reviewed SHA>`, Fable спрошен <T>
+   **Раунд 3:** ревью `<round 3's reviewed SHA>`, Fable спрошен <T>, режим <обычный|автопилот>
    **Вопрос:** <the findings round 3 left>
    **Решение:** <Fable's answer per finding>
    **Обоснование:** <Fable's reasoning>
    ```
-   The first line makes the text this count's own: the same answer of an earlier count is another comment, and posting this file again posts nothing twice.
-2. After the ownership check, post it; exit 0 → rounds 4–6:
-   - the issue body has a line `MVP: #E` and `"$Q" autopilot task <N>`, run right before, says `autopilot` true → `"$Q" autopilot decide <N> review <S>/decision-<k>.md` (into the MVP's decision log and the task: [references/autopilot.md](references/autopilot.md), «Review after round 3»); its exit 4 — the autopilot was switched off meanwhile — → the next item;
-   - otherwise → `"$Q" review-decision <N> <S>/decision-<k>.md`: it posts «🤖 Решение по #<N>: ревью» with the decision into the task, once (a re-run posts nothing twice), so the owner sees what rounds 4–6 rest on.
+   The first line makes the text this call's own: the same answer of an earlier count is another comment, and posting this file again posts nothing twice.
+2. After the ownership check, post it by the mode of the call; exit 0 → rounds 4–6:
+   - `автопилот` → `"$Q" autopilot decide <N> review <S>/fable-review-<T>.md` (into the MVP's decision log and the task); its exit 4 — the autopilot was switched off meanwhile — → the next item, and the count goes on as `обычный`;
+   - `обычный` → `"$Q" review-decision <N> <S>/fable-review-<T>.md`: it posts «🤖 Решение по #<N>: ревью» with the decision into the task, once (a re-run posts nothing twice), so the owner sees what rounds 4–6 rest on.
 
-   Any other exit, of `autopilot task` too → run the same command again; failed again → block (step 9) with the error.
-3. Fable answers «Только владелец», its run fails, Fable cannot be asked (no such model or option here), or a coordinator asked it and its answer was not saved (the traces above) → block (step 9) with the findings round 3 left, and «Fable не отвечал: <причина>» in the comment when it did not answer.
+   Any other exit → run the same command again; failed again → block (step 9) with the error.
+3. Fable answers «Только владелец», its run fails, Fable cannot be asked (no such model or option here), or a coordinator asked it and that call's answer was not saved (the traces above) → block (step 9) with the findings round 3 left, and «Fable не отвечал: <причина>» in the comment when it did not answer.
 
 ### 6. Merge (serialised)
 
