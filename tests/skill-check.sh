@@ -1277,27 +1277,37 @@ check "the kit's CLAUDE.md and AGENTS.md ask Fable after round 3 and allow 6 rou
 echo "# no version of Fable in the kit's rules, skills, lib and docs: the strongest Claude model, currently Fable (23.11.2026)"
 # The one dated record of docs/autopilot.md: what the check of 02.11.2026 saw that day, not a rule.
 FABLE_RECORD='`subagent_type: general-purpose`; подагент в тот день ответил как `claude-fable-5-1`.'
-# fable_versions <file>: «<file>:<line>:<text>» for every version of Fable written in the file — «Fable 5.1», «Fable5»,
-# «fable-5-1» (and so «claude-fable-5-1»), «Fable v5», «Fable (5.1)», in any case, also with the line broken right after
-# «Fable»: each line is read with the start of the next one (its first 3 characters after the indent or «#») joined to
-# it. In docs/autopilot.md the dated record is left out.
+# A version of Fable, in any case, after the name as a whole word: attached «Fable5»; an id or slug «fable-5-1» (so
+# «claude-fable-5-1»), «fable_6»; in brackets «Fable (5.1)»; with a v «Fable v5»; dotted «Fable 5.1»; and after the full
+# name any number, «Claude Fable 6». A number alone after the short name — «Ask Fable 3 questions» — is a count, no version.
+FABLE_VERSION='(^|[^[:alnum:]])fable([0-9]|[-_.]v?[0-9]| *\( *v?[0-9]| +v[0-9]| +[0-9]+\.[0-9])|(^|[^[:alnum:]])claude[^[:alnum:]]{1,3}fable +[0-9]'
+# fable_versions <file>: «<file>:<line>:<text>» for every version of Fable (FABLE_VERSION) written in the file. Markdown
+# marks are dropped first — «`» and «*», «_» at the edge of a word («`Fable` 5.1», «**Fable** 5.1», «_Fable_ 5.1»); a
+# line is read with the first word of the next one joined to it (a line broken right after «Fable»), after that line's
+# indent, «#» or «>», unless the next line starts a list item («3. …», «- …»): its number is no version. In
+# docs/autopilot.md the dated record is left out.
 fable_versions() {
     local record="" text
     [ "$1" != "$KIT_ROOT/docs/autopilot.md" ] || record="$FABLE_RECORD"
-    text="$(awk -v record="$record" '{ print (record != "" && $0 == record ? "" : $0) }' "$1")"
-    paste -d ' ' <(printf '%s\n' "$text") <(printf '%s\n' "$text" | tail -n +2 | sed -E 's/^[[:space:]#]+//; s/^(.{0,3}).*/\1/') \
-        | grep -ainE 'fable[ _.(-]{0,2}v?[0-9]' | sed "s|^|${1#"$KIT_ROOT/"}:|" || true
+    text="$(awk -v record="$record" '{ print (record != "" && $0 == record ? "" : $0) }' "$1" \
+        | sed -E 's/[`*]//g; s/(^|[^[:alnum:]_])_+/\1/g; s/_+([^[:alnum:]_]|$)/\1/g')"
+    paste -d ' ' <(printf '%s\n' "$text") <(printf '%s\n' "$text" | tail -n +2 \
+            | sed -E 's/^[[:space:]#>]+//; s/^([0-9]+[.)]|[-+])[[:space:]].*//; s/[[:space:]].*//') \
+        | grep -ainE "$FABLE_VERSION" | sed "s|^|${1#"$KIT_ROOT/"}:|" || true
 }
 printf '%s\n' 'ask Claude Fable 5.1 with effort max' 'Fable5 here' 'the id claude-fable-5-1' 'Fable v5' 'FABLE (5.2)' \
-    'model fable_6' 'a line that ends with Claude Fable' '5.1 on the next line' 'a comment that ends with Fable' '#   (5.3) indented' \
-    >"$T/fable-forms.md"
-same "1 2 3 4 5 6 7 9" "$(fable_versions "$T/fable-forms.md" | cut -d: -f2 | paste -sd ' ')" \
-    "the check finds every way a version of Fable is written, a line broken after «Fable» too"
+    'model fable_6' 'Ask Claude `Fable` 5.1 with effort max.' '**Fable** 5.3 and _Fable_ 5.4' 'the full name Claude Fable 6 decides' \
+    'a line that ends with Claude Fable' '5.1 on the next line' 'a comment that ends with Fable' '#   (5.3) indented' \
+    '- a list item: Claude Fable' '  5 continues it' >"$T/fable-forms.md"
+same "1 2 3 4 5 6 7 8 9 10 12 14" "$(fable_versions "$T/fable-forms.md" | cut -d: -f2 | paste -sd ' ')" \
+    "the check finds every way a version of Fable is written: Markdown around the name, a line broken after «Fable» too"
 printf '%s\n' "Fable's answer (next point)" 'Agent tool with `model: fable` and `effort: max`' 'Fable: 3 rounds, then 4–6' \
-    'Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41.' 'a name without a version means the latest Fable model.' \
-    "$FABLE_RECORD" >"$T/fable-names.md"
-same "6" "$(fable_versions "$T/fable-names.md" | cut -d: -f2 | paste -sd ' ')" \
-    "the name of Fable without a version is no finding; the dated record counts outside docs/autopilot.md"
+    'Ask Fable 3 questions about the plan.' 'Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41.' \
+    'a name without a version means the latest Fable model.' 'files `fable-task-<N>.json` and `fable-diff.patch`' \
+    'the review asks Fable' '3. Rounds 4–6 run like rounds 1–3.' 'then ask Claude Fable' '2. the next item' \
+    'unfable5 is not the name' 'test("^Решил Claude Fable [0-9]+(\\.[0-9]+)*$")' "$FABLE_RECORD" >"$T/fable-names.md"
+same "14" "$(fable_versions "$T/fable-names.md" | cut -d: -f2 | paste -sd ' ')" \
+    "no finding for the name without a version, a count after it, the next list item's number or a pattern; the dated record counts outside docs/autopilot.md"
 check "docs/autopilot.md keeps the dated record of the check of 02.11.2026 once, a record, not a rule" \
     eval '[ "$(grep -cxF -- "$FABLE_RECORD" "$KIT_ROOT/docs/autopilot.md")" = 1 ] && grep -qF "Запись о проверке, а не правило: доступность проверена 02.11.2026" "$KIT_ROOT/docs/autopilot.md"'
 mapfile -t fable_files < <(find "$KIT_ROOT/templates" "$KIT_ROOT/skill" "$KIT_ROOT/lib" "$KIT_ROOT/docs" "$KIT_ROOT/bin" -type f | sort)

@@ -1826,17 +1826,29 @@ ap_text() {
     [[ "$ap_text_out" =~ [^[:space:]] ]] || die "The text of $source is empty."
 }
 
-# comment_once <issue> <file>: the text of <file> as a comment of the issue, unless the owner has posted the same text
-# there already (a re-run after a failure posts nothing twice); prints «posted» or «present». A decision (decision_text)
-# that an earlier kit posted with a version of Fable in its last line («Решил Claude Fable <version> (effort max). …»)
-# is the same text: a decide or a split resumed after an upgrade of the kit posts nothing twice.
+# comment_once <issue> <file> [decision]: the text of <file> as a comment of the issue, unless the owner has posted the
+# same text there already (a re-run after a failure posts nothing twice); prints «posted» or «present». With «decision»
+# (the text is a decision_text, its last line «Решил Claude Fable (effort max). Журнал решений — задача «MVP» #<E>.»)
+# the same decision as an earlier kit posted it counts too: every line but the last exactly the same, and the last one
+# the whole service line with a numeric version of Fable — «Решил Claude Fable <digits and dots> (effort max). Журнал
+# решений — задача «MVP» #<E>.», the same #<E>. So a decide or a split resumed after an upgrade of the kit posts
+# nothing twice; any other text, and a decision whose reasoning or kind differs, is compared exactly, as before.
 comment_once() {
-    local number="$1" file="$2" found
+    local number="$1" file="$2" decision="${3:-}" found
+    [ -z "$decision" ] || [ "$decision" = decision ] || die "comment_once: unknown mode '$decision'."
     found="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate --jq '.[] | {user: .user.login, body}' \
-        | jq -s --arg owner "$OWNER" --rawfile text "$file" \
-            'def norm: gsub("\r"; "") | sub("\\s+$"; "")
-                | sub("\nРешил Claude Fable [^\n(]*\\(effort max\\)\\. Журнал решений — "; "\nРешил Claude Fable (effort max). Журнал решений — ");
-             ($text | norm) as $t | any(.[]; .user == $owner and ((.body // "") | norm) == $t)')"
+        | jq -s --arg owner "$OWNER" --rawfile text "$file" --arg decision "$decision" \
+            'def norm: gsub("\r"; "") | sub("\\s+$"; "");
+             # A decision text: [every line but the last, the log part of the last line]; null for any other text. The
+             # last line is split at «(effort max).», never searched for in the text: a quote of it above is no last line.
+             def decision($old): split("\n") as $l | ($l[-1] | split(" (effort max). ")) as $p
+                 | if ($l | length) > 1 and ($p | length) == 2
+                     and ($p[0] | if $old then test("^Решил Claude Fable [0-9]+(\\.[0-9]+)*$") else . == "Решил Claude Fable" end)
+                     and ($p[1] | test("^Журнал решений — задача «MVP» #[0-9]+\\.$"))
+                   then [($l[:-1] | join("\n")), $p[1]] else null end;
+             ($text | norm) as $t
+             | (if $decision == "decision" then $t | decision(false) else null end) as $d
+             | any(.[]; .user == $owner and (((.body // "") | norm) as $b | $b == $t or ($d != null and ($b | decision(true)) == $d)))')"
     if [ "$found" = true ]; then
         echo present
         return 0
@@ -1891,7 +1903,7 @@ decision_json() {
 }
 
 # decision_post <issue> <E> <kind> <body>: decision_text in the decision log (#E) and in the issue, each once
-# (comment_once); prints decision_json. The driver of the autopilot logs Fable's split with the same text (lib/
+# (comment_once … decision); prints decision_json. The driver of the autopilot logs Fable's split with the same text (lib/
 # autopilot.sh, kind «деление»), each comment after its own check of the autopilot.
 decision_post() {
     local number="$1" mvp="$2" heading="$3" body="$4" tmp in_log in_task
@@ -1899,8 +1911,8 @@ decision_post() {
     # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
     trap 'rm -f "$tmp"; trap - RETURN' RETURN
     decision_text "$number" "$mvp" "$heading" "$body" >"$tmp"
-    in_log="$(comment_once "$mvp" "$tmp")"
-    in_task="$(comment_once "$number" "$tmp")"
+    in_log="$(comment_once "$mvp" "$tmp" decision)"
+    in_task="$(comment_once "$number" "$tmp" decision)"
     decision_json "$number" "$mvp" "$in_log" "$in_task"
 }
 

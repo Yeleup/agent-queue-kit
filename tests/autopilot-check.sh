@@ -4,7 +4,9 @@
 # autopilot (a line «MVP: #E», #E an open MVP issue of the owner with agent:autopilot; removing the label turns it off at
 # once), its part line «Часть #N», its packages, the owner-only list of its MVP and the new attempts, and changes nothing;
 # `autopilot decide` posts the same decision «🤖 Решение по #N: …», its last line without a version of Fable, into the
-# decision log and the task, once each (one an earlier kit posted with a version of Fable in its last line is the same);
+# decision log and the task, once each (one an earlier kit posted — every line the same but the last, the whole service
+# line with a numeric version of Fable — is the same; a quote of that line in the reasoning, another reasoning, kind or
+# MVP, and the reason of a split are compared exactly);
 # `autopilot split` hands a task over to splitting (agent:split, created on first need, instead of agent:in-progress)
 # and refuses a part of a split task; `autopilot defer` releases a task and defers it for an hour; every one of them
 # refuses (exit 4, nothing written) a task that is not under the autopilot; claim and has-work never take a task with
@@ -365,6 +367,36 @@ add_comment 41 owner "$(printf '🤖 Решение по #42: пакет\n\n%s\n
 run_aq autopilot decide 42 question "$T/decision.md"
 same '0 {"issue":42,"mvp":41,"posted":[41,42],"present":[]}|3' "$CODE $OUT|$(comments_of 41)" \
     "an earlier decision of another MVP or another kind is not the same text: posted"
+world
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable 5 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable next (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\nи ещё строка\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}|3' "$CODE $OUT|$(comments_of 41)" \
+    "an earlier decision with the version 5 is the same; a word for a version or another line above is not"
+# A quote of the service line in the reasoning is the reasoning, never its last line. Two decisions whose quotes differ
+# only in the version are two decisions; a quote in the new format above the old last line does not stop the match.
+quote='Решил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.'
+{ cat "$T/decision.md"; printf 'Цитата прошлого решения:\n%s\n' "${quote/5.1/5.2}"; } >"$T/quote-new.md"
+world
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\nЦитата прошлого решения:\n%s\n\nРешил Claude Fable (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")" "$quote")"
+run_aq autopilot decide 42 question "$T/quote-new.md"
+same '0 {"issue":42,"mvp":41,"posted":[41,42],"present":[]}|2' "$CODE $OUT|$(comments_of 41)" \
+    "a decision whose quote of the service line differs only in the version: another decision, posted"
+{ cat "$T/decision.md"; printf 'Цитата прошлого решения:\n%s\n' "${quote/ 5.1/}"; } >"$T/quote-current.md"
+world
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\nЦитата прошлого решения:\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")" "${quote/ 5.1/}")"
+run_aq autopilot decide 42 question "$T/quote-current.md"
+same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}|1' "$CODE $OUT|$(comments_of 41)" \
+    "the reasoning quotes the line in the new format, the earlier kit's last line has the version: the same, not posted twice"
+# Only a decision is matched so: any other comment, a split's reason here, is compared exactly as before.
+world
+printf 'Причина: ревью не сошлось.\n%s\n' "$quote" >"$T/reason-5.1.md"
+printf 'Причина: ревью не сошлось.\n%s\n' "${quote/5.1/5.2}" >"$T/reason-5.2.md"
+run_aq autopilot split 42 "$T/reason-5.1.md"
+run_aq autopilot split 42 "$T/reason-5.2.md"
+check "a split's reason that differs only in a quoted version of Fable is another reason: posted again (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(comments_of 42)" = 2 ] && contains "$(last_comment 42)" "Fable 5.2 (effort max)"'
 world
 : >"$FAKE/calls"
 run_aq autopilot decide 43 question "$T/decision.md"
