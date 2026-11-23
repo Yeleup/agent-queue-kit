@@ -27,7 +27,7 @@ Run it right before every decision below, never from an earlier answer: the owne
 
 ## Looping: a task split once or started anew twice
 
-The autopilot takes a task apart at most this far: a task that was already split (`part_of` not null) or started anew twice (`returns` ≥ 2) is not decided by the autopilot any more. Right before every decision below that replaces a block — Fable on a question, a package or the review, a new attempt, a split — when `returns` ≥ 2: block instead (SKILL step 9), with the history of attempts in the comment — for each entry of `history` its date (`at`), its coordinator (`by`) and its reason (`text`). A part where the table says split: block, as below, also with the history. A deferral for exhausted agent limits stays as it is: it is no failure of the task. `"$Q" autopilot split` refuses both (exit 4).
+The autopilot takes a task apart at most this far: a task that was already split (`part_of` not null) or started anew twice (`returns` ≥ 2) is not decided by the autopilot any more. Right before every decision below that replaces a block — Fable on a question or a package, a new attempt, a split — when `returns` ≥ 2: block instead (SKILL step 9), with the history of attempts in the comment — for each entry of `history` its date (`at`), its coordinator (`by`) and its reason (`text`). A part where the table says split: block, as below, also with the history. A deferral for exhausted agent limits stays as it is: it is no failure of the task. `"$Q" autopilot split` refuses both (exit 4). Fable on the review after round 3 replaces no block — every task asks it (SKILL step 5) —, so `returns` does not stop it; such a task is blocked only where the review would be split, after round 6.
 
 ## What replaces a block
 
@@ -35,13 +35,13 @@ The autopilot takes a task apart at most this far: a task that was already split
 |---|---|
 | a question the issue and docs cannot answer (step 2, a worker's question), a choice of technology they do not fix included | Fable decides (`question`, below). A question about keys, payment, accounts, access or deploy, or about an item of `owner_only` → block |
 | a new or updated package (step 2, a worker's report) | `packages_in_task` true: a package in `packages` is installed in the task; another one — Fable decides (`package`). `packages_in_task` false → block |
-| review still `changes` after round 3 (step 5; under the autopilot there is no extra minor/nit round) | Fable reviews round 3's findings once, then rounds 4–6; still not approved → split |
+| review still `changes` after round 6 (step 5: rounds 1–3, Fable, rounds 4–6, as in every task) | split |
 | 3 failed attempts of the same step of the work (an implementer that cannot make the tests pass or keeps failing the same check) | split |
 | a rebase conflict the implementer cannot resolve (steps 3 and 6) | `returns` ≥ 2 → block (looping); `attempts` 0 → a new attempt from a fresh `origin/<base>`; otherwise → split |
 | exhausted agent limits (a worker, or its start, stops on the agent's usage limit) | defer |
 | an update of the main checkout that stays `pending`, a change to `.agent-queue/`, `bad-merge`, `merge` refused with `config` or `pr`, a failure of the infrastructure (Orca, GitHub, Codex asking for an update, a worker that never starts for another reason) | block, as now: the owner's settings and infrastructure; splitting would not help |
 
-- A choice of technology the plan did not fix (SKILL step 2 — what a screen or a part of the application is built on: an installed package, another installed one, or the project's own code; whether a stock part of an installed package is kept, replaced or removed) is a `question` for Fable like any other, never settled by you: the question names the options, what the ТЗ, the plan and `decisions.md` say of it and the packages the project's package files show. The task texts get Fable's decision as `decide` logged it, never a choice of your own. Found by a review — in any round, rounds 4–6 included, and whatever its verdict — it is a `question` of its own first (SKILL step 4), with the limits of every `question` — the `owner_only` rule, looping —, never a part of the `review` decision, which covers only the findings left: «Fable is not asked again» below is about `review` only.
+- A choice of technology the plan did not fix (SKILL step 2 — what a screen or a part of the application is built on: an installed package, another installed one, or the project's own code; whether a stock part of an installed package is kept, replaced or removed) is a `question` for Fable like any other, never settled by you: the question names the options, what the ТЗ, the plan and `decisions.md` say of it and the packages the project's package files show. The task texts get Fable's decision as `decide` logged it, never a choice of your own. Found by a review — in any round, rounds 4–6 included, and whatever its verdict — it is a `question` of its own first (SKILL step 4), with the limits of every `question` — the `owner_only` rule, looping —, never a part of the `review` decision, which covers only the findings left (SKILL step 5).
 - Splitting happens once. A part of a split task (`part_of` not null) is never split again: where the table says split, block it instead, with «Часть разделённой задачи #<P> снова не дошла до мержа: <reason>» and the history of attempts (looping, above).
 - Blocking or splitting one task does not stop the MVP: the tasks that depend on it wait (their line `Зависит от`), the others go on.
 - Never merge without the approving review file of Codex: `merge` refuses anyway.
@@ -49,7 +49,7 @@ The autopilot takes a task apart at most this far: a task that was already split
 
 ## Asking Fable
 
-Only you ask Fable, never a worker. Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session. The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».
+Only you ask Fable, never a worker, as SKILL step 5 says («Fable on the review»: the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`, a new sub-agent, never a fork of this session). Under the autopilot Fable decides questions and packages too, and every time — on the review as well — it gets the MVP besides the task.
 
 Save its inputs in `S` and name the files in the prompt (shell variables do not survive between tool calls):
 
@@ -59,7 +59,7 @@ gh issue view <E> --repo <repo> --json author,title,body --jq '{author: .author.
 gh api "repos/<repo>/issues/<E>/comments?per_page=100" --paginate --jq '.[] | select(.user.login == "<author of #E>" and (.body | startswith("🤖 Решение по #"))) | {created_at, body}' > <S>/fable-log.jsonl
 ```
 
-The prompt: «You decide for the owner of this project, who handed this MVP to the autopilot.» Then the question, precisely: what is unclear, what the issue, the docs and the decision log already say, the options you see; the paths of the three files; `data_rule`; «You may read the files of the repository in `<M>` (the spec, the plan and the mock-up are in `docs/mvp/`); change nothing — no file edits, no commands that change git, GitHub or the system — and publish nothing. Answer in Russian: **Решение:** — what to do; **Обоснование:** — why, in a few sentences. If the question is about keys, payment, accounts, access or deploy, or about an item of «Только владелец», answer only «Только владелец: <why>».»
+The prompt: «You decide for the owner of this project, who handed this MVP to the autopilot.» Then the question, precisely: what is unclear, what the issue, the docs and the decision log already say, the options you see; the paths of the three files; `data_rule`; «You may read the files of the repository in `<M>` (the spec, the plan and the mock-up are in `docs/mvp/`); change nothing — no file edits, no commands that change git, GitHub or the system — and publish nothing. Answer in Russian: **Решение:** — what to do; **Обоснование:** — why, in a few sentences. If the question is about keys, payment, accounts, access or deploy, or about an item of «Только владелец», answer only «Только владелец: <why>».» On the review the question is that of SKILL step 5 — the findings round 3 left, per finding «исправить — и как» or «не исправлять — и почему» — with its files besides the three: `fable-diff.patch`, `review-r1.md` … `review-r3.md` and the implementer's answers.
 
 Then:
 
@@ -71,7 +71,7 @@ Then:
    ```
 2. After the ownership check: `"$Q" autopilot decide <N> <question|package|review> <S>/decision-<k>.md`. It posts the same comment «🤖 Решение по #<N>: <kind>» into the decision log (#E) and into the task, each once (a re-run posts nothing twice).
    - exit 0 → act on the decision;
-   - exit 4 → the autopilot was switched off meanwhile: block, and put Fable's answer into the comment as a proposal;
+   - exit 4 → the autopilot was switched off meanwhile: a question or a package → block, and put Fable's answer into the comment as a proposal; the review → `"$Q" review-decision <N> <S>/decision-<k>.md`, as in every task (SKILL step 5), then rounds 4–6;
    - another exit → run it again; failed again → block with the error.
 3. Fable answers «Только владелец», its run fails, or Fable cannot be asked (no such model or option here) → block as SKILL step 9, with «Fable не отвечал: <причина>» in the comment when it did not answer.
 
@@ -83,13 +83,12 @@ Then:
 
 ## Review after round 3 (step 5)
 
-One sequence: rounds 1–3 → Fable → rounds 4–6 → split. The extra minor/nit round 4 of the normal mode (a review of `git diff <last reviewed SHA>..HEAD` only) is not run under the autopilot. Round `<r>` writes `<S>/review-r<r>.md` and `<S>/review-r<r>.json`.
+The rounds are those of SKILL step 5, in every task: rounds 1–3 → Fable → rounds 4–6 (`review-r4` … `review-r6`). The autopilot changes two things only, and `autopilot task`, run right before each, decides them:
 
-1. Round 3 is not `approve` — critical, major or only minor/nit findings — and `autopilot task` says true: ask Fable now, once per attempt of the task. It gets, besides the three files: the diff of round 3's commit (`git -C <worktree> diff origin/<base>...<round 3's reviewed SHA>` into `<S>/fable-diff.patch`), `review-r1.md` … `review-r3.md`, and the implementer's answer to each finding. For every finding round 3 left it answers «исправить — и как» or «не исправлять — и почему»; a finding that is a choice of technology the docs do not fix is not one of them: it went to Fable as a `question` first (SKILL step 4). No finding left: Fable is not asked about the review and there is no `review` decision — skip 2, and rounds 4–6 review the change against the recorded `question`.
-2. `"$Q" autopilot decide <N> review <S>/decision-<k>.md` («Вопрос:» — the findings left after round 3; «Решение:» — per finding; «Обоснование:»).
-3. Rounds 4, 5 and 6 run like rounds 1–3 (the review task text of step 4 from round 2 on; files `review-r4.*` … `review-r6.*`): first the implementer fixes per Fable's answer, then Codex reviews. The review task text of the next round gives Fable's reasoning itself for every finding Fable said not to fix — Codex sees only what its task text holds. Fable is not asked again, not even about new findings of rounds 4–6. That is the `review` decision: a choice of technology found in these rounds is a `question` of its own (above). Before rounds 5 and 6, `autopilot task` again: false → block (step 9), the normal mode allows no more rounds.
-4. Still not `approve` after round 6 → split (a part → block).
-5. Only when the autopilot was off after round 3 — the normal extra round 4 ran — and is on again when that round fails: ask Fable then (1–2, about round 4's findings); the three rounds after it are 5–7, split after round 7.
+1. Fable's decision: `autopilot` true → Fable gets the three files of «Asking Fable» besides those of step 5, and the decision goes into the decision log and the task: `"$Q" autopilot decide <N> review <S>/decision-<k>.md` («Вопрос:» — the findings left after round 3; «Решение:» — per finding; «Обоснование:»). `autopilot` false, or exit 4 of `decide` → `"$Q" review-decision`, as in every task.
+2. The end: still not `approve` after round 6 → `autopilot` true: split (a part → block); false: block (step 9), as in every task.
+
+The autopilot switched off or on between rounds changes neither the rounds nor Fable: a count has one Fable and rounds 4–6 in either mode, and Fable asked in one mode is not asked again in the other.
 
 ## Rebase conflict
 

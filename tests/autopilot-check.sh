@@ -4,6 +4,10 @@
 # autopilot (a line «MVP: #E», #E an open MVP issue of the owner with agent:autopilot; removing the label turns it off at
 # once), its part line «Часть #N», its packages, the owner-only list of its MVP and the new attempts, and changes nothing;
 # `autopilot decide` posts the same decision «🤖 Решение по #N: …» into the decision log and the task, once each;
+# `review-decision` posts Fable's decision on the review after round 3 («🤖 Решение по #N: ревью», its own last line)
+# into the task alone — never into an MVP issue, which it does not even read: of a normal task, of one under the
+# autopilot, after `autopilot decide … review` refused (exit 4) —, once, refuses a decision without its parts and an
+# issue that is no queue issue (missing, a pull request, someone else's), and every failure of gh or jq is exit 1;
 # `autopilot split` hands a task over to splitting (agent:split, created on first need, instead of agent:in-progress)
 # and refuses a part of a split task; `autopilot defer` releases a task and defers it for an hour; every one of them
 # refuses (exit 4, nothing written) a task that is not under the autopilot; claim and has-work never take a task with
@@ -365,6 +369,97 @@ run_aq autopilot decide 42 opinion "$T/decision.md"
 same 1 "$CODE" "an unknown kind: exit 1"
 run_aq autopilot decide 42 package "$T/missing.md"
 same 1 "$CODE" "a missing body file: exit 1"
+
+echo "# review-decision: Fable's decision on the review after round 3 in the task itself, never in an MVP's log"
+cat >"$T/review-decision.md" <<'EOF'
+**Вопрос:** замечания третьего раунда: 1) major — нет проверки пустого списка заказов; 2) nit — имя переменной.
+**Решение:** 1) исправить — и как: вернуть пустой ответ до запроса; 2) не исправлять — имя принято в модуле.
+**Обоснование:** пустой список ломает страницу; имя переменной — стиль соседнего кода.
+EOF
+REVIEW_LAST='Решил Fable (effort max) после третьего раунда ревью; раунды 4–6 идут по этому решению.'
+# reads_of <number>: how many REST reads of the issue <number> itself the calls hold.
+reads_of() { grep -cx "api repos/acme/shop/issues/$1" "$FAKE/calls" || true; }
+world
+: >"$FAKE/calls"
+run_aq review-decision 43 "$T/review-decision.md"
+check "review-decision of a normal task: exit 0 (exit $CODE, $ERR)" [ "$CODE" = 0 ]
+same '{"issue":43,"posted":[43],"present":[]}' "$OUT" "review-decision: posted into the task"
+same "🤖 Решение по #43: ревью" "$(last_comment 43 | head -n 1)" "review-decision: the first line as autopilot decide writes it, the kind ревью"
+same "$(printf '🤖 Решение по #43: ревью\n\n%s\n\n%s' "$(cat "$T/review-decision.md")" "$REVIEW_LAST")" "$(last_comment 43)" \
+    "review-decision: the whole comment — the first line, the decision, the last line"
+same "issue comment 43 -R acme/shop --body-file" "$(writes | cut -d' ' -f1-6)" "review-decision: one write, the comment of #43"
+review_once() {
+    run_aq review-decision "$@"
+    same "0 {\"issue\":$1,\"posted\":[],\"present\":[$1]}|1|" "$CODE $OUT|$(comments_of "$1")|$(writes)" \
+        "review-decision $1 again$([ "$2" != - ] || echo ' from stdin'): nothing posted twice, no write"
+}
+: >"$FAKE/calls"
+review_once 43 "$T/review-decision.md"
+: >"$FAKE/calls"
+review_once 43 - <"$T/review-decision.md"
+world
+: >"$FAKE/calls"
+run_aq review-decision 42 "$T/review-decision.md"
+same '0 {"issue":42,"posted":[42],"present":[]}' "$CODE $OUT" "review-decision of a task of an MVP under the autopilot: posted into the task"
+same "0 0 0" "$(comments_of 41) $(reads_of 41) $(grep -c "issues/41/comments" "$FAKE/calls" || true)" \
+    "… and nothing into the log #41, the MVP issue not even read: it reads nothing of the autopilot"
+world
+set_labels 41 agent:mvp
+run_aq autopilot decide 42 review "$T/review-decision.md"
+same 4 "$CODE" "autopilot decide review after the label was removed: exit 4, as before"
+: >"$FAKE/calls"
+run_aq review-decision 42 "$T/review-decision.md"
+same '0 {"issue":42,"posted":[42],"present":[]}|0|1' "$CODE $OUT|$(comments_of 41)|$(comments_of 42)" \
+    "… then review-decision: the decision in the task, the MVP issue untouched — the review goes on"
+world
+run_aq autopilot decide 42 review "$T/review-decision.md"
+run_aq review-decision 42 "$T/review-decision.md"
+check "autopilot decide and review-decision write their own last lines: two different comments in the task" \
+    eval '[ "$(comments_of 42)" = 2 ] && [ "$(comments_of 41)" = 1 ] && contains "$(jq -r ".[] | select(.number == 42) | .comments[0].body" "$FAKE/issues.json")" "Журнал решений — задача «MVP» #41." && contains "$(last_comment 42)" "$REVIEW_LAST"'
+world
+for fail in '^issue comment 43' '^api repos/acme/shop/issues/43/comments' '^api repos/acme/shop/issues/43$'; do
+    printf '%s' "$fail" >"$FAKE/fail"
+    : >"$FAKE/calls"
+    run_aq review-decision 43 "$T/review-decision.md"
+    check "review-decision, «$fail» fails: exit 1, nothing on stdout, nothing posted (exit $CODE)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ "$(comments_of 43)" = 0 ]'
+done
+rm -f "$FAKE/fail"
+run_aq review-decision 43 "$T/review-decision.md"
+same '0 {"issue":43,"posted":[43],"present":[]}|1' "$CODE $OUT|$(comments_of 43)" "the same review-decision after the failures: the comment once"
+mkdir -p "$T/jqreview"
+printf '#!/usr/bin/env bash\n# jq that fails on a program holding $JQ_FAIL_ON and works otherwise.\ncase "$*" in *"$JQ_FAIL_ON"*) echo "jq: broken" >&2; exit 5 ;; esac\nexec %s "$@"\n' \
+    "$(command -v jq)" >"$T/jqreview/jq"
+chmod +x "$T/jqreview/jq"
+for program in Обоснование 'not a queue issue' 'def norm'; do
+    world
+    : >"$FAKE/calls"
+    CODE=0
+    OUT="$(JQ_FAIL_ON="$program" PATH="$T/jqreview:$PATH" bash "$AQ" review-decision 43 "$T/review-decision.md" 2>/dev/null)" || CODE=$?
+    check "review-decision, jq fails on «$program»: exit 1, nothing on stdout, nothing posted (exit $CODE)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ]'
+done
+world
+: >"$FAKE/calls"
+grep -v Обоснование "$T/review-decision.md" >"$T/half.md"
+run_aq review-decision 43 "$T/half.md"
+check "a decision without «**Обоснование:**»: exit 1, named, nothing written" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "**Обоснование:**" && [ -z "$(writes)" ]'
+printf ' \n' >"$T/empty.md"
+for args in "43 $T/empty.md" "43 $T/missing.md" "43" "x $T/review-decision.md" "43 $T/review-decision.md extra"; do
+    # shellcheck disable=SC2086 # the arguments of each case, split on purpose
+    run_aq review-decision $args
+    check "review-decision ${args//$T\//}: exit 1, nothing written (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ]'
+done
+run_aq review-decision 999 "$T/review-decision.md"
+check "review-decision of an issue that does not exist: exit 1, named" eval '[ "$CODE" = 1 ] && contains "$ERR" "#999 is not an issue of acme/shop"'
+run_aq review-decision 49 "$T/review-decision.md"
+check "review-decision of an issue someone else opened: exit 1, not a queue issue, nothing written" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "#49 was not opened by owner: not a queue issue" && [ -z "$(writes)" ]'
+jq 'map(if .number == 43 then .pr = true else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+run_aq review-decision 43 "$T/review-decision.md"
+check "review-decision of a pull request: exit 1, not a queue issue, nothing written" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "#43 is a pull request, not a queue issue" && [ -z "$(writes)" ]'
 
 echo "# autopilot split: agent:split instead of agent:in-progress; a part is never split again"
 world

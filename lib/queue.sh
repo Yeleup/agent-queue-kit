@@ -51,6 +51,11 @@
 #                                     and print its verdict: `approve`, `changes` or `head-mismatch <HEAD SHA>`;
 #                                     exit 3 when the file does not exist, 4 when it fails a check (reason on stderr);
 #                                     a file that cannot be read, or a failing jq, is an error (exit 1)
+#   review-decision <issue> <body-file|->
+#                                     Fable's decision on the findings review round 3 left (SKILL.md step 5): the
+#                                     comment «🤖 Решение по #<issue>: ревью» with the body in the issue, once; JSON
+#                                     {issue, posted, present}; never reads the autopilot, never writes into an MVP
+#                                     issue (under the autopilot: autopilot decide <issue> review)
 #   test-result <SHA>                 print the latest full green run of the full test command for the commit as JSON
 #                                     (the result file plus `file`); exit 4 when there is none (the runs found on stderr)
 #   merge <owner> <issue> <tested SHA> <review.json> <pr-body-file>
@@ -150,7 +155,7 @@ has_work_failed() {
 }
 # Exit codes of review-check, test-result, merge and enqueue-plan are answers. answer exits with one; the EXIT trap turns
 # any other failure (gh, git or jq failed, whatever its code) into 1, so that an error never reads as «no file» or
-# «refused».
+# «refused». review-decision has no answer but 0: the same trap makes each of its failures 1.
 ANSWER_CODE=""
 answer() {
     ANSWER_CODE="$1"
@@ -1853,7 +1858,7 @@ cmd_autopilot_task() {
 # last.
 cmd_autopilot_decide() {
     local usage="usage: agent-queue autopilot decide <issue> <question|package|review> <body-file|->"
-    local number="${1:-}" kind="${2:-}" source="${3:-}" heading body missing state mvp
+    local number="${1:-}" kind="${2:-}" source="${3:-}" heading body state mvp
     [ "$#" -le 3 ] || die "$usage"
     require_issue_number "$number"
     case "$kind" in
@@ -1864,13 +1869,20 @@ cmd_autopilot_decide() {
     esac
     [ -n "$source" ] || die "$usage"
     ap_text body "$source"
-    missing="$(jq -Rrs '[("Вопрос", "Решение", "Обоснование") as $p | select(test("(^|\\n)\\*\\*\($p):\\*\\*") | not)
-        | "**\($p):**"] | join(", ")' <<<"$body")"
-    [ -z "$missing" ] || die "The decision needs the parts $missing, each at the start of a line (docs/autopilot.md)."
+    decision_parts "$body"
     state="$(ap_task "$number")"
     ap_require "$state"
     mvp="$(jq -r .mvp <<<"$state")"
     decision_post "$number" "$mvp" "$heading" "$body"
+}
+
+# decision_parts <body>: a decision of Fable (autopilot decide, review-decision) has the parts «**Вопрос:**», «**Решение:**»
+# and «**Обоснование:**», each at the start of a line; without one of them it is an error naming the missing parts.
+decision_parts() {
+    local missing
+    missing="$(jq -Rrs '[("Вопрос", "Решение", "Обоснование") as $p | select(test("(^|\\n)\\*\\*\($p):\\*\\*") | not)
+        | "**\($p):**"] | join(", ")' <<<"$1")"
+    [ -z "$missing" ] || die "The decision needs the parts $missing, each at the start of a line (docs/autopilot.md)."
 }
 
 # decision_text <issue> <E> <kind> <body>: the comment «🤖 Решение по #<issue>: <kind>» with the body and the last line.
@@ -1898,6 +1910,41 @@ decision_post() {
     in_log="$(comment_once "$mvp" "$tmp")"
     in_task="$(comment_once "$number" "$tmp")"
     decision_json "$number" "$mvp" "$in_log" "$in_task"
+}
+
+# review-decision: Fable's decision on the findings review round 3 left (SKILL.md step 5) — in every task the rounds are
+# 1–3, Fable once, 4–6 —, posted in the task itself: the comment «🤖 Решение по #<issue>: ревью» (the first line as
+# autopilot decide writes it) with the body and a last line of its own, once (comment_once: a re-run posts nothing
+# twice), so that the owner sees what rounds 4–6 rest on. It reads nothing of the autopilot and never writes into an MVP
+# issue: under the autopilot the coordinator logs the decision with `autopilot decide <issue> review` (the decision log
+# and the task), and only the comments of the log count as decisions of the autopilot (the driver's daily summary).
+# Prints {issue, posted, present}: the issue in one of the two lists.
+cmd_review_decision() {
+    local usage="usage: agent-queue review-decision <issue> <body-file|->"
+    local number="${1:-}" source="${2:-}" body task problem tmp in_task
+    [ "$#" -le 2 ] || die "$usage"
+    require_issue_number "$number"
+    [ -n "$source" ] || die "$usage"
+    ap_text body "$source"
+    decision_parts "$body"
+    task="$(issue_rest "$number")"
+    [ -n "$task" ] || die "#$number is not an issue of $REPO."
+    problem="$(jq -r --arg owner "$OWNER" 'if has("pull_request") then "#\(.number) is a pull request, not a queue issue"
+        elif .user.login != $owner then "#\(.number) was not opened by \($owner): not a queue issue" else "" end' <<<"$task")"
+    [ -z "$problem" ] || die "$problem."
+    tmp="$(mktemp)"
+    # Once: a RETURN trap stays set.
+    trap 'rm -f "$tmp"; trap - RETURN' RETURN
+    review_decision_text "$number" "$body" >"$tmp"
+    in_task="$(comment_once "$number" "$tmp")"
+    jq -c -n --argjson issue "$number" --arg task "$in_task" \
+        '{issue: $issue, posted: [$issue | select($task == "posted")], present: [$issue | select($task == "present")]}'
+}
+
+# review_decision_text <issue> <body>: the comment of review-decision.
+review_decision_text() {
+    printf '🤖 Решение по #%s: ревью\n\n%s\n\nРешил Fable (effort max) после третьего раунда ревью; раунды 4–6 идут по этому решению.\n' \
+        "$1" "$2"
 }
 
 # autopilot split: hand the issue over to the driver of the autopilot, which splits it — like block, with the label
@@ -2780,14 +2827,14 @@ merge_cleanup() {
 
 # The config and the GitHub user are read (under the startup trap): from here on each command's own trap.
 case "$command" in
-    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge) init_github ;;
+    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge | review-decision) init_github ;;
     # The lease, the automation's command and its check, the worktree of the acceptance and the stand check need no GitHub.
     autopilot) case "$subcommand" in lease | automation | worktree | stand) ;; *) init_github ;; esac ;;
 esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;
     autopilot) if [ "$subcommand" = has-work ]; then trap driver_has_work_failed EXIT; else trap answer_or_error EXIT; fi ;;
-    review-check | test-result | merge | enqueue-plan) trap answer_or_error EXIT ;;
+    review-check | review-decision | test-result | merge | enqueue-plan) trap answer_or_error EXIT ;;
     *) trap - EXIT ;;
 esac
 case "$command" in
@@ -2806,8 +2853,9 @@ case "$command" in
     after-merge-done) cmd_after_merge_done "${@:2}" ;;
     sync-open) cmd_sync_open ;;
     review-check) cmd_review_check "${2:-}" "${3:-}" "${4:-}" ;;
+    review-decision) cmd_review_decision "${@:2}" ;;
     test-result) cmd_test_result "${2:-}" ;;
     merge) cmd_merge "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" ;;
     autopilot) cmd_autopilot "${@:2}" ;;
-    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|salvage|block|release|merge-lock|sync-main|review-check|test-result|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
+    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|salvage|block|release|merge-lock|sync-main|review-check|review-decision|test-result|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
 esac

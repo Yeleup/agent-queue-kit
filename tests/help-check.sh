@@ -4,7 +4,8 @@
 # runs, or one on PATH), systemctl, notify-send, docker or codex call, no lock, link, label, config or cache file — with
 # -h or --help in any position, in a project and outside any git checkout; the help of enqueue says
 # how a dependency is given, the help of enqueue-plan its options, the fields of a plan and its exit codes, the help of
-# install both skills it links, of autopilot its subcommands (limits too) and the comments they write, of list and claim
+# install both skills it links, of autopilot its subcommands (limits too) and the comments they write, of review-decision
+# its comment and the command the autopilot posts it with instead, of list and claim
 # the holds of the limits of an MVP, of enqueue-plan the limit total, of review-doc each of its
 # options (--dir too) and Orca's browser it views mock-ups in (no npx, python3 or headless browser any more), of
 # review-app its options, the stand, Orca's browser and its codes, of autopilot the subcommands of the acceptance, the
@@ -198,6 +199,8 @@ help_is merge-lock merge-lock acquire someone --help
 help_is merge-lock merge-lock acquire someone 60 -h
 help_is merge-lock merge-lock release someone --help
 help_is review-check review-check "$T/review.json" "$SHA" --help
+help_is review-decision review-decision 5 "$T/body.md" --help
+help_is review-decision review-decision 5 - -h
 help_is test-result test-result "$SHA" -h
 help_is merge merge someone 5 "$SHA" "$T/review.json" "$T/body.md" --help
 help_is sync-main sync-main someone --help
@@ -338,6 +341,12 @@ for want in agent:split "🤖 Отложено до"; do
     check "the help of has-work names «$want»" contains "${HELP[has-work]}" "$want"
 done
 check "the help of owner names the field split" contains "${HELP[owner]}" "{owner, pending, previous, blocked, split, in_progress, events}"
+
+echo "# the help of review-decision names its comment, its answer and the autopilot's own command"
+for want in "🤖 Решение по #<issue>: ревью" "**Вопрос:**, **Решение:** и **Обоснование:**" "раунды 1–3, Fable один раз, раунды 4–6" \
+    "autopilot decide <issue> review" "JSON {issue, posted, present}" "второй раз не пишет" "в задачу «MVP» не пишет" "сбой gh или jq"; do
+    check "the help of review-decision names «$want»" contains "${HELP[review-decision]}" "$want"
+done
 
 echo "# the help of review-doc names each of its options"
 for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \

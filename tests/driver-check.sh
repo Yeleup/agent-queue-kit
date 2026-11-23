@@ -20,7 +20,8 @@
 # the pull request, the closing comment): no later write, and once switched on again each item exactly once; a valid answer longer than one argument takes; a failure of
 # gh or git where a command read it inside an argument before (the last read of the task in divide, its second read in
 # parts, the git common dir of the lease) is an error, never «closed», «refused» or «free»; the daily summary (merged,
-# in progress, blocked with the question, Fable's decisions, what is left per stage, the limits), posted once a day,
+# in progress, blocked with the question, Fable's decisions of the log — not one posted in a task alone, as review-decision
+# posts it —, what is left per stage, the limits), posted once a day,
 # not after the autopilot was switched off meanwhile; the command of the driver's automation; the acceptance — the
 # driver's worktree at a freshly fetched origin/<base> prepared by autopilot.app.setup (a fresh one each time, a failing
 # setup named, --remove; no GitHub call), `autopilot acceptance` (the running step, its outcome, the rounds of the cycle,
@@ -820,6 +821,8 @@ add_comment 46 owner '🤖 Стоит метка `agent:blocked` — по зад
 add_comment 41 owner $'🤖 Решение по #43: вопрос\n\n**Вопрос:** …'
 add_comment 41 owner $'🤖 Решение по #45: пакет\n\n**Вопрос:** …' "$(ago 30)"
 set_field 42 ".closedAt = \"$(ago 3)\""
+# A decision on the review posted in the task itself (review-decision, the autopilot off then) is no decision of the log.
+add_comment 43 owner $'🤖 Решение по #43: ревью\n\n**Вопрос:** …\n\nРешил Fable (effort max) после третьего раунда ревью; раунды 4–6 идут по этому решению.'
 add_comment 43 owner '🤖 Взял в работу (orca:term_b). Ветка: `agent/issue-43`.'
 jq -n --arg at "$(ago 2)" '[{number: 60, state: "closed", merged_at: $at, updated_at: $at, head: {ref: "agent/issue-42"}, base: {ref: "master"}}]' >"$FAKE/pulls.json"
 : >"$FAKE/calls"
@@ -834,6 +837,8 @@ for want in "🤖 Сводка автопилота MVP #41 — " "**Влито:
 done
 check "the summary leaves out the later note about the label and the decision of the day before" \
     eval 'not contains "$SUMMARY" "Стоит метка" && not contains "$SUMMARY" "по #45"'
+check "the summary leaves out the decision «🤖 Решение по #43: ревью» posted in the task, not in the log" \
+    not contains "$SUMMARY" "(ревью)"
 run_aq autopilot summary 41
 same '0 false 1' "$CODE $(jq -r .posted <<<"$OUT") $(grep -c '^issue comment 41' "$FAKE/calls")" "summary again the same day: not posted twice"
 check "… it names when the next one is due" eval '[ "$(jq -r .next <<<"$OUT")" != null ]'

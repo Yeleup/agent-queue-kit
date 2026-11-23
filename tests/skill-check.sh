@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Check of the skills, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
-# them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists; a
+# them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists; the
+# review of every task, under the autopilot or not, runs rounds 1–3, Fable once — asked as SKILL.md step 5 says, the one
+# place both modes use, its decision posted by review-decision or, under the autopilot, autopilot decide —, rounds 4–6
+# and then a block (under the autopilot a split), the extra minor/nit round of the old normal mode gone; a
 # task under the autopilot of an MVP goes to references/autopilot.md before every block (Fable with effort max asked by
 # the coordinator only, as a new sub-agent; a part never split again; a task started anew twice — new attempts and
 # takeovers, the comments lib/queue.sh counts — blocked with the history of its attempts; worktrees kept for the
@@ -383,10 +386,14 @@ check "SKILL.md step 9 blocks on a choice of technology the docs do not fix" \
 for want in "| a question the issue and docs cannot answer (step 2, a worker's question), a choice of technology they do not fix included | Fable decides (\`question\`, below)." \
     "- A choice of technology the plan did not fix (SKILL step 2 — what a screen or a part of the application is built on: an installed package, another installed one, or the project's own code; whether a stock part of an installed package is kept, replaced or removed) is a \`question\` for Fable like any other, never settled by you" \
     "The task texts get Fable's decision as \`decide\` logged it, never a choice of your own." \
-    "Found by a review — in any round, rounds 4–6 included, and whatever its verdict — it is a \`question\` of its own first (SKILL step 4), with the limits of every \`question\` — the \`owner_only\` rule, looping —, never a part of the \`review\` decision, which covers only the findings left: «Fable is not asked again» below is about \`review\` only." \
-    "a finding that is a choice of technology the docs do not fix is not one of them: it went to Fable as a \`question\` first (SKILL step 4). No finding left: Fable is not asked about the review and there is no \`review\` decision — skip 2, and rounds 4–6 review the change against the recorded \`question\`." \
-    "Fable is not asked again, not even about new findings of rounds 4–6. That is the \`review\` decision: a choice of technology found in these rounds is a \`question\` of its own (above)."; do
+    "Found by a review — in any round, rounds 4–6 included, and whatever its verdict — it is a \`question\` of its own first (SKILL step 4), with the limits of every \`question\` — the \`owner_only\` rule, looping —, never a part of the \`review\` decision, which covers only the findings left (SKILL step 5)."; do
     check "references/autopilot.md says «$want»" grep -qF -- "$want" "$KIT_ROOT/skill/agent-queue/references/autopilot.md"
+done
+# The review decision of step 5 — in every task since #39, the one place of both modes — leaves out a choice of
+# technology: none left, no review decision; Fable is not asked about the review again, a choice of technology is step 4's.
+for want in "A finding that is a choice of technology is not one of them: it went to step 9 first (step 4). None left → Fable is not asked about the review and there is no review decision: rounds 4–6 review the change against the decision on that choice." \
+    "Fable is not asked about the review again, not even about new findings of rounds 4–6; a choice of technology found in these rounds goes to step 9 first, as in every round (step 4)."; do
+    check "SKILL.md step 5 says «$want»" contains "$COORD5" "$want"
 done
 # docs/autopilot.md and README say the same (their paragraphs wrapped: read as one line).
 DOCS_START="$(flat_of "$KIT_ROOT/docs/autopilot.md" '^## Навык старта$' '^## ')"
@@ -979,16 +986,15 @@ echo "# the autopilot of an MVP: SKILL.md hands every block of such a task to re
 AUTOPILOT="$KIT_ROOT/skill/agent-queue/references/autopilot.md"
 check "references/autopilot.md exists" [ -f "$AUTOPILOT" ]
 for want in '**Autopilot first.** When the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` right before blocking' \
-    'The one exception: under the autopilot you ask Claude Fable 5.1 with effort `max` yourself' \
+    'The one exception: you ask Claude Fable 5.1 with effort `max` yourself — after review round 3 in every task (step 5) and, under the autopilot, where [references/autopilot.md](references/autopilot.md) says so.' \
     '«Стоит метка `agent:split` — …»' '`agent:blocked`, or `agent:split` when `split` is true'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
-for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session.' \
-    'The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».' \
-    'Only you ask Fable, never a worker.' '«Fable не отвечал: <причина>»' 'Run it right before every decision below, never from an earlier answer' \
+for want in 'Only you ask Fable, never a worker, as SKILL step 5 says («Fable on the review»: the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`, a new sub-agent, never a fork of this session).' \
+    '«Fable не отвечал: <причина>»' 'Run it right before every decision below, never from an earlier answer' \
     'Splitting happens once.' 'Do **not** remove the task'"'"'s worktrees' 'Never merge without the approving review file of Codex' \
     '"$Q" autopilot decide <N> <question|package|review>' '"$Q" autopilot split <N> -' '"$Q" autopilot defer <N>' \
-    'Fable is not asked again, not even about new findings of rounds 4–6.' '`attempts` 0 → one new attempt of the same task' \
+    '`attempts` 0 → one new attempt of the same task' \
     'about an item of `owner_only` → block' '## Looping: a task split once or started anew twice' \
     'when `returns` ≥ 2: block instead (SKILL step 9), with the history of attempts in the comment' \
     '- `returns` ≥ 2 → block with the history of attempts (looping, above).' \
@@ -999,26 +1005,66 @@ done
 TAKEOVER='🤖 Предыдущий координатор молчал'
 check "claim writes «$TAKEOVER …» and autopilot task counts the comments that start with it" \
     eval 'grep -qF -- "--body \"$TAKEOVER больше" "$KIT_ROOT/lib/queue.sh" && grep -qF -- "startswith(\\\"$TAKEOVER\\\")" "$KIT_ROOT/lib/queue.sh"'
-# Step 5: the normal mode keeps its extra minor/nit round 4; under the autopilot Fable comes right after round 3 and the
-# rounds after it are 4–6, one sequence in SKILL.md, the reference and docs/autopilot.md.
+# Step 5: one sequence in every task, under the autopilot or not — rounds 1–3, Fable once, rounds 4–6 — and then a block
+# (under the autopilot a split); the extra minor/nit round 4 of the old normal mode is gone. How to ask Fable is in one
+# place, SKILL.md step 5, and the reference adds only what the autopilot alone decides.
 STEP5="$(awk '/^### 5\. Fix loop/{on=1; next} /^### 6\./{on=0} on' "$SKILL")"
-for want in '- Normal mode (`autopilot` false, or no such line): if round 3 leaves only minor/nit findings, run one more fix round and a review of `git diff <last reviewed SHA>..HEAD` only (round 4); block (step 9)' \
-    '- Under the autopilot (`autopilot` true): no extra minor/nit round. Right after round 3, whatever the severity of its findings, ask Fable once about them, then rounds 4, 5 and 6 (`review-r4` … `review-r6`) run like rounds 1–3' \
-    'When round 3 is not `approve` and the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` first'; do
+for want in 'One sequence in every task, under the autopilot of an MVP or not: rounds 1–3 → Fable once → rounds 4–6.' \
+    '1. Round 3 is not `approve` — critical, major or only minor/nit findings: ask Fable about the findings round 3 left («Fable on the review», below).' \
+    '2. Rounds 4, 5 and 6 run like rounds 1–3 (the review task text of step 4 from round 2 on): first the implementer fixes per Fable'"'"'s answer' \
+    'its task text gives Fable'"'"'s reasoning for every finding Fable said not to fix (step 4). Fable is not asked about the review again, not even about new findings of rounds 4–6;' \
+    '3. Still not `approve` after round 6 → block (step 9): the comment says what was done, which findings remain and what Fable decided about them. Under the autopilot step 9 hands the task over to splitting instead' \
+    'A task resumed after a human unblocked it starts a new count — rounds 1–3, Fable, rounds 4–6 again' \
+    'Within a count Fable is asked once: a coordinator that took the task over or was resumed finds the count'"'"'s decision in the thread («🤖 Решение по #<N>: ревью»' \
+    '**Fable on the review.** Only you ask Fable, never a worker. Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session.' \
+    'The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».' \
+    '> <S>/fable-task.json' 'git -C <worktree> diff origin/<base>...<round 3'"'"'s reviewed SHA> > <S>/fable-diff.patch' \
+    '`review-r1.md` … `review-r3.md` and of the implementer'"'"'s answers to the findings' \
+    'For every finding round 3 left answer in Russian «исправить — и как» or «не исправлять — и почему»' \
+    'answer only «Только владелец: <why>».»' \
+    '`autopilot` true → `"$Q" autopilot decide <N> review <S>/decision-<k>.md`' \
+    'its exit 4 — the autopilot was switched off meanwhile — → the next item' \
+    '- otherwise → `"$Q" review-decision <N> <S>/decision-<k>.md`: it posts «🤖 Решение по #<N>: ревью» with the decision into the task, once' \
+    'Any other exit, of `autopilot task` too → run the same command again; failed again → block (step 9) with the error.' \
+    '3. Fable answers «Только владелец», its run fails, or Fable cannot be asked (no such model or option here) → block (step 9) with the findings round 3 left, and «Fable не отвечал: <причина>» in the comment when it did not answer.'; do
     check "SKILL.md step 5 says «$want»" contains "$STEP5" "$want"
 done
-check "SKILL.md step 5 no longer runs the extra round before Fable under the autopilot" \
-    not contains "$STEP5" "(under the autopilot: Fable and rounds 4–6 instead"
-for want in '## Review after round 3 (step 5)' 'One sequence: rounds 1–3 → Fable → rounds 4–6 → split. The extra minor/nit round 4 of the normal mode' \
-    'Round 3 is not `approve` — critical, major or only minor/nit findings — and `autopilot task` says true: ask Fable now, once per attempt of the task.' \
-    'Rounds 4, 5 and 6 run like rounds 1–3'; do
+for gone in 'minor/nit findings, run one more fix round' '..HEAD` only (round 4)' 'At most **3 review rounds**' 'Normal mode (`autopilot` false' \
+    'no extra minor/nit round' 'When round 3 is not `approve` and the issue body has a line `MVP: #E`'; do
+    check "SKILL.md no longer says «$gone»: the extra minor/nit round of the normal mode is gone" not grep -qF -- "$gone" "$SKILL"
+done
+STEP4="$(awk '/^### 4\. Review/{on=1; next} /^### 5\./{on=0} on' "$SKILL")"
+check "SKILL.md step 4: the review task text of rounds 4–6 gives Fable's reasoning itself" \
+    contains "$STEP4" '- rounds 4–6: for every finding Fable said not to fix (step 5), Fable'"'"'s reasoning itself — the reviewer sees only what its task text holds.'
+STEP9="$(awk '/^### 9\. Block/{on=1; next} on' "$SKILL")"
+check "SKILL.md step 9 blocks after round 6 or when Fable did not decide" \
+    contains "$STEP9" 'review still `changes` after round 6, or Fable not deciding on round 3'"'"'s findings (step 5)'
+check "SKILL.md step 9 no longer says «after the rounds step 5 allows»" not contains "$STEP9" 'after the rounds step 5 allows'
+check "SKILL.md names review-decision among the queue commands" grep -qF '"$Q" review-decision <issue> <file>     # Fable'"'"'s decision on round 3'"'"'s findings into the task (step 5)' "$SKILL"
+check "the comment SKILL.md names, «🤖 Решение по #<N>: ревью», is the one review-decision writes" \
+    grep -qF "printf '🤖 Решение по #%s: ревью\n\n%s\n\n" "$KIT_ROOT/lib/queue.sh"
+for want in '## Review after round 3 (step 5)' \
+    'The rounds are those of SKILL step 5, in every task: rounds 1–3 → Fable → rounds 4–6 (`review-r4` … `review-r6`). The autopilot changes two things only, and `autopilot task`, run right before each, decides them:' \
+    '`autopilot` false, or exit 4 of `decide` → `"$Q" review-decision`, as in every task.' \
+    '2. The end: still not `approve` after round 6 → `autopilot` true: split (a part → block); false: block (step 9), as in every task.' \
+    'a count has one Fable and rounds 4–6 in either mode, and Fable asked in one mode is not asked again in the other.' \
+    '| review still `changes` after round 6 (step 5: rounds 1–3, Fable, rounds 4–6, as in every task) | split |' \
+    'the review → `"$Q" review-decision <N> <S>/decision-<k>.md`, as in every task (SKILL step 5), then rounds 4–6;' \
+    'exit 4 → the autopilot was switched off meanwhile: a question or a package → block, and put Fable'"'"'s answer into the comment as a proposal;' \
+    'Fable on a question or a package, a new attempt, a split — when `returns` ≥ 2: block instead' \
+    'Fable on the review after round 3 replaces no block — every task asks it (SKILL step 5) —, so `returns` does not stop it'; do
     check "references/autopilot.md says «$want»" grep -qF -- "$want" "$AUTOPILOT"
 done
-check "references/autopilot.md no longer asks Fable «where step 5 would block» (after the extra round)" \
-    not grep -qF 'Where step 5 would block' "$AUTOPILOT"
-check "docs/autopilot.md: Fable right after round 3, then rounds 4–6, no extra minor/nit round" \
-    eval 'grep -qF "Порядок один: раунды 1–3, сразу после" "$KIT_ROOT/docs/autopilot.md" \
-        && grep -qF "Дополнительного четвёртого раунда по minor/nit, как в обычном режиме, нет." "$KIT_ROOT/docs/autopilot.md"'
+for gone in 'extra minor/nit' 'the normal mode allows no more rounds' 'the three rounds after it are 5–7' 'Fable on a question, a package or the review' \
+    'Where step 5 would block' 'Use the Agent tool with'; do
+    check "references/autopilot.md no longer says «$gone»" not grep -qF -- "$gone" "$AUTOPILOT"
+done
+check "docs/autopilot.md: the same rounds in every task, after round 6 a split under the autopilot, no extra minor/nit round" \
+    eval 'grep -qF "| ревью \`changes\` после шестого раунда (шаг 5) | на деление." "$KIT_ROOT/docs/autopilot.md" \
+        && grep -qF "Порядок один, и с 23.11.2026 — в каждой" "$KIT_ROOT/docs/autopilot.md" \
+        && not grep -qF "Дополнительного четвёртого раунда по minor/nit, как в обычном режиме, нет." "$KIT_ROOT/docs/autopilot.md"'
+check "README records the owner's decision of 23.11.2026 and no longer names the extra round" \
+    eval 'grep -qF "Приняты 23.11.2026 (#39, ревью задачи очереди" "$KIT_ROOT/README.md" && not grep -qF "дополнительного четвёртого раунда по minor/nit обычного режима" "$KIT_ROOT/README.md"'
 # The comments the reference makes the coordinator write are the ones lib/queue.sh reads.
 NEW_ATTEMPT='🤖 Новая попытка'
 check "the reference makes the coordinator write «$NEW_ATTEMPT (<owner>): …»" grep -qF -- "--body \"$NEW_ATTEMPT (<owner>): " "$AUTOPILOT"
