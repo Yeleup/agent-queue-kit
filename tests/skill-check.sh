@@ -1284,9 +1284,11 @@ FABLE_RECORD='`subagent_type: general-purpose`; подагент в тот де�
 # next. Counts are not told from versions: «Ask Fable 3 questions» is a finding too, so the kit's texts never write a
 # number right after «Fable». «Fable's» and «fable-task» are none, nor the two service fragments below.
 FABLE_VERSION='[^[:alnum:]]fable[[:punct:][:space:]]*((v|version)[[:punct:][:space:]]*)?[0-9]'
-# The two service fragments taken out before the search, exactly as written: the label of the driver's daily summary
+# The two service fragments cut out before the search, exactly as written: the label of the driver's daily summary
 # «**Решения Fable:** 2» (a count after it) and the expression of the pattern `Fable [0-9]+(\.[0-9]+)*` in lib/queue.sh
-# that knows an earlier kit's decision.
+# that knows an earlier kit's decision. Each is replaced by the byte \001 — no letter, digit, punctuation or
+# whitespace —, not removed: it ends a run on both sides, so the text around it is never glued together («Fable.
+# **Решения Fable:** 2» is no finding, «`legacyFable [0-9]+`**Fable 5.1**» is one), and line breaks stay where they were.
 FABLE_SERVICE_LABEL='Решения Fable:'
 FABLE_SERVICE_PATTERN='Fable [0-9]+'
 # Unicode marks are matched as their UTF-8 bytes and the search runs in the C locale, so it is the same in any locale
@@ -1303,7 +1305,7 @@ FABLE_ZERO_WIDTH=$'\342\200\213|\342\200\214|\342\200\215|\342\201\240|\357\273\
 # fable_versions <file>: «<file>:<line>:<text>» for every line where a version of Fable (FABLE_VERSION) starts. Markdown
 # marks are dropped first — «`», «*», «~», and «_» at the edge of a word («`Fable` 5.1», «**Fable** 5.1», «_Fable_
 # 5.1») —, then the whole file is searched at once, so a version after a line break is found as well. The two service
-# fragments are taken out first; in docs/autopilot.md the dated record too.
+# fragments are cut out first; in docs/autopilot.md the dated record is dropped too.
 fable_versions() {
     local record=""
     [ "$1" != "$KIT_ROOT/docs/autopilot.md" ] || record="$FABLE_RECORD"
@@ -1312,16 +1314,16 @@ fable_versions() {
         | LC_ALL=C awk -v re="$FABLE_VERSION" -v spaces="$FABLE_SPACES" -v dashes="$FABLE_DASHES" \
             -v quotes="$FABLE_QUOTES" -v zero="$FABLE_ZERO_WIDTH" -v label="$FABLE_SERVICE_LABEL" \
             -v pattern="$FABLE_SERVICE_PATTERN" -v name="${1#"$KIT_ROOT/"}" '
-            # drop <s> <fragment>: <s> without any occurrence of the fixed string <fragment>.
-            function drop(s, f,   i, out) {
+            # cut <s> <fragment>: <s> with every occurrence of the fixed string <fragment> replaced by the byte \001.
+            function cut(s, f,   i, out) {
                 out = ""
-                while ((i = index(s, f)) > 0) { out = out substr(s, 1, i - 1); s = substr(s, i + length(f)) }
+                while ((i = index(s, f)) > 0) { out = out substr(s, 1, i - 1) "\001"; s = substr(s, i + length(f)) }
                 return out s
             }
             { line[NR] = $0; text = text "\n" $0 }
             END {
                 gsub(zero, "", text); gsub(spaces, " ", text); gsub(dashes, "-", text); gsub(quotes, "\"", text)
-                text = drop(drop(text, label), pattern); low = tolower(text "\n"); done = 0; last = 0
+                text = cut(cut(text, label), pattern); low = tolower(text "\n"); done = 0; last = 0
                 while (match(substr(low, done + 1), re)) {
                     head = substr(low, 1, done + RSTART); n = gsub(/\n/, "", head)
                     if (n != last) print name ":" n ":" line[n]
@@ -1351,6 +1353,15 @@ printf '%s\n' "Fable's answer (next point)" 'Agent tool with `model: fable` and 
     'сейчас это Fable (решение от 23.11.2026)' $'Fable\342\200\231s 2 answers' "$FABLE_RECORD" >"$T/fable-names.md"
 same "13" "$(fable_versions "$T/fable-names.md" | cut -d: -f2 | paste -sd ' ')" \
     "no finding for the name without a number after it, as the kit writes it (the two service fragments — the label of the daily summary, the pattern of lib/queue.sh —, a word after the bracket, an apostrophe); the dated record counts outside docs/autopilot.md"
+printf '%s\n' '**Решения Fable:** 2 — по #43 (вопрос).' 'the pattern `legacyFable [0-9]+`**Fable 5.1**' \
+    '`labelРешения Fable:`**Fable 5.2**' 'test("^Решил Claude Fable [0-9]+(\\.[0-9]+)*$")' \
+    '**Решения Fable:** 2, по решению Fable 5.3' >"$T/fable-service-found.md"
+same "2 3 5" "$(fable_versions "$T/fable-service-found.md" | cut -d: -f2 | paste -sd ' ')" \
+    "a version right next to a service fragment is found (the fragment is never glued to the word before it), and so is the version of another «Fable» after the label on the same line; the lines of the findings are right"
+printf '%s\n' 'Модель для разбора — Fable. **Решения Fable:** 2 — по #43 (вопрос).' 'Claude Fable: `Fable [0-9]+` (2 forms)' \
+    >"$T/fable-service-count.md"
+same "" "$(fable_versions "$T/fable-service-count.md")" \
+    "no finding for the summary count after an earlier «Fable» on the same line, nor for a number after the pattern of lib/queue.sh there (the fragment is never glued to the text after it)"
 check "docs/autopilot.md keeps the dated record of the check of 02.11.2026 once, a record, not a rule" \
     eval '[ "$(grep -cxF -- "$FABLE_RECORD" "$KIT_ROOT/docs/autopilot.md")" = 1 ] && grep -qF "Запись о проверке, а не правило: доступность проверена 02.11.2026" "$KIT_ROOT/docs/autopilot.md"'
 mapfile -t fable_files < <(find "$KIT_ROOT/templates" "$KIT_ROOT/skill" "$KIT_ROOT/lib" "$KIT_ROOT/docs" "$KIT_ROOT/bin" -type f | sort)
