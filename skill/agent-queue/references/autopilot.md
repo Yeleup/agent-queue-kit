@@ -1,6 +1,6 @@
 # Autopilot of an MVP (coordinator)
 
-A task of an MVP plan has the line `MVP: #E` in its body; #E is the project's «MVP» issue. While #E is open and has the label `agent:autopilot`, the owner has handed the MVP to the autopilot: where SKILL step 9 would block the task, you decide yourself — with Claude Fable 5.1 — or hand the task over to splitting. Everything else in SKILL.md stays as it is. The whole autopilot: `docs/autopilot.md` of agent-queue-kit.
+A task of an MVP plan has the line `MVP: #E` in its body; #E is the project's «MVP» issue. While #E is open and has the label `agent:autopilot`, the owner has handed the MVP to the autopilot: where SKILL step 9 would block the task, you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — or hand the task over to splitting. Everything else in SKILL.md stays as it is. The whole autopilot: `docs/autopilot.md` of agent-queue-kit.
 
 ## Is the task under the autopilot?
 
@@ -49,7 +49,7 @@ The autopilot takes a task apart at most this far: a task that was already split
 
 ## Asking Fable
 
-Only you ask Fable, never a worker. Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session. The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».
+Only you ask Fable, never a worker. Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model. The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».
 
 Save its inputs in `S` and name the files in the prompt (shell variables do not survive between tool calls):
 

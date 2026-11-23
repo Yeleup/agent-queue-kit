@@ -716,15 +716,16 @@ divide_allowed() {
     driver_task_require "$info" open "$2"
 }
 
-# divide_comment <N> <issue> <text> <before what>: divide_allowed, then the text as a comment of <issue>, once
-# (comment_once); COMMENTED := posted|present. Every comment of divide gets its own check. In the shell of the command.
+# divide_comment <N> <issue> <text> <before what> [decision]: divide_allowed, then the text as a comment of <issue>, once
+# (comment_once, with «decision» for the decision of the split); COMMENTED := posted|present. Every comment of divide
+# gets its own check. In the shell of the command.
 COMMENTED=""
 divide_comment() {
     local tmp
     divide_allowed "$1" "$4"
     tmp="$(mktemp)"
     printf '%s\n' "$3" >"$tmp"
-    COMMENTED="$(comment_once "$2" "$tmp")"
+    COMMENTED="$(comment_once "$2" "$tmp" "${5:-}")"
     rm -f "$tmp"
 }
 
@@ -912,9 +913,9 @@ cmd_autopilot_divide() {
          + "**Решение:** разделить на \(.plan.tasks | length) части, которые вместе заново покрывают весь её объём: \($links). Задача #\($n) закрывается, зависевшие от неё задачи ждут части.\n"
          + "**Обоснование:** \(.reasoning | sub("\\s+$"; ""))"' <<<"$saved")"
     text="$(decision_text "$number" "$mvp" деление "$body")"
-    divide_comment "$number" "$mvp" "$text" "the decision «🤖 Решение по #$number: деление» in the log #$mvp"
+    divide_comment "$number" "$mvp" "$text" "the decision «🤖 Решение по #$number: деление» in the log #$mvp" decision
     in_log="$COMMENTED"
-    divide_comment "$number" "$number" "$text" "the decision «🤖 Решение по #$number: деление» in #$number"
+    divide_comment "$number" "$number" "$text" "the decision «🤖 Решение по #$number: деление» in #$number" decision
     decision="$(decision_json "$number" "$mvp" "$in_log" "$COMMENTED")"
 
     # 4. The tasks that depended on #N wait for its parts (while #N is open they wait anyway).

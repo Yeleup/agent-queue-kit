@@ -3,7 +3,11 @@
 # keeps the issues, comments and labels of the repository in files: `autopilot task` reads whether a task is under the
 # autopilot (a line «MVP: #E», #E an open MVP issue of the owner with agent:autopilot; removing the label turns it off at
 # once), its part line «Часть #N», its packages, the owner-only list of its MVP and the new attempts, and changes nothing;
-# `autopilot decide` posts the same decision «🤖 Решение по #N: …» into the decision log and the task, once each;
+# `autopilot decide` posts the same decision «🤖 Решение по #N: …», its last line without a version of Fable, into the
+# decision log and the task, once each (one an earlier kit posted — every line the same but the last, the whole service
+# line with a numeric version of Fable — is the same; a quote of that line in the reasoning, another reasoning, kind or
+# MVP, and the reason of a split are compared exactly; an empty comment, one of blanks, one without a body and a single
+# line never stop the scan of decide or split);
 # `autopilot split` hands a task over to splitting (agent:split, created on first need, instead of agent:in-progress)
 # and refuses a part of a split task; `autopilot defer` releases a task and defers it for an hour; every one of them
 # refuses (exit 4, nothing written) a task that is not under the autopilot; claim and has-work never take a task with
@@ -118,8 +122,8 @@ case "$sub" in
         n="${n%%/*}"
         issue="$(issue_of "$n")"
         [ -n "$issue" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-        rest_comments="$(jq -c '[.comments | to_entries[] | {id: (.key + 1), user: {login: .value.author.login}, body: .value.body,
-            created_at: .value.createdAt}]' <<<"$issue")"
+        rest_comments="$(jq -c '[.comments | to_entries[] | {id: (.key + 1), user: {login: .value.author.login}}
+            + (if .value | has("body") then {body: .value.body} else {} end) + {created_at: .value.createdAt}]' <<<"$issue")"
         if [ -f "$FAKE/fail-page" ] && [ "$(jq length <<<"$rest_comments")" -gt 100 ]; then
             jq -c '.[:100]' <<<"$rest_comments" | emit
             echo "HTTP 502: Bad Gateway (fake, page 2)" >&2
@@ -334,7 +338,8 @@ same '{"issue":42,"mvp":41,"posted":[41,42],"present":[]}' "$OUT" "decide: poste
 same "$(last_comment 41)" "$(last_comment 42)" "decide: the same text in the log and in the task"
 same "🤖 Решение по #42: пакет" "$(last_comment 41 | head -n 1)" "decide: the first line names the task and the kind"
 check "decide: the body and the last line are there" \
-    eval 'contains "$(last_comment 41)" "**Обоснование:** пакета нет в задаче" && contains "$(last_comment 41)" "Решил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41."'
+    eval 'contains "$(last_comment 41)" "**Обоснование:** пакета нет в задаче" && [ "$(last_comment 41 | tail -n 1)" = "Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41." ]'
+check "decide: the last line names no version of Fable" eval '! last_comment 41 | grep -qiE "fable[ _.(-]{0,2}v?[0-9]"'
 check "decide: the log first, then the task" \
     eval '[ "$(grep "^issue comment" "$FAKE/calls" | cut -d" " -f3 | paste -sd,)" = "41,42" ]'
 run_aq autopilot decide 42 package "$T/decision.md"
@@ -348,6 +353,94 @@ rm -f "$FAKE/fail"
 run_aq autopilot decide 42 question - <"$T/decision.md"
 same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}' "$CODE $OUT" "the same decide again: only the task gets it"
 same "🤖 Решение по #42: вопрос" "$(last_comment 42 | head -n 1)" "decide question: the kind вопрос"
+world
+# The same decision as an earlier kit posted it, a version of Fable in its last line, in the log only (its decide
+# failed before the task): the decide resumed after the upgrade posts it into the task only.
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}|1' "$CODE $OUT|$(comments_of 41)" \
+    "a decision an earlier kit posted with a version of Fable: the same text, not posted into the log twice"
+same "Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41." "$(last_comment 42 | tail -n 1)" \
+    "the task gets the decision without a version of Fable"
+world
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #40.' "$(cat "$T/decision.md")")"
+add_comment 41 owner "$(printf '🤖 Решение по #42: пакет\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[41,42],"present":[]}|3' "$CODE $OUT|$(comments_of 41)" \
+    "an earlier decision of another MVP or another kind is not the same text: posted"
+world
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable 5 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}|1' "$CODE $OUT|$(comments_of 41)" \
+    "an earlier decision with the version 5 is the same: not posted into the log twice"
+# Each one alone in the log, so that no earlier match hides it: not the same decision, posted.
+not_same=("$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable next (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+    "$(printf '🤖 Решение по #42: вопрос\n\n%s\nи ещё строка\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+    "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.\nИ строка после.' "$(cat "$T/decision.md")")")
+not_same_names=("a word for the version" "another line above the last one" "a line after the service line")
+for i in 0 1 2; do
+    world
+    add_comment 41 owner "${not_same[$i]}"
+    run_aq autopilot decide 42 question "$T/decision.md"
+    same '0 {"issue":42,"mvp":41,"posted":[41,42],"present":[]}|2' "$CODE $OUT|$(comments_of 41)" \
+        "an earlier decision with ${not_same_names[$i]}, alone in the log: not the same, posted"
+done
+# A quote of the service line in the reasoning is the reasoning, never its last line. Two decisions whose quotes differ
+# only in the version are two decisions; a quote in the new format above the old last line does not stop the match.
+quote='Решил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.'
+{ cat "$T/decision.md"; printf 'Цитата прошлого решения:\n%s\n' "${quote/5.1/5.2}"; } >"$T/quote-new.md"
+world
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\nЦитата прошлого решения:\n%s\n\nРешил Claude Fable (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")" "$quote")"
+run_aq autopilot decide 42 question "$T/quote-new.md"
+same '0 {"issue":42,"mvp":41,"posted":[41,42],"present":[]}|2' "$CODE $OUT|$(comments_of 41)" \
+    "a decision whose quote of the service line differs only in the version: another decision, posted"
+{ cat "$T/decision.md"; printf 'Цитата прошлого решения:\n%s\n' "${quote/ 5.1/}"; } >"$T/quote-current.md"
+world
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\nЦитата прошлого решения:\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")" "${quote/ 5.1/}")"
+run_aq autopilot decide 42 question "$T/quote-current.md"
+same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}|1' "$CODE $OUT|$(comments_of 41)" \
+    "the reasoning quotes the line in the new format, the earlier kit's last line has the version: the same, not posted twice"
+# Only a decision is matched so: any other comment, a split's reason here, is compared exactly as before.
+world
+printf 'Причина: ревью не сошлось.\n%s\n' "$quote" >"$T/reason-5.1.md"
+printf 'Причина: ревью не сошлось.\n%s\n' "${quote/5.1/5.2}" >"$T/reason-5.2.md"
+run_aq autopilot split 42 "$T/reason-5.1.md"
+run_aq autopilot split 42 "$T/reason-5.2.md"
+check "a split's reason that differs only in a quoted version of Fable is another reason: posted again (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(comments_of 42)" = 2 ] && contains "$(last_comment 42)" "Fable 5.2 (effort max)"'
+# Comments of the owner that are no decision and no text: an empty one, one of blanks only (CRLF), one without a body
+# (GitHub's REST schema allows it), a single line. Before a matching decision they never stop the scan: decide answers
+# as before, and the decision an earlier kit posted after them is still found.
+odd_comments() { # odd_comments <number>: the four, in this order
+    add_comment "$1" owner ""
+    add_comment "$1" owner $' \r\n\t\r\n'
+    jq --argjson n "$1" 'map(if .number == $n then .comments += [{author: {login: "owner"}, createdAt: "2026-01-01T00:00:00Z"}] else . end)' \
+        "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+    add_comment "$1" owner "Одна строка."
+}
+world
+odd_comments 41
+check "the fake gives the comment without a body in the REST listing without the field" \
+    eval '[ "$(gh api repos/acme/shop/issues/41/comments --jq "[.[] | has(\"body\")] | map(tostring) | join(\",\")")" = "true,true,false,true" ]'
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[41,42],"present":[]}|5' "$CODE $OUT|$(comments_of 41)" \
+    "decide over an empty comment, one of blanks, one without a body and a single line in the log: exit 0, posted"
+world
+odd_comments 41
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+odd_comments 42
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}|5|5' "$CODE $OUT|$(comments_of 41)|$(comments_of 42)" \
+    "the earlier kit's decision after those comments in the log: found, the log not written twice, the task gets it"
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[],"present":[41,42]}|5|5' "$CODE $OUT|$(comments_of 41)|$(comments_of 42)" \
+    "… and decide again: present in both, nothing written"
+world
+odd_comments 42
+run_aq autopilot split 42 "$T/reason-5.1.md"
+run_aq autopilot split 42 "$T/reason-5.1.md"
+check "split over those comments in the task: exit 0, its reason posted once (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(comments_of 42)" = 5 ] && [ "$(labels_of 42)" = agent,agent:split ]'
 world
 : >"$FAKE/calls"
 run_aq autopilot decide 43 question "$T/decision.md"

@@ -11,7 +11,8 @@
 # «MVP: #E» and «Часть #N», the decision «🤖 Решение по #N: деление» in the log and in the task, the dependents waiting
 # for the parts (their other numbers and the rest of the body kept) before the original is closed with links to the
 # parts, its draft pull request closed unmerged with the branch kept, other issues unchanged; a driver resuming after a
-# crash at any of these steps creates no second set of parts and posts no comment twice; a part is never split
+# crash at any of these steps creates no second set of parts and posts no comment twice, also over an empty comment, one
+# of blanks, one without a body and a single line before the decision an earlier kit posted; a part is never split
 # again; the limit total refuses the parts with exit 5 and nothing created, and `autopilot block` hands the MVP issue
 # (or a part) to the owner; a split the owner took back (agent:split removed, agent:blocked, closed) is exit 4 for
 # parts and divide — never «no plan», so a resumed driver ends the step without asking Fable —, also with a saved plan;
@@ -130,8 +131,8 @@ case "$sub" in
         n="${n%%/*}"
         issue="$(issue_of "$n")"
         [ -n "$issue" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-        jq -c '[.comments | to_entries[] | {id: (.key + 1), user: {login: .value.author.login}, body: .value.body,
-            created_at: .value.createdAt}]' <<<"$issue" | emit
+        jq -c '[.comments | to_entries[] | {id: (.key + 1), user: {login: .value.author.login}}
+            + (if .value | has("body") then {body: .value.body} else {} end) + {created_at: .value.createdAt}]' <<<"$issue" | emit
         ;;
     "api repos/acme/shop/issues/"*)
         issue="$(issue_of "${sub##*/}")"
@@ -588,6 +589,40 @@ for crash in '^issue create .*Фильтры' '^issue edit 41 ' '^issue comment 
             [ "$(comments_of 48)" = 1 ] && [ "$(state_of 44)" = CLOSED ] && [ "$(state_of 48)" = CLOSED ] &&
             [ "$(body_of 46 | grep Зависит)" = "Зависит от #50, #51" ]'
 done
+
+echo "# divide over comments that are no decision: an empty one, blanks only, one without a body, a single line"
+# ODD_COMMENTS: the four, as the owner's comments a jq program gets; GitHub's REST schema allows a comment without a body.
+ODD_COMMENTS='[{author: {login: "owner"}, body: "", createdAt: "2026-01-01T00:00:00Z"},
+    {author: {login: "owner"}, body: " \r\n\t\r\n", createdAt: "2026-01-01T00:00:00Z"},
+    {author: {login: "owner"}, createdAt: "2026-01-01T00:00:00Z"},
+    {author: {login: "owner"}, body: "Одна строка.", createdAt: "2026-01-01T00:00:00Z"}]'
+decisions_in() { jq -r --argjson n "$1" '.[] | select(.number == $n) | [.comments[] | (.body // "") | select(startswith("🤖 Решение по #44: деление"))] | length' "$FAKE/issues.json"; }
+world
+bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
+set_field 41 ".comments += $ODD_COMMENTS"
+set_field 44 ".comments += $ODD_COMMENTS"
+run_aq autopilot divide 44
+same '0 {"posted":[41,44],"present":[]} 1 1 CLOSED 11' \
+    "$CODE $(jq -c .decision <<<"$OUT") $(decisions_in 41) $(decisions_in 44) $(state_of 44) $(count_issues)" \
+    "divide over those comments in #41 and #44: exit 0, the decision once in each, #44 closed"
+world
+bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
+printf '^issue comment 44' >"$FAKE/fail"
+run_aq autopilot divide 44
+first="$CODE"
+rm -f "$FAKE/fail"
+# The decision reached the log before the driver died; as an earlier kit wrote it — a version of Fable in its last line —
+# and after those comments.
+set_field 41 ".comments |= (.[:-1] + $ODD_COMMENTS + [.[-1] | .body |= sub(\"Решил Claude Fable \\\\(effort max\\\\)\"; \"Решил Claude Fable 5.1 (effort max)\")])"
+check "the log holds the earlier kit's decision after the four comments" \
+    eval 'last_comment 41 | grep -qxF "Решил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41." && [ "$(decisions_in 41)" = 1 ]'
+run_aq autopilot divide 44
+same '1 0 {"posted":[44],"present":[41]} 1 1 CLOSED 11' \
+    "$first $CODE $(jq -c .decision <<<"$OUT") $(decisions_in 41) $(decisions_in 44) $(state_of 44) $(count_issues)" \
+    "… the resumed divide finds it: not posted into the log twice, the decision in #44, #44 closed, two parts only"
+same "Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41." \
+    "$(jq -r '.[] | select(.number == 44) | [.comments[] | (.body // "") | select(startswith("🤖 Решение по #44: деление"))][0]' "$FAKE/issues.json" | tail -n 1)" \
+    "… #44 gets the decision without a version of Fable"
 
 echo "# a part is never split again; the limit total stops the MVP"
 world
