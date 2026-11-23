@@ -1277,30 +1277,38 @@ check "the kit's CLAUDE.md and AGENTS.md ask Fable after round 3 and allow 6 rou
 echo "# no version of Fable in the kit's rules, skills, lib and docs: the strongest Claude model, currently Fable (23.11.2026)"
 # The one dated record of docs/autopilot.md: what the check of 02.11.2026 saw that day, not a rule.
 FABLE_RECORD='`subagent_type: general-purpose`; подагент в тот день ответил как `claude-fable-5-1`.'
-# A version of Fable: any number right after the name as a whole word, in any case — with nothing between («Fable5»),
-# or only separators: any whitespace, a line break included, «-», «_», «.», «(», «#», «>», and a «v» or «version»
-# («Fable 5.1», «Fable 6.», «claude-fable-5-1», «fable_6», «Fable (v5.1)», «Fable version 5», «Claude Fable» at the end
-# of a line and «5.1» on the next). Counts are not told from versions: «Ask Fable 3 questions» is a finding too, so the
-# kit's texts never write a number right after «Fable». «Fable: 3», «Fable's», «fable-task» and «Fable [0-9]» are none.
-FABLE_VERSION='[^[:alnum:]]fable[-_.([:space:]#>]*((v|version)[-_.([:space:]#>]*)?[0-9]'
-# Unicode spaces are spaces too — no-break U+00A0, U+2000–U+200A, narrow no-break U+202F, U+205F, ideographic U+3000 —
-# and zero-width characters (U+200B–U+200D, U+2060, U+FEFF) are dropped: as UTF-8 bytes, the same in any locale.
+# A version of Fable: a number after the name as a whole word, in any case, with nothing between («Fable5») or only
+# whitespace and punctuation — a line break included, and every ASCII punctuation mark but two: «:» (the daily summary
+# «**Решения Fable:** 2») and «[» (the pattern `Fable [0-9]+` in lib/queue.sh that knows an earlier kit's decision) —,
+# also with a «v» or «version» before the number: «Fable 5.1», «Use Fable 6.», «claude-fable-5-1», «fable_6», «Fable
+# (v5.1)», «Fable/5.1», «Fable, 5.1», «Fable version 5», «Claude Fable» at the end of a line and «5.1» on the next.
+# Counts are not told from versions: «Ask Fable 3 questions» is a finding too, so the kit's texts never write a number
+# right after «Fable». «Fable's», «fable-task», «Fable: 3» and «Fable [0-9]» are none.
+FABLE_VERSION='[^[:alnum:]]fable[[:punct:][:space:]]*((v|version)[[:punct:][:space:]]*)?[0-9]'
+# Unicode marks are matched as their UTF-8 bytes and the search runs in the C locale, so it is the same in any locale
+# and awk: spaces — no-break U+00A0, U+2000–U+200A, narrow no-break U+202F, U+205F, ideographic U+3000 — become « »,
+# dashes and the minus sign (U+2010–U+2015, U+2212) «-», quotes («», “”„, ‘’) «"», and zero-width characters (U+200B–
+# U+200D, U+2060, U+FEFF) are dropped; any other non-ASCII character ends the run like a letter.
 FABLE_SPACES=$'\302\240|\342\200\200|\342\200\201|\342\200\202|\342\200\203|\342\200\204|\342\200\205|\342\200\206'
 FABLE_SPACES+=$'|\342\200\207|\342\200\210|\342\200\211|\342\200\212|\342\200\257|\342\201\237|\343\200\200'
+FABLE_DASHES=$'\342\200\220|\342\200\221|\342\200\222|\342\200\223|\342\200\224|\342\200\225|\342\210\222'
+FABLE_QUOTES=$'\302\253|\302\273|\342\200\234|\342\200\235|\342\200\236|\342\200\230|\342\200\231'
 FABLE_ZERO_WIDTH=$'\342\200\213|\342\200\214|\342\200\215|\342\201\240|\357\273\277'
 # fable_versions <file>: «<file>:<line>:<text>» for every line where a version of Fable (FABLE_VERSION) starts. Markdown
 # marks are dropped first — «`», «*», «~», and «_» at the edge of a word («`Fable` 5.1», «**Fable** 5.1», «_Fable_
-# 5.1») —, then the whole file is searched at once, so a version after a line break is found as well. In
-# docs/autopilot.md the dated record is left out.
+# 5.1») —, then the whole file is searched at once, so a version after a line break is found as well; «:» and «[» are
+# turned into a mark that is no punctuation, so they end the run. In docs/autopilot.md the dated record is left out.
 fable_versions() {
     local record=""
     [ "$1" != "$KIT_ROOT/docs/autopilot.md" ] || record="$FABLE_RECORD"
-    awk -v record="$record" '{ print (record != "" && $0 == record ? "" : $0) }' "$1" \
-        | sed -E 's/[`*~]//g; s/(^|[^[:alnum:]_])_+/\1/g; s/_+([^[:alnum:]_]|$)/\1/g' \
-        | awk -v re="$FABLE_VERSION" -v spaces="$FABLE_SPACES" -v zero="$FABLE_ZERO_WIDTH" -v name="${1#"$KIT_ROOT/"}" '
+    LC_ALL=C awk -v record="$record" '{ print (record != "" && $0 == record ? "" : $0) }' "$1" \
+        | LC_ALL=C sed -E 's/[`*~]//g; s/(^|[^[:alnum:]_])_+/\1/g; s/_+([^[:alnum:]_]|$)/\1/g' \
+        | LC_ALL=C awk -v re="$FABLE_VERSION" -v spaces="$FABLE_SPACES" -v dashes="$FABLE_DASHES" \
+            -v quotes="$FABLE_QUOTES" -v zero="$FABLE_ZERO_WIDTH" -v name="${1#"$KIT_ROOT/"}" '
             { line[NR] = $0; text = text "\n" $0 }
             END {
-                gsub(zero, "", text); gsub(spaces, " ", text); low = tolower(text "\n"); done = 0; last = 0
+                gsub(zero, "", text); gsub(spaces, " ", text); gsub(dashes, "-", text); gsub(quotes, "\"", text)
+                low = tolower(text "\n"); gsub(/:/, "\001", low); gsub(/\[/, "\001", low); done = 0; last = 0
                 while (match(substr(low, done + 1), re)) {
                     head = substr(low, 1, done + RSTART); n = gsub(/\n/, "", head)
                     if (n != last) print name ":" n ":" line[n]
@@ -1313,18 +1321,21 @@ printf '%s\n' 'ask Claude Fable 5.1 with effort max' 'Fable5 here' 'the id claud
     'Use Fable 6.' $'a tab: Fable\t5.1' 'Ask Claude Fable 3 questions about the plan.' 'Ask Fable 3 questions about the plan.' \
     'Fable version 5, ~~Fable~~ 5 and Fable-v5.1' $'no-break: Fable\302\2405.1, narrow: Fable\342\200\2575.2' $'zero width: Fable\342\200\2135' \
     'a line that ends with Claude Fable' '5.1 on the next line' 'a comment that ends with Fable' '#   (5.3) indented' \
-    '- a list item: Claude Fable' '  5 continues it' 'a line that ends with Fable' '3. the next list item' >"$T/fable-forms.md"
-same "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 19 21 23" "$(fable_versions "$T/fable-forms.md" | cut -d: -f2 | paste -sd ' ')" \
-    "the check finds a number right after «Fable», a count too: at the end of a sentence, after a tab or a no-break space, Markdown around the name, a line broken after it"
-same "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 19 21 23" "$(LC_ALL=C fable_versions "$T/fable-forms.md" | cut -d: -f2 | paste -sd ' ')" \
+    '- a list item: Claude Fable' '  5 continues it' 'a line that ends with Fable' '3. the next list item' \
+    'Fable/5.1, Fable@5 and fable=6' 'Fable, 5.1' $'an em dash: Fable \342\200\224 5.1' $'\302\253Fable\302\273 5.1 in quotes' \
+    'the model (Claude Fable) 5.1' 'Fable; v. 6' >"$T/fable-forms.md"
+fable_all="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 19 21 23 25 26 27 28 29 30"
+same "$fable_all" "$(fable_versions "$T/fable-forms.md" | cut -d: -f2 | paste -sd ' ')" \
+    "the check finds a number right after «Fable», a count too: at the end of a sentence, after a tab or a no-break space, after any punctuation but «:» and «[», a dash or quotes, Markdown around the name, a line broken after it"
+same "$fable_all" "$(LC_ALL=C fable_versions "$T/fable-forms.md" | cut -d: -f2 | paste -sd ' ')" \
     "… the same in the C locale"
 printf '%s\n' "Fable's answer (next point)" 'Agent tool with `model: fable` and `effort: max`' 'Fable: 3 rounds, then 4–6' \
     '**Решения Fable:** 2 — по #43 (вопрос), по #44 (деление).' 'Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41.' \
     'a name without a version means the latest Fable model.' 'files `fable-task-<N>.json` and `fable-diff.patch`' \
     'the review asks Fable' 'and then decides.' 'unfable5 is not the name' 'test("^Решил Claude Fable [0-9]+(\\.[0-9]+)*$")' \
-    "$FABLE_RECORD" >"$T/fable-names.md"
-same "12" "$(fable_versions "$T/fable-names.md" | cut -d: -f2 | paste -sd ' ')" \
-    "no finding for the name without a number after it, as the kit writes it (the daily summary, a pattern); the dated record counts outside docs/autopilot.md"
+    'сейчас это Fable (решение от 23.11.2026)' $'Fable\342\200\231s 2 answers' "$FABLE_RECORD" >"$T/fable-names.md"
+same "14" "$(fable_versions "$T/fable-names.md" | cut -d: -f2 | paste -sd ' ')" \
+    "no finding for the name without a number after it, as the kit writes it (the daily summary after «:», a pattern after «[», a word after the bracket, an apostrophe); the dated record counts outside docs/autopilot.md"
 check "docs/autopilot.md keeps the dated record of the check of 02.11.2026 once, a record, not a rule" \
     eval '[ "$(grep -cxF -- "$FABLE_RECORD" "$KIT_ROOT/docs/autopilot.md")" = 1 ] && grep -qF "Запись о проверке, а не правило: доступность проверена 02.11.2026" "$KIT_ROOT/docs/autopilot.md"'
 mapfile -t fable_files < <(find "$KIT_ROOT/templates" "$KIT_ROOT/skill" "$KIT_ROOT/lib" "$KIT_ROOT/docs" "$KIT_ROOT/bin" -type f | sort)
