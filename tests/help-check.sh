@@ -344,7 +344,8 @@ check "the help of owner names the field split" contains "${HELP[owner]}" "{owne
 
 echo "# the help of review-decision names its comment, its answer and the autopilot's own command"
 for want in "🤖 Решение по #<issue>: ревью" "**Вопрос:**, **Решение:** и **Обоснование:**" "раунды 1–3, Fable один раз, раунды 4–6" \
-    "autopilot decide <issue> review" "JSON {issue, posted, present}" "второй раз не пишет" "в задачу «MVP» не пишет" "сбой gh или jq"; do
+    "autopilot decide <issue> review" "JSON {issue, posted, present}" "второй раз не пишет" "в задачу «MVP» не пишет" "сбой gh или jq" \
+    "«**Раунд 3:** ревью \`<SHA>\`, Fable спрошен <время>»" "метка agent," "не agent:mvp" "это задача «MVP»"; do
     check "the help of review-decision names «$want»" contains "${HELP[review-decision]}" "$want"
 done
 

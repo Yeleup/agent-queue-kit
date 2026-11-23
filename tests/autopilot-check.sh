@@ -6,8 +6,11 @@
 # `autopilot decide` posts the same decision «🤖 Решение по #N: …» into the decision log and the task, once each;
 # `review-decision` posts Fable's decision on the review after round 3 («🤖 Решение по #N: ревью», its own last line)
 # into the task alone — never into an MVP issue, which it does not even read: of a normal task, of one under the
-# autopilot, after `autopilot decide … review` refused (exit 4) —, once, refuses a decision without its parts and an
-# issue that is no queue issue (missing, a pull request, someone else's), and every failure of gh or jq is exit 1;
+# autopilot, after `autopilot decide … review` refused (exit 4) —, once within a count of rounds (the same file again:
+# present), and the same answer of another count — another first line «**Раунд 3:** …» — again, as autopilot decide
+# does; it refuses a decision without its parts and an issue that is no queue issue (missing, a pull request, someone
+# else's, one without the label agent, an MVP issue with or without the autopilot: nothing written), and every
+# failure of gh or jq is exit 1;
 # `autopilot split` hands a task over to splitting (agent:split, created on first need, instead of agent:in-progress)
 # and refuses a part of a split task; `autopilot defer` releases a task and defers it for an hour; every one of them
 # refuses (exit 4, nothing written) a task that is not under the autopilot; claim and has-work never take a task with
@@ -372,6 +375,7 @@ same 1 "$CODE" "a missing body file: exit 1"
 
 echo "# review-decision: Fable's decision on the review after round 3 in the task itself, never in an MVP's log"
 cat >"$T/review-decision.md" <<'EOF'
+**Раунд 3:** ревью `1111111111111111111111111111111111111111`, Fable спрошен 2026-01-01T10:00:00Z
 **Вопрос:** замечания третьего раунда: 1) major — нет проверки пустого списка заказов; 2) nit — имя переменной.
 **Решение:** 1) исправить — и как: вернуть пустой ответ до запроса; 2) не исправлять — имя принято в модуле.
 **Обоснование:** пустой список ломает страницу; имя переменной — стиль соседнего кода.
@@ -388,10 +392,13 @@ same "🤖 Решение по #43: ревью" "$(last_comment 43 | head -n 1)"
 same "$(printf '🤖 Решение по #43: ревью\n\n%s\n\n%s' "$(cat "$T/review-decision.md")" "$REVIEW_LAST")" "$(last_comment 43)" \
     "review-decision: the whole comment — the first line, the decision, the last line"
 same "issue comment 43 -R acme/shop --body-file" "$(writes | cut -d' ' -f1-6)" "review-decision: one write, the comment of #43"
+# review_once <issue> <file|->: the decision is there already — present, no comment more, no write.
 review_once() {
+    local before
+    before="$(comments_of "$1")"
     run_aq review-decision "$@"
-    same "0 {\"issue\":$1,\"posted\":[],\"present\":[$1]}|1|" "$CODE $OUT|$(comments_of "$1")|$(writes)" \
-        "review-decision $1 again$([ "$2" != - ] || echo ' from stdin'): nothing posted twice, no write"
+    same "0 {\"issue\":$1,\"posted\":[],\"present\":[$1]}|$before|" "$CODE $OUT|$(comments_of "$1")|$(writes)" \
+        "review-decision $1 $(basename "$2") again$([ "$2" != - ] || echo ' from stdin'): nothing posted twice, no write"
 }
 : >"$FAKE/calls"
 review_once 43 "$T/review-decision.md"
@@ -451,6 +458,41 @@ for args in "43 $T/empty.md" "43 $T/missing.md" "43" "x $T/review-decision.md" "
     run_aq review-decision $args
     check "review-decision ${args//$T\//}: exit 1, nothing written (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ]'
 done
+echo "# review-decision: one comment per count of rounds — the same answer of another count is another comment"
+world
+# The same answer of Fable in a later count: only its first line (round 3's SHA, the time Fable was asked) differs.
+sed '1s/.*/**Раунд 3:** ревью `2222222222222222222222222222222222222222`, Fable спрошен 2026-01-02T10:00:00Z/' \
+    "$T/review-decision.md" >"$T/review-decision-2.md"
+run_aq review-decision 43 "$T/review-decision.md"
+run_aq review-decision 43 "$T/review-decision-2.md"
+same '0 {"issue":43,"posted":[43],"present":[]}|2' "$CODE $OUT|$(comments_of 43)" \
+    "the same answer in the next count: posted, not taken for the earlier count's comment"
+check "… the comment of the later count names its round 3 and the time Fable was asked" \
+    contains "$(last_comment 43)" '**Раунд 3:** ревью `2222222222222222222222222222222222222222`, Fable спрошен 2026-01-02T10:00:00Z'
+: >"$FAKE/calls"
+review_once 43 "$T/review-decision-2.md"
+: >"$FAKE/calls"
+review_once 43 "$T/review-decision.md"
+run_aq autopilot decide 42 review "$T/review-decision.md"
+run_aq autopilot decide 42 review "$T/review-decision-2.md"
+same '0 {"issue":42,"mvp":41,"posted":[41,42],"present":[]}|2|2' "$CODE $OUT|$(comments_of 41)|$(comments_of 42)" \
+    "autopilot decide review with the line of the next count: posted into the log and the task again"
+
+echo "# review-decision: only a queue issue — never the MVP issue, whose comments are the autopilot's log"
+world
+for case in "41|is an MVP issue (agent:mvp)|the MVP issue under the autopilot" "46|is an MVP issue (agent:mvp)|an MVP issue without agent:autopilot"; do
+    IFS='|' read -r number want name <<<"$case"
+    : >"$FAKE/calls"
+    run_aq review-decision "$number" "$T/review-decision.md"
+    check "review-decision of $name (#$number): exit 1, «$want», nothing written (exit $CODE)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "#$number $want" && [ -z "$(writes)" ] && [ "$(comments_of "$number")" = 0 ]'
+done
+set_labels 43 agent:in-progress
+: >"$FAKE/calls"
+run_aq review-decision 43 "$T/review-decision.md"
+check "review-decision of an issue without the label agent: exit 1, not a queue issue, nothing written (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "#43 has no label agent: not a queue issue" && [ -z "$(writes)" ]'
+world
 run_aq review-decision 999 "$T/review-decision.md"
 check "review-decision of an issue that does not exist: exit 1, named" eval '[ "$CODE" = 1 ] && contains "$ERR" "#999 is not an issue of acme/shop"'
 run_aq review-decision 49 "$T/review-decision.md"

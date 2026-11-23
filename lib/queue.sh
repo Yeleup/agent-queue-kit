@@ -54,8 +54,9 @@
 #   review-decision <issue> <body-file|->
 #                                     Fable's decision on the findings review round 3 left (SKILL.md step 5): the
 #                                     comment «🤖 Решение по #<issue>: ревью» with the body in the issue, once; JSON
-#                                     {issue, posted, present}; never reads the autopilot, never writes into an MVP
-#                                     issue (under the autopilot: autopilot decide <issue> review)
+#                                     {issue, posted, present}; only an issue of the queue (label agent, never
+#                                     agent:mvp: never into an MVP issue); never reads the autopilot (under the
+#                                     autopilot: autopilot decide <issue> review)
 #   test-result <SHA>                 print the latest full green run of the full test command for the commit as JSON
 #                                     (the result file plus `file`); exit 4 when there is none (the runs found on stderr)
 #   merge <owner> <issue> <tested SHA> <review.json> <pr-body-file>
@@ -1918,6 +1919,10 @@ decision_post() {
 # twice), so that the owner sees what rounds 4–6 rest on. It reads nothing of the autopilot and never writes into an MVP
 # issue: under the autopilot the coordinator logs the decision with `autopilot decide <issue> review` (the decision log
 # and the task), and only the comments of the log count as decisions of the autopilot (the driver's daily summary).
+# Only a queue issue of the owner takes it: the label agent, never agent:mvp — an MVP issue holds the autopilot's log, and
+# a decision there would count as one of the autopilot's. The body is the coordinator's: its first line «**Раунд 3:** …»
+# (round 3's reviewed SHA and the time Fable was asked) makes the text of each count its own, so comment_once never takes
+# an equal answer of an earlier count for this one, and posting the same file again posts nothing twice.
 # Prints {issue, posted, present}: the issue in one of the two lists.
 cmd_review_decision() {
     local usage="usage: agent-queue review-decision <issue> <body-file|->"
@@ -1929,8 +1934,13 @@ cmd_review_decision() {
     decision_parts "$body"
     task="$(issue_rest "$number")"
     [ -n "$task" ] || die "#$number is not an issue of $REPO."
-    problem="$(jq -r --arg owner "$OWNER" 'if has("pull_request") then "#\(.number) is a pull request, not a queue issue"
-        elif .user.login != $owner then "#\(.number) was not opened by \($owner): not a queue issue" else "" end' <<<"$task")"
+    problem="$(jq -r --arg owner "$OWNER" --arg queued "$LABEL_QUEUED" --arg mvp "$LABEL_MVP" \
+        '[.labels[]?.name] as $l
+        | if has("pull_request") then "#\(.number) is a pull request, not a queue issue"
+          elif .user.login != $owner then "#\(.number) was not opened by \($owner): not a queue issue"
+          elif ($l | index($mvp)) != null then "#\(.number) is an MVP issue (\($mvp)): it holds the decision log of the autopilot, never a review-decision"
+          elif ($l | index($queued)) == null then "#\(.number) has no label \($queued): not a queue issue"
+          else "" end' <<<"$task")"
     [ -z "$problem" ] || die "$problem."
     tmp="$(mktemp)"
     # Once: a RETURN trap stays set.

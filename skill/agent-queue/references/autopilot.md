@@ -27,7 +27,7 @@ Run it right before every decision below, never from an earlier answer: the owne
 
 ## Looping: a task split once or started anew twice
 
-The autopilot takes a task apart at most this far: a task that was already split (`part_of` not null) or started anew twice (`returns` ≥ 2) is not decided by the autopilot any more. Right before every decision below that replaces a block — Fable on a question or a package, a new attempt, a split — when `returns` ≥ 2: block instead (SKILL step 9), with the history of attempts in the comment — for each entry of `history` its date (`at`), its coordinator (`by`) and its reason (`text`). A part where the table says split: block, as below, also with the history. A deferral for exhausted agent limits stays as it is: it is no failure of the task. `"$Q" autopilot split` refuses both (exit 4). Fable on the review after round 3 replaces no block — every task asks it (SKILL step 5) —, so `returns` does not stop it; such a task is blocked only where the review would be split, after round 6.
+The autopilot takes a task apart at most this far: a task that was already split (`part_of` not null) or started anew twice (`returns` ≥ 2) is not decided by the autopilot any more. Right before every decision below that replaces a block — Fable on a question, a package or the review, a new attempt, a split — when `returns` ≥ 2: block instead (SKILL step 9), with the history of attempts in the comment — for each entry of `history` its date (`at`), its coordinator (`by`) and its reason (`text`). A part where the table says split: block, as below, also with the history. A deferral for exhausted agent limits stays as it is: it is no failure of the task. `"$Q" autopilot split` refuses both (exit 4).
 
 ## What replaces a block
 
@@ -83,10 +83,11 @@ Then:
 
 ## Review after round 3 (step 5)
 
-The rounds are those of SKILL step 5, in every task: rounds 1–3 → Fable → rounds 4–6 (`review-r4` … `review-r6`). The autopilot changes two things only, and `autopilot task`, run right before each, decides them:
+The rounds are those of SKILL step 5, in every task: rounds 1–3 → Fable → rounds 4–6 (`review-r4` … `review-r6`). The autopilot changes three things only, and `autopilot task`, run right before each, decides them:
 
-1. Fable's decision: `autopilot` true → Fable gets the three files of «Asking Fable» besides those of step 5, and the decision goes into the decision log and the task: `"$Q" autopilot decide <N> review <S>/decision-<k>.md` («Вопрос:» — the findings left after round 3; «Решение:» — per finding; «Обоснование:»). `autopilot` false, or exit 4 of `decide` → `"$Q" review-decision`, as in every task.
-2. The end: still not `approve` after round 6 → `autopilot` true: split (a part → block); false: block (step 9), as in every task.
+1. Before Fable is asked: `returns` ≥ 2 → block with the history of attempts (looping, above), as before — Fable is not asked. A task without the autopilot asks Fable whatever its returns.
+2. Fable's decision: `autopilot` true → Fable gets the three files of «Asking Fable» besides those of step 5, and the decision goes into the decision log and the task: `"$Q" autopilot decide <N> review <S>/decision-<k>.md` (the file of step 5: «Раунд 3:» — round 3's reviewed SHA and the time Fable was asked; «Вопрос:» — the findings left after round 3; «Решение:» — per finding; «Обоснование:»). `autopilot` false, or exit 4 of `decide` → `"$Q" review-decision`, as in every task.
+3. The end: still not `approve` after round 6 → `autopilot` true: split (a part → block); false: block (step 9), as in every task.
 
 The autopilot switched off or on between rounds changes neither the rounds nor Fable: a count has one Fable and rounds 4–6 in either mode, and Fable asked in one mode is not asked again in the other.
 
