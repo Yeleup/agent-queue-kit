@@ -51,8 +51,8 @@
 # MVP», after «Start of an MVP»); the driver's reference runs the acceptance (worktree, the full tests, review-app, ready,
 # fixes or stop) and docs/autopilot.md fills «Приёмка»; it sends documents for the owner to `agent-queue
 # review-doc` with options its help knows (artifact pages and Design canvases as the whole exported artifact with
-# --pages, viewed in Orca's built-in browser, no screenshots by hand; after round 3 Claude Fable 5.1 with effort max is
-# asked once and the same session
+# --pages, viewed in Orca's built-in browser, no screenshots by hand; after round 3 the strongest Claude model with effort
+# max — currently Fable, `model: fable` without a version — is asked once and the same session
 # runs rounds 4–6, a Codex session goes to the user), the kit's own
 # CLAUDE.md and AGENTS.md hold the rule rendered with the kit's config, rules --check compares, the files mode writes
 # only its own block and a repeat changes nothing, the setup hook of the kit's own orca.yaml names a missing tool, and
@@ -173,7 +173,8 @@ for want in "Nothing goes into the queue and no application code is written befo
     "данные (что хранится) и интеграции;" "что входит в MVP и что нет; сроки, платформы, языки интерфейса;" \
     "список «только владелец»: аккаунты, ключи, оплата, домен, доступы внешних сервисов" \
     '"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp"' 'timeout: 600000' \
-    'ask Claude Fable 5.1 with effort `max`, once' 'Agent tool with `model: fable` and `effort: max`), never a fork of this session' \
+    'ask the strongest Claude model with effort `max`, once — currently Fable:' 'Agent tool with `model: fable` and `effort: max`), never a fork of this session' \
+    'never a fork of this session; a name without a version means the latest Fable model.' \
     "«Codex не проверял: <причина>»" "«Утверждаю»" "«Утверждённые документы MVP»" "«Приёмочные тесты MVP»" \
     'key `mvp-docs`' 'key `acceptance-tests`' "Every other task depends on \`mvp-docs\`." "«Запустить MVP без остановки?»" \
     "«Да» — the plan with the autopilot;" "«В обычную очередь» — the same plan without it" "«Правки» — back to step 6;" \
@@ -979,11 +980,12 @@ echo "# the autopilot of an MVP: SKILL.md hands every block of such a task to re
 AUTOPILOT="$KIT_ROOT/skill/agent-queue/references/autopilot.md"
 check "references/autopilot.md exists" [ -f "$AUTOPILOT" ]
 for want in '**Autopilot first.** When the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` right before blocking' \
-    'The one exception: under the autopilot you ask Claude Fable 5.1 with effort `max` yourself' \
+    'The one exception: under the autopilot you ask the strongest Claude model with effort `max` yourself — currently Fable, the Agent tool with `model: fable`; a name without a version means the latest Fable model' \
     '«Стоит метка `agent:split` — …»' '`agent:blocked`, or `agent:split` when `split` is true'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
-for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session.' \
+for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model.' \
+    'you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — or hand the task over to splitting.' \
     'The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models, effort or roles configured in the orchestrator».' \
     'Only you ask Fable, never a worker.' '«Fable не отвечал: <причина>»' 'Run it right before every decision below, never from an earlier answer' \
     'Splitting happens once.' 'Do **not** remove the task'"'"'s worktrees' 'Never merge without the approving review file of Codex' \
@@ -1054,7 +1056,8 @@ for sub in "${named[@]}"; do
 done
 no_repo="$(grep -hoE '^gh (issue|pr) [a-z]+.*' "$DRIVER" | grep -v -- '--repo' || true)"
 check "every gh issue / gh pr call of the driver names the repository${no_repo:+: $(head -n 1 <<<"$no_repo")}" [ -z "$no_repo" ]
-for want in 'Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session' \
+for want in 'Only you ask the strongest Claude model with effort `max` — currently Fable.' \
+    'Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model' \
     '"$Q" autopilot lease acquire <me> <E>' '"$Q" autopilot lease release <me> <E>' 'exit 2 means another driver holds a fresh lease — stop at once' \
     'right before and right after every long call — Fable above all' 'Without `agent:autopilot` the driver splits and enqueues nothing' \
     '"$Q" salvage <N>' '"$Q" autopilot divide <N>' '"$Q" autopilot parts <N>' 'Fable не отвечал: <причина>' \
@@ -1154,8 +1157,8 @@ for want in "## Codex review of a document for the user" \
     "quoted verbatim" "never your own assessment of the document" 'Bash `timeout: 600000`' \
     "Codex checks only them, the rest is context" \
     "At most 3 rounds, then Fable's answer (next point) and at most 3 more; Codex reviews every round the same way." \
-    'After the third `VERDICT: changes` ask Claude Fable 5.1 with effort `max`, once, about the remaining findings' \
-    'in Claude Code a new sub-agent (Agent tool with `model: fable` and `effort: max`), never a fork of this session.' \
+    'After the third `VERDICT: changes` ask the strongest Claude model with effort `max`, once, about the remaining findings. Currently that is Fable:' \
+    'in Claude Code a new sub-agent (Agent tool with `model: fable` and `effort: max`), never a fork of this session; a name without a version means the latest Fable model.' \
     'It gets the `--request` file, the document and the other inputs Codex got (the markdown export, the images, the `--pages` directory), every Codex report and your answers to the findings — never your own assessment of the document.' \
     "For every finding it answers «fix it — and how» or «do not fix — and why»; it changes and publishes nothing." \
     "This session runs rounds 4–6 like rounds 1–3: first per Fable's answer, then on its own." \
@@ -1268,8 +1271,49 @@ check "the kit's CLAUDE.md and AGENTS.md offer the start skill by a check of the
     eval '[ "$(grep -lF "\`gh issue list --repo Yeleup/agent-queue-kit --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "\`/agent-queue-start\` starts it in any project" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
 check "the kit's CLAUDE.md and AGENTS.md ask Fable after round 3 and allow 6 rounds" \
-    eval '[ "$(grep -lF "After the third \`VERDICT: changes\` ask Claude Fable 5.1 with effort \`max\`, once" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
+    eval '[ "$(grep -lF "After the third \`VERDICT: changes\` ask the strongest Claude model with effort \`max\`, once, about the remaining findings. Currently that is Fable:" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "Not approved after round 6" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
+
+echo "# no version of Fable in the kit's rules, skills, lib and docs: the strongest Claude model, currently Fable (23.11.2026)"
+# The one dated record of docs/autopilot.md: what the check of 02.11.2026 saw that day, not a rule.
+FABLE_RECORD='`subagent_type: general-purpose`; подагент в тот день ответил как `claude-fable-5-1`.'
+# fable_versions <file>: «<file>:<line>:<text>» for every version of Fable written in the file — «Fable 5.1», «Fable5»,
+# «fable-5-1» (and so «claude-fable-5-1»), «Fable v5», «Fable (5.1)», in any case, also with the line broken right after
+# «Fable»: each line is read with the start of the next one (its first 3 characters after the indent or «#») joined to
+# it. In docs/autopilot.md the dated record is left out.
+fable_versions() {
+    local record="" text
+    [ "$1" != "$KIT_ROOT/docs/autopilot.md" ] || record="$FABLE_RECORD"
+    text="$(awk -v record="$record" '{ print (record != "" && $0 == record ? "" : $0) }' "$1")"
+    paste -d ' ' <(printf '%s\n' "$text") <(printf '%s\n' "$text" | tail -n +2 | sed -E 's/^[[:space:]#]+//; s/^(.{0,3}).*/\1/') \
+        | grep -ainE 'fable[ _.(-]{0,2}v?[0-9]' | sed "s|^|${1#"$KIT_ROOT/"}:|" || true
+}
+printf '%s\n' 'ask Claude Fable 5.1 with effort max' 'Fable5 here' 'the id claude-fable-5-1' 'Fable v5' 'FABLE (5.2)' \
+    'model fable_6' 'a line that ends with Claude Fable' '5.1 on the next line' 'a comment that ends with Fable' '#   (5.3) indented' \
+    >"$T/fable-forms.md"
+same "1 2 3 4 5 6 7 9" "$(fable_versions "$T/fable-forms.md" | cut -d: -f2 | paste -sd ' ')" \
+    "the check finds every way a version of Fable is written, a line broken after «Fable» too"
+printf '%s\n' "Fable's answer (next point)" 'Agent tool with `model: fable` and `effort: max`' 'Fable: 3 rounds, then 4–6' \
+    'Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41.' 'a name without a version means the latest Fable model.' \
+    "$FABLE_RECORD" >"$T/fable-names.md"
+same "6" "$(fable_versions "$T/fable-names.md" | cut -d: -f2 | paste -sd ' ')" \
+    "the name of Fable without a version is no finding; the dated record counts outside docs/autopilot.md"
+check "docs/autopilot.md keeps the dated record of the check of 02.11.2026 once, a record, not a rule" \
+    eval '[ "$(grep -cxF -- "$FABLE_RECORD" "$KIT_ROOT/docs/autopilot.md")" = 1 ] && grep -qF "Запись о проверке, а не правило: доступность проверена 02.11.2026" "$KIT_ROOT/docs/autopilot.md"'
+mapfile -t fable_files < <(find "$KIT_ROOT/templates" "$KIT_ROOT/skill" "$KIT_ROOT/lib" "$KIT_ROOT/docs" "$KIT_ROOT/bin" -type f | sort)
+fable_files+=("$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md")
+check "the check reads the rule template, the skills, lib, bin and docs (${#fable_files[@]} files)" \
+    eval '[ "${#fable_files[@]}" -ge 20 ] && printf "%s\n" "${fable_files[@]}" | grep -qxF "$KIT_ROOT/templates/agent-queue.md" &&
+        printf "%s\n" "${fable_files[@]}" | grep -qxF "$KIT_ROOT/skill/agent-queue-start/SKILL.md" &&
+        printf "%s\n" "${fable_files[@]}" | grep -qxF "$KIT_ROOT/skill/agent-queue/references/autopilot-driver.md" &&
+        printf "%s\n" "${fable_files[@]}" | grep -qxF "$KIT_ROOT/lib/queue.sh" && printf "%s\n" "${fable_files[@]}" | grep -qxF "$KIT_ROOT/docs/autopilot.md"'
+fable_found=""
+for f in "${fable_files[@]}"; do
+    fable_found+="$(fable_versions "$f")"$'\n'
+done
+fable_found="$(grep -v '^$' <<<"$fable_found" || true)"
+check "no version of Fable is written in the rule template, the kit's CLAUDE.md and AGENTS.md, the skills, lib, bin and docs${fable_found:+: $(head -n 1 <<<"$fable_found")}" \
+    [ -z "$fable_found" ]
 
 echo "# rules --check, boost"
 P="$T/satu-plus"

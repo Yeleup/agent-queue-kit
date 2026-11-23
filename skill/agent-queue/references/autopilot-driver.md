@@ -54,7 +54,7 @@ What `divide` does, each step once, in this order, reading #N and #E again right
 
 ### Asking Fable
 
-Only you ask Fable. Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; it changes and publishes nothing. Save its inputs in `S` first:
+Only you ask the strongest Claude model with effort `max` — currently Fable. Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model; it changes and publishes nothing. Save its inputs in `S` first:
 
 ```bash
 gh issue view <N> --repo <repo> --json author,title,body,comments --jq '.author.login as $a | {title, body, comments: [.comments[] | select(.author.login == $a) | {createdAt, body}]}' > <S>/fable-task-<N>.json

@@ -3,7 +3,8 @@
 # keeps the issues, comments and labels of the repository in files: `autopilot task` reads whether a task is under the
 # autopilot (a line «MVP: #E», #E an open MVP issue of the owner with agent:autopilot; removing the label turns it off at
 # once), its part line «Часть #N», its packages, the owner-only list of its MVP and the new attempts, and changes nothing;
-# `autopilot decide` posts the same decision «🤖 Решение по #N: …» into the decision log and the task, once each;
+# `autopilot decide` posts the same decision «🤖 Решение по #N: …», its last line without a version of Fable, into the
+# decision log and the task, once each (one an earlier kit posted with a version of Fable in its last line is the same);
 # `autopilot split` hands a task over to splitting (agent:split, created on first need, instead of agent:in-progress)
 # and refuses a part of a split task; `autopilot defer` releases a task and defers it for an hour; every one of them
 # refuses (exit 4, nothing written) a task that is not under the autopilot; claim and has-work never take a task with
@@ -334,7 +335,8 @@ same '{"issue":42,"mvp":41,"posted":[41,42],"present":[]}' "$OUT" "decide: poste
 same "$(last_comment 41)" "$(last_comment 42)" "decide: the same text in the log and in the task"
 same "🤖 Решение по #42: пакет" "$(last_comment 41 | head -n 1)" "decide: the first line names the task and the kind"
 check "decide: the body and the last line are there" \
-    eval 'contains "$(last_comment 41)" "**Обоснование:** пакета нет в задаче" && contains "$(last_comment 41)" "Решил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41."'
+    eval 'contains "$(last_comment 41)" "**Обоснование:** пакета нет в задаче" && [ "$(last_comment 41 | tail -n 1)" = "Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41." ]'
+check "decide: the last line names no version of Fable" eval '! last_comment 41 | grep -qiE "fable[ _.(-]{0,2}v?[0-9]"'
 check "decide: the log first, then the task" \
     eval '[ "$(grep "^issue comment" "$FAKE/calls" | cut -d" " -f3 | paste -sd,)" = "41,42" ]'
 run_aq autopilot decide 42 package "$T/decision.md"
@@ -348,6 +350,21 @@ rm -f "$FAKE/fail"
 run_aq autopilot decide 42 question - <"$T/decision.md"
 same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}' "$CODE $OUT" "the same decide again: only the task gets it"
 same "🤖 Решение по #42: вопрос" "$(last_comment 42 | head -n 1)" "decide question: the kind вопрос"
+world
+# The same decision as an earlier kit posted it, a version of Fable in its last line, in the log only (its decide
+# failed before the task): the decide resumed after the upgrade posts it into the task only.
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}|1' "$CODE $OUT|$(comments_of 41)" \
+    "a decision an earlier kit posted with a version of Fable: the same text, not posted into the log twice"
+same "Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41." "$(last_comment 42 | tail -n 1)" \
+    "the task gets the decision without a version of Fable"
+world
+add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #40.' "$(cat "$T/decision.md")")"
+add_comment 41 owner "$(printf '🤖 Решение по #42: пакет\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41.' "$(cat "$T/decision.md")")"
+run_aq autopilot decide 42 question "$T/decision.md"
+same '0 {"issue":42,"mvp":41,"posted":[41,42],"present":[]}|3' "$CODE $OUT|$(comments_of 41)" \
+    "an earlier decision of another MVP or another kind is not the same text: posted"
 world
 : >"$FAKE/calls"
 run_aq autopilot decide 43 question "$T/decision.md"

@@ -1827,12 +1827,16 @@ ap_text() {
 }
 
 # comment_once <issue> <file>: the text of <file> as a comment of the issue, unless the owner has posted the same text
-# there already (a re-run after a failure posts nothing twice); prints «posted» or «present».
+# there already (a re-run after a failure posts nothing twice); prints «posted» or «present». A decision (decision_text)
+# that an earlier kit posted with a version of Fable in its last line («Решил Claude Fable <version> (effort max). …»)
+# is the same text: a decide or a split resumed after an upgrade of the kit posts nothing twice.
 comment_once() {
     local number="$1" file="$2" found
     found="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate --jq '.[] | {user: .user.login, body}' \
         | jq -s --arg owner "$OWNER" --rawfile text "$file" \
-            'def norm: gsub("\r"; "") | sub("\\s+$"; ""); ($text | norm) as $t | any(.[]; .user == $owner and ((.body // "") | norm) == $t)')"
+            'def norm: gsub("\r"; "") | sub("\\s+$"; "")
+                | sub("\nРешил Claude Fable [^\n(]*\\(effort max\\)\\. Журнал решений — "; "\nРешил Claude Fable (effort max). Журнал решений — ");
+             ($text | norm) as $t | any(.[]; .user == $owner and ((.body // "") | norm) == $t)')"
     if [ "$found" = true ]; then
         echo present
         return 0
@@ -1875,7 +1879,7 @@ cmd_autopilot_decide() {
 
 # decision_text <issue> <E> <kind> <body>: the comment «🤖 Решение по #<issue>: <kind>» with the body and the last line.
 decision_text() {
-    printf '🤖 Решение по #%s: %s\n\n%s\n\nРешил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #%s.\n' \
+    printf '🤖 Решение по #%s: %s\n\n%s\n\nРешил Claude Fable (effort max). Журнал решений — задача «MVP» #%s.\n' \
         "$1" "$3" "$4" "$2"
 }
 
