@@ -1839,13 +1839,21 @@ comment_once() {
     found="$(gh api "repos/$REPO/issues/$number/comments?per_page=100" --paginate --jq '.[] | {user: .user.login, body}' \
         | jq -s --arg owner "$OWNER" --rawfile text "$file" --arg decision "$decision" \
             'def norm: gsub("\r"; "") | sub("\\s+$"; "");
-             # A decision text: [every line but the last, the log part of the last line]; null for any other text. The
-             # last line is split at «(effort max).», never searched for in the text: a quote of it above is no last line.
-             def decision($old): split("\n") as $l | ($l[-1] | split(" (effort max). ")) as $p
-                 | if ($l | length) > 1 and ($p | length) == 2
-                     and ($p[0] | if $old then test("^Решил Claude Fable [0-9]+(\\.[0-9]+)*$") else . == "Решил Claude Fable" end)
-                     and ($p[1] | test("^Журнал решений — задача «MVP» #[0-9]+\\.$"))
-                   then [($l[:-1] | join("\n")), $p[1]] else null end;
+             # A decision text: [every line but the last, the log part of the last line]; null for any other text — an
+             # empty one (a comment without a body or of blanks only) and a single line included: the lines are counted
+             # before the last one is read. The last line is split at «(effort max).», never searched for in the text: a
+             # quote of it above is no last line.
+             def decision($old):
+                 if type != "string" then null
+                 else split("\n") as $l
+                   | if ($l | length) < 2 then null
+                     else ($l[-1] | split(" (effort max). ")) as $p
+                       | if ($p | length) == 2
+                           and ($p[0] | if $old then test("^Решил Claude Fable [0-9]+(\\.[0-9]+)*$") else . == "Решил Claude Fable" end)
+                           and ($p[1] | test("^Журнал решений — задача «MVP» #[0-9]+\\.$"))
+                         then [($l[:-1] | join("\n")), $p[1]] else null end
+                     end
+                 end;
              ($text | norm) as $t
              | (if $decision == "decision" then $t | decision(false) else null end) as $d
              | any(.[]; .user == $owner and (((.body // "") | norm) as $b | $b == $t or ($d != null and ($b | decision(true)) == $d)))')"
