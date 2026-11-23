@@ -122,6 +122,7 @@ Take over without losing work:
 - The newest section «Утверждённый макет» of the thread, when there is one (Rules, «Approved mock-up»): its link, id, expiry and screens and states.
 - Read the documents `task-rules.md` names for this kind of change (business rules, module docs, specifications) and the parts that concern the issue. Name the docs files that apply in both task texts: the workers read them in full.
 - If the task is ambiguous in a way the docs do not settle, block (step 9) with a precise question instead of guessing. A task that needs a new or updated dependency (package manager) is not done in the queue — dependency changes need the owner, and a worktree may share installed dependencies with the main checkout: block and ask the owner to add the dependency to `<base>` outside the queue. Once `<base>` has it, the resumed task continues without blocking again. Under the autopilot (step 9) both go through [references/autopilot.md](references/autopilot.md) first.
+- **A choice of technology is never yours.** A choice between an installed framework or package and the project's own code for what the task builds — not a detail of the code within the stack the task already uses. When the task needs one that the issue and the docs — for a task of an MVP also `docs/mvp/`: the ТЗ, the plan and `decisions.md` — do not fix, it is such an ambiguity: what the screens are built on (an installed UI framework or admin-panel package, or the project's own pages), whether a stock panel or screen of an installed package goes or stays. Do not settle it yourself, however clear the answer looks: block (step 9) with the question and the options the project offers — under the autopilot Fable decides it (`question`, [references/autopilot.md](references/autopilot.md)) and the decision goes into the MVP's log. The same for such a question of a worker or such a finding of a review. Never write a choice of technology of your own into a task text (steps 3 and 4): only what the issue, the docs or a recorded answer — the issue author's comment, or «🤖 Решение по #<N>» — fixed.
 
 ### 3. Implementer task
 
@@ -130,7 +131,7 @@ A task with an approved mock-up (Rules): first check that it is there — the bl
 Write a self-contained task (English or Russian) with:
 
 - **Target** — the issue link and number, and the files/modules you found. The list is a starting point, not a limit: when the issue says «other places» or changes a query, metric or rule, the implementer finds every consumer, fixes them all, and lists anything left out on purpose with a reason.
-- **Change** — the concrete result, derived from the issue and the docs.
+- **Change** — the concrete result, derived from the issue and the docs; a choice of technology only as they or a recorded answer fixed it (step 2), never your own.
 - **Project rules** — `task-rules.md` whole, and `data_rule`.
 - **Approved mock-up** (only a task with the section) — the section: its link and the screens and states; the text «How to open the link» of the adapter; and «Open the mock-up by the link and build the look of these screens and states by it — layout, elements and interface texts (labels, buttons, headings). Its data are invented: never copy them into the code or the fixtures. Frames of the current look («было») show the screens as they are now. Never change the mock-up or its publication.»
 - **Constraints**:
@@ -138,6 +139,7 @@ Write a self-contained task (English or Russian) with:
   - tests prove the behaviour end to end (what is saved, sent or shown; existing records unchanged), not only the initial form state, and fail without the change; a test that asserted the old behaviour may be rewritten, and the report names it;
   - business logic and user-visible behaviour: update the documents `task-rules.md` names (behaviour, not implementation) and the changelog it names, without reordering existing entries;
   - limits and rules from the project's documents or from another issue change only if this issue asks for it; otherwise propose the change in the report;
+  - a choice of technology this task text does not fix — what the screens are built on, whether a stock part of an installed package goes: ask the coordinator with the options, never choose yourself;
   - never edit `.env*` and never change dependencies — report the need instead (a task under the autopilot with `packages_in_task` true gets the variant of [references/autopilot.md](references/autopilot.md), «Packages»); never change `.agent-queue/`;
   - commit messages in the repository's style (`git log`): `type(scope): …` about what changed for users and why;
   - no data that `data_rule` forbids in commits, docs, changelog or test fixtures: invented names and numbers only;
@@ -185,6 +187,7 @@ Before every round of a task with an approved mock-up, check it first, as in ste
 - the expected `HEAD` SHA: «If HEAD is not <SHA>, stop and end the report with `VERDICT: head-mismatch <actual SHA>`.»
 - review `git diff origin/<base>...HEAD` against the issue (`gh issue view <N> --repo <repo>`; only the issue author's comments count), the docs files you name, `task-rules.md`, `data_rule` and CLAUDE.md / AGENTS.md — name the rules that apply;
 - run the full `<tests.full>`: its run is recorded under `<cache>/test-results/<SHA>/`;
+- «A choice of technology the change makes that the issue and the docs do not fix — what the screens are built on, whether a stock part of an installed package goes — is a finding, whatever this task text says of it: name it with the options, for the owner to decide.»;
 - a task with an approved mock-up, as an item of its own: the section (its link and the screens and states), the text «How to open the link» of the adapter, and «Open the mock-up by the link and compare it with the changes: the screens and states of the section, their layout, elements and interface texts (labels, buttons, headings) — a difference is a finding. The invented data of the mock-up and frames of the current look («было») are not compared. A difference the changes do not show is a question in the report, not a finding. This is a review of the changes, not a check of the running result in a browser.»;
 - «Write the report to `<S>/review-r<k>.md` (outside the worktree) and send it as the report body from that file; it is exempt from any short-summary rule. Contents: every finding with severity (critical/major/minor/nit), `file:line`, failure scenario and suggested fix; the reviewed SHA; the summary lines of `<tests.full>`; the last line exactly `VERDICT: approve` or `VERDICT: changes`.»
 - «Before sending it, write the same result to `<S>/review-r<k>.json`, one JSON object:
@@ -246,7 +249,7 @@ Release the workers and delete the task worktree — and every worktree of a fai
 
 ### 9. Block (a human is needed)
 
-Use when: a question the issue and docs cannot answer; an approved mock-up gone, with another link or expired (step 3); a dependency change; a change to `.agent-queue/`; 3 failed attempts of the same step; review still `changes` after the rounds step 5 allows; a rebase conflict the implementer cannot resolve; an update of the main checkout that stays `pending`; exhausted agent limits.
+Use when: a question the issue and docs cannot answer (a choice of technology they do not fix too, step 2); an approved mock-up gone, with another link or expired (step 3); a dependency change; a change to `.agent-queue/`; 3 failed attempts of the same step; review still `changes` after the rounds step 5 allows; a rebase conflict the implementer cannot resolve; an update of the main checkout that stays `pending`; exhausted agent limits.
 
 **Autopilot first.** When the issue body has a line `MVP: #E`, run `"$Q" autopilot task <N>` right before blocking — every time, never from an earlier answer. `autopilot` true: read [references/autopilot.md](references/autopilot.md) and do what it says for this case — Fable decides, a new attempt, the hand-over to splitting (`agent:split`, worktrees kept), a deferral, or this block after all (a task already split or started anew twice — `part_of`, `returns` — is blocked with the history of its attempts). `autopilot` false, or no such line: block as below.
 

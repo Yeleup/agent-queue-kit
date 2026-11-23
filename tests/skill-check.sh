@@ -89,7 +89,14 @@
 # must never run, pages artifacts list by --cursor, finds the artifact by its id and link, tells an expired link to the
 # fraction of a second, one with no expiry and a deleted one, runs nothing but artifacts list, and takes every failing,
 # missing or incomplete answer of Orca — a page, an answer of blanks as jq 1.6 reads it, a jq that fails, an expiry that
-# is no real date, a list without end — as an error (exit 1), never as «missing» or «present».
+# is no real date, a list without end — as an error (exit 1), never as «missing» or «present». The interface technology:
+# the start skill asks about it in block 3 only where the package files show an installed UI framework or admin-panel
+# package (a project without one gets no such question), asks a fork it notices later too, and fixes the answer in the
+# ТЗ, the board (the package's stock look) and the plan (every task with screens, its «Сводка») — the templates have
+# its lines —, and logs an advice the owner answered with its substance; the coordinator never settles a choice of
+# technology the docs do not fix — it blocks with a question (Fable and the MVP's log under the autopilot) and writes no
+# choice of its own into a task text, the implementer asks and the reviewer reports it —, said in docs/autopilot.md
+# and README too.
 #
 #   bash tests/skill-check.sh
 set -euo pipefail
@@ -255,6 +262,101 @@ done
 check "templates/mvp/tz.md has no section «Макет» of HTML pages" not grep -qx "## Макет" "$MVP_TEMPLATES/tz.md"
 check "templates/mvp/ hold no link: the links of Orca artifacts are public and never go into docs/mvp/" \
     not grep -qiE "https?://" "$MVP_TEMPLATES/tz.md" "$MVP_TEMPLATES/plan.md" "$MVP_TEMPLATES/decisions.md"
+
+echo "# the interface technology: the start skill asks and fixes it, the coordinator never chooses it"
+# A section of a file: the lines from the heading that matches $2 up to the next heading that matches $3.
+section_of() { awk -v from="$2" -v to="$3" '$0 ~ from { f = 1; print; next } f && $0 ~ to { exit } f' "$1"; }
+STEP5="$(section_of "$START" '^## 5\. ' '^## ')" STEP6="$(section_of "$START" '^## 6\. ' '^## ')"
+START_RULES="$(section_of "$START" '^## Rules$' '^## ')"
+# Block 3 of the questions names the interface technology; the paragraph after the blocks says when and how it is asked.
+for want in "3. что входит в MVP и что нет; сроки, платформы, языки интерфейса; технология интерфейса — только в проекте, где уже стоит UI-фреймворк или пакет админ-панели (below);" \
+    "**The interface technology.** Before block 3 read the project's package files — \`composer.json\`, \`package.json\` and the other manifests of its package managers — and its README." \
+    "When they show an installed UI framework or admin-panel package — one that brings ready screens, panels, tables or forms of its own look" \
+    "block 3 also asks what the screens of the MVP are built on. The options come from those packages and say what each gives and how the board of step 5 looks" \
+    "«Экраны на <пакет>: <что он даёт — панель, таблицы, формы, вход>; доска — в его стандартном виде»" \
+    "«Свои страницы проекта (<шаблоны или фреймворк страниц из файлов пакетов>); доска — свой вид»" \
+    "In doubt whether a package is one of these, ask." \
+    "The answer, verbatim in \`decisions.md\` as every answer, fixes the technology of the ТЗ (step 3), the board (step 5) and the plan (step 6)." \
+    "A project without such a package gets no such question: the stack is the project's, as before." \
+    "A fork of the interface technology the session notices later — while writing the ТЗ, the design or the plan" \
+    "is the owner's as well: ask it (AskUserQuestion), its answer verbatim into \`decisions.md\` and into the documents as above. Never settle it yourself, and never leave it to the implementer of a task."; do
+    check "the start skill's step 2 says «$want»" contains "$STEP2" "$want"
+done
+check "the question comes in step 2 with block 3, before the ТЗ: no other step asks it anew" \
+    eval '[ "$(grep -cF "**The interface technology.**" "$START")" = 1 ] && not contains "$STEP3$STEP5$STEP6" "block 3 also asks"'
+for want in "the interface technology, when step 2 asked about it — the owner's answer — in «Платформы, языки и сроки» of \`tz.md\`;" \
+    "No design of the code beyond what the owner decided: the stack is the project's (its README and package files). What the screens are built on is the owner's answer of step 2 when there was one, never the session's choice and never left open."; do
+    check "the start skill's step 3 (the ТЗ) says «$want»" contains "$STEP3" "$want"
+done
+for want in "- The look of the interface technology of the ТЗ (step 2): screens on an installed UI framework or admin-panel package drawn in its stock look — its layout, navigation, tables, forms and controls as the package shows them out of the box —, so that the board shows what that package gives; the project's own pages in a look of their own." \
+    "Without that answer (no such package), a look of their own, as before."; do
+    check "the start skill's step 5 (the design) says «$want»" contains "$STEP5" "$want"
+done
+for want in "- The interface technology, when the ТЗ names it (step 2): the \`what\` of every task with screens names it as the owner decided" \
+    "never leaves it to the implementer; «Сводка» of \`plan.md\` names it too." \
+    "A fork of it the owner has not decided is asked first (step 2), never written into the plan as the session's own choice."; do
+    check "the start skill's step 6 (the plan) says «$want»" contains "$STEP6" "$want"
+done
+check "the rule «The owner's words verbatim» records an advice the owner answered with its substance, never its name alone" \
+    contains "$START_RULES" "When the owner answers an advice of the session — in the questions or in the conversation before them —, that question is the advice with its substance: what exactly it proposed and what it promised (for a package: which screens, panels, tables and forms it gives), never shortened to its name."
+# The templates have the line in the section the skill names.
+TZ_PLATFORMS="$(section_of "$MVP_TEMPLATES/tz.md" '^## Платформы, языки и сроки$' '^## ')"
+PLAN_SUMMARY="$(section_of "$MVP_TEMPLATES/plan.md" '^## Сводка$' '^## ')"
+# shellcheck disable=SC2034 # read by the check below (eval)
+PLAN_TASK="$(section_of "$MVP_TEMPLATES/plan.md" '^### `<ключ>`' '^##')"
+check "templates/mvp/tz.md: «Платформы, языки и сроки» has the line of the interface technology, only where such a package is installed" \
+    contains "$TZ_PLATFORMS" "- Технология интерфейса: <только когда в проекте уже стоит UI-фреймворк или пакет админ-панели — ответ владельца:"
+check "templates/mvp/tz.md: without such a package the ТЗ has no such line" contains "$TZ_PLATFORMS" "без такого пакета строки"
+check "templates/mvp/plan.md: «Сводка» names the interface technology of the ТЗ" \
+    contains "$PLAN_SUMMARY" "- Технология интерфейса: <из ТЗ, как решил владелец, — на чём строятся экраны; когда ТЗ её не называет, строки нет>."
+check "templates/mvp/plan.md: a task's «Что сделать» names the interface technology after its frames" \
+    eval 'contains "$PLAN_TASK" "Кадры дизайна: \`maket/index.html\` «<название кадра>».
+  Технология интерфейса: <у задачи с экранами — из ТЗ, как решил владелец; когда ТЗ её не называет, строки нет>."'
+check "templates/mvp/decisions.md: the question of an entry keeps the substance of an advice the owner answered" \
+    eval 'grep -qF "совет сессии, на который ответил владелец, — с сутью: что именно он предлагал и что обещал, а не" "$MVP_TEMPLATES/decisions.md" && grep -qF "одно название;" "$MVP_TEMPLATES/decisions.md"'
+# The coordinator: a choice of technology the docs do not fix is a question (step 2), never its own.
+COORD2="$(section_of "$SKILL" '^### 2\. ' '^### ')" COORD3="$(section_of "$SKILL" '^### 3\. ' '^### ')"
+COORD4="$(section_of "$SKILL" '^### 4\. ' '^### ')" COORD9="$(section_of "$SKILL" '^### 9\. ' '^### ')"
+for want in "- **A choice of technology is never yours.** A choice between an installed framework or package and the project's own code for what the task builds — not a detail of the code within the stack the task already uses." \
+    "When the task needs one that the issue and the docs — for a task of an MVP also \`docs/mvp/\`: the ТЗ, the plan and \`decisions.md\` — do not fix, it is such an ambiguity" \
+    "what the screens are built on (an installed UI framework or admin-panel package, or the project's own pages), whether a stock panel or screen of an installed package goes or stays." \
+    "Do not settle it yourself, however clear the answer looks: block (step 9) with the question and the options the project offers" \
+    "under the autopilot Fable decides it (\`question\`, [references/autopilot.md](references/autopilot.md)) and the decision goes into the MVP's log." \
+    "The same for such a question of a worker or such a finding of a review." \
+    "Never write a choice of technology of your own into a task text (steps 3 and 4): only what the issue, the docs or a recorded answer — the issue author's comment, or «🤖 Решение по #<N>» — fixed."; do
+    check "SKILL.md step 2 says «$want»" contains "$COORD2" "$want"
+done
+check "SKILL.md step 2: the choice of technology right after the rule of ambiguities, as one of them" \
+    eval 'grep -A1 -F "If the task is ambiguous in a way the docs do not settle, block (step 9) with a precise question instead of guessing." <<<"$COORD2" | grep -qF -- "- **A choice of technology is never yours.**"'
+for want in "- **Change** — the concrete result, derived from the issue and the docs; a choice of technology only as they or a recorded answer fixed it (step 2), never your own." \
+    "  - a choice of technology this task text does not fix — what the screens are built on, whether a stock part of an installed package goes: ask the coordinator with the options, never choose yourself;"; do
+    check "SKILL.md step 3 (the implementer task) says «$want»" contains "$COORD3" "$want"
+done
+check "SKILL.md step 4: the reviewer reports a choice of technology the docs do not fix as a finding" \
+    contains "$COORD4" "- «A choice of technology the change makes that the issue and the docs do not fix — what the screens are built on, whether a stock part of an installed package goes — is a finding, whatever this task text says of it: name it with the options, for the owner to decide.»;"
+check "SKILL.md step 9 blocks on a choice of technology the docs do not fix" \
+    contains "$COORD9" "Use when: a question the issue and docs cannot answer (a choice of technology they do not fix too, step 2);"
+for want in "| a question the issue and docs cannot answer (step 2, a worker's question), a choice of technology they do not fix included | Fable decides (\`question\`, below)." \
+    "- A choice of technology the plan did not fix (SKILL step 2 — what the screens are built on, whether a stock part of an installed package goes) is a \`question\` for Fable like any other, never settled by you" \
+    "The task texts get Fable's decision as \`decide\` logged it, never a choice of your own."; do
+    check "references/autopilot.md says «$want»" grep -qF -- "$want" "$KIT_ROOT/skill/agent-queue/references/autopilot.md"
+done
+# docs/autopilot.md and README say the same.
+DOCS_START="$(section_of "$KIT_ROOT/docs/autopilot.md" '^## Навык старта$' '^## ')"
+DOCS_COORD="$(section_of "$KIT_ROOT/docs/autopilot.md" '^## Координатор под автопилотом$' '^## ')"
+for want in "UI-фреймворк или пакет админ-панели — с готовыми экранами, панелями, таблицами или формами своего вида" \
+    "в третьем блоке ещё вопрос о технологии интерфейса: на чём строятся экраны MVP." "Без такого пакета вопроса нет," \
+    "Ответ закрепляет технологию в ТЗ, на доске и в плане." "установленном UI-фреймворке или пакете админ-панели (решение владельца в ТЗ) нарисованы в его стандартном виде" \
+    "называет её, как решил владелец, а сводка плана — тоже; исполнителю выбор не оставляется." \
+    "Совет сессии, на который владелец ответил, записывается с сутью"; do
+    check "docs/autopilot.md, «Навык старта», says «$want»" contains "$DOCS_START" "$want"
+done
+for want in "координатор не делает сам и своего выбора в задания исполнителю и ревьюеру не пишет (шаг 2 навыка): это вопрос, как" \
+    "Под автопилотом его решает Fable с записью в журнал #E, без автопилота задача блокируется вопросом"; do
+    check "docs/autopilot.md, «Координатор под автопилотом», says «$want»" contains "$DOCS_COORD" "$want"
+done
+check "README has the owner's decisions of #37 and names the question of the start skill and the coordinator's rule" \
+    eval 'grep -qF "Приняты 23.11.2026 (#37, технология интерфейса" "$KIT_ROOT/README.md" && grep -qF "навык спрашивает, на чём строить экраны" "$KIT_ROOT/README.md" && grep -qF "своего выбора координатор в задания не пишет" "$KIT_ROOT/README.md"'
 
 echo "# the start skill: every showing an Orca artifact, run by the Orca executable"
 for want in "\`O\` is the Orca executable — \`ORCA_CLI_COMMAND\` when it is set (Orca sets it in its terminals), otherwise \`orca-ide\`; never a bare \`orca\`: on Linux outside an Orca terminal that is GNOME's screen reader." \

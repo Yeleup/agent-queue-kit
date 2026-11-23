@@ -33,7 +33,7 @@ The autopilot takes a task apart at most this far: a task that was already split
 
 | SKILL would block on | Under the autopilot |
 |---|---|
-| a question the issue and docs cannot answer (step 2, a worker's question) | Fable decides (`question`, below). A question about keys, payment, accounts, access or deploy, or about an item of `owner_only` → block |
+| a question the issue and docs cannot answer (step 2, a worker's question), a choice of technology they do not fix included | Fable decides (`question`, below). A question about keys, payment, accounts, access or deploy, or about an item of `owner_only` → block |
 | a new or updated package (step 2, a worker's report) | `packages_in_task` true: a package in `packages` is installed in the task; another one — Fable decides (`package`). `packages_in_task` false → block |
 | review still `changes` after round 3 (step 5; under the autopilot there is no extra minor/nit round) | Fable reviews round 3's findings once, then rounds 4–6; still not approved → split |
 | 3 failed attempts of the same step of the work (an implementer that cannot make the tests pass or keeps failing the same check) | split |
@@ -41,6 +41,7 @@ The autopilot takes a task apart at most this far: a task that was already split
 | exhausted agent limits (a worker, or its start, stops on the agent's usage limit) | defer |
 | an update of the main checkout that stays `pending`, a change to `.agent-queue/`, `bad-merge`, `merge` refused with `config` or `pr`, a failure of the infrastructure (Orca, GitHub, Codex asking for an update, a worker that never starts for another reason) | block, as now: the owner's settings and infrastructure; splitting would not help |
 
+- A choice of technology the plan did not fix (SKILL step 2 — what the screens are built on, whether a stock part of an installed package goes) is a `question` for Fable like any other, never settled by you: the question names the options, what the ТЗ, the plan and `decisions.md` say of it and the packages the project's package files show. The task texts get Fable's decision as `decide` logged it, never a choice of your own.
 - Splitting happens once. A part of a split task (`part_of` not null) is never split again: where the table says split, block it instead, with «Часть разделённой задачи #<P> снова не дошла до мержа: <reason>» and the history of attempts (looping, above).
 - Blocking or splitting one task does not stop the MVP: the tasks that depend on it wait (their line `Зависит от`), the others go on.
 - Never merge without the approving review file of Codex: `merge` refuses anyway.

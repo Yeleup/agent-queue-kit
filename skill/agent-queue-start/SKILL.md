@@ -16,7 +16,7 @@ How the whole autopilot works, the plan file and the «MVP» issue: `docs/autopi
 - **`.agent-queue/` is the owner's**: the skill reads `task-rules.md` and writes it only in step 8, on the owner's «да» in this conversation; of `config.json` it writes only the key `autopilot.app` — the stand its check passed, none the owner wrote — in step 7, item 5, after the owner's «Да» to the launch question.
 - **No production data.** `docs/mvp/` goes to GitHub and into every task of the MVP, and every showing is a public link: `data_rule` of the config holds for it as for any issue — real names, phone numbers, message texts, ids, tokens and keys never go in; examples use invented names and numbers. When the owner pastes real data, describe the case in general terms.
 - **The links stay out of the repository.** An Orca artifact link opens the document for anyone who has it: the skill gives it to the owner in the chat, never writes it into `docs/mvp/`, an issue or a commit, and takes it down after the launch question (step 7). Only the committed version the last Codex review saw is published (step 4).
-- **The owner's words verbatim.** Every answer, comment and decision of the owner goes into `docs/mvp/decisions.md` as written, with the date and the question it answers; documents never put words in the owner's mouth.
+- **The owner's words verbatim.** Every answer, comment and decision of the owner goes into `docs/mvp/decisions.md` as written, with the date and the question it answers; documents never put words in the owner's mouth. When the owner answers an advice of the session — in the questions or in the conversation before them —, that question is the advice with its substance: what exactly it proposed and what it promised (for a package: which screens, panels, tables and forms it gives), never shortened to its name.
 - Talk to the owner in Russian; the documents are in Russian (the templates are).
 - Shell variables do not survive between tool calls: set `M`, `Q`, `K`, `W`, `R` and `O` in every command that uses them.
 
@@ -61,21 +61,25 @@ The questions, block by block, one AskUserQuestion call per block (up to 4 quest
 
 1. цель и проблема; пользователи и роли; главные сценарии;
 2. данные (что хранится) и интеграции;
-3. что входит в MVP и что нет; сроки, платформы, языки интерфейса;
+3. что входит в MVP и что нет; сроки, платформы, языки интерфейса; технология интерфейса — только в проекте, где уже стоит UI-фреймворк или пакет админ-панели (below);
 4. список «только владелец»: аккаунты, ключи, оплата, домен, доступы внешних сервисов — что делает или даёт только владелец и какой функции MVP это нужно.
 
 After each block: the questions and the answers verbatim, with the date, into «Решения владельца» of `decisions.md`; commit.
+
+**The interface technology.** Before block 3 read the project's package files — `composer.json`, `package.json` and the other manifests of its package managers — and its README. When they show an installed UI framework or admin-panel package — one that brings ready screens, panels, tables or forms of its own look (an admin panel such as Filament, Nova or react-admin; a component kit such as Vuetify or MUI) —, block 3 also asks what the screens of the MVP are built on. The options come from those packages and say what each gives and how the board of step 5 looks, for example «Экраны на <пакет>: <что он даёт — панель, таблицы, формы, вход>; доска — в его стандартном виде» and «Свои страницы проекта (<шаблоны или фреймворк страниц из файлов пакетов>); доска — свой вид»; several such packages — an option for each. In doubt whether a package is one of these, ask. The answer, verbatim in `decisions.md` as every answer, fixes the technology of the ТЗ (step 3), the board (step 5) and the plan (step 6). A project without such a package gets no such question: the stack is the project's, as before.
+
+A fork of the interface technology the session notices later — while writing the ТЗ, the design or the plan: whether a stock panel or screen of the installed package stays, which of its parts the screens use — is the owner's as well: ask it (AskUserQuestion), its answer verbatim into `decisions.md` and into the documents as above. Never settle it yourself, and never leave it to the implementer of a task.
 
 ## 3. The specification
 
 `docs/mvp/tz.md` from the template, every section filled from the answers:
 
-- the blocks of step 2: goal and problem, users and roles, main scenarios, data, integrations, platforms, languages and deadlines;
+- the blocks of step 2: goal and problem, users and roles, main scenarios, data, integrations, platforms, languages and deadlines; the interface technology, when step 2 asked about it — the owner's answer — in «Платформы, языки и сроки» of `tz.md`;
 - «Экраны» — every screen in words, under its title: what is on it, its states — with data, empty, loading, error, and the others the ТЗ needs — and its transitions (which control leads to which screen). The main scenarios and the functions name the screens by these titles. An MVP without screens (an API, a bot): a part per main scenario with its requests and answers or messages. No HTML and no mock-up here: the design is drawn from this section once the owner approved the ТЗ (step 5);
 - «Функции и критерии приёмки»: each function `Ф<n>` with its screens (their titles in «Экраны») and its criteria `К<n>.<m>`, each a check an automated test makes — «Тест: <действие> → <результат>», errors and empty states too. The task «Приёмочные тесты MVP» writes one e2e test per criterion, so a criterion no test can check is no criterion: rewrite it;
 - «Решения владельца» — the owner's decisions verbatim; «Вне MVP»; «Только владелец» — each item with the function that waits for it.
 
-No design of the code beyond what the owner decided: the stack is the project's (its README and package files).
+No design of the code beyond what the owner decided: the stack is the project's (its README and package files). What the screens are built on is the owner's answer of step 2 when there was one, never the session's choice and never left open.
 
 ## 4. Codex review, showing, «ТЗ: утверждаю»
 
@@ -152,6 +156,7 @@ Only after «ТЗ: утверждаю»: the screens of «Экраны» drawn o
 - A frame per screen and state of «Экраны» — with data, empty, loading, error and the others it names —, each at the phone width 390 and at the desktop width 1440, labelled with the title of the screen, the state and the width.
 - The transitions between the frames clickable, as «Экраны» names them: a control leads to its target frame (a link to the frame's anchor).
 - Every screen of «Экраны» on the board, and every frame named in the ТЗ.
+- The look of the interface technology of the ТЗ (step 2): screens on an installed UI framework or admin-panel package drawn in its stock look — its layout, navigation, tables, forms and controls as the package shows them out of the box —, so that the board shows what that package gives; the project's own pages in a look of their own. Without that answer (no such package), a look of their own, as before.
 - The texts in the interface languages of the ТЗ, invented data (`data_rule`: the link is public).
 - The board reads at both widths Codex views it at, 1440 and 390: on a narrow window a frame wider than the window scrolls in its own box or is scaled to fit, never cut off.
 
@@ -173,6 +178,7 @@ Two files with the same tasks: the plan file `$R/plan.json` for `enqueue-plan` (
 
 - A task is one PR that one implementer does in one go and Codex reviews at once: split anything bigger.
 - `what` holds everything the task needs from the ТЗ and the design — screens, fields, rules, texts, errors — not «см. ТЗ»; it names the functions (`Ф<n>`) and the screens as frames of the design: `maket/index.html` and the title of the frame. `acceptance`: the checks, «Тест: …» each. `packages`: the packages the task installs, by the project's package managers. `depends_on`, `stage`.
+- The interface technology, when the ТЗ names it (step 2): the `what` of every task with screens names it as the owner decided — what its screens are built on, and what of the installed package stays or goes when the owner said so —, never leaves it to the implementer; «Сводка» of `plan.md` names it too. A fork of it the owner has not decided is asked first (step 2), never written into the plan as the session's own choice.
 - The texts have no line «Зависит от #N» or «MVP: #N» and nothing has `<!-- agent-queue:`: the command writes them and refuses a plan with them. `data_rule` holds here too.
 - The first task: key `mvp-docs`, title «Утверждённые документы MVP», stage 1, no `depends_on`. `what`: carry `docs/mvp/` from the commit `<SHA>` of the branch `mvp/spec` on `origin` into `<base>` as it is (`git rm -rq --ignore-unmatch docs/mvp && git checkout <SHA> -- docs/mvp`: a file of an earlier `docs/mvp/` the approved version lacks goes too), change nothing in it and nothing outside it. `acceptance`: `git diff --exit-code <SHA> HEAD -- docs/mvp` prints nothing; the branch changes no file outside `docs/mvp/`. `<SHA>` is the commit of `W` the review of the plan saw — set it after every commit.
 - Every other task depends on `mvp-docs`.
