@@ -102,6 +102,16 @@ same "unknown $T/copy" "$("$T/bin/agent-queue" version)" "version of a copy with
 printf '0123456789abcdef0123456789abcdef01234567\n' >"$T/copy/VERSION"
 same "0123456789abcdef0123456789abcdef01234567 $T/copy" "$(cd / && "$T/bin/agent-queue" version)" \
     "version prints the archived commit and the directory, outside any project"
+# With the plugin manifest of the kit: its release number and the commit, one word, then the directory.
+cp "$KIT_ROOT/orca-plugin.json" "$T/copy/"
+RELEASE="$(jq -r .version "$KIT_ROOT/orca-plugin.json")"
+same "$RELEASE+0123456789abcdef0123456789abcdef01234567 $T/copy" "$(cd / && "$T/bin/agent-queue" version)" \
+    "version prints <release of orca-plugin.json>+<archived commit> and the directory"
+same "$T/copy" "$("$T/bin/agent-queue" version | cut -d' ' -f2-)" \
+    "the directory is still everything after the first space (the start skill reads it with cut -d' ' -f2-)"
+printf '%s\n' '$Format:%H$' >"$T/copy/VERSION"
+same "$RELEASE+unknown $T/copy" "$("$T/bin/agent-queue" version)" "a copy without VERSION filled in: the release and unknown"
+printf '0123456789abcdef0123456789abcdef01234567\n' >"$T/copy/VERSION"
 
 echo "# invalid configs: every problem named; has-work exits 2, other commands 1"
 cd "$MAIN"

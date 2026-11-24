@@ -2,9 +2,9 @@
 #
 # The kit needs nothing installed into a worktree: its checks (tests/run.sh) build throw-away repositories with fake gh,
 # orca, docker and systemctl in a temporary directory and remove them (the stand of review-app-check is a bash handler
-# under systemd-socket-activate). setup only checks that the host has the tools, so that a missing one stops the worker
-# start with a clear message instead of failing the tests later. archive has nothing to clean up. The repository
-# setting "Command source" must include orca.yaml.
+# under systemd-socket-activate; plugin-check runs the real Orca CLI offline on a copy of the kit). setup only checks
+# that the host has the tools, so that a missing one stops the worker start with a clear message instead of failing the
+# tests later. archive has nothing to clean up. The repository setting "Command source" must include orca.yaml.
 scripts:
   setup: |
     missing=""
@@ -12,6 +12,7 @@ scripts:
       command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
     done
     command -v shellcheck >/dev/null 2>&1 || command -v docker >/dev/null 2>&1 || missing="$missing shellcheck-or-docker"
+    command -v -- "${ORCA_CLI_COMMAND:-orca-ide}" >/dev/null 2>&1 || missing="$missing orca-cli(ORCA_CLI_COMMAND-or-orca-ide)"
     if [ -n "$missing" ]; then echo "agent-queue-kit worktree: missing tools:$missing" >&2; exit 1; fi
   archive: |
     exit 0

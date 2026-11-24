@@ -235,7 +235,7 @@ check "the start skill is in place: its SKILL.md through the link" grep -qx 'nam
 check "the watchdog units are copied, daemon-reload once" \
     eval '[ -f "$HOME/.config/systemd/user/agent-queue-watchdog@.service" ] && [ "$(grep -c daemon-reload "$FAKE/systemctl.calls")" = 1 ]'
 AQI="$HOME/.local/bin/agent-queue"
-same "$SHA1 $KH/$SHA1" "$("$AQI" version)" "the installed command runs the activated copy"
+same "$(jq -r .version "$KW/orca-plugin.json")+$SHA1 $KH/$SHA1" "$("$AQI" version)" "the installed command runs the activated copy (its release number and commit)"
 out="$("$AQI" install)"
 check "install again: everything already there (the command, two skills, two units), no daemon-reload" \
     eval '[ "$(grep -c "^уже стоит" <<<"$out")" = 5 ] && contains "$out" "уже стоит  ~/.claude/skills/agent-queue-start → ~/.local/share/agent-queue-kit/current/skill/agent-queue-start" && [ "$(grep -c daemon-reload "$FAKE/systemctl.calls")" = 1 ]'
@@ -1118,9 +1118,9 @@ check "the next install reloads again although the units are in place" \
     eval '[ "$(grep -c daemon-reload "$FAKE/systemctl.calls")" = $((before + 1)) ] && contains "$out" "systemd    daemon-reload"'
 
 echo "# bin/activate: every tool the check of a copy lacks, named at once"
-# A machine without make, script, systemd-socket-activate, shellcheck and docker: tools of the check (tests/tools.sh),
-# not of activate.
-machine "$T/act"
+# A machine without make, script, systemd-socket-activate, shellcheck, docker and the Orca CLI (orca-ide here): tools of
+# the check (tests/tools.sh), not of activate.
+machine "$T/act" orca-ide
 echo "tools" >>"$KW/README.md"
 git -C "$KW" commit -qam "tools"
 git -C "$KW" push -q origin master
@@ -1130,7 +1130,7 @@ CODE=0
 OUT="$(PATH="$T/act" bash "$KW/bin/activate" 2>"$T/err")" || CODE=$?
 same "4 refused tests $before_switch no" "$CODE $(f .outcome) $(f .check) $(current) $([ -d "$KH/$SHA5" ] && echo yes || echo no)" \
     "tools of the check missing: refused before the check, nothing switched, no copy left"
-for tool in make script systemd-socket-activate "shellcheck or docker"; do
+for tool in make script systemd-socket-activate "shellcheck or docker" "orca-ide (the Orca CLI"; do
     check "… the reason names «$tool» ($(f .reason))" contains "$(f .reason)" "$tool"
 done
 

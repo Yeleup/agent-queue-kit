@@ -1,0 +1,552 @@
+#!/usr/bin/env bash
+# bin/release — the releases of agent-queue-kit as an Orca plugin: a development tool of the kit next to bin/activate,
+# not an agent-queue command. The plugin is the whole kit (orca-plugin.json at the root of the repository); a release is
+# a commit of the base branch (master) that sets a new `version` in orca-plugin.json and adds its section to CHANGES.md,
+# tagged v<version> on origin and listed in orca-catalog.json of origin's branch `catalog`, from which Orca installs and
+# updates the plugin on every computer.
+#
+#   bin/release prepare <version> [--new-access]
+#       In the kit's main checkout, on the base branch, clean (untracked files too) and equal to origin's: refuses a
+#       <version> (x.y.z) not above the base branch's orca-plugin.json and every published release (tags v*), a base
+#       branch whose own version was prepared (its CHANGES.md section) but never published, a branch
+#       release/v<version> already on origin, and growth of consent (below) over the previous release without
+#       --new-access; then tests/run.sh in the checkout. Green: the commit «agent-queue-kit: выпуск <version>» — the
+#       version in orca-plugin.json and the section «## <version> — <date>» of CHANGES.md with the titles of the queue
+#       tasks merged since the previous release (merges of agent/issue-<N>, titles from gh) — built from git objects
+#       (the checkout, its index and its branches are not touched), pushed as origin's release/v<version>, and its pull
+#       request into the base branch (gh). A failed pull request removes that branch again.
+#   bin/release publish
+#       After that pull request is merged, from any working copy of the kit: the release commit is the newest commit of
+#       the first-parent line of origin's base branch where orca-plugin.json's version became the base branch's
+#       version, and only a commit whose CHANGES.md has that version's section (made by prepare) is one. Refuses a
+#       version already published (its tag on origin; a withdrawn version is never published again) or not above every
+#       published one; then tests/run.sh in a `git archive` copy of that commit (tests/tools.sh of the copy first, as
+#       bin/activate). Green: the release entry of that commit (`orca plugin release-entry`, in a temporary clone
+#       checked out at it) goes first (newest first, at most 32) into orca-catalog.json of the branch `catalog`, which
+#       the first publish creates (catalogVersion 2, owner and plugin id from the repository of .agent-queue/config.json,
+#       source: origin's URL, ref `catalog`); the tag v<version> and the branch `catalog` are pushed in one atomic push.
+#   bin/release withdraw <version>
+#       Removes the release entry of <version> from the catalog (the plugin entry with it, when it was the last one) and
+#       pushes the branch `catalog`; the tag stays.
+#   bin/release growth <previous orca-plugin.json> <new orca-plugin.json>
+#       The consent the new manifest asks beyond the previous one, as one JSON line {capabilities, execution,
+#       contributions, grows}.
+#
+# Growth of consent is Orca's rule, pluginUpdateAccessGrowth of src/shared/plugins/approval/plugin-update-access-growth.ts
+# of github.com/stablyai/orca at tag v1.4.271, applied to both manifests as Orca normalizes them (zod parse of
+# src/shared/plugins/manifest/plugin-manifest.ts: entries strict, no defaults inside the entries compared, keys in schema
+# order — compared here key-sorted, which gives the same equality): an update that grows it makes every computer approve
+# the plugin again (approval_required); one that does not keeps the approval. Grows: a capability whose whole entry is
+# new; an execution profile above the previous one; an authority point (every `contributes` point but the data ones:
+# languagePacks, themes, terminalThemes, iconThemes, fonts, syntaxes, newFiles) with an entry whose identity is new —
+# panels by `id`; commands by [id, action, when (default global)] and `replaces` when set; customEditors by reach (new
+# extensions or file names, taking over opening them, another contentKind); every other point — statusBarItems,
+# settings, events, hooks, keybindings — by the whole entry (a changed status bar text or setting title is growth).
+# Conservative where Orca reads more than the manifest: any vmRecipes entry is growth (Orca compares the recipe files),
+# and a keybinding is compared before Orca normalizes its key. Only format 2 manifests (manifestVersion 2) are compared.
+#
+# Exit codes: 0 done (growth: no growth); 4 refused, nothing changed (growth: the new manifest grows consent); 1 an
+# error. Messages for the owner in Russian; the result on stdout, refusals and errors on stderr.
+#
+# Environment for tests: AGENT_QUEUE_RELEASE_TEST_CMD (the tests of prepare and publish, default `bash tests/run.sh`;
+# the tool check of publish's copy stays), ORCA_CLI_COMMAND (the Orca CLI, otherwise orca-ide; never a bare orca).
+set -euo pipefail
+shopt -s inherit_errexit
+
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+TEST_CMD="${AGENT_QUEUE_RELEASE_TEST_CMD:-bash tests/run.sh}"
+MANIFEST=orca-plugin.json
+CHANGES=CHANGES.md
+CATALOG=orca-catalog.json
+CATALOG_BRANCH=catalog
+RELEASE_LIMIT=32
+export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+# shellcheck source=lib/config.sh
+. "$REPO_DIR/lib/config.sh"
+aq_clear_git_env
+
+usage() {
+    cat >&2 <<'EOF'
+usage: bin/release prepare <version> [--new-access]
+       bin/release publish
+       bin/release withdraw <version>
+       bin/release growth <previous orca-plugin.json> <new orca-plugin.json>
+EOF
+}
+log() { printf '[release] %s\n' "$*" >&2 || :; }
+refuse() {
+    printf 'bin/release: отказ: %s\n' "$*" >&2 || :
+    exit 4
+}
+die() {
+    printf 'bin/release: ошибка: %s\n' "$*" >&2 || :
+    exit 1
+}
+
+TMP=""
+# Whatever else fails is an error (exit 1), never a refusal or a success; the temporary directory goes in any case.
+on_exit() {
+    local status=$?
+    [ -z "$TMP" ] || rm -rf "$TMP"
+    [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 4 ] || {
+        printf 'bin/release: ошибка (код %s)\n' "$status" >&2 || :
+        exit 1
+    }
+}
+trap on_exit EXIT
+new_tmp() { [ -n "$TMP" ] || TMP="$(mktemp -d -t agent-queue-kit-release.XXXXXXXX)"; }
+
+g() { git -C "$REPO_DIR" "$@"; }
+
+# The rule of growth of consent (header) as a jq program over $old and $new, the two manifests.
+# shellcheck disable=SC2016 # a jq program
+GROWTH_JQ='
+def canon: walk(if type == "object" then to_entries | sort_by(.key) | from_entries
+                elif type == "number" then . + 0 else . end) | tojson;
+def rank: {"data": 0, "declarative": 1, "sandboxed-ui": 2, "trusted-worker": 3}[.]
+          // error("unknown execution profile \(tojson)");
+def distinct: reduce .[] as $item ([]; if any(.[]; . == $item) then . else . + [$item] end);
+def list($point): (.contributes // {})[$point] // [];
+def identity($point):
+  if type != "object" then canon
+  elif $point == "panels" and has("id") then "id:\(.id | if type == "string" then . else tojson end)"
+  elif $point == "commands" then
+    [.id, .action, (.when // "global")] + (if has("replaces") then [.replaces] else [] end) | canon
+  else canon end;
+def reach:
+  if type == "object" and (.id | type) == "string" then
+    {id,
+     files: [("extensions", "filenames") as $field | (.[$field] | if type == "array" then .[] else empty end)
+             | "\($field):\(if type == "string" then . else tojson end | ascii_downcase)"],
+     takesDefault: (.priority != "option"),
+     contentKind: (if (.contentKind | type) == "string" then .contentKind else "text" end)}
+  else null end;
+def editors_grow($before; $after):
+  (reduce ($before[] | reach | select(. != null)) as $r ({}; .[$r.id] = $r)) as $held
+  | any($after[]; reach as $asked
+        | if $asked == null then true
+          else $held[$asked.id] as $was
+            | if $was == null then true
+              else any($asked.files[]; . as $file | all($was.files[]; . != $file))
+                   or ($asked.takesDefault and ($was.takesDefault | not))
+                   or $asked.contentKind != $was.contentKind
+              end
+          end);
+def points: ["panels", "commands", "events", "hooks", "keybindings", "vmRecipes", "customEditors", "settings",
+             "statusBarItems"];
+if $old.manifestVersion != 2 or $new.manifestVersion != 2 then error("only format 2 manifests are compared") else . end
+| ([$old.capabilities // [] | .[] | canon]) as $held
+| {capabilities: [$new.capabilities // [] | .[] | select(canon as $c | all($held[]; . != $c)) | .kind] | distinct,
+   execution: (if ($new.execution | rank) > ($old.execution | rank) then $new.execution else null end),
+   contributions: [points[] | . as $point
+     | select(
+         if $point == "customEditors" then editors_grow($old | list($point); $new | list($point))
+         elif $point == "vmRecipes" and ($new | list($point) | length) > 0 then true
+         else ([$old | list($point) | .[] | identity($point)]) as $before
+           | any($new | list($point) | .[]; identity($point) as $id | all($before[]; . != $id))
+         end)]}
+| .grows = ((.capabilities | length) > 0 or .execution != null or (.contributions | length) > 0)'
+
+# growth <previous manifest file> <new manifest file>: the growth JSON line, or status 1.
+growth() {
+    jq -nc --slurpfile old "$1" --slurpfile new "$2" '$old[0] as $old | $new[0] as $new | '"$GROWTH_JQ"
+}
+
+# growth_text <growth JSON>: what grows, in words.
+growth_text() {
+    jq -r '[(if (.capabilities | length) > 0 then "новые разрешения \(.capabilities | join(", "))" else empty end),
+            (if .execution != null then "профиль \(.execution)" else empty end),
+            (if (.contributions | length) > 0 then "новые записи \(.contributions | join(", "))" else empty end)]
+           | join("; ")' <<<"$1"
+}
+
+# is_version <text>: a release number x.y.z (no pre-release, no build).
+is_version() { [[ "$1" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]; }
+# version_gt <a> <b>: a is above b (both x.y.z).
+version_gt() {
+    local a b i
+    IFS=. read -r -a a <<<"$1"
+    IFS=. read -r -a b <<<"$2"
+    for i in 0 1 2; do
+        [ "${a[$i]}" -eq "${b[$i]}" ] || { [ "${a[$i]}" -gt "${b[$i]}" ]; return; }
+    done
+    return 1
+}
+
+REPO="" BASE="" OWNER="" PLUGIN_ID=""
+read_config() {
+    local config="$REPO_DIR/.agent-queue/config.json"
+    [ -e "$REPO_DIR/.git" ] || die "bin/release работает из рабочей копии кита (с .git), а не из $REPO_DIR."
+    REPO="$(jq -r '.repo // empty' "$config")" || die "не читается $config."
+    BASE="$(jq -r '.base_branch // "master"' "$config")" || die "не читается $config."
+    [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "в $config нет repo вида owner/name."
+    OWNER="${REPO%%/*}"
+}
+
+# has_file <commit> <path>: status 0 when the commit has the file, 1 when it has not; a failing git is an error, never
+# «no file» (call it outside a command substitution, so that the error ends the command).
+has_file() {
+    local entry
+    entry="$(g ls-tree "$1" -- "$2")" || die "git ls-tree $1 не прошёл."
+    [ -n "$entry" ]
+}
+
+# read_version <commit>: VERSION_AT := the `version` of orca-plugin.json in the commit, nothing when the commit has no
+# such file; a failing git or jq is an error.
+VERSION_AT=""
+read_version() {
+    VERSION_AT=""
+    has_file "$1" "$MANIFEST" || return 0
+    VERSION_AT="$(g show "$1:$MANIFEST" | jq -r '.version // empty')" || die "не прочитать версию $MANIFEST коммита $1."
+}
+
+# has_section <commit> <version>: CHANGES.md of the commit has the section «## <version>» of that release.
+has_section() {
+    local text
+    has_file "$1" "$CHANGES" || return 1
+    text="$(g show "$1:$CHANGES")" || die "git show $1:$CHANGES не прошёл."
+    grep -qE "^## ${2//./\\.}( |\$)" <<<"$text"
+}
+
+fetch_origin() { g fetch -q --prune origin || die "git fetch origin не прошёл в $REPO_DIR."; }
+
+# Tags v<x.y.z> of origin: TAG_COMMIT[<version>] = its commit; PUBLISHED = the highest version, nothing when none.
+declare -A TAG_COMMIT=()
+PUBLISHED=""
+read_tags() {
+    local lines sha ref name
+    declare -A peeled=()
+    lines="$(g ls-remote --tags origin)" || die "git ls-remote origin не прошёл."
+    while IFS=$'\t' read -r sha ref; do
+        [ -n "$ref" ] || continue
+        name="${ref#refs/tags/v}"
+        if [[ "$name" == *'^{}' ]]; then
+            peeled[${name%'^{}'}]="$sha"
+        else
+            is_version "$name" || continue
+            TAG_COMMIT[$name]="$sha"
+        fi
+    done <<<"$lines"
+    for name in "${!TAG_COMMIT[@]}"; do
+        [ -z "${peeled[$name]:-}" ] || TAG_COMMIT[$name]="${peeled[$name]}"
+        [ -n "$PUBLISHED" ] && ! version_gt "$name" "$PUBLISHED" || PUBLISHED="$name"
+    done
+}
+
+# The catalog of origin: CATALOG_COMMIT (nothing when origin has no branch catalog) and CATALOG_JSON.
+CATALOG_COMMIT="" CATALOG_JSON=""
+read_catalog() {
+    local line
+    line="$(g ls-remote origin "refs/heads/$CATALOG_BRANCH")" || die "git ls-remote origin не прошёл."
+    CATALOG_COMMIT="${line%%[[:space:]]*}"
+    CATALOG_JSON=""
+    [ -n "$CATALOG_COMMIT" ] || return 0
+    g fetch -q origin "+refs/heads/$CATALOG_BRANCH:refs/remotes/origin/$CATALOG_BRANCH" \
+        || die "не получить ветку $CATALOG_BRANCH с origin."
+    CATALOG_JSON="$(g show "$CATALOG_COMMIT:$CATALOG")" || die "в ветке $CATALOG_BRANCH нет $CATALOG."
+    jq -e --arg id "$PLUGIN_ID" '.catalogVersion == 2 and (.plugins | type) == "array"' <<<"$CATALOG_JSON" >/dev/null \
+        || die "$CATALOG ветки $CATALOG_BRANCH — не каталог формата 2."
+}
+# catalog_newest: «<version> <commit>» of the newest release of the plugin in the catalog; nothing when none.
+catalog_newest() {
+    [ -n "$CATALOG_JSON" ] || return 0
+    jq -r --arg id "$PLUGIN_ID" 'first(.plugins[] | select(.id == $id) | .releases[0] // empty) | "\(.version) \(.commit)"' \
+        <<<"$CATALOG_JSON"
+}
+catalog_has() {
+    [ -n "$CATALOG_JSON" ] || return 1
+    jq -e --arg id "$PLUGIN_ID" --arg v "$1" 'any(.plugins[] | select(.id == $id) | .releases[]; .version == $v)' \
+        <<<"$CATALOG_JSON" >/dev/null
+}
+
+# plugin_id <commit>: PLUGIN_ID = <repository owner in lower case>.<id of orca-plugin.json of the commit>.
+plugin_id() {
+    local id
+    id="$(g show "$1:$MANIFEST" | jq -r '.id // empty')" || die "не читается $MANIFEST коммита $1."
+    [ -n "$id" ] || die "в $MANIFEST коммита $1 нет id."
+    PLUGIN_ID="${OWNER,,}.$id"
+}
+
+# catalog_commit <new catalog JSON file> <message>: a commit of the branch catalog with that orca-catalog.json (its
+# other files kept), on top of the current one when there is one; its SHA on stdout.
+catalog_commit() {
+    local blob tree parent=()
+    blob="$(g hash-object -w --no-filters "$1")"
+    rm -f "$TMP/catalog.index"
+    if [ -n "$CATALOG_COMMIT" ]; then
+        GIT_INDEX_FILE="$TMP/catalog.index" g read-tree "$CATALOG_COMMIT"
+        parent=(-p "$CATALOG_COMMIT")
+    else
+        GIT_INDEX_FILE="$TMP/catalog.index" g read-tree --empty
+    fi
+    GIT_INDEX_FILE="$TMP/catalog.index" g update-index --add --cacheinfo "100644,$blob,$CATALOG"
+    tree="$(GIT_INDEX_FILE="$TMP/catalog.index" g write-tree)"
+    g commit-tree "$tree" "${parent[@]}" -m "$2"
+}
+
+# run_tests <directory> <log>: the test command there; status of the command.
+run_tests() { (cd "$1" && eval "$TEST_CMD") >"$2" 2>&1; }
+
+# ------------------------------------------------------------------------------------------------------------- prepare
+# changes_section <version> <previous release commit or nothing>: the section of CHANGES.md for <version>.
+changes_section() {
+    local version="$1" previous="$2" subject number title seen=" " lines=()
+    local merges
+    merges="$(g log --first-parent --merges --reverse --format=%s "${previous:+$previous..}HEAD")" \
+        || die "git log не прошёл."
+    while IFS= read -r subject; do
+        [[ "$subject" =~ ^Merge\ pull\ request\ \#[0-9]+\ from\ [^[:space:]]+/agent/issue-([0-9]+)$ ]] || continue
+        number="${BASH_REMATCH[1]}"
+        [[ "$seen" != *" $number "* ]] || continue
+        seen+="$number "
+        title="$(gh issue view "$number" --repo "$REPO" --json title --jq .title)" \
+            || die "gh не назвал заголовок задачи #$number в $REPO."
+        lines+=("- $title (#$number)")
+    done <<<"$merges"
+    [ "${#lines[@]}" -gt 0 ] || lines=("- Задач очереди в этом выпуске нет.")
+    printf '## %s — %s\n\n' "$version" "$(date -u +%Y-%m-%d)"
+    printf '%s\n' "${lines[@]}"
+}
+
+# new_changes <old CHANGES.md or nothing> <section file> <out>: the section inserted before the first «## » line (the
+# newest release on top), after the header; a missing file gets the header first.
+new_changes() {
+    if [ ! -s "$1" ]; then
+        printf '# Что нового в agent-queue-kit\n\nВыпуски плагина кита, новые сверху: заголовки задач очереди, влитых после прошлого выпуска.\nРаздел выпуска пишет `bin/release prepare`; поправить его можно в PR выпуска.\n\n' >"$3"
+        cat "$2" >>"$3"
+        return 0
+    fi
+    awk -v section="$2" '
+        !done && /^## / { while ((getline line < section) > 0) print line; print ""; done = 1 }
+        { print }
+        END { if (!done) { print ""; while ((getline line < section) > 0) print line } }' "$1" >"$3"
+}
+
+cmd_prepare() {
+    local version="" new_access=no arg head upstream current newest consent="" previous="" commits=() commit dirty
+    local log status=0 tree blob_manifest blob_changes release pr grows text branch remote_branch
+    for arg in "$@"; do
+        case "$arg" in
+            --new-access) new_access=yes ;;
+            -*) usage; exit 1 ;;
+            *) [ -z "$version" ] || { usage; exit 1; }; version="$arg" ;;
+        esac
+    done
+    is_version "$version" || { usage; die "версия выпуска — x.y.z, а не «$version»."; }
+    read_config
+    [ "$(g rev-parse --path-format=absolute --git-dir)" = "$(g rev-parse --path-format=absolute --git-common-dir)" ] \
+        || refuse "prepare работает в основном чекауте кита, а $REPO_DIR — worktree."
+    branch="$(g symbolic-ref -q --short HEAD || true)"
+    [ "$branch" = "$BASE" ] || refuse "основной чекаут не на $BASE (сейчас: ${branch:-отдельный HEAD})."
+    dirty="$(g status --porcelain --untracked-files=all)" || die "git status не прошёл в $REPO_DIR."
+    [ -z "$dirty" ] || refuse "в $REPO_DIR есть незакоммиченные или неотслеживаемые файлы: $BASE должен быть чистым."
+    fetch_origin
+    head="$(g rev-parse HEAD)"
+    upstream="$(g rev-parse --verify -q "refs/remotes/origin/$BASE")" || refuse "на origin нет ветки $BASE."
+    [ "$head" = "$upstream" ] || refuse "$BASE не совпадает с origin/$BASE: сначала синхронизируйте."
+    has_file "$head" "$MANIFEST" || refuse "в $BASE нет $MANIFEST."
+    read_version "$head"
+    current="$VERSION_AT"
+    is_version "$current" || die "версия $MANIFEST в $BASE — не x.y.z: «$current»."
+    version_gt "$version" "$current" || refuse "$version не выше версии $BASE ($current)."
+    read_tags
+    [ -z "$PUBLISHED" ] || version_gt "$version" "$PUBLISHED" || refuse "$version не выше опубликованной $PUBLISHED."
+    if has_section "$head" "$current" && [ -z "${TAG_COMMIT[$current]:-}" ]; then
+        refuse "выпуск $current влит в $BASE, но не опубликован: сначала bin/release publish."
+    fi
+    remote_branch="$(g ls-remote origin "refs/heads/release/v$version")" || die "git ls-remote origin не прошёл."
+    [ -z "$remote_branch" ] || refuse "ветка release/v$version уже есть на origin."
+    plugin_id "$head"
+    read_catalog
+    new_tmp
+    # The previous releases computers may update from: the newest tag and the newest release of the catalog.
+    [ -z "$PUBLISHED" ] || commits+=("${TAG_COMMIT[$PUBLISHED]}")
+    newest="$(catalog_newest)"
+    [ -z "$newest" ] || [ "${newest#* }" = "${commits[0]:-}" ] || commits+=("${newest#* }")
+    previous="${commits[0]:-}"
+    g show "$head:$MANIFEST" >"$TMP/new.json"
+    for commit in "${commits[@]}"; do
+        has_file "$commit" "$MANIFEST" || die "в коммите прошлого выпуска $commit нет $MANIFEST."
+        g show "$commit:$MANIFEST" >"$TMP/old.json"
+        read_version "$commit"
+        grows="$(growth "$TMP/old.json" "$TMP/new.json")" || die "не сравнить $MANIFEST с выпуском $VERSION_AT ($commit)."
+        if [ "$(jq -r .grows <<<"$grows")" = true ]; then
+            text="$(growth_text "$grows")"
+            [ "$new_access" = yes ] || refuse "выпуск просит больше доступа, чем выпуск $VERSION_AT ($commit): $text. Каждый компьютер одобрит его в Orca заново; если так задумано — bin/release prepare $version --new-access."
+            consent+="- против $VERSION_AT (${commit:0:12}): $text"$'\n'
+        fi
+    done
+    # The files of the release commit, before the tests: orca-plugin.json with the new version (nothing else changed) and
+    # CHANGES.md with the section of the queue tasks (gh names them).
+    awk -v v="$version" '!done && /^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"[^"]*"/ {
+            sub(/"version"[[:space:]]*:[[:space:]]*"[^"]*"/, "\"version\": \"" v "\""); done = 1 }
+        { print }' "$TMP/new.json" >"$TMP/release.json"
+    jq -e --arg v "$version" --slurpfile old "$TMP/new.json" '.version == $v and del(.version) == ($old[0] | del(.version))' \
+        "$TMP/release.json" >/dev/null || die "не удалось поставить версию $version в $MANIFEST."
+    changes_section "$version" "$previous" >"$TMP/section.md"
+    : >"$TMP/changes.old"
+    if has_file "$head" "$CHANGES"; then g show "$head:$CHANGES" >"$TMP/changes.old"; fi
+    new_changes "$TMP/changes.old" "$TMP/section.md" "$TMP/changes.md"
+    log="$(mktemp -t "agent-queue-kit-release-$version.tests.XXXXXXXX")"
+    log "tests: $TEST_CMD в $REPO_DIR (журнал: $log)"
+    status=0
+    run_tests "$REPO_DIR" "$log" || status=$?
+    if [ "$status" -ne 0 ]; then
+        tail -n 20 "$log" >&2 || :
+        refuse "тесты $BASE не прошли (код $status), журнал: $log."
+    fi
+    rm -f "$log"
+    # The release commit, from git objects (the checkout, its index and branches stay as they are).
+    blob_manifest="$(g hash-object -w --no-filters "$TMP/release.json")"
+    blob_changes="$(g hash-object -w --no-filters "$TMP/changes.md")"
+    GIT_INDEX_FILE="$TMP/index" g read-tree "$head"
+    GIT_INDEX_FILE="$TMP/index" g update-index --add --cacheinfo "100644,$blob_manifest,$MANIFEST" \
+        --cacheinfo "100644,$blob_changes,$CHANGES"
+    tree="$(GIT_INDEX_FILE="$TMP/index" g write-tree)"
+    release="$(g commit-tree "$tree" -p "$head" -m "agent-queue-kit: выпуск $version")" || die "git commit-tree не прошёл."
+    g push -q origin "$release:refs/heads/release/v$version" || die "не удалось отправить ветку release/v$version на origin."
+    {
+        printf 'Выпуск %s плагина agent-queue-kit (`bin/release prepare`): версия в `%s` и раздел `%s`.\n\n' \
+            "$version" "$MANIFEST" "$CHANGES"
+        printf '## Что нового\n\n'
+        tail -n +3 "$TMP/section.md"
+        printf '\n## Согласие\n\n'
+        if [ -n "$consent" ]; then
+            printf 'Выпуск просит больше доступа (`--new-access`): каждый компьютер одобрит плагин в Orca заново.\n\n%s' "$consent"
+        elif [ "${#commits[@]}" -eq 0 ]; then
+            printf 'Первый выпуск: сравнивать не с чем, установку одобряют на каждом компьютере.\n'
+        else
+            printf 'Доступ не растёт: компьютеры обновятся без нового одобрения.\n'
+        fi
+        printf '\nПосле ревью Codex и влития: `bin/release publish`.\n'
+    } >"$TMP/pr.md"
+    if ! pr="$(gh pr create --repo "$REPO" --base "$BASE" --head "release/v$version" \
+        --title "agent-queue-kit: выпуск $version" --body-file "$TMP/pr.md")"; then
+        g push -q origin --delete "release/v$version" \
+            || log "ветка release/v$version осталась на origin: удалите её (git push origin --delete release/v$version)."
+        die "gh pr create не прошёл: PR выпуска $version не открыт."
+    fi
+    printf 'Выпуск %s подготовлен: ветка release/v%s (%s), PR %s\n' "$version" "$version" "${release:0:12}" "$pr"
+    [ -z "$consent" ] || printf 'Доступ растёт (--new-access):\n%s' "$consent"
+}
+
+# ------------------------------------------------------------------------------------------------------------- publish
+cmd_publish() {
+    local tip version commit parent release log status=0 entry missing catalog
+    [ "$#" -eq 0 ] || { usage; exit 1; }
+    read_config
+    fetch_origin
+    tip="$(g rev-parse --verify -q "refs/remotes/origin/$BASE")" || die "на origin нет ветки $BASE."
+    read_version "$tip"
+    version="$VERSION_AT"
+    is_version "$version" || refuse "в $MANIFEST ветки $BASE нет версии x.y.z."
+    # The release commit: walk the first-parent line back while the parent still has the same version (a root commit
+    # has no parent and ends the walk).
+    commit="$tip"
+    while parent="$(g rev-parse --verify -q "$commit^1")"; do
+        read_version "$parent"
+        [ "$VERSION_AT" = "$version" ] || break
+        commit="$parent"
+    done
+    release="$commit"
+    has_section "$release" "$version" \
+        || refuse "версия $version ветки $BASE — не выпуск (в $CHANGES коммита ${release:0:12} нет её раздела): сначала bin/release prepare."
+    plugin_id "$release"
+    read_tags
+    read_catalog
+    if [ -n "${TAG_COMMIT[$version]:-}" ]; then
+        catalog_has "$version" && refuse "выпуск $version уже опубликован (тег v$version, запись в каталоге)."
+        refuse "тег v$version уже есть, а записи в каталоге нет: выпуск отозван, отозванная версия заново не публикуется — нужен новый выпуск с большим номером."
+    fi
+    [ -z "$PUBLISHED" ] || version_gt "$version" "$PUBLISHED" || refuse "$version не выше опубликованной $PUBLISHED."
+    new_tmp
+    # The tests, in a git archive copy of the release commit (as bin/activate checks a version).
+    mkdir -p "$TMP/copy"
+    g archive "$release" | tar -x -C "$TMP/copy" || die "git archive $release не прошёл."
+    if [ -f "$TMP/copy/tests/tools.sh" ]; then
+        missing="$(cd "$TMP/copy" && bash tests/tools.sh 2>/dev/null)" || status=$?
+        if [ "$status" -ne 0 ]; then
+            [ -n "$missing" ] || refuse "проверка инструментов копии выпуска не прошла (tests/tools.sh, код $status)."
+            refuse "проверке выпуска не хватает инструментов: ${missing//$'\n'/, } — поставьте их и повторите."
+        fi
+    fi
+    log="$(mktemp -t "agent-queue-kit-release-$version.tests.XXXXXXXX")"
+    log "tests: $TEST_CMD в копии ${release:0:12} (журнал: $log)"
+    run_tests "$TMP/copy" "$log" || status=$?
+    if [ "$status" -ne 0 ]; then
+        tail -n 20 "$log" >&2 || :
+        refuse "тесты коммита выпуска ${release:0:12} не прошли (код $status), журнал: $log. Ничего не опубликовано."
+    fi
+    rm -f "$log"
+    # The release entry of that very commit, from Orca.
+    git clone -q --shared --no-checkout "$REPO_DIR" "$TMP/source" || die "не клонировать $REPO_DIR."
+    git -C "$TMP/source" -c advice.detachedHead=false checkout -q --detach "$release" || die "не перейти на $release."
+    orca_cli
+    entry="$(timeout 120 "$ORCA" plugin release-entry "$TMP/source" --json)" \
+        || die "orca plugin release-entry не прошёл: $(jq -r '.error.message // empty' <<<"$entry" 2>/dev/null || true)"
+    entry="$(jq -ce --arg v "$version" --arg c "$release" '.result.entry | select(.version == $v and .commit == $c)' <<<"$entry")" \
+        || die "orca plugin release-entry дал запись не о $version ($release)."
+    # The catalog: the entry first, at most RELEASE_LIMIT releases.
+    catalog="${CATALOG_JSON:-$(jq -n --arg owner "$OWNER" '{catalogVersion: 2, name: "agent-queue-kit", owner: $owner, plugins: []}')}"
+    jq --arg id "$PLUGIN_ID" --arg url "$(g remote get-url origin)" --arg ref "$CATALOG_BRANCH" --argjson entry "$entry" \
+        --argjson limit "$RELEASE_LIMIT" '
+        if any(.plugins[]; .id == $id) then . else .plugins += [{id: $id, source: {kind: "git", url: $url, ref: $ref}, releases: []}] end
+        | .plugins |= map(if .id == $id then .releases = ([$entry] + [.releases[] | select(.version != $entry.version)])[:$limit] else . end)' \
+        <<<"$catalog" >"$TMP/catalog.json" || die "не собрать $CATALOG."
+    commit="$(catalog_commit "$TMP/catalog.json" "agent-queue-kit: каталог — выпуск $version")" || die "не собрать коммит каталога."
+    g push -q --atomic origin "$release:refs/tags/v$version" "$commit:refs/heads/$CATALOG_BRANCH" \
+        || die "push тега v$version и ветки $CATALOG_BRANCH не прошёл: ничего не опубликовано."
+    g fetch -q origin "refs/tags/v$version:refs/tags/v$version" "+refs/heads/$CATALOG_BRANCH:refs/remotes/origin/$CATALOG_BRANCH" \
+        || log "опубликовано, но тег и ветку каталога не забрать с origin: git fetch origin --tags."
+    printf 'Выпуск %s опубликован: тег v%s на %s, запись в %s ветки %s (%s).\n' \
+        "$version" "$version" "${release:0:12}" "$CATALOG" "$CATALOG_BRANCH" "$PLUGIN_ID"
+}
+
+# orca_cli: ORCA := the Orca CLI — ORCA_CLI_COMMAND when it is set, otherwise orca-ide, never a bare orca (on Linux
+# outside an Orca terminal that is GNOME's screen reader).
+ORCA=""
+orca_cli() {
+    local cli="${ORCA_CLI_COMMAND:-orca-ide}"
+    ORCA="$(command -v -- "$cli")" || die "нет CLI Orca $cli (ORCA_CLI_COMMAND, иначе orca-ide): запись выпуска даёт orca plugin release-entry."
+}
+
+# ------------------------------------------------------------------------------------------------------------ withdraw
+cmd_withdraw() {
+    local version="${1:-}" commit
+    if [ "$#" -ne 1 ] || ! is_version "$version"; then
+        usage
+        exit 1
+    fi
+    read_config
+    fetch_origin
+    plugin_id "refs/remotes/origin/$BASE"
+    read_catalog
+    [ -n "$CATALOG_COMMIT" ] || refuse "на origin нет ветки $CATALOG_BRANCH: выпусков нет."
+    catalog_has "$version" || refuse "в каталоге нет выпуска $version."
+    new_tmp
+    jq --arg id "$PLUGIN_ID" --arg v "$version" '
+        .plugins |= (map(if .id == $id then .releases |= map(select(.version != $v)) else . end)
+                     | map(select(.id != $id or (.releases | length) > 0)))' <<<"$CATALOG_JSON" >"$TMP/catalog.json" \
+        || die "не собрать $CATALOG."
+    commit="$(catalog_commit "$TMP/catalog.json" "agent-queue-kit: каталог — выпуск $version отозван")" \
+        || die "не собрать коммит каталога."
+    g push -q origin "$commit:refs/heads/$CATALOG_BRANCH" || die "push ветки $CATALOG_BRANCH не прошёл: выпуск $version не отозван."
+    g fetch -q origin "+refs/heads/$CATALOG_BRANCH:refs/remotes/origin/$CATALOG_BRANCH" || :
+    printf 'Выпуск %s отозван: записи нет в %s ветки %s; тег v%s остаётся, эта версия заново не публикуется.\n' \
+        "$version" "$CATALOG" "$CATALOG_BRANCH" "$version"
+}
+
+command -v jq >/dev/null 2>&1 || die "нужен jq."
+case "${1:-}" in
+    prepare) shift; cmd_prepare "$@" ;;
+    publish) shift; cmd_publish "$@" ;;
+    withdraw) shift; cmd_withdraw "$@" ;;
+    growth)
+        [ "$#" -eq 3 ] || { usage; exit 1; }
+        result="$(growth "$2" "$3")" || die "не сравнить $2 и $3 (оба — манифесты формата 2?)."
+        printf '%s\n' "$result"
+        [ "$(jq -r .grows <<<"$result")" = false ] || exit 4
+        ;;
+    -h | --help | help) usage ;;
+    *) usage; exit 1 ;;
+esac

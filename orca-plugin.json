@@ -1,0 +1,32 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "agent-queue-kit",
+  "name": "agent-queue-kit",
+  "version": "0.1.0",
+  "description": "Очередь задач агентов (agent-queue-kit) в Orca: версия кита на этом компьютере.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "pluginApi": 1,
+  "main": "plugin/worker.ts",
+  "capabilities": [
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "terminal:send" }
+  ],
+  "contributes": {
+    "panels": [
+      { "id": "kit", "title": "agent-queue-kit", "icon": "package", "entry": "plugin/panel.tsx", "ui": "components" }
+    ],
+    "commands": [
+      { "id": "kit.open", "title": "agent-queue-kit: открыть панель" }
+    ],
+    "statusBarItems": [
+      { "id": "kit", "text": "кит", "command": "kit.open" }
+    ]
+  }
+}

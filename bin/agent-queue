@@ -33,7 +33,8 @@
 #                                        the stand stopped and the tabs and profile of the run closed at the end
 #   agent-queue config [<key>]           the project's config with defaults filled in, `~` expanded and `<main>`
 #                                        replaced (JSON); with a dotted key such as tests.full only that value
-#   agent-queue version                  the kit version this command runs and its directory
+#   agent-queue version                  the kit version this command runs — the release number of orca-plugin.json
+#                                        and the commit, <version>+<commit> — and its directory
 #   agent-queue <command> ... -h|--help ...
 #                                        the command's help (lib/help.sh) on stdout, exit 0, and nothing else: no
 #                                        tool check, config, git or GitHub call, in any directory. Only an argument
@@ -209,21 +210,29 @@ kit_main() {
     fail "the kit's own queue is not connected: no project $KIT_PROJECT in $projects (agent-queue init in the kit's main checkout)."
 }
 
-# The version this command runs: the commit an activated copy was archived from (VERSION, filled in by git archive),
-# or the HEAD of a working copy of the kit.
+# The version this command runs: the release number of the kit's orca-plugin.json (the plugin's semver, set by
+# bin/release) joined to the commit as semver build metadata — `<version>+<commit>`, one word, so that the directory
+# stays everything after the first space (the start skill reads it with `cut -d' ' -f2-`) — or the commit alone for a
+# copy without orca-plugin.json (or without jq to read it). The commit: the one an activated copy was archived from
+# (VERSION, filled in by git archive), or the HEAD of a working copy of the kit.
 kit_version() {
-    local version
-    version="$(cat "$KIT/VERSION" 2>/dev/null || true)"
-    case "$version" in
+    local commit release suffix=""
+    commit="$(cat "$KIT/VERSION" 2>/dev/null || true)"
+    case "$commit" in
         '' | *'$Format'*)
-            if [ -e "$KIT/.git" ] && version="$(git -C "$KIT" rev-parse HEAD 2>/dev/null)"; then
-                printf '%s (рабочая копия)\n' "$version"
+            if [ -e "$KIT/.git" ] && commit="$(git -C "$KIT" rev-parse HEAD 2>/dev/null)"; then
+                suffix=" (рабочая копия)"
             else
-                echo unknown
+                commit=unknown
             fi
             ;;
-        *) printf '%s\n' "$version" ;;
     esac
+    release="$(jq -r '.version // empty' "$KIT/orca-plugin.json" 2>/dev/null || true)"
+    if [[ "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        printf '%s+%s%s\n' "$release" "$commit" "$suffix"
+    else
+        printf '%s%s\n' "$commit" "$suffix"
+    fi
 }
 
 cmd_config() {

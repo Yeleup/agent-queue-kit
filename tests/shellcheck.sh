@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 shopt -s nullglob
-files=(bin/agent-queue bin/activate lib/*.sh watchdog/*.sh reference/*.sh tests/*.sh)
+files=(bin/agent-queue bin/activate bin/release lib/*.sh watchdog/*.sh reference/*.sh tests/*.sh)
 existing=()
 for file in "${files[@]}"; do
     [ ! -f "$file" ] || existing+=("$file")
