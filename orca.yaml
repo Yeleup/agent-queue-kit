@@ -2,7 +2,7 @@
 #
 # The kit needs nothing installed into a worktree: its checks (tests/run.sh) build throw-away repositories with fake gh,
 # orca, docker and systemctl in a temporary directory and remove them (the stand of review-app-check is a bash handler
-# under systemd-socket-activate; plugin-check runs the real Orca CLI offline on a copy of the kit). setup only checks
+# under systemd-socket-activate; plugin-check and release-check run the real Orca CLI offline). setup only checks
 # that the host has the tools, so that a missing one stops the worker start with a clear message instead of failing the
 # tests later. archive has nothing to clean up. The repository setting "Command source" must include orca.yaml.
 scripts:

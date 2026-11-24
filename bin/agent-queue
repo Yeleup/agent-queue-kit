@@ -213,8 +213,9 @@ kit_main() {
 # The version this command runs: the release number of the kit's orca-plugin.json (the plugin's semver, set by
 # bin/release) joined to the commit as semver build metadata — `<version>+<commit>`, one word, so that the directory
 # stays everything after the first space (the start skill reads it with `cut -d' ' -f2-`) — or the commit alone for a
-# copy without orca-plugin.json (or without jq to read it). The commit: the one an activated copy was archived from
-# (VERSION, filled in by git archive), or the HEAD of a working copy of the kit.
+# copy without orca-plugin.json (an archive of an older commit). The commit: the one an activated copy was archived from
+# (VERSION, filled in by git archive), or the HEAD of a working copy of the kit. A manifest that is there but cannot be
+# read (no jq, jq failed, no version x.y.z in it) is an error (status 1), never a version without its number.
 kit_version() {
     local commit release suffix=""
     commit="$(cat "$KIT/VERSION" 2>/dev/null || true)"
@@ -227,12 +228,15 @@ kit_version() {
             fi
             ;;
     esac
-    release="$(jq -r '.version // empty' "$KIT/orca-plugin.json" 2>/dev/null || true)"
-    if [[ "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-        printf '%s+%s%s\n' "$release" "$commit" "$suffix"
-    else
+    if [ ! -e "$KIT/orca-plugin.json" ]; then
         printf '%s%s\n' "$commit" "$suffix"
+        return 0
     fi
+    release="$(jq -r '.version // empty' "$KIT/orca-plugin.json")" \
+        || { printf '[agent-queue] ERROR: cannot read the version of %s (jq).\n' "$KIT/orca-plugin.json" >&2; return 1; }
+    [[ "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+        || { printf '[agent-queue] ERROR: %s has no version x.y.z (%s).\n' "$KIT/orca-plugin.json" "${release:-none}" >&2; return 1; }
+    printf '%s+%s%s\n' "$release" "$commit" "$suffix"
 }
 
 cmd_config() {
@@ -417,7 +421,8 @@ case "$COMMAND" in
         ;;
     version)
         answer_help "$@"
-        printf '%s %s\n' "$(kit_version)" "$KIT"
+        version="$(kit_version)" || exit 1
+        printf '%s %s\n' "$version" "$KIT"
         ;;
     help | -h | --help) usage ;;
     '')

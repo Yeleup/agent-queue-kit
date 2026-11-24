@@ -112,6 +112,25 @@ same "$T/copy" "$("$T/bin/agent-queue" version | cut -d' ' -f2-)" \
 printf '%s\n' '$Format:%H$' >"$T/copy/VERSION"
 same "$RELEASE+unknown $T/copy" "$("$T/bin/agent-queue" version)" "a copy without VERSION filled in: the release and unknown"
 printf '0123456789abcdef0123456789abcdef01234567\n' >"$T/copy/VERSION"
+# A manifest that is there but cannot be read is an error, never a version without its number.
+mkdir -p "$T/failjq"
+printf '#!/usr/bin/env bash\necho "jq: error: broken" >&2\nexit 2\n' >"$T/failjq/jq"
+chmod +x "$T/failjq/jq"
+CODE=0
+OUT="$(PATH="$T/failjq:$PATH" "$T/bin/agent-queue" version 2>"$T/version.err")" || CODE=$?
+check "version when jq fails on orca-plugin.json: exit 1, nothing on stdout, the reason on stderr (exit $CODE: $OUT)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "cannot read the version" "$T/version.err"'
+cp "$T/copy/orca-plugin.json" "$T/manifest.saved"
+printf '{"version": ' >"$T/copy/orca-plugin.json"
+CODE=0
+OUT="$("$T/bin/agent-queue" version 2>"$T/version.err")" || CODE=$?
+same "1 " "$CODE $OUT" "version with an orca-plugin.json that is not JSON: exit 1, nothing on stdout"
+jq 'del(.version)' "$T/manifest.saved" >"$T/copy/orca-plugin.json"
+CODE=0
+OUT="$("$T/bin/agent-queue" version 2>"$T/version.err")" || CODE=$?
+check "version with an orca-plugin.json without a version: exit 1, says so (exit $CODE: $OUT)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "has no version x.y.z" "$T/version.err"'
+cp "$T/manifest.saved" "$T/copy/orca-plugin.json"
 
 echo "# invalid configs: every problem named; has-work exits 2, other commands 1"
 cd "$MAIN"

@@ -3,9 +3,10 @@
 # for its image), make and script for tests/test-result-check.sh, systemd-socket-activate for the stand of
 # tests/review-app-check.sh, the Orca CLI (ORCA_CLI_COMMAND, otherwise orca-ide; never a bare orca) for
 # tests/plugin-check.sh — `orca plugin validate`, `check` and `test` of the kit's plugin, offline, with the Node Orca
-# brings —, systemd-escape, timeout, flock, tar, gh, jq and git for the commands they run; the rest — gh's answers, the
-# Orca app and the answers of the other Orca commands, systemctl, notify-send, codex — the checks fake themselves. Prints
-# each missing one on a line of its own, all of them at once, and exits 1; prints nothing and exits 0 when every one is
+# brings — and for tests/release-check.sh (`orca plugin release-entry` and `validate` of the releases it makes),
+# systemd-escape, timeout, flock, tar, gh, jq and git for the commands they run; the rest — gh's answers, the Orca app
+# and the answers of the other Orca commands, systemctl, notify-send, codex — the checks fake themselves. Prints each
+# missing one on a line of its own, all of them at once, and exits 1; prints nothing and exits 0 when every one is
 # there. bin/activate and bin/release publish run it in a prepared copy before its check.
 #
 #   bash tests/tools.sh
