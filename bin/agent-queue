@@ -210,18 +210,24 @@ kit_main() {
     fail "the kit's own queue is not connected: no project $KIT_PROJECT in $projects (agent-queue init in the kit's main checkout)."
 }
 
-# The version this command runs: the release number of the kit's orca-plugin.json (the plugin's semver, set by
-# bin/release) joined to the commit as semver build metadata — `<version>+<commit>`, one word, so that the directory
-# stays everything after the first space (the start skill reads it with `cut -d' ' -f2-`) — or the commit alone for a
-# copy without orca-plugin.json (an archive of an older commit). The commit: the one an activated copy was archived from
-# (VERSION, filled in by git archive), or the HEAD of a working copy of the kit. A manifest that is there but cannot be
-# read (no jq, jq failed, no version x.y.z in it) is an error (status 1), never a version without its number.
+# The version this command runs: the release number of the kit's orca-plugin.json (the plugin's version, SemVer as Orca
+# validates it — SEMVER_RE of src/shared/plugins/manifest/plugin-manifest.ts, pre-release and build metadata included,
+# set by bin/release) joined to the commit as build metadata — `<version>+<commit>`, or `<version>.<commit>` after build
+# metadata the version already has (1.2.3+fixture.<commit>) — one word, so that the directory stays everything after the
+# first space (the start skill reads it with `cut -d' ' -f2-`); the commit alone for a copy without orca-plugin.json (an
+# archive of an older commit). The commit: the one an activated copy was archived from (VERSION, filled in by git
+# archive; `unknown` when it is not), or the HEAD of a working copy of the kit. A manifest that is there but cannot be
+# read (no jq, jq failed, no SemVer version in it) and a working copy whose HEAD git cannot read are errors (status 1),
+# never a version without its number or commit.
+SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
 kit_version() {
     local commit release suffix=""
     commit="$(cat "$KIT/VERSION" 2>/dev/null || true)"
     case "$commit" in
         '' | *'$Format'*)
-            if [ -e "$KIT/.git" ] && commit="$(git -C "$KIT" rev-parse HEAD 2>/dev/null)"; then
+            if [ -e "$KIT/.git" ]; then
+                commit="$(git -C "$KIT" rev-parse HEAD)" \
+                    || { printf '[agent-queue] ERROR: git cannot read the HEAD of the working copy %s.\n' "$KIT" >&2; return 1; }
                 suffix=" (рабочая копия)"
             else
                 commit=unknown
@@ -234,9 +240,13 @@ kit_version() {
     fi
     release="$(jq -r '.version // empty' "$KIT/orca-plugin.json")" \
         || { printf '[agent-queue] ERROR: cannot read the version of %s (jq).\n' "$KIT/orca-plugin.json" >&2; return 1; }
-    [[ "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
-        || { printf '[agent-queue] ERROR: %s has no version x.y.z (%s).\n' "$KIT/orca-plugin.json" "${release:-none}" >&2; return 1; }
-    printf '%s+%s%s\n' "$release" "$commit" "$suffix"
+    [[ "$release" =~ $SEMVER_RE ]] \
+        || { printf '[agent-queue] ERROR: %s has no SemVer version (%s).\n' "$KIT/orca-plugin.json" "${release:-none}" >&2; return 1; }
+    if [[ "$release" == *+* ]]; then
+        printf '%s.%s%s\n' "$release" "$commit" "$suffix"
+    else
+        printf '%s+%s%s\n' "$release" "$commit" "$suffix"
+    fi
 }
 
 cmd_config() {

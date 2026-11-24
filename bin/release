@@ -22,8 +22,12 @@
 #       request removes the branch again. A branch release/v<version> whose release commit sits on an older base
 #       branch is replaced (push --force-with-lease) by one on the current base, and its open pull request gets the new
 #       description (one is opened when there is none): the base moved, so the release is prepared again — the consent
-#       check, the task list and the tests on the new base. A branch that is current answers its pull request (opened
-#       or its description refreshed) and changes nothing else.
+#       check, the task list and the tests on the new base. A branch on the current base whose release commit is what
+#       prepare makes now (the manifest, the task list with its titles, Release-Access; the date aside) answers its pull
+#       request (its description refreshed, or one opened) and changes nothing else; one that differs — a withdrawal
+#       that brought a growth of consent back, now let through by --new-access, a renamed task — is made again the same
+#       way. The pull request kept up to date is the open one of the branch into the base branch, whose head is the
+#       branch; an open one into another base, or with another head, is a refusal before anything changes.
 #   bin/release verify <version>
 #       Before the pull request is merged: origin's release/v<version> is a release commit of <version> on the current
 #       tip of the base branch, an open pull request of that branch has it as its head, its task list is the queue
@@ -49,17 +53,27 @@
 #       checks the catalog with `orca plugin validate` and pushes the branch `catalog`; the tag stays.
 #   bin/release growth <previous orca-plugin.json> <new orca-plugin.json>
 #       The consent the new manifest asks beyond the previous one, as one JSON line {capabilities, execution,
-#       contributions, grows} (VM recipes read beside each manifest); exit 0 no growth, 4 growth.
+#       contributions, uncertain, grows} (VM recipes read beside each manifest); exit 0 no growth, 4 growth.
 #
 # Growth of consent is Orca's rule, pluginUpdateAccessGrowth of src/shared/plugins/approval/plugin-update-access-growth.ts
-# of github.com/stablyai/orca at tag v1.4.271, applied to both manifests as Orca normalizes them: entries are compared
+# of github.com/stablyai/orca at tag v1.4.271, applied to both manifests as Orca reads and normalizes them, with
+# JavaScript's string semantics where Orca uses them (JS_JQ: tables of Unicode 17.0, Orca 1.4.271's): the text must be
+# JSON as JSON.parse reads it (one value, RFC 8259: no NaN, no BOM, no 01 — jq alone takes those); entries are compared
 # key-sorted (zod gives schema order: the same equality), with numbers as numbers (5.0 is 5); display texts as
-# safePluginDisplayText leaves them (manifest/plugin-display-text.ts: tab, line and page breaks to one space, then
-# controls, format characters but ZWNJ/ZWJ, line and paragraph separators removed) — status bar text and tooltip,
-# setting title, description, placeholder and enumLabels; a keybinding's key as normalizeKeybinding canonicalizes it
-# (keybindings/normalization.ts and parser.ts: Mod, Cmd, Ctrl, Alt, Shift, then the key); VM recipes by the identity of
-# their files (main/plugins/contributions/plugin-vm-recipe-identities.ts: [id, checkoutMode, commands], a file that
-# cannot be read or parsed makes every recipe new). An update that grows consent makes every computer approve the plugin
+# safePluginDisplayText leaves them (manifest/plugin-display-text.ts: each run of tab, line and page breaks, NEL, LS, PS
+# to one space, then controls, format characters but ZWNJ/ZWJ, line and paragraph separators removed) — status bar text
+# and tooltip, setting title, description, placeholder and enumLabels; a keybinding's key as normalizeKeybinding
+# canonicalizes it (keybindings/normalization.ts and parser.ts: parts trimmed as String.prototype.trim, modifiers and
+# keys matched after toLowerCase / toUpperCase — ı is I, ſ is S —, then Mod, Cmd, Ctrl, Alt, Shift and the key); a custom
+# editor's extensions and file names lowered as toLowerCase (Ä is ä); VM recipes by the identity of their files
+# (main/plugins/contributions/plugin-vm-recipe-identities.ts and shared/plugins/artifacts/plugin-vm-recipe-artifact.ts:
+# the path split at / and \ and resolved inside the plugin, JSON.parse, the strict schema with trim and lengths as
+# JavaScript has them, then [id, checkoutMode, commands]; a file that cannot be read or that Orca refuses makes every
+# recipe new). Where jq cannot do what JavaScript does, the check errs only towards growth (a growth Orca might not see,
+# never a missed one): an extension or file name with U+03A3 (lowered by context, Final_Sigma) is compared as written;
+# a manifest whose text has a \uD800-\uDFFF escape or U+FFFD (lone surrogates, bytes that are not UTF-8) grows
+# («uncertain»); a recipe file with them, or one that is a symbolic link in a commit (Orca would follow it inside the
+# plugin), counts as unreadable. An update that grows consent makes every computer approve the plugin
 # again (approval_required); one that does not keeps the approval. Grows: a capability whose whole entry is new; an
 # execution profile above the previous one; an authority point (every `contributes` point but the data ones:
 # languagePacks, themes, terminalThemes, iconThemes, fonts, syntaxes, newFiles) with an entry whose identity is new —
@@ -130,8 +144,84 @@ new_tmp() { [ -n "$TMP" ] || TMP="$(mktemp -d -t agent-queue-kit-release.XXXXXXX
 g() { git -C "$REPO_DIR" "$@"; }
 
 # ------------------------------------------------------------------------------------------------- growth of consent
-# The rule of growth of consent (header) as a jq program over $old and $new, the two manifests, and $old_recipes and
-# $new_recipes, the identities of their VM recipes (null: a file could not be read).
+# JavaScript's string semantics where Orca's rule uses them, as jq definitions: String.prototype.trim (WhiteSpace and
+# LineTerminator), the characters safePluginDisplayText removes, toLowerCase per code point (U+0130 to two; U+03A3 is
+# left to js_lower, see there) and the non-ASCII characters whose toUpperCase / toLowerCase is ASCII. The tables are of
+# Unicode 17.0 — Orca 1.4.271 runs on Electron 43 (ICU 78, Unicode 17.0) — made with Node 22 (ICU 78.2) by:
+#   const cps = []; for (let c = 0; c <= 0x10ffff; c++) if (c < 0xd800 || c > 0xdfff) cps.push(c);
+#   ws: cps where String.fromCodePoint(c).trim() === '', as [first, last] runs;
+#   unsafe: cps matching /(?![\u200c\u200d])[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u, as runs;
+#   lower runs: [first, last, step, delta] over cps (but U+03A3) whose toLowerCase is one other code point;
+#   upper / lower ASCII: {code point: toUpperCase() / toLowerCase()} of the cps above 127 whose result is ASCII.
+# js_lower agrees with Node's toLowerCase on every code point but U+03A3 (checked when the tables were made).
+# shellcheck disable=SC2016 # a jq program
+JS_JQ='
+def js_ws_ranges: [[9,13],[32,32],[160,160],[5760,5760],[8192,8202],[8232,8233],[8239,8239],[8287,8287],[12288,12288],[65279,65279]];
+def js_unsafe_ranges: [[0,31],[127,159],[173,173],[1536,1541],[1564,1564],[1757,1757],[1807,1807],[2192,2193],[2274,2274],[6158,6158],[8203,8203],[8206,8207],[8232,8238],[8288,8292],[8294,8303],[65279,65279],[65529,65531],[69821,69821],[69837,69837],[78896,78911],[113824,113827],[119155,119162],[917505,917505],[917536,917631]];
+def js_lower_runs: [[65,90,1,32],[192,214,1,32],[216,222,1,32],[256,302,2,1],[306,310,2,1],[313,327,2,1],[330,374,2,1],[376,376,1,-121],[377,381,2,1],[385,385,1,210],[386,388,2,1],[390,390,1,206],[391,391,1,1],[393,394,1,205],[395,395,1,1],[398,398,1,79],[399,399,1,202],[400,400,1,203],[401,401,1,1],[403,403,1,205],[404,404,1,207],[406,406,1,211],[407,407,1,209],[408,408,1,1],[412,412,1,211],[413,413,1,213],[415,415,1,214],[416,420,2,1],[422,422,1,218],[423,423,1,1],[425,425,1,218],[428,428,1,1],[430,430,1,218],[431,431,1,1],[433,434,1,217],[435,437,2,1],[439,439,1,219],[440,440,1,1],[444,444,1,1],[452,452,1,2],[453,453,1,1],[455,455,1,2],[456,456,1,1],[458,458,1,2],[459,475,2,1],[478,494,2,1],[497,497,1,2],[498,500,2,1],[502,502,1,-97],[503,503,1,-56],[504,542,2,1],[544,544,1,-130],[546,562,2,1],[570,570,1,10795],[571,571,1,1],[573,573,1,-163],[574,574,1,10792],[577,577,1,1],[579,579,1,-195],[580,580,1,69],[581,581,1,71],[582,590,2,1],[880,882,2,1],[886,886,1,1],[895,895,1,116],[902,902,1,38],[904,906,1,37],[908,908,1,64],[910,911,1,63],[913,929,1,32],[932,939,1,32],[975,975,1,8],[984,1006,2,1],[1012,1012,1,-60],[1015,1015,1,1],[1017,1017,1,-7],[1018,1018,1,1],[1021,1023,1,-130],[1024,1039,1,80],[1040,1071,1,32],[1120,1152,2,1],[1162,1214,2,1],[1216,1216,1,15],[1217,1229,2,1],[1232,1326,2,1],[1329,1366,1,48],[4256,4293,1,7264],[4295,4295,1,7264],[4301,4301,1,7264],[5024,5103,1,38864],[5104,5109,1,8],[7305,7305,1,1],[7312,7354,1,-3008],[7357,7359,1,-3008],[7680,7828,2,1],[7838,7838,1,-7615],[7840,7934,2,1],[7944,7951,1,-8],[7960,7965,1,-8],[7976,7983,1,-8],[7992,7999,1,-8],[8008,8013,1,-8],[8025,8031,2,-8],[8040,8047,1,-8],[8072,8079,1,-8],[8088,8095,1,-8],[8104,8111,1,-8],[8120,8121,1,-8],[8122,8123,1,-74],[8124,8124,1,-9],[8136,8139,1,-86],[8140,8140,1,-9],[8152,8153,1,-8],[8154,8155,1,-100],[8168,8169,1,-8],[8170,8171,1,-112],[8172,8172,1,-7],[8184,8185,1,-128],[8186,8187,1,-126],[8188,8188,1,-9],[8486,8486,1,-7517],[8490,8490,1,-8383],[8491,8491,1,-8262],[8498,8498,1,28],[8544,8559,1,16],[8579,8579,1,1],[9398,9423,1,26],[11264,11311,1,48],[11360,11360,1,1],[11362,11362,1,-10743],[11363,11363,1,-3814],[11364,11364,1,-10727],[11367,11371,2,1],[11373,11373,1,-10780],[11374,11374,1,-10749],[11375,11375,1,-10783],[11376,11376,1,-10782],[11378,11378,1,1],[11381,11381,1,1],[11390,11391,1,-10815],[11392,11490,2,1],[11499,11501,2,1],[11506,11506,1,1],[42560,42604,2,1],[42624,42650,2,1],[42786,42798,2,1],[42802,42862,2,1],[42873,42875,2,1],[42877,42877,1,-35332],[42878,42886,2,1],[42891,42891,1,1],[42893,42893,1,-42280],[42896,42898,2,1],[42902,42920,2,1],[42922,42922,1,-42308],[42923,42923,1,-42319],[42924,42924,1,-42315],[42925,42925,1,-42305],[42926,42926,1,-42308],[42928,42928,1,-42258],[42929,42929,1,-42282],[42930,42930,1,-42261],[42931,42931,1,928],[42932,42946,2,1],[42948,42948,1,-48],[42949,42949,1,-42307],[42950,42950,1,-35384],[42951,42953,2,1],[42955,42955,1,-42343],[42956,42970,2,1],[42972,42972,1,-42561],[42997,42997,1,1],[65313,65338,1,32],[66560,66599,1,40],[66736,66771,1,40],[66928,66938,1,39],[66940,66954,1,39],[66956,66962,1,39],[66964,66965,1,39],[68736,68786,1,64],[68944,68965,1,32],[71840,71871,1,32],[93760,93791,1,32],[93856,93880,1,27],[125184,125217,1,34]];
+def js_upper_ascii: {"223":"SS","305":"I","383":"S","64256":"FF","64257":"FI","64258":"FL","64259":"FFI","64260":"FFL","64261":"ST","64262":"ST"};
+def js_lower_ascii: {"8490":"k"};
+def js_in($ranges): . as $c | any($ranges[]; .[0] <= $c and $c <= .[1]);
+# String.prototype.trim: WhiteSpace and LineTerminator off both ends.
+def js_trim:
+  explode as $c
+  | [range(0; $c | length) | select($c[.] | js_in(js_ws_ranges) | not)] as $keep
+  | if ($keep | length) == 0 then "" else $c[$keep[0]:($keep[-1] + 1)] | implode end;
+# The length of a JavaScript string: UTF-16 code units.
+def js_length: explode | length + (map(select(. > 65535)) | length);
+# safePluginDisplayText: each run of tab, LF, VT, FF, CR, NEL, LS, PS to one space, then the unsafe characters out.
+def js_display:
+  if type != "string" then .
+  else explode
+    | reduce .[] as $c ({out: [], run: false};
+        if $c == 9 or $c == 10 or $c == 11 or $c == 12 or $c == 13 or $c == 133 or $c == 8232 or $c == 8233
+        then (if .run then . else .out += [32] | .run = true end)
+        else .out += [$c] | .run = false end)
+    | .out | map(select(js_in(js_unsafe_ranges) | not)) | implode
+  end;
+# String.prototype.toLowerCase; a string with U+03A3 (lowered by its context: Final_Sigma) is kept as written — a
+# difference Orca might not see, never the reverse.
+def js_lower:
+  explode as $c
+  | if any($c[]; . == 931) then .
+    else [$c[] | . as $x
+          | if $x == 304 then 105, 775
+            else (first(js_lower_runs[] | select(.[0] <= $x and $x <= .[1] and (($x - .[0]) % .[2]) == 0) | $x + .[3]) // $x)
+            end] | implode
+    end;
+# toUpperCase / toLowerCase where the result can be ASCII (keys and modifiers are ASCII words): ASCII mapped, the
+# non-ASCII characters that map to ASCII mapped, every other character kept (it never matches an ASCII word either way).
+def js_upper_word: explode | map(if . < 128 then [.] | implode | ascii_upcase else (js_upper_ascii[tostring] // ([.] | implode)) end) | join("");
+def js_lower_word: explode | map(if . < 128 then [.] | implode | ascii_downcase else (js_lower_ascii[tostring] // ([.] | implode)) end) | join("");
+# JSON.parse accepts the text: exactly one value of RFC 8259 JSON, with JSON whitespace only.
+def strict_json:
+  [scan("[ \\t\\n\\r]+|\"(?:[^\"\\\\\\x00-\\x1f]|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*\"|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null|[{}\\[\\]:,]|[\\s\\S]")] as $tokens
+  | ($tokens | join("")) == .
+    and (reduce ($tokens[] | select(test("\\A[ \\t\\n\\r]+\\z") | not)) as $t ({stack: [], expect: "value", ok: true};
+      def after: if (.stack | length) == 0 then .expect = "end" else .expect = "after" end;
+      def scalar: $t | test("\\A(\"[\\s\\S]*\"|-?[0-9][\\s\\S]*|true|false|null)\\z");
+      if .ok | not then .
+      elif .expect == "value" or (.expect == "value_or_close" and $t != "]") then
+        if $t == "{" then .stack += ["{"] | .expect = "key_or_close"
+        elif $t == "[" then .stack += ["["] | .expect = "value_or_close"
+        elif scalar then after
+        else .ok = false end
+      elif .expect == "value_or_close" then .stack |= .[:-1] | after
+      elif .expect == "key_or_close" and $t == "}" then .stack |= .[:-1] | after
+      elif .expect == "key_or_close" or .expect == "key" then
+        if ($t | startswith("\"")) then .expect = "colon" else .ok = false end
+      elif .expect == "colon" then if $t == ":" then .expect = "value" else .ok = false end
+      elif .expect == "after" then
+        if $t == "," then (if .stack[-1] == "{" then .expect = "key" else .expect = "value" end)
+        elif ($t == "}" and .stack[-1] == "{") or ($t == "]" and .stack[-1] == "[") then .stack |= .[:-1] | after
+        else .ok = false end
+      else .ok = false end)
+    | .ok and .expect == "end");
+
+'
+
+# The rule of growth of consent (header) as a jq program over $old_text and $new_text, the two manifests as written, and
+# $old_recipes and $new_recipes, the identities of their VM recipes (null: a file could not be read).
 # shellcheck disable=SC2016 # a jq program
 GROWTH_JQ='
 def canon: walk(if type == "object" then to_entries | sort_by(.key) | from_entries
@@ -139,21 +229,19 @@ def canon: walk(if type == "object" then to_entries | sort_by(.key) | from_entri
 def rank: {"data": 0, "declarative": 1, "sandboxed-ui": 2, "trusted-worker": 3}[.]
           // error("unknown execution profile \(tojson)");
 def distinct: reduce .[] as $item ([]; if any(.[]; . == $item) then . else . + [$item] end);
-def trimmed: sub("^\\s+"; "") | sub("\\s+$"; "");
-def display: if type == "string"
-  then gsub("[\t\n\u000b\f\r\u0085  ]+"; " ") | gsub("(?![‌‍])[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; "")
-  else . end;
+# parseModifierToken: the part lowered (toLowerCase), or the symbol as written.
 def modifier:
-  ascii_downcase as $p
+  js_lower_word as $p
   | if $p == "mod" or $p == "cmdorctrl" or $p == "commandorcontrol" then "Mod"
-    elif $p == "cmd" or $p == "command" or $p == "meta" or . == "⌘" then "Cmd"
-    elif $p == "ctrl" or $p == "control" or . == "⌃" then "Ctrl"
-    elif $p == "alt" or $p == "option" or $p == "opt" or . == "⌥" then "Alt"
-    elif $p == "shift" or . == "⇧" then "Shift"
+    elif $p == "cmd" or $p == "command" or $p == "meta" or . == ([8984] | implode) then "Cmd"
+    elif $p == "ctrl" or $p == "control" or . == ([8963] | implode) then "Ctrl"
+    elif $p == "alt" or $p == "option" or $p == "opt" or . == ([8997] | implode) then "Alt"
+    elif $p == "shift" or . == ([8679] | implode) then "Shift"
     else null end;
+# normalizeKeyToken: the part trimmed and upper-cased (toUpperCase): a letter, a digit, F1-F24 or a named key.
 def key_token:
-  ascii_upcase as $u
-  | if ($u | test("^[A-Z0-9]$")) or ($u | test("^F([1-9]|1[0-9]|2[0-4])$")) then $u
+  js_trim | js_upper_word as $u
+  | if ($u | test("\\A[A-Z0-9]\\z")) or ($u | test("\\AF([1-9]|1[0-9]|2[0-4])\\z")) then $u
     else {"[": "BracketLeft", "]": "BracketRight", "{": "BracketLeft", "}": "BracketRight", "-": "Minus",
           "_": "Underscore", "=": "Equal", "+": "Plus", ",": "Comma", ".": "Period", "/": "Slash", "\\": "Backslash",
           ";": "Semicolon", "'"'"'": "Quote", "`": "Backquote", "RETURN": "Enter", "ESC": "Escape", "SPACEBAR": "Space",
@@ -167,13 +255,14 @@ def key_token:
           "PERIOD": "Period", "SLASH": "Slash", "BACKSLASH": "Backslash", "SEMICOLON": "Semicolon", "QUOTE": "Quote",
           "BACKQUOTE": "Backquote"}[$u]
     end;
-# A key chord as Orca canonicalizes it; null when Orca could not parse it (then the raw text is compared).
+# A key chord as normalizeKeybinding canonicalizes it (parser.ts); null when Orca could not parse it (an invalid
+# manifest: then the raw text is compared).
 def chord:
-  [split("+")[] | trimmed | select(. != "")] as $parts
+  [split("+")[] | js_trim | select(. != "")] as $parts
   | if ($parts | length) == 0 then null
-    elif any($parts[]; ascii_downcase == "doubletap") then
-      [$parts[] | select(ascii_downcase != "doubletap")] as $rest
-      | if ([$parts[] | select(ascii_downcase == "doubletap")] | length) > 1 or ($rest | length) == 0
+    elif any($parts[]; js_lower_word == "doubletap") then
+      [$parts[] | select(js_lower_word != "doubletap")] as $rest
+      | if ([$parts[] | select(js_lower_word == "doubletap")] | length) > 1 or ($rest | length) == 0
           or any($rest[]; modifier == null) then null
         else [$rest[] | modifier] as $m
           | if any($m[]; . == "Mod") and any($m[]; . == "Cmd" or . == "Ctrl") then "DoubleTap+Mod"
@@ -191,14 +280,14 @@ def chord:
       | if .bad or .key == "" then null
         else . as $p | [("Mod", "Cmd", "Ctrl", "Alt", "Shift") | select($p.mods[.])] + [$p.key] | join("+") end
     end;
-# An entry as Orca holds it after parsing the manifest.
+# An entry as Orca holds it after parsing the manifest (the display texts of the entries compared whole, the keys).
 def normalized($point):
   if type != "object" then .
   elif $point == "statusBarItems" then
-    (if has("text") then .text |= display else . end) | (if has("tooltip") then .tooltip |= display else . end)
+    (if has("text") then .text |= js_display else . end) | (if has("tooltip") then .tooltip |= js_display else . end)
   elif $point == "settings" then
-    reduce ("title", "description", "placeholder") as $field (.; if has($field) then .[$field] |= display else . end)
-    | if (.enumLabels | type) == "array" then .enumLabels |= map(display) else . end
+    reduce ("title", "description", "placeholder") as $field (.; if has($field) then .[$field] |= js_display else . end)
+    | if (.enumLabels | type) == "array" then .enumLabels |= map(js_display) else . end
   elif $point == "keybindings" and (.key | type) == "string" then (.key | chord) as $c | if $c == null then . else .key = $c end
   else . end;
 def list($point): (.contributes // {})[$point] // [];
@@ -207,13 +296,13 @@ def identity($point):
   | if type != "object" then canon
     elif $point == "panels" and has("id") then "id:\(.id | if type == "string" then . else tojson end)"
     elif $point == "commands" then
-      [.id, .action, (.when // "global")] + (if has("replaces") then [.replaces] else [] end) | canon
+      [.id, .action, (if .when == null then "global" else .when end)] + (if has("replaces") then [.replaces] else [] end) | canon
     else canon end;
 def reach:
   if type == "object" and (.id | type) == "string" then
     {id,
      files: [("extensions", "filenames") as $field | (.[$field] | if type == "array" then .[] else empty end)
-             | "\($field):\(if type == "string" then . else tojson end | ascii_downcase)"],
+             | "\($field):\(if type == "string" then js_lower else tojson end)"],
      takesDefault: (.priority != "option"),
      contentKind: (if (.contentKind | type) == "string" then .contentKind else "text" end)}
   else null end;
@@ -230,7 +319,17 @@ def editors_grow($before; $after):
           end);
 def points: ["panels", "commands", "events", "hooks", "keybindings", "vmRecipes", "customEditors", "settings",
              "statusBarItems"];
-if $old.manifestVersion != 2 or $new.manifestVersion != 2 then error("only format 2 manifests are compared") else . end
+# What jq cannot read exactly as JavaScript does in the text of a manifest: a \uD800-\uDFFF escape (JavaScript keeps a
+# lone surrogate, jq cannot) and U+FFFD (a byte sequence that is not UTF-8 is replaced differently).
+def uncertain($name):
+  if test("\\\\u[dD][89a-fA-F][0-9a-fA-F]{2}") then "\($name): \\uD800-\\uDFFF" else empty end,
+  if explode | any(. == 65533) then "\($name): U+FFFD" else empty end;
+if ($old_text | strict_json | not) then error("the previous manifest is not JSON as JSON.parse reads it")
+elif ($new_text | strict_json | not) then error("the new manifest is not JSON as JSON.parse reads it") else . end
+# Parsed with each \uD800-\uDFFF escape as U+FFFD (jq 1.7+ refuses a lone one): such a text grows anyway («uncertain»).
+| ($old_text | gsub("\\\\u[dD][89a-fA-F][0-9a-fA-F]{2}"; "\\ufffd") | fromjson) as $old
+| ($new_text | gsub("\\\\u[dD][89a-fA-F][0-9a-fA-F]{2}"; "\\ufffd") | fromjson) as $new
+| if $old.manifestVersion != 2 or $new.manifestVersion != 2 then error("only format 2 manifests are compared") else . end
 | ([$old.capabilities // [] | .[] | canon]) as $held
 | {capabilities: [$new.capabilities // [] | .[] | select(canon as $c | all($held[]; . != $c)) | .kind] | distinct,
    execution: (if ($new.execution | rank) > ($old.execution | rank) then $new.execution else null end),
@@ -242,55 +341,96 @@ if $old.manifestVersion != 2 or $new.manifestVersion != 2 then error("only forma
            and ($old_recipes == null or $new_recipes == null or any($new_recipes[]; . as $r | all($old_recipes[]; . != $r)))
          else ([$old | list($point) | .[] | identity($point)]) as $before
            | any($new | list($point) | .[]; identity($point) as $id | all($before[]; . != $id))
-         end)]}
-| .grows = ((.capabilities | length) > 0 or .execution != null or (.contributions | length) > 0)'
+         end)],
+   uncertain: [($old_text | uncertain("previous")), ($new_text | uncertain("new"))]}
+| .grows = ((.capabilities | length) > 0 or .execution != null or (.contributions | length) > 0 or (.uncertain | length) > 0)
 
-# The identity of one VM recipe file as Orca reads it (shared/plugins/artifacts/plugin-vm-recipe-artifact.ts: a strict
-# schemaVersion 1 object; commands trimmed; destroy «none» is the command none); an error when Orca would refuse it.
+'
+
 # shellcheck disable=SC2016 # a jq program
 RECIPE_JQ='
+# One VM recipe file as parsePluginVmRecipeArtifact reads it (JSON.parse, then a strict zod object: schemaVersion 1, id
+# /^[a-z0-9][a-z0-9._-]{0,63}$/, name and description trimmed 1-128 and 1-1024 UTF-16 units, checkoutMode, commands
+# trimmed 1-32768 units without NUL, suspend with resume, destroy a command or none): {identity} — [id, checkoutMode or
+# null, the commands by phase] as JSON — or {rejected}, what Orca refuses (the recipe then counts as unreadable). Text
+# jq cannot read exactly as JavaScript (a \uD800-\uDFFF escape, U+FFFD) is rejected too: a growth Orca might not see,
+# never a missed one.
 def canon: walk(if type == "object" then to_entries | sort_by(.key) | from_entries else . end) | tojson;
-def trimmed: sub("^\\s+"; "") | sub("\\s+$"; "");
-def command: if type == "string" and (trimmed | length) > 0 and (index("\u0000") | not) then trimmed
-             else error("bad command") end;
-if type != "object" then error("not an object") else . end
-| if (keys - ["schemaVersion", "id", "name", "description", "checkoutMode", "create", "suspend", "resume", "destroy"])
-     != [] then error("unknown key") else . end
-| if .schemaVersion != 1 or (.id | type) != "string" or (.name | type) != "string" or (.name | trimmed) == ""
-  then error("bad recipe") else . end
-| if has("checkoutMode") and .checkoutMode != "orca-worktree" and .checkoutMode != "provisioned-root"
-  then error("bad checkoutMode") else . end
-| if has("suspend") != has("resume") then error("suspend and resume go together") else . end
-| [.id, (.checkoutMode // null),
-   [{phase: "create", command: (.create | command)}]
-   + (if has("suspend") then [{phase: "suspend", command: (.suspend | command)}] else [] end)
-   + (if has("resume") then [{phase: "resume", command: (.resume | command)}] else [] end)
-   + (if has("destroy") then [{phase: "destroy", command: (.destroy | command)}] else [] end)]
-| canon'
+def text($min; $max): type == "string" and ((js_trim | js_length) as $n | $n >= $min and $n <= $max);
+def command: type == "string" and ((js_trim | js_length) as $n | $n >= 1 and $n <= 32768) and (js_trim | index([0] | implode) | not);
+if test("\\\\u[dD][89a-fA-F][0-9a-fA-F]{2}") or (explode | any(. == 65533)) then {rejected: "a \\uD800-\\uDFFF escape or U+FFFD"}
+elif (strict_json | not) then {rejected: "not JSON as JSON.parse reads it"}
+else fromjson
+  | if type != "object" then {rejected: "not an object"}
+    elif (keys - ["schemaVersion", "id", "name", "description", "checkoutMode", "create", "suspend", "resume", "destroy"]) != []
+    then {rejected: "an unknown key"}
+    elif .schemaVersion != 1 or (.id | type) != "string" or (.id | test("\\A[a-z0-9][a-z0-9._-]{0,63}\\z") | not) then {rejected: "schemaVersion or id"}
+    elif (.name | text(1; 128) | not) or (has("description") and (.description | text(1; 1024) | not)) then {rejected: "name or description"}
+    elif has("checkoutMode") and .checkoutMode != "orca-worktree" and .checkoutMode != "provisioned-root" then {rejected: "checkoutMode"}
+    elif (.create | command | not) then {rejected: "create"}
+    elif any(("suspend", "resume", "destroy") as $f | select(has($f)) | .[$f]; command | not) then {rejected: "a command"}
+    elif has("suspend") != has("resume") then {rejected: "suspend and resume go together"}
+    else {identity: ([.id, (.checkoutMode // null),
+            [{phase: "create", command: (.create | js_trim)}]
+            + (if has("suspend") then [{phase: "suspend", command: (.suspend | js_trim)}] else [] end)
+            + (if has("resume") then [{phase: "resume", command: (.resume | js_trim)}] else [] end)
+            + (if has("destroy") then [{phase: "destroy", command: (.destroy | js_trim)}] else [] end)] | canon)}
+    end
+end
 
-# recipe_identities <manifest file>: the identities of its VM recipes, files read beside it (inside its directory, at
-# most RECIPE_MAX_BYTES), as a JSON array; `null` when one of them cannot be read or parsed (Orca then counts every
-# recipe as new — a false growth at worst, never a missed one). A manifest jq cannot read is an error.
+'
+
+# recipe_path <path as the manifest writes it>: the path Orca reads (main/plugins/artifacts/plugin-contained-artifact.ts:
+# split at / and \, resolved inside the plugin's directory) as a relative POSIX path; status 1 for a path that is not a
+# portable relative path (pluginRelativePathError of shared/plugins/installation/plugin-path-safety.ts: an empty, . or
+# .. segment, a leading separator) — such a manifest is invalid for Orca.
+recipe_path() {
+    local path="${1//\\//}"
+    [ -n "$path" ] && [[ "/$path/" != *//* && "/$path/" != */./* && "/$path/" != */../* ]] || return 1
+    printf '%s\n' "$path"
+}
+
+# recipe_paths <manifest file>: the paths of its VM recipes, one per line, read as GROWTH_JQ reads the manifest (JSON
+# as JSON.parse reads it, \uD800-\uDFFF escapes as U+FFFD); a text that is not such JSON, or a failing jq, is an error.
+recipe_paths() {
+    jq -Rsr "$JS_JQ"' if strict_json then gsub("\\\\u[dD][89a-fA-F][0-9a-fA-F]{2}"; "\\ufffd") | fromjson
+        | ((.contributes // {}).vmRecipes // [])[] | (.path // "") | tostring
+        else error("not JSON as JSON.parse reads it") end' "$1" || die "jq не прочитал vmRecipes из $1 (JSON, как его читает JSON.parse?)."
+}
+
+# recipe_identities <manifest file>: the identities of its VM recipes (RECIPE_JQ), the files read beside it as Orca reads
+# them — the path resolved inside the manifest's real directory (lexically, then symlinks followed), a regular file
+# strictly inside it, at most RECIPE_MAX_BYTES — as a JSON array; `null` when one cannot be read or Orca refuses it (then
+# Orca counts every recipe as new). A failing jq is an error, never «unreadable».
 recipe_identities() {
-    local manifest="$1" root paths path real size id ids=()
+    local manifest="$1" root paths path rel real size verdict id ids=()
     root="$(cd "$(dirname "$manifest")" && pwd -P)" || die "нет каталога $manifest."
-    paths="$(jq -r '((.contributes // {}).vmRecipes // [])[] | .path // ""' "$manifest")" \
-        || die "jq не прочитал vmRecipes из $manifest."
+    paths="$(recipe_paths "$manifest")" || exit 1
     while IFS= read -r path; do
         [ -n "$path" ] || continue
-        if [[ "$path" == /* || "/$path/" == */../* ]] || ! real="$(realpath -e -- "$root/$path" 2>/dev/null)" \
+        if ! rel="$(recipe_path "$path")" || ! real="$(realpath -e -L -- "$root/$rel" 2>/dev/null)" \
             || [[ "$real" != "$root"/* ]] || [ ! -f "$real" ]; then
             echo null
             return 0
         fi
         size="$(stat -c %s -- "$real")" || die "stat $real не прошёл."
-        if [ "$size" -gt "$RECIPE_MAX_BYTES" ] || ! id="$(jq -e "$RECIPE_JQ" "$real" 2>/dev/null)"; then
+        if [ "$size" -gt "$RECIPE_MAX_BYTES" ]; then
+            echo null
+            return 0
+        fi
+        verdict="$(jq -Rsc "$JS_JQ $RECIPE_JQ" "$real")" || die "jq не прочитал рецепт $path."
+        id="$(jq -c '.identity // null' <<<"$verdict")" || die "jq не прочитал разбор рецепта $path."
+        if [ "$id" = null ]; then
             echo null
             return 0
         fi
         ids+=("$id")
     done <<<"$paths"
-    if [ "${#ids[@]}" -eq 0 ]; then echo '[]'; else printf '%s\n' "${ids[@]}" | jq -sc .; fi
+    if [ "${#ids[@]}" -eq 0 ]; then
+        echo '[]'
+    else
+        printf '%s\n' "${ids[@]}" | jq -sc . || die "jq не собрал идентичности рецептов."
+    fi
 }
 
 # growth <previous manifest file> <new manifest file>: the growth JSON line; any failure is an error.
@@ -298,9 +438,9 @@ growth() {
     local old_recipes new_recipes result
     old_recipes="$(recipe_identities "$1")" || exit 1
     new_recipes="$(recipe_identities "$2")" || exit 1
-    result="$(jq -nc --slurpfile old "$1" --slurpfile new "$2" --argjson old_recipes "$old_recipes" \
-        --argjson new_recipes "$new_recipes" '$old[0] as $old | $new[0] as $new | '"$GROWTH_JQ")" \
-        || die "не сравнить $1 и $2 (оба — манифесты формата 2?)."
+    result="$(jq -nc --rawfile old_text "$1" --rawfile new_text "$2" --argjson old_recipes "$old_recipes" \
+        --argjson new_recipes "$new_recipes" "$JS_JQ $GROWTH_JQ")" \
+        || die "не сравнить $1 и $2 (оба — манифесты формата 2, JSON, как его читает JSON.parse?)."
     printf '%s\n' "$result"
 }
 
@@ -315,7 +455,8 @@ grows() {
 growth_text() {
     jq -r '[(if (.capabilities | length) > 0 then "новые разрешения \(.capabilities | join(", "))" else empty end),
             (if .execution != null then "профиль \(.execution)" else empty end),
-            (if (.contributions | length) > 0 then "новые записи \(.contributions | join(", "))" else empty end)]
+            (if (.contributions | length) > 0 then "новые записи \(.contributions | join(", "))" else empty end),
+            (if (.uncertain // [] | length) > 0 then "не сравнить точно, считается ростом: \(.uncertain | join(", "))" else empty end)]
            | join("; ")' <<<"$1" || die "jq не описал рост согласия."
 }
 
@@ -352,6 +493,13 @@ has_file() {
 }
 # show_to <commit> <path> <file>: the file of the commit written to <file>; a failing git is an error.
 show_to() { g show "$1:$2" >"$3" || die "git show $1:$2 не прошёл."; }
+# same_bytes <file> <file>: status 0 when the files are equal, 1 when not; a failing cmp is an error.
+same_bytes() {
+    local status=0
+    cmp -s "$1" "$2" || status=$?
+    [ "$status" -le 1 ] || die "cmp $1 $2 не прошёл (код $status)."
+    return "$status"
+}
 # one_line <variable> <git args...>: the variable := git's output, a failing git is an error.
 one_line() {
     local -n one_line_var="$1"
@@ -369,27 +517,30 @@ read_version() {
     VERSION_AT="$(g show "$1:$MANIFEST" | jq -r '.version // empty')" || die "не прочитать версию $MANIFEST коммита $1."
 }
 
-# has_section <commit> <version>: CHANGES.md of the commit has the section «## <version>» of that release.
-has_section() {
-    local text
-    has_file "$1" "$CHANGES" || return 1
-    text="$(g show "$1:$CHANGES")" || die "git show $1:$CHANGES не прошёл."
-    grep -qE "^## ${2//./\\.}( |\$)" <<<"$text"
+# has_line <text> <line>: status 0 when the text has that exact line, 1 when not; a failing grep is an error.
+has_line() {
+    local status=0
+    grep -qxF -- "$2" <<<"$1" || status=$?
+    [ "$status" -le 1 ] || die "grep не прошёл (код $status)."
+    return "$status"
 }
 
 # materialize <commit> <directory>: the manifest of the commit and the VM recipe files it names, as files under the
-# directory (a recipe the commit does not have stays missing: unreadable for the growth check).
+# directory at the paths Orca reads (recipe_path). A recipe the commit does not have, or has as a symbolic link (Orca
+# would follow one inside the plugin; it is not followed here), stays missing: unreadable for the growth check — a growth
+# Orca might not see, never a missed one. A failing git or jq is an error.
 materialize() {
-    local commit="$1" dir="$2" path paths
+    local commit="$1" dir="$2" path paths rel entry
     mkdir -p "$dir"
     show_to "$commit" "$MANIFEST" "$dir/$MANIFEST"
-    paths="$(jq -r '((.contributes // {}).vmRecipes // [])[] | .path // ""' "$dir/$MANIFEST")" \
-        || die "jq не прочитал vmRecipes коммита $commit."
+    paths="$(recipe_paths "$dir/$MANIFEST")" || exit 1
     while IFS= read -r path; do
-        [ -n "$path" ] && [[ "$path" != /* && "/$path/" != */../* ]] || continue
-        has_file "$commit" "$path" || continue
-        mkdir -p "$dir/$(dirname "$path")"
-        show_to "$commit" "$path" "$dir/$path"
+        [ -n "$path" ] || continue
+        rel="$(recipe_path "$path")" || continue
+        one_line entry ls-tree "$commit" -- "$rel"
+        [[ "$entry" == 100644\ blob\ * || "$entry" == 100755\ blob\ * ]] || continue
+        mkdir -p "$dir/$(dirname "$rel")"
+        show_to "$commit" "$rel" "$dir/$rel"
     done <<<"$paths"
 }
 
@@ -511,7 +662,7 @@ consent() {
 # shared/plugins/installation/plugin-install-lockfile.ts) —, else a refusal that never prints the URL's credentials.
 ORIGIN_URL=""
 origin_source() {
-    local status=0 user host
+    local status=0 user host repository
     ORIGIN_URL="$(g config --get remote.origin.url)" || status=$?
     [ "$status" -ne 1 ] || refuse "у рабочей копии нет remote.origin.url."
     [ "$status" -eq 0 ] || die "git config remote.origin.url не прошёл (код $status)."
@@ -528,7 +679,8 @@ origin_source() {
         refuse "URL origin «$ORIGIN_URL» — не HTTPS и не SSH: Orca ставит плагин только по таким."
     fi
     [[ "$user" != -* && "$host" != -* && "$host" != *..* ]] || refuse "URL origin «$ORIGIN_URL» Orca не примет."
-    [ -n "$(repository_of "$ORIGIN_URL")" ] || refuse "в URL origin «$ORIGIN_URL» нет владельца и репозитория."
+    repository="$(repository_of "$ORIGIN_URL")" || die "не разобрать URL origin."
+    [ -n "$repository" ] || refuse "в URL origin «$ORIGIN_URL» нет владельца и репозитория."
 }
 
 # repository_of <url>: «host/path» of the repository the URL names, as Orca reads it (parseGitRepositoryIdentity of
@@ -553,32 +705,46 @@ repository_of() {
 
 # check_entry_source: the plugin's entry in CATALOG_JSON, when there is one, has the source of this repository: kind
 # git, the same repository as origin, ref catalog, no path — else a refusal (a moved source makes every computer review
-# the plugin again: that is the owner's call, made by hand in the catalog).
+# the plugin again: that is the owner's call, made by hand in the catalog). A failing jq is an error, never a mismatch.
 check_entry_source() {
-    local source
+    local source shape url theirs mine
     [ -n "$CATALOG_JSON" ] || return 0
     source="$(jq -c --arg id "$PLUGIN_ID" 'first(.plugins[] | select(.id == $id) | .source) // empty' <<<"$CATALOG_JSON")" \
         || die "jq не прочитал источник записи $PLUGIN_ID."
     [ -n "$source" ] || return 0
-    jq -e --arg ref "$CATALOG_BRANCH" '.kind == "git" and .ref == $ref and (has("path") | not) and (.url | type) == "string"' \
-        <<<"$source" >/dev/null || refuse "источник записи $PLUGIN_ID в каталоге ($source) — не git этого репозитория с ref $CATALOG_BRANCH: поправьте каталог вручную."
-    [ "$(repository_of "$(jq -r .url <<<"$source")")" = "$(repository_of "$ORIGIN_URL")" ] \
+    shape="$(jq -r --arg ref "$CATALOG_BRANCH" \
+        'type == "object" and .kind == "git" and .ref == $ref and (has("path") | not) and (.url | type) == "string"' <<<"$source")" \
+        || die "jq не прочитал источник записи $PLUGIN_ID."
+    [ "$shape" = true ] || [ "$shape" = false ] || die "проверка источника записи дала «$shape»."
+    [ "$shape" = true ] || refuse "источник записи $PLUGIN_ID в каталоге ($source) — не git этого репозитория с ref $CATALOG_BRANCH: поправьте каталог вручную."
+    url="$(jq -r .url <<<"$source")" || die "jq не прочитал URL источника записи $PLUGIN_ID."
+    theirs="$(repository_of "$url")" || die "не разобрать URL источника записи $PLUGIN_ID."
+    mine="$(repository_of "$ORIGIN_URL")" || die "не разобрать URL origin."
+    [ -n "$theirs" ] && [ "$theirs" = "$mine" ] \
         || refuse "источник записи $PLUGIN_ID в каталоге ($source) — другой репозиторий, чем origin: поправьте каталог вручную."
 }
 
 # validate_catalog <file named orca-catalog.json>: Orca's strict offline check of the catalog (the Orca CLI:
-# ORCA_CLI_COMMAND, otherwise orca-ide, never a bare orca); a refusal names its errors.
+# ORCA_CLI_COMMAND, otherwise orca-ide, never a bare orca). Exit 0 and a valid catalog — on; exit 2 (plugin_invalid) — a
+# refusal naming Orca's errors; anything else, or an answer jq cannot read, — an error.
 validate_catalog() {
-    local answer status=0 problems
+    local answer status=0 verdict problems
     orca_cli
     answer="$(timeout 120 "$ORCA" plugin validate "$1" --json)" || status=$?
-    if [ "$status" -eq 0 ] && jq -e '.ok == true and .result.valid == true and .result.kind == "catalog"' <<<"$answer" >/dev/null; then
-        return 0
-    fi
-    problems="$(jq -r '(.error.data.errors // .result.errors // []) as $errors
-        | if ($errors | length) > 0 then $errors | map(tostring) | join("; ") else (.error.message // "") end' <<<"$answer" 2>/dev/null || true)"
-    [ "$status" -eq 0 ] || [ "$status" -eq 2 ] || [ -n "$problems" ] || die "orca plugin validate не прошёл (код $status)."
-    refuse "Orca не принимает новый $CATALOG: ${problems:-неизвестная причина}. Ничего не отправлено."
+    case "$status" in
+        0)
+            verdict="$(jq -r 'if .ok == true and .result.valid == true and .result.kind == "catalog" then "valid" else "other" end' <<<"$answer")" \
+                || die "jq не прочитал ответ orca plugin validate."
+            [ "$verdict" = valid ] || die "orca plugin validate ответил кодом 0, но не «каталог в порядке»: $answer"
+            ;;
+        2)
+            problems="$(jq -r '(.error.data.errors // .result.errors // []) as $errors
+                | if ($errors | length) > 0 then $errors | map(tostring) | join("; ") else (.error.message // "") end' <<<"$answer")" \
+                || die "jq не прочитал ответ orca plugin validate (код 2)."
+            refuse "Orca не принимает новый $CATALOG: ${problems:-без описания}. Ничего не отправлено."
+            ;;
+        *) die "orca plugin validate не прошёл (код $status): $answer" ;;
+    esac
 }
 
 # orca_cli: ORCA := the Orca CLI — ORCA_CLI_COMMAND when it is set, otherwise orca-ide, never a bare orca (on Linux
@@ -674,7 +840,7 @@ new_changes() {
 # the version line set to <version>) and CHANGES.md (B's, but for the section of <version>, which it has); nothing when
 # it is one. A failing git is an error.
 release_commit_problem() {
-    local commit="$1" version="$2" parents subject changed path dir="$TMP/check"
+    local commit="$1" version="$2" parents subject changed path section rest_release rest_base dir="$TMP/check"
     one_line parents rev-list --parents -n 1 "$commit"
     # shellcheck disable=SC2086 # the commit and its parents, one word each
     set -- $parents
@@ -696,14 +862,16 @@ release_commit_problem() {
     show_to "$base" "$MANIFEST" "$dir/base.json"
     show_to "$commit" "$MANIFEST" "$dir/release.json"
     set_version "$dir/base.json" "$version" "$dir/expected.json"
-    cmp -s "$dir/expected.json" "$dir/release.json" \
+    same_bytes "$dir/expected.json" "$dir/release.json" \
         || { echo "$MANIFEST коммита выпуска ${commit:0:12} отличается не только версией $version"; return 0; }
     has_file "$commit" "$CHANGES" || { echo "у коммита выпуска нет $CHANGES"; return 0; }
     show_to "$commit" "$CHANGES" "$dir/release.md"
     if has_file "$base" "$CHANGES"; then show_to "$base" "$CHANGES" "$dir/base.md"; else printf '%s\n' "$CHANGES_HEADER" >"$dir/base.md"; fi
-    [ -n "$(section_of "$dir/release.md" "$version")" ] || { echo "в $CHANGES коммита выпуска нет раздела $version"; return 0; }
-    [ "$(without_section "$dir/release.md" "$version")" = "$(without_section "$dir/base.md" "$version")" ] \
-        || echo "$CHANGES коммита выпуска ${commit:0:12} меняет не только раздел $version"
+    section="$(section_of "$dir/release.md" "$version")" || die "не прочитать раздел $version."
+    [ -n "$section" ] || { echo "в $CHANGES коммита выпуска нет раздела $version"; return 0; }
+    rest_release="$(without_section "$dir/release.md" "$version")" || die "не прочитать $CHANGES коммита выпуска."
+    rest_base="$(without_section "$dir/base.md" "$version")" || die "не прочитать $CHANGES родителя коммита выпуска."
+    [ "$rest_release" = "$rest_base" ] || echo "$CHANGES коммита выпуска ${commit:0:12} меняет не только раздел $version"
 }
 
 # release_content_problem <release commit> <version>: why its content is not what prepare would make now — the task
@@ -724,7 +892,7 @@ release_content_problem() {
     materialize "$commit" "$TMP/content"
     consent "$TMP/content"
     one_line message log -1 --format=%B "$commit"
-    if [ -n "$CONSENT" ] && ! grep -qx 'Release-Access: new' <<<"$message"; then
+    if [ -n "$CONSENT" ] && ! has_line "$message" 'Release-Access: new'; then
         echo "выпуск просит больше доступа, а подготовлен без --new-access: $CONSENT_TEXT"
     fi
 }
@@ -768,7 +936,7 @@ merge_problem() {
 # ------------------------------------------------------------------------------------------------------------- prepare
 cmd_prepare() {
     local version="" new_access=no arg gitdir commondir branch status=0 dirty head upstream current branch_tip
-    local mode=fresh problem log tree blob_manifest blob_changes release access text stale branch_base
+    local mode=fresh problem log tree blob_manifest blob_changes release access text stale branch_base open_prs other pr_head
     for arg in "$@"; do
         case "$arg" in
             --new-access) new_access=yes ;;
@@ -833,6 +1001,20 @@ cmd_prepare() {
             if [ "$branch_base" = "$head" ]; then mode=current; else mode=renew; fi
         fi
     fi
+    # The open pull requests of the branch, before anything changes: one into another base is a refusal; the one into
+    # the base branch must have the branch as its head — it is the pull request kept up to date (PR_URL).
+    open_prs="$(gh pr list --repo "$REPO" --head "release/v$version" --state open --json url,baseRefName,headRefOid)" \
+        || die "gh pr list не прошёл: открытые PR ветки release/v$version не прочитаны."
+    other="$(jq -r --arg base "$BASE" '[.[] | select(.baseRefName != $base) | "\(.url) (в \(.baseRefName))"] | join(", ")' <<<"$open_prs")" \
+        || die "jq не прочитал открытые PR ветки release/v$version."
+    [ -z "$other" ] || refuse "у ветки release/v$version открыт PR не в $BASE: $other — верните ему базу $BASE или закройте его, потом повторите. Ничего не изменено."
+    PR_URL="$(jq -r --arg base "$BASE" 'first(.[] | select(.baseRefName == $base) | .url) // ""' <<<"$open_prs")" \
+        || die "jq не прочитал открытые PR ветки release/v$version."
+    pr_head="$(jq -r --arg base "$BASE" 'first(.[] | select(.baseRefName == $base) | .headRefOid) // ""' <<<"$open_prs")" \
+        || die "jq не прочитал открытые PR ветки release/v$version."
+    if [ -n "$PR_URL" ] && [ "$pr_head" != "$branch_tip" ]; then
+        refuse "голова открытого PR $PR_URL (${pr_head:0:12}) — не ветка release/v$version на origin (${branch_tip:-её нет}): повторите позже или закройте PR. Ничего не изменено."
+    fi
     plugin_id "$head"
     read_catalog
     read_previous
@@ -845,12 +1027,8 @@ cmd_prepare() {
         [ "$new_access" = yes ] || refuse "выпуск просит больше доступа, чем прошлый: $CONSENT_TEXT. Каждый компьютер одобрит его в Orca заново; если так задумано — bin/release prepare $version --new-access."
         access=new
     fi
-    if [ "$mode" = current ]; then
-        pr_answer "$version" "$branch_tip" "$access" "$TMP/section.md" current
-        return 0
-    fi
-    # The files of the release commit, before the tests: the manifest with the new version (nothing else changed) and
-    # CHANGES.md with the section of the queue tasks merged since the previous release (gh names them).
+    # The files of the release commit: the manifest with the new version (nothing else changed) and CHANGES.md with the
+    # section of the queue tasks merged since the previous release (gh names them).
     set_version "$TMP/new/$MANIFEST" "$version" "$TMP/release.json"
     jq -e --arg v "$version" --slurpfile old "$TMP/new/$MANIFEST" '.version == $v and del(.version) == ($old[0] | del(.version))' \
         "$TMP/release.json" >/dev/null || die "не удалось поставить версию $version в $MANIFEST."
@@ -859,6 +1037,16 @@ cmd_prepare() {
     : >"$TMP/changes.old"
     if has_file "$head" "$CHANGES"; then show_to "$head" "$CHANGES" "$TMP/changes.old"; fi
     new_changes "$TMP/changes.old" "$version" "$TMP/section.md" "$TMP/changes.md"
+    # A branch on the current base whose release commit is what would be made now (the manifest, the task list and its
+    # titles, Release-Access; the date of the section aside) only gets its pull request answered; one that differs — for
+    # example a growth of consent that a withdrawal brought back, now let through by --new-access — is made again.
+    if [ "$mode" = current ]; then
+        if release_matches "$branch_tip" "$version" "$access"; then
+            pr_answer "$version" "$branch_tip" "$access" "$TMP/section.md" current
+            return 0
+        fi
+        mode=refresh
+    fi
     log="$(mktemp -t "agent-queue-kit-release-$version.tests.XXXXXXXX")"
     log "tests: $TEST_CMD в $REPO_DIR (журнал: $log)"
     status=0
@@ -879,21 +1067,37 @@ cmd_prepare() {
         || die "git commit-tree не прошёл."
     problem="$(release_commit_problem "$release" "$version")" || exit 1
     [ -z "$problem" ] || die "коммит выпуска собран неверно: $problem."
-    if [ "$mode" = renew ]; then
+    if [ "$mode" = renew ] || [ "$mode" = refresh ]; then
         g push -q --force-with-lease="refs/heads/release/v$version:$branch_tip" origin "$release:refs/heads/release/v$version" \
             || die "не удалось заменить ветку release/v$version на origin (её изменили?)."
-        pr_answer "$version" "$release" "$access" "$TMP/section.md" renew
+        pr_answer "$version" "$release" "$access" "$TMP/section.md" "$mode"
     else
         g push -q origin "$release:refs/heads/release/v$version" || die "не удалось отправить ветку release/v$version на origin."
         pr_answer "$version" "$release" "$access" "$TMP/section.md" fresh
     fi
 }
 
-# pr_answer <version> <release commit> <access> <section file> <fresh|renew|current>: the pull request of the branch —
-# a new one (fresh: a failure removes the branch again), or the open one with the new description (renew, current; none
-# open — a new one); the result on stdout.
+# release_matches <release commit> <version> <access>: the commit is what prepare makes now — its manifest is
+# $TMP/release.json, the task lines («- …») of its section are those of $TMP/section.md (the heading with its date aside)
+# and its Release-Access is <access>.
+release_matches() {
+    local message
+    show_to "$1" "$MANIFEST" "$TMP/branch.json"
+    same_bytes "$TMP/branch.json" "$TMP/release.json" || return 1
+    show_to "$1" "$CHANGES" "$TMP/branch.md"
+    section_of "$TMP/branch.md" "$2" | awk '/^- /' >"$TMP/branch-section.md" || die "не прочитать раздел $2 ветки."
+    awk '/^- /' "$TMP/section.md" >"$TMP/new-section.md" || die "не прочитать новый раздел $2."
+    same_bytes "$TMP/branch-section.md" "$TMP/new-section.md" || return 1
+    one_line message log -1 --format=%B "$1"
+    has_line "$message" "Release-Access: $3"
+}
+
+# pr_answer <version> <release commit> <access> <section file> <fresh|renew|refresh|current>: the pull request of the
+# branch — PR_URL, the open one into the base branch, with the new description, or a new one (fresh: a failure removes the
+# branch again); the result on stdout.
+PR_URL=""
 pr_answer() {
-    local version="$1" release="$2" access="$3" section="$4" mode="$5" pr="" body="$TMP/pr.md" base
+    local version="$1" release="$2" access="$3" section="$4" mode="$5" pr="$PR_URL" body="$TMP/pr.md" base
     [ -s "$section" ] || { show_to "$release" "$CHANGES" "$TMP/pr-changes.md"; section_of "$TMP/pr-changes.md" "$version" >"$section"; }
     one_line base rev-parse "$release^1"
     {
@@ -910,10 +1114,6 @@ pr_answer() {
         printf '\nПеред влитием — `bin/release verify %s`; вливать merge-коммитом: `gh pr merge release/v%s --merge --match-head-commit %s`. После влития — `bin/release publish`.\n' \
             "$version" "$version" "$release"
     } >"$body"
-    if [ "$mode" != fresh ]; then
-        pr="$(gh pr list --repo "$REPO" --head "release/v$version" --state open --json url --jq '.[0].url // empty')" \
-            || die "gh pr list не прошёл: PR ветки release/v$version не найден."
-    fi
     if [ -n "$pr" ]; then
         gh pr edit "$pr" --repo "$REPO" --body-file "$body" >/dev/null \
             || die "ветка release/v$version готова, а описание PR $pr не обновлено: повторите bin/release prepare $version."
@@ -930,6 +1130,8 @@ pr_answer() {
         fresh) printf 'Выпуск %s подготовлен: ветка release/v%s (%s), PR %s\n' "$version" "$version" "${release:0:12}" "$pr" ;;
         renew) printf 'Выпуск %s подготовлен заново на текущем %s: ветка release/v%s (%s), PR %s обновлён\n' \
             "$version" "$BASE" "$version" "${release:0:12}" "$pr" ;;
+        refresh) printf 'Выпуск %s подготовлен заново: коммит выпуска изменился (манифест, задачи или Release-Access), ветка release/v%s (%s), PR %s обновлён\n' \
+            "$version" "$version" "${release:0:12}" "$pr" ;;
         *) printf 'Выпуск %s уже подготовлен на текущем %s: ветка release/v%s (%s), PR %s\n' \
             "$version" "$BASE" "$version" "${release:0:12}" "$pr" ;;
     esac
@@ -1084,8 +1286,8 @@ case "${1:-}" in
     growth)
         [ "$#" -eq 3 ] || { usage; exit 1; }
         result="$(growth "$2" "$3")" || exit 1
-        printf '%s\n' "$result"
         grows "$result"
+        printf '%s\n' "$result"
         [ "$GROWS" = false ] || exit 4
         ;;
     -h | --help | help) usage ;;

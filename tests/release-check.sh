@@ -112,10 +112,11 @@ exec env HOME="$ORCA_HOME" XDG_CONFIG_HOME="$ORCA_HOME/config" XDG_DATA_HOME="$O
 EOF
 } >"$T/bin/orca-ide"
 # git and jq: the real ones, but one call fails on the check's word — git (exit 128) when its arguments hold the words
-# of $FAKE/git-fail, jq (exit 2) when one of its arguments is the filter in $FAKE/jq-fail.
+# of $FAKE/git-fail, jq (exit 2) when one of its arguments is the filter in $FAKE/jq-fail or holds the text in
+# $FAKE/jq-part-fail.
 printf '#!/usr/bin/env bash\nif [ -f "$FAKE/git-fail" ] && [[ " $* " == *" $(cat "$FAKE/git-fail") "* ]]; then echo "fatal: failed by the check" >&2; exit 128; fi\nexec %q "$@"\n' \
     "$REAL_GIT" >"$T/bin/git"
-printf '#!/usr/bin/env bash\nif [ -f "$FAKE/jq-fail" ]; then for a in "$@"; do [ "$a" != "$(cat "$FAKE/jq-fail")" ] || { echo "jq: error: failed by the check" >&2; exit 2; }; done; fi\nexec %q "$@"\n' \
+printf '#!/usr/bin/env bash\nif [ -f "$FAKE/jq-fail" ]; then for a in "$@"; do [ "$a" != "$(cat "$FAKE/jq-fail")" ] || { echo "jq: error: failed by the check" >&2; exit 2; }; done; fi\nif [ -f "$FAKE/jq-part-fail" ]; then for a in "$@"; do [[ "$a" != *"$(cat "$FAKE/jq-part-fail")"* ]] || { echo "jq: error: failed by the check" >&2; exit 2; }; done; fi\nexec %q "$@"\n' \
     "$REAL_JQ" >"$T/bin/jq"
 # A bare orca is GNOME's screen reader on Linux: it must never run.
 printf '#!/usr/bin/env bash\ntouch "$FAKE/bare-orca"\nexit 1\n' >"$T/bin/orca"
@@ -203,12 +204,12 @@ release() {
     OUT="$(bash "$KW/bin/release" "$@" 2>"$T/err")" || CODE=$?
     ERR="$(cat "$T/err")"
 }
-# failing <git|jq> <word> <release args...>: bin/release with that one call failing.
+# failing <git|jq|jq-part> <word> <release args...>: bin/release with that one call failing.
 failing() {
     printf '%s' "$2" >"$FAKE/$1-fail"
     shift 2
     release "$@"
-    rm -f "$FAKE/git-fail" "$FAKE/jq-fail"
+    rm -f "$FAKE/git-fail" "$FAKE/jq-fail" "$FAKE/jq-part-fail"
 }
 ref() { git --git-dir="$ORIGIN" rev-parse -q --verify "$1" 2>/dev/null || echo none; }
 catalog() { git --git-dir="$ORIGIN" show "catalog:orca-catalog.json"; }
@@ -291,9 +292,15 @@ growth_case "a status bar item's text" '.contributes.statusBarItems[0].text = "�
 growth_case "a status bar text with a line break for its space (Orca: one space)" '.contributes.statusBarItems[0].text = "кит\n1"' none
 growth_case "a status bar text with tabs and a vertical tab for its space" '.contributes.statusBarItems[0].text = "кит\t\u000b1"' none
 growth_case "a status bar tooltip with a zero-width space and a bidi mark (Orca strips them)" \
-    '.contributes.statusBarItems[0].tooltip = "Кит​ агентов‮"' none
+    '.contributes.statusBarItems[0].tooltip = ("Кит" + ([8203] | implode) + " агентов" + ([8238] | implode))' none
 growth_case "a status bar text with two spaces (Orca keeps them)" '.contributes.statusBarItems[0].text = "кит  1"' statusBarItems
-growth_case "a status bar text with a zero-width joiner (Orca keeps it)" '.contributes.statusBarItems[0].text = "кит‍1"' statusBarItems
+growth_case "a status bar text with a zero-width joiner (Orca keeps it)" '.contributes.statusBarItems[0].text = ("кит" + ([8205] | implode) + "1")' statusBarItems
+growth_case "a status bar text with NEL for its space (a line break for Orca: one space)" \
+    '.contributes.statusBarItems[0].text = ("кит" + ([133] | implode) + "1")' none
+growth_case "a status bar text with U+180E (a format character: removed) before its space" \
+    '.contributes.statusBarItems[0].text = ("кит" + ([6158] | implode) + " 1")' none
+growth_case "a status bar text with a no-break space for its space (Orca keeps it)" \
+    '.contributes.statusBarItems[0].text = ("кит" + ([160] | implode) + "1")' statusBarItems
 growth_case "a status bar item's new icon" '.contributes.statusBarItems[0].icon = "package"' statusBarItems
 growth_case "a setting's title" '.contributes.settings[0].title = "Интервал, минут"' settings
 growth_case "a setting's description with CR LF for its space (one run of breaks: one space)" \
@@ -308,6 +315,16 @@ growth_case "a keybinding written in lower case with spaces (Orca: Mod+Shift+K)"
 growth_case "a keybinding with its modifiers in another order and an alias" '.contributes.keybindings[0].key = "Shift+CmdOrCtrl+K"' none
 growth_case "a keybinding with another modifier" '.contributes.keybindings[0].key = "Ctrl+Shift+K"' keybindings
 growth_case "a keybinding with another key" '.contributes.keybindings[0].key = "Mod+Shift+L"' keybindings
+growth_case "a recipe command after an ideographic space and a BOM character (trim removes them)" '.' none \
+    '.create = (([12288, 65279] | implode) + "make vm")'
+growth_case "a recipe command after NEL (U+0085: JavaScript's trim keeps it, so Orca sees another command)" '.' vmRecipes \
+    '.create = (([133] | implode) + "make vm")'
+growth_case "a recipe command after a line separator (U+2028: trimmed)" '.' none '.create = (([8232] | implode) + "make vm")'
+growth_case "a recipe path written with a backslash (a separator for Orca)" '.contributes.vmRecipes[0].path = "recipes\\vm.json"' none
+growth_case "a recipe path with a backslash to a file that is not there" '.contributes.vmRecipes[0].path = "recipes\\none.json"' vmRecipes
+growth_case "a recipe whose name is 64 emoji (128 UTF-16 units: valid)" '.' none '.name = ([range(64)] | map(128512) | implode)'
+growth_case "a recipe whose name is 65 emoji (130 UTF-16 units: Orca refuses it, every recipe new)" '.' vmRecipes \
+    '.name = ([range(65)] | map(128512) | implode)'
 growth_case "a recipe whose name, description and whitespace around its commands changed" '.' none \
     '.name = "Другая VM" | .description = "описание" | .create = "  make vm\n"'
 growth_case "a recipe moved to another file, unchanged" '.contributes.vmRecipes[0].path = "recipes/vm.json"' none
@@ -319,6 +336,67 @@ growth_case "a recipe file Orca refuses (an unknown key)" '.' vmRecipes '.extra 
 growth_case "a recipe outside the plugin's directory" '.contributes.vmRecipes[0].path = "../base/recipes/vm.json"' vmRecipes
 growth_case "a second recipe" '.contributes.vmRecipes += [{path: "recipes/vm.json"}]' none
 growth_case "an editor's extension in another case" '.contributes.customEditors[0].extensions = [".KQ"]' none
+# growth_pair <name> <old manifest filter> <old recipe filter> <new manifest filter> <new recipe filter> <expected>: two
+# manifests made from the base, each with its recipe beside it.
+growth_pair() {
+    local side
+    for side in old new; do
+        rm -rf "$T/g/$side"
+        mkdir -p "$T/g/$side/recipes"
+    done
+    jq "$2" "$B" >"$T/g/old/orca-plugin.json"
+    jq "$3" "$T/g/base/recipes/vm.json" >"$T/g/old/recipes/vm.json"
+    jq "$4" "$B" >"$T/g/new/orca-plugin.json"
+    jq "$5" "$T/g/base/recipes/vm.json" >"$T/g/new/recipes/vm.json"
+    release growth "$T/g/old/orca-plugin.json" "$T/g/new/orca-plugin.json"
+    if [ "$6" = none ]; then
+        same "0 false" "$CODE $(jq -r .grows <<<"$OUT")" "growth: $1 — no growth ($OUT $ERR)"
+    else
+        same "4 true $6" "$CODE $(jq -r '.grows, ([.capabilities[], (.execution // empty), .contributions[]] | join(","))' <<<"$OUT" | paste -sd' ')" \
+            "growth: $1 — grows: $6"
+    fi
+}
+growth_pair "keys Mod+I and Mod+ı (toUpperCase of a dotless i is I)" '.contributes.keybindings[0].key = "Mod+I"' . \
+    '.contributes.keybindings[0].key = ("Mod+" + ([305] | implode))' . none
+growth_pair "keys Mod+Space and Mod+ſpace (toUpperCase of a long s is S)" '.contributes.keybindings[0].key = "Mod+Space"' . \
+    '.contributes.keybindings[0].key = ("Mod+" + ([383] | implode) + "pace")' . none
+growth_pair "keys Mod+I and Mod+J" '.contributes.keybindings[0].key = "Mod+I"' . '.contributes.keybindings[0].key = "Mod+J"' . keybindings
+growth_pair "keys with ideographic spaces around the parts (trimmed)" . . \
+    '.contributes.keybindings[0].key = ([12288] | implode) + "Mod+Shift" + ([12288] | implode) + "+K"' . none
+growth_pair "editor names Ä.demo and ä.demo (toLowerCase)" '.contributes.customEditors[0].extensions = ["Ä.demo"]' . \
+    '.contributes.customEditors[0].extensions = ["ä.demo"]' . none
+growth_pair "editor names İ.x and i̇.x (toLowerCase of a dotted capital I is two code points)" \
+    '.contributes.customEditors[0].extensions = [([105, 775] | implode) + ".x"]' . \
+    '.contributes.customEditors[0].extensions = [([304] | implode) + ".x"]' . none
+growth_pair "editor names ä.demo and ö.demo" '.contributes.customEditors[0].extensions = ["ä.demo"]' . \
+    '.contributes.customEditors[0].extensions = ["ö.demo"]' . customEditors
+growth_pair "editor names σ.demo and Σ.demo — compared as written (Final_Sigma): a growth Orca does not see, the cautious side" \
+    '.contributes.customEditors[0].extensions = ["σ.demo"]' . '.contributes.customEditors[0].extensions = ["Σ.demo"]' . customEditors
+growth_pair "the same recipe whose id ends in a line break on both sides (Orca refuses both: every recipe new)" \
+    . '.id = "dev-vm\n"' . '.id = "dev-vm\n"' vmRecipes
+# growth_raw <name> <recipe text> <expected>: the base manifest with a recipe file of exactly that text.
+growth_raw() {
+    rm -rf "$T/g/next"
+    mkdir -p "$T/g/next/recipes"
+    cp "$B" "$T/g/next/orca-plugin.json"
+    printf '%s' "$2" >"$T/g/next/recipes/vm.json"
+    release growth "$B" "$T/g/next/orca-plugin.json"
+    if [ "$3" = none ]; then
+        same "0 false" "$CODE $(jq -r .grows <<<"$OUT")" "growth: $1 — no growth ($OUT $ERR)"
+    else
+        same "4 true $3" "$CODE $(jq -r '.grows, ([.capabilities[], (.execution // empty), .contributions[]] | join(","))' <<<"$OUT" | paste -sd' ')" \
+            "growth: $1 — grows: $3"
+    fi
+}
+RECIPE_TEXT="$(jq -c . "$T/g/base/recipes/vm.json")"
+growth_raw "the recipe as compact JSON (the same recipe)" "$RECIPE_TEXT" none
+growth_raw "the recipe with \\u escapes for plain letters (JSON.parse reads them)" "${RECIPE_TEXT/\"Dev VM\"/\"\\u0044ev VM\"}" none
+growth_raw "the recipe with schemaVersion 01 (JSON.parse refuses it, jq alone reads 1)" "${RECIPE_TEXT/\"schemaVersion\":1/\"schemaVersion\":01}" vmRecipes
+growth_raw "the recipe after a BOM (JSON.parse refuses it)" "$(printf '\357\273\277')$RECIPE_TEXT" vmRecipes
+growth_raw "the recipe with a NaN description (JSON.parse refuses it)" "${RECIPE_TEXT%\}},\"description\":NaN}" vmRecipes
+growth_raw "the recipe written twice (JSON.parse refuses two values)" "$RECIPE_TEXT$RECIPE_TEXT" vmRecipes
+growth_raw "the recipe with a surrogate pair escape in its name — unreadable here, the cautious side" \
+    "${RECIPE_TEXT/\"Dev VM\"/\"Dev VM $(printf '\\u%s\\u%s' d83d de00)\"}" vmRecipes
 growth_case "an editor's new extension" '.contributes.customEditors[0].extensions += [".kq2"]' customEditors
 growth_case "an editor offered only as an option" '.contributes.customEditors[0].priority = "option"' none
 growth_case "an editor's content kind" '.contributes.customEditors[0].contentKind = "bytes"' customEditors
@@ -333,8 +411,25 @@ release growth "$T/g/base/v1.json" "$B"
 check "growth: a format 1 manifest is an error, never «no growth» (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ]'
 jq '.contributes.statusBarItems[0].text = "кит!"' "$B" >"$T/g/base/grown.json"
 failing jq '.grows' growth "$B" "$T/g/base/grown.json"
-check "growth: a jq that fails reading the result is an error, never «no growth» (exit $CODE)" \
-    eval '[ "$CODE" = 1 ] && contains "$ERR" "итог сверки согласия"'
+check "growth: a jq that fails reading the result is an error, never «no growth», and prints no result (exit $CODE: $OUT)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "итог сверки согласия" && [ -z "$OUT" ]'
+growth_case "the base again (the next recipe is the base's)" '.' none
+failing jq-part 'def command:' growth "$B" "$T/g/next/orca-plugin.json"
+check "growth: a jq that fails reading a recipe is an error, never «unreadable» (exit $CODE: $OUT)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "jq не прочитал рецепт" && [ -z "$OUT" ]'
+# The manifests as JSON.parse reads them.
+{ printf '\357\273\277'; cat "$B"; } >"$T/g/next/orca-plugin.json"
+release growth "$B" "$T/g/next/orca-plugin.json"
+check "growth: a manifest after a BOM is not JSON for JSON.parse: an error (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "JSON.parse" && [ -z "$OUT" ]'
+jq . "$B" | sed 's/"manifestVersion": 2/"manifestVersion": 02/' >"$T/g/next/orca-plugin.json"
+release growth "$B" "$T/g/next/orca-plugin.json"
+check "growth: a manifest with 02 is not JSON for JSON.parse (jq alone reads 2): an error (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "JSON.parse" && [ -z "$OUT" ]'
+jq '.description = "XSURROGATEX"' "$B" | sed 's/XSURROGATEX/a lone \\ud800/' >"$T/g/next/orca-plugin.json"
+release growth "$B" "$T/g/next/orca-plugin.json"
+same '4 true [] ["new: \\uD800-\\uDFFF"]' "$CODE $(jq -r .grows <<<"$OUT") $(jq -c .contributions <<<"$OUT") $(jq -c .uncertain <<<"$OUT")" \
+    "growth: a manifest with a \\uD800 escape (JavaScript keeps a lone surrogate, jq cannot): uncertain, counted as growth"
 
 echo "# prepare: refusals before anything is made"
 echo "a local edit" >>"$KW/README.md"
@@ -532,6 +627,11 @@ BEFORE="$(state)"
 release prepare 0.3.0
 refused "prepare with a changed VM recipe command (read from the files of both commits)" "vmRecipes"
 undo_master
+on_master "a recipe command after NEL" '.create = (([133] | implode) + "make vm")' recipes/dev-vm.json
+BEFORE="$(state)"
+release prepare 0.3.0
+refused "prepare with a recipe command after NEL (U+0085 is not trimmed: another command for Orca)" "vmRecipes"
+undo_master
 on_master "a recipe renamed" '.name = "Dev VM, Linux" | .description = "Машина разработки"' recipes/dev-vm.json
 on_master "a panel retitled" '.contributes.panels[0].title = "Кит агентов"'
 release prepare 0.3.0
@@ -599,6 +699,37 @@ same $'- Задача номер 13 (#13)' "$(git -C "$KW" show "$NEW4:CHANGES.m
     "… its task list has the task merged meanwhile"
 release verify 0.4.0
 same 0 "$CODE" "verify the renewed 0.4.0 ($ERR)"
+TESTS_BEFORE="$(count "$FAKE/tests.calls")"
+release prepare 0.4.0
+same "0 $NEW4 $TESTS_BEFORE" "$CODE $(ref refs/heads/release/v0.4.0) $(count "$FAKE/tests.calls")" \
+    "prepare 0.4.0 again on the same master, nothing changed: the same release commit, no tests ($ERR)"
+# The open pull request of the branch retargeted to another base: a refusal before anything changes.
+jq 'map(if .head == "release/v0.4.0" and .state == "OPEN" then .baseRefName = "develop" else . end)' "$FAKE/prs.json" >"$FAKE/prs.new"
+mv "$FAKE/prs.new" "$FAKE/prs.json"
+BEFORE="$(state)"
+release prepare 0.4.0
+refused "prepare with the open pull request of the branch retargeted to another base" "открыт PR не в master"
+jq 'map(if .head == "release/v0.4.0" and .state == "OPEN" then .baseRefName = "master" else . end)' "$FAKE/prs.json" >"$FAKE/prs.new"
+mv "$FAKE/prs.new" "$FAKE/prs.json"
+# The previous release withdrawn before the merge: the catalog offers 0.2.0 again, over which terminal:read grows.
+release withdraw 0.3.0
+same 0 "$CODE" "withdraw 0.3.0 while 0.4.0 waits for its merge ($ERR)"
+BEFORE="$(state)"
+release verify 0.4.0
+refused "verify after 0.3.0 was withdrawn: the release grows over 0.2.0 and says Release-Access same" "без --new-access"
+release prepare 0.4.0
+refused "prepare 0.4.0 without --new-access then" "terminal:read"
+EDITS_BEFORE="$(count "$FAKE/pr-edits")"
+release prepare 0.4.0 --new-access
+same 0 "$CODE" "prepare 0.4.0 --new-access: the release commit made again on the same master ($ERR)"
+NEW4B="$(ref refs/heads/release/v0.4.0)"
+check "… a new release commit, not the old one with only a new description" eval '[ "$NEW4B" != "$NEW4" ]'
+same "$(git -C "$KW" rev-parse "$NEW4^") Release-Access: new" \
+    "$(git -C "$KW" rev-parse "$NEW4B^") $(git -C "$KW" log -1 --format=%b "$NEW4B" | grep Release-Access)" "… on the same base, Release-Access new"
+same "$((EDITS_BEFORE + 1)) 4:OPEN" "$(count "$FAKE/pr-edits") $(prs release/v0.4.0)" "… the same pull request, its head and description updated"
+release verify 0.4.0
+same 0 "$CODE" "verify the made-again 0.4.0 ($ERR)"
+NEW4="$NEW4B"
 # A commit added to the release branch by hand: not a release commit any more.
 git -C "$KW" fetch -q origin
 git -C "$KW" switch -q -c edit "origin/release/v0.4.0"
@@ -643,6 +774,10 @@ catalog_edit '.plugins[0].source.url = "git@github.com:other/agent-queue-kit.git
 BEFORE="$(state)"
 release publish
 refused "publish when the catalog's entry names another repository" "другой репозиторий"
+git --git-dir="$ORIGIN" update-ref refs/heads/catalog "$CATALOG_GOOD"
+BEFORE="$(state)"
+failing jq 'type == "object" and .kind == "git" and .ref == $ref and (has("path") | not) and (.url | type) == "string"' publish
+refused "publish when jq fails checking the source of the catalog's entry: an error, never «fix the catalog»" "jq не прочитал источник" 1
 catalog_edit '.owner = "bad owner!"'
 REFS_BEFORE="$(git --git-dir="$ORIGIN" for-each-ref --format='%(refname) %(objectname)')"
 release publish
@@ -650,25 +785,29 @@ same 4 "$CODE" "publish when Orca refuses the new catalog: exit 4 ($ERR)"
 check "… Orca's reason is named" contains "$ERR" "owner"
 same "$REFS_BEFORE" "$(git --git-dir="$ORIGIN" for-each-ref --format='%(refname) %(objectname)')" "… origin's refs unchanged"
 git --git-dir="$ORIGIN" update-ref refs/heads/catalog "$CATALOG_GOOD"
+REFS_BEFORE="$(git --git-dir="$ORIGIN" for-each-ref --format='%(refname) %(objectname)')"
+failing jq 'if .ok == true and .result.valid == true and .result.kind == "catalog" then "valid" else "other" end' publish
+check "publish when jq fails reading Orca's answer about the catalog: an error, never «Orca refuses it» (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "jq не прочитал ответ orca plugin validate"'
+same "$REFS_BEFORE" "$(git --git-dir="$ORIGIN" for-each-ref --format='%(refname) %(objectname)')" "… origin's refs unchanged"
 git config --global --add url."$ORIGIN".insteadOf "git@github.com:ACME/Agent-Queue-Kit"
 git -C "$KW" remote set-url origin "git@github.com:ACME/Agent-Queue-Kit"
 release publish
 same 0 "$CODE" "publish 0.4.0, origin written in another spelling of the same repository ($ERR)"
-same "0.4.0 0.3.0 0.2.0" "$(catalog | jq -r '.plugins[0].releases | map(.version) | join(" ")')" "… the catalog lists three releases, newest first"
+same "0.4.0 0.2.0" "$(catalog | jq -r '.plugins[0].releases | map(.version) | join(" ")')" "… the catalog lists 0.4.0 and 0.2.0 (0.3.0 withdrawn), newest first"
 same "$ORIGIN_URL" "$(catalog | jq -r '.plugins[0].source.url')" "… the entry keeps its source"
 git -C "$KW" remote set-url origin "$ORIGIN_URL"
 
 echo "# withdraw"
 release withdraw 0.4.0
 same 0 "$CODE" "withdraw 0.4.0 ($ERR)"
-same "0.3.0 0.2.0" "$(catalog | jq -r '.plugins[0].releases | map(.version) | join(" ")')" "… the catalog lists 0.3.0 and 0.2.0"
+same "0.2.0" "$(catalog | jq -r '.plugins[0].releases | map(.version) | join(" ")')" "… the catalog lists 0.2.0"
 check "… its tag stays" test "$(ref 'refs/tags/v0.4.0^{commit}')" != none
 BEFORE="$(state)"
 release withdraw 0.4.0
 refused "withdraw of a release not in the catalog" "нет выпуска 0.4.0"
 release publish
 refused "publish of a withdrawn version" "отозван"
-release withdraw 0.3.0
 release withdraw 0.2.0
 same "0 []" "$CODE $(catalog | jq -c .plugins)" "withdraw of the last release removes the plugin's entry; Orca accepts the empty catalog"
 

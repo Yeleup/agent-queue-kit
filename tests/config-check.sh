@@ -129,8 +129,32 @@ jq 'del(.version)' "$T/manifest.saved" >"$T/copy/orca-plugin.json"
 CODE=0
 OUT="$("$T/bin/agent-queue" version 2>"$T/version.err")" || CODE=$?
 check "version with an orca-plugin.json without a version: exit 1, says so (exit $CODE: $OUT)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "has no version x.y.z" "$T/version.err"'
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "has no SemVer version" "$T/version.err"'
+# SemVer as Orca validates it: pre-release and build metadata; the commit goes after metadata the version already has.
+for case in "1.2.3+fixture|1.2.3+fixture.0123456789abcdef0123456789abcdef01234567" \
+    "1.2.3-rc.1|1.2.3-rc.1+0123456789abcdef0123456789abcdef01234567" \
+    "1.2.3-rc.1+build.7|1.2.3-rc.1+build.7.0123456789abcdef0123456789abcdef01234567"; do
+    jq --arg v "${case%%|*}" '.version = $v' "$T/manifest.saved" >"$T/copy/orca-plugin.json"
+    same "${case#*|} $T/copy" "$("$T/bin/agent-queue" version)" "version ${case%%|*}: the commit as the next build metadata, one word"
+done
+for bad in 1.2 01.2.3 1.2.3+ 1.2.3-01; do
+    jq --arg v "$bad" '.version = $v' "$T/manifest.saved" >"$T/copy/orca-plugin.json"
+    CODE=0
+    OUT="$("$T/bin/agent-queue" version 2>"$T/version.err")" || CODE=$?
+    check "version $bad, not SemVer for Orca: exit 1, says so (exit $CODE: $OUT)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "has no SemVer version" "$T/version.err"'
+done
 cp "$T/manifest.saved" "$T/copy/orca-plugin.json"
+# A working copy (with .git) whose HEAD git cannot read is an error; an archive without VERSION filled in is unknown.
+printf '%s\n' '$Format:%H$' >"$T/copy/VERSION"
+printf 'gitdir: %s\n' "$T/no-such-git-dir" >"$T/copy/.git"
+CODE=0
+OUT="$("$T/bin/agent-queue" version 2>"$T/version.err")" || CODE=$?
+check "version in a working copy whose HEAD git cannot read: exit 1, never unknown (exit $CODE: $OUT)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "cannot read the HEAD" "$T/version.err"'
+rm "$T/copy/.git"
+same "$RELEASE+unknown $T/copy" "$("$T/bin/agent-queue" version)" "… and an archive without VERSION filled in is still unknown"
+printf '0123456789abcdef0123456789abcdef01234567\n' >"$T/copy/VERSION"
 
 echo "# invalid configs: every problem named; has-work exits 2, other commands 1"
 cd "$MAIN"
