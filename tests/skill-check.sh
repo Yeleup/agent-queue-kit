@@ -1251,7 +1251,7 @@ for want in "Every task an entry session enqueues — with \`agent-queue enqueue
     "The kit never deletes the approved picture, merged or not: its link stays until the user deletes it in Orca's artifacts panel (the id is in the task) — Orca itself closes it at its expiry (\`- Срок:\`, 30 days after the last \`share\` or \`update\`)." \
     "A coordinator that finds the approved picture gone or expired blocks the task (\`agent:blocked\`): show it again as above and post its new section \`## Утверждённая картина\` as a comment of that issue" \
     "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`, for a task of \`agent-queue enqueue --kit\` \`--repo\` of the repository in its link — the kit's; the newest section counts), or the user answers «без картины» there; then the label comes off." \
-    "The \`--request\` file ends with the line «Сверь пункты «Готово, когда» картины (раздел задачи «<title>») и черновика задачи в обе стороны: пункт, которого нет на другой стороне или который сказан там иначе, — замечание.»" \
+    "With the draft as the document, \`review-doc\` itself asks Codex to compare the picture's section of this task with it, the «Готово, когда» points both ways." \
     "For a task of \`agent-queue enqueue --kit\` from another project, run \`review-doc\` in the kit's main checkout — the path in \`~/.config/agent-queue-kit/projects\` whose \`.agent-queue/config.json\` names the project \`agent-queue-kit\` (\`cd\` there, the inputs by absolute paths): Codex checks against the code of the repository it runs in." \
     "A task enqueued before v8 may carry a section \`## Утверждённый макет\` (rule v7: the mock-up of a design task): the coordinator treats it as an approved picture"; do
     check "the picture section says «$want»" contains "$PICTURE_RULE" "$want"
@@ -2446,25 +2446,30 @@ for want in "## Approved picture (SKILL steps 3 and 4)" \
     "Exit 0 \`PRESENT\` — the artifact of the id has the task's link and its link has not expired (\`expiresAt\` a real date, later than now to the fraction of a second, or none): go on." \
     "Exit 4 \`NOT AVAILABLE\` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3)." \
     "Exit 1 \`ERROR\` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error." \
-    "### How to open the link" "Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the picture or the mock-up." \
-    "Copy this text into both task texts (SKILL steps 3 and 4), \`<link>\` replaced by the link of the section" \
+    "### How to open the link" "Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up." \
+    "Copy this text into both task texts (SKILL steps 3 and 4), \`<link>\` replaced by the link of the section, and for a section «Утверждённая картина» every «mock-up» by «picture»" \
     "the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex" \
-    "Open the approved page (the picture or the mock-up of the task) in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the approved page." \
+    "Open the approved mock-up in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the mock-up." \
     '1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.' \
-    '2. "$O" screenshot --page <P> --json and look at the PNG it names: the approved page as the owner saw it, inside Orca'"'"'s frame.' \
-    '3. "$O" eval --page <P> --expression "document.querySelector('"'"'iframe'"'"').src" --json — result.result is the address of the approved page'"'"'s own file' \
+    '2. "$O" screenshot --page <P> --json and look at the PNG it names: the mock-up as the owner saw it, inside Orca'"'"'s frame.' \
+    '3. "$O" eval --page <P> --expression "document.querySelector('"'"'iframe'"'"').src" --json — result.result is the address of the mock-up'"'"'s own file' \
     '"$O" goto --page <P> --url "<that address>" --json opens it alone in your tab.' \
     '4. When done: "$O" tab close --page <P> --json. Never touch another tab.' \
-    "If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the approved page."; do
+    "If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the mock-up."; do
     check "the adapter's «Approved picture» says «$want»" contains "$MOCKUP_ADAPTER" "$want"
 done
 # A coordinator that loaded the SKILL.md of v7 reads the adapter as its step 3 says: the section «Approved mock-up» up
-# to «Clean up», with only <link> replaced in the text it copies — it still finds the block and the text, no placeholder.
+# to «Clean up», with only <link> replaced in the text it copies — it still finds the block and the text of v7 word for
+# word (the text block as the kit of v7 had it, before #50), with no placeholder of its own.
+# cksum of the text «How to open the link» of the kit before #50 (870446d), as the coordinator of v7 copies it.
+# shellcheck disable=SC2034 # read by the check below (eval)
+V7_OPEN_TEXT_CKSUM="1158200200 1443"
 # shellcheck disable=SC2034 # read by the check below (eval)
 OLD_ADAPTER="$(awk '/^## Approved mock-up/ { f = 1 } f && /^## Clean up/ { exit } f' "$ADAPTER")"
-check "compatibility with the skill of v7: the adapter's «Approved mock-up» heading leads to the block and to «How to open the link», whose text has no placeholder but <link> (and <ref> of a click), no <page>" \
+check "compatibility with the skill of v7: the adapter's «Approved mock-up» heading leads to the block and to «How to open the link», whose text is that of v7 word for word, no placeholder but <link> (and <ref> of a click)" \
     eval 'contains "$OLD_ADAPTER" "$O_LINE; ID=\"<id>\"; L=\"<link>\"" && contains "$OLD_ADAPTER" "### How to open the link" &&
-        [ "$(grep -oE "<[a-z]+>" <<<"$(awk "/^\`\`\`text\$/ { f = 1; next } f && /^\`\`\`\$/ { exit } f" <<<"$OLD_ADAPTER")" | sort -u | paste -sd " ")" = "<link> <ref>" ]'
+        [ "$(grep -oE "<[a-z]+>" <<<"$(awk "/^\`\`\`text\$/ { f = 1; next } f && /^\`\`\`\$/ { exit } f" <<<"$OLD_ADAPTER")" | sort -u | paste -sd " ")" = "<link> <ref>" ] &&
+        [ "$(awk "/^\`\`\`text\$/ { f = 1; next } f && /^\`\`\`\$/ { exit } f" <<<"$OLD_ADAPTER" | cksum)" = "$V7_OPEN_TEXT_CKSUM" ]'
 
 bare="$(grep -nE '(^|[^-a-zA-Z_./])orca ' <<<"$MOCKUP_ADAPTER" || true)"
 check "no bare orca command in «Approved picture»${bare:+: $(head -n 1 <<<"$bare")}" [ -z "$bare" ]

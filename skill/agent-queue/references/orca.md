@@ -277,15 +277,15 @@ Exit 0 `PRESENT` — the artifact of the id has the task's link and its link has
 
 ### How to open the link
 
-The owner saw the picture (or the mock-up) at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the page in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the picture or the mock-up. Copy this text into both task texts (SKILL steps 3 and 4), `<link>` replaced by the link of the section — the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex:
+The owner saw the mock-up (or the picture) at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the mock-up in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up. Copy this text into both task texts (SKILL steps 3 and 4), `<link>` replaced by the link of the section, and for a section «Утверждённая картина» every «mock-up» by «picture» — the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex:
 
 ```text
-Open the approved page (the picture or the mock-up of the task) in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the approved page. The Orca CLI is O="${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca); run each command on its own:
+Open the approved mock-up in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the mock-up. The Orca CLI is O="${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca); run each command on its own:
 1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.
-2. "$O" screenshot --page <P> --json and look at the PNG it names: the approved page as the owner saw it, inside Orca's frame. snapshot and exec read of this page show only the frame.
-3. "$O" eval --page <P> --expression "document.querySelector('iframe').src" --json — result.result is the address of the approved page's own file (the same bytes the frame shows); "$O" goto --page <P> --url "<that address>" --json opens it alone in your tab. Read it with "$O" exec --page <P> --command read --json or "$O" snapshot --page <P>, click through its states ("$O" click --page <P> --element <ref> --json), and look at it with "$O" screenshot --page <P> --json at the widths it shows: "$O" viewport --page <P> --width 390 --height 844 --mobile --json, "$O" viewport --page <P> --width 1440 --height 900 --json (a goto or reload resets it).
+2. "$O" screenshot --page <P> --json and look at the PNG it names: the mock-up as the owner saw it, inside Orca's frame. snapshot and exec read of this page show only the frame.
+3. "$O" eval --page <P> --expression "document.querySelector('iframe').src" --json — result.result is the address of the mock-up's own file (the same bytes the frame shows); "$O" goto --page <P> --url "<that address>" --json opens it alone in your tab. Read it with "$O" exec --page <P> --command read --json or "$O" snapshot --page <P>, click through its states ("$O" click --page <P> --element <ref> --json), and look at it with "$O" screenshot --page <P> --json at the widths it shows: "$O" viewport --page <P> --width 390 --height 844 --mobile --json, "$O" viewport --page <P> --width 1440 --height 900 --json (a goto or reload resets it).
 4. When done: "$O" tab close --page <P> --json. Never touch another tab.
-If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the approved page.
+If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the mock-up.
 ```
 
 ## Clean up (SKILL step 8, and step 9 when blocking)
