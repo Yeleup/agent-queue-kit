@@ -2460,6 +2460,7 @@ for want in "## Approved picture (SKILL steps 3 and 4)" \
 done
 # A coordinator that loaded the SKILL.md of v7 reads the adapter as its step 3 says: the section «Approved mock-up» up
 # to «Clean up», with only <link> replaced in the text it copies — it still finds the block and the text, no placeholder.
+# shellcheck disable=SC2034 # read by the check below (eval)
 OLD_ADAPTER="$(awk '/^## Approved mock-up/ { f = 1 } f && /^## Clean up/ { exit } f' "$ADAPTER")"
 check "compatibility with the skill of v7: the adapter's «Approved mock-up» heading leads to the block and to «How to open the link», whose text has no placeholder but <link> (and <ref> of a click), no <page>" \
     eval 'contains "$OLD_ADAPTER" "$O_LINE; ID=\"<id>\"; L=\"<link>\"" && contains "$OLD_ADAPTER" "### How to open the link" &&
