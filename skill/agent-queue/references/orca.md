@@ -236,6 +236,10 @@ The hand-off text gives everything the old conversation held: the original task 
 
 After an Orca or machine restart the implementer may be gone (`terminal_missing`, `terminal_handle_stale` for `H1`), possibly with work it never committed. Before a new implementer starts in the same worktree, save that work: `"$Q" salvage <N>` (it writes the uncommitted changes, untracked files and unpushed commits of the issue's worktrees under `<cache>/issue-<N>/salvage-<time>/` and removes nothing). The new implementer starts as above with the hand-off text and «the uncommitted changes in this worktree are an unverified draft of the previous agent: check and test them, commit what is right, drop the rest; the salvage copy is in `<dir>`». Post one comment with the salvage directory and what the worktree held (names only).
 
+## Approved mock-up (SKILL steps 3 and 4)
+
+A coordinator that loaded the skill of an earlier kit version (entry rule v7) looks for this heading: the section «Утверждённый макет» is checked by the block of «Approved picture» below, unchanged, and «How to open the link» there is the text for both task texts.
+
 ## Approved picture (SKILL steps 3 and 4)
 
 Only for a task with the section «Утверждённая картина» — or «Утверждённый макет» of a task enqueued by the entry rule v7, checked the same way (SKILL, «Rules for the coordinator»): a public Orca artifact the owner approved before the task was enqueued. The coordinator only checks it: it never changes or removes it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel. Orca's artifact commands run as `"$O"`, `O="${ORCA_CLI_COMMAND:-orca-ide}"` — never a bare `orca`: on Linux outside an Orca terminal that is GNOME's screen reader. `artifacts list` pages the artifacts of the owner's Orca account (`result.artifacts[]`: `artifact.slug` — the id —, `artifact.expiresAt`, `artifact.deletedAt`, `shareUrl` — the link; `result.nextCursor` while there is a next page, for `--cursor`).
@@ -273,15 +277,15 @@ Exit 0 `PRESENT` — the artifact of the id has the task's link and its link has
 
 ### How to open the link
 
-The owner saw the picture (or the mock-up) at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the page in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the picture or the mock-up. Copy this text into both task texts (SKILL steps 3 and 4), `<link>` replaced by the link of the section and `<page>` by «picture» for a section «Утверждённая картина» or «mock-up» for a section «Утверждённый макет» — the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex:
+The owner saw the picture (or the mock-up) at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the page in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the picture or the mock-up. Copy this text into both task texts (SKILL steps 3 and 4), `<link>` replaced by the link of the section — the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex:
 
 ```text
-Open the approved <page> in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the <page>. The Orca CLI is O="${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca); run each command on its own:
+Open the approved page (the picture or the mock-up of the task) in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the approved page. The Orca CLI is O="${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca); run each command on its own:
 1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.
-2. "$O" screenshot --page <P> --json and look at the PNG it names: the <page> as the owner saw it, inside Orca's frame. snapshot and exec read of this page show only the frame.
-3. "$O" eval --page <P> --expression "document.querySelector('iframe').src" --json — result.result is the address of the <page>'s own file (the same bytes the frame shows); "$O" goto --page <P> --url "<that address>" --json opens it alone in your tab. Read it with "$O" exec --page <P> --command read --json or "$O" snapshot --page <P>, click through its states ("$O" click --page <P> --element <ref> --json), and look at it with "$O" screenshot --page <P> --json at the widths it shows: "$O" viewport --page <P> --width 390 --height 844 --mobile --json, "$O" viewport --page <P> --width 1440 --height 900 --json (a goto or reload resets it).
+2. "$O" screenshot --page <P> --json and look at the PNG it names: the approved page as the owner saw it, inside Orca's frame. snapshot and exec read of this page show only the frame.
+3. "$O" eval --page <P> --expression "document.querySelector('iframe').src" --json — result.result is the address of the approved page's own file (the same bytes the frame shows); "$O" goto --page <P> --url "<that address>" --json opens it alone in your tab. Read it with "$O" exec --page <P> --command read --json or "$O" snapshot --page <P>, click through its states ("$O" click --page <P> --element <ref> --json), and look at it with "$O" screenshot --page <P> --json at the widths it shows: "$O" viewport --page <P> --width 390 --height 844 --mobile --json, "$O" viewport --page <P> --width 1440 --height 900 --json (a goto or reload resets it).
 4. When done: "$O" tab close --page <P> --json. Never touch another tab.
-If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the <page>.
+If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the approved page.
 ```
 
 ## Clean up (SKILL step 8, and step 9 when blocking)

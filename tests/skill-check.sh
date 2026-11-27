@@ -1250,7 +1250,9 @@ for want in "Every task an entry session enqueues — with \`agent-queue enqueue
     "The approved publication never changes again, no \`update\` of it: the implementer and the reviewer see the very version the user approved; another version is another picture and another «Утверждаю»." \
     "The kit never deletes the approved picture, merged or not: its link stays until the user deletes it in Orca's artifacts panel (the id is in the task) — Orca itself closes it at its expiry (\`- Срок:\`, 30 days after the last \`share\` or \`update\`)." \
     "A coordinator that finds the approved picture gone or expired blocks the task (\`agent:blocked\`): show it again as above and post its new section \`## Утверждённая картина\` as a comment of that issue" \
-    "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`; the newest section counts), or the user answers «без картины» there; then the label comes off." \
+    "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`, for a task of \`agent-queue enqueue --kit\` \`--repo\` of the repository in its link — the kit's; the newest section counts), or the user answers «без картины» there; then the label comes off." \
+    "The \`--request\` file ends with the line «Сверь пункты «Готово, когда» картины (раздел задачи «<title>») и черновика задачи в обе стороны: пункт, которого нет на другой стороне или который сказан там иначе, — замечание.»" \
+    "For a task of \`agent-queue enqueue --kit\` from another project, run \`review-doc\` in the kit's main checkout — the path in \`~/.config/agent-queue-kit/projects\` whose \`.agent-queue/config.json\` names the project \`agent-queue-kit\` (\`cd\` there, the inputs by absolute paths): Codex checks against the code of the repository it runs in." \
     "A task enqueued before v8 may carry a section \`## Утверждённый макет\` (rule v7: the mock-up of a design task): the coordinator treats it as an approved picture"; do
     check "the picture section says «$want»" contains "$PICTURE_RULE" "$want"
 done
@@ -2384,6 +2386,7 @@ for want in '- **Approved picture.** A task whose thread has a section `## Ут�
     "the entry rule (v8) writes it into the issue body after the owner's «Утверждаю» to the picture of the task: \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (when the link has one) and what the picture shows for the task (its section of the page, the screens and states)" \
     '— or a section `## Утверждённый макет`, which the entry rule v7 wrote after the owner'"'"'s «Утверждаю» to a mock-up of a design task (the same lines, with the screens and states it shows) — has a public Orca artifact the owner approved.' \
     'A newer section of either name in a comment of the issue author replaces the earlier one: the newest counts, with its name.' \
+    'A later answer «без картины» of the issue author (for a section «Утверждённый макет»: «без макета») — the owner'"'"'s own comment, never a «🤖» comment that quotes these words — cancels the section: the task goes as one without it (no check, nothing of it in the task texts) until a newer section is posted.' \
     'Only for such a task: check that the artifact is there before step 3 and before every review round (step 4) — adapter, «Approved picture» — and carry the section into both task texts (steps 3 and 4).' \
     'A task without either section goes exactly as before; a task with `## Утверждённый макет` goes as before too, with the texts of the mock-up below.' \
     'Never `update` that artifact: the workers must see the version the owner approved.' \
@@ -2444,18 +2447,24 @@ for want in "## Approved picture (SKILL steps 3 and 4)" \
     "Exit 4 \`NOT AVAILABLE\` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3)." \
     "Exit 1 \`ERROR\` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error." \
     "### How to open the link" "Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the picture or the mock-up." \
-    "\`<link>\` replaced by the link of the section and \`<page>\` by «picture» for a section «Утверждённая картина» or «mock-up» for a section «Утверждённый макет»" \
+    "Copy this text into both task texts (SKILL steps 3 and 4), \`<link>\` replaced by the link of the section" \
     "the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex" \
-    "Open the approved <page> in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the <page>." \
+    "Open the approved page (the picture or the mock-up of the task) in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the approved page." \
     '1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.' \
-    '2. "$O" screenshot --page <P> --json and look at the PNG it names: the <page> as the owner saw it, inside Orca'"'"'s frame.' \
-    '3. "$O" eval --page <P> --expression "document.querySelector('"'"'iframe'"'"').src" --json — result.result is the address of the <page>'"'"'s own file' \
+    '2. "$O" screenshot --page <P> --json and look at the PNG it names: the approved page as the owner saw it, inside Orca'"'"'s frame.' \
+    '3. "$O" eval --page <P> --expression "document.querySelector('"'"'iframe'"'"').src" --json — result.result is the address of the approved page'"'"'s own file' \
     '"$O" goto --page <P> --url "<that address>" --json opens it alone in your tab.' \
     '4. When done: "$O" tab close --page <P> --json. Never touch another tab.' \
-    "If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the <page>."; do
+    "If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the approved page."; do
     check "the adapter's «Approved picture» says «$want»" contains "$MOCKUP_ADAPTER" "$want"
 done
-check "the adapter's «Approved mock-up» is gone: one section «Approved picture» covers both names" not grep -q '^## Approved mock-up' "$ADAPTER"
+# A coordinator that loaded the SKILL.md of v7 reads the adapter as its step 3 says: the section «Approved mock-up» up
+# to «Clean up», with only <link> replaced in the text it copies — it still finds the block and the text, no placeholder.
+OLD_ADAPTER="$(awk '/^## Approved mock-up/ { f = 1 } f && /^## Clean up/ { exit } f' "$ADAPTER")"
+check "compatibility with the skill of v7: the adapter's «Approved mock-up» heading leads to the block and to «How to open the link», whose text has no placeholder but <link> (and <ref> of a click), no <page>" \
+    eval 'contains "$OLD_ADAPTER" "$O_LINE; ID=\"<id>\"; L=\"<link>\"" && contains "$OLD_ADAPTER" "### How to open the link" &&
+        [ "$(grep -oE "<[a-z]+>" <<<"$(awk "/^\`\`\`text\$/ { f = 1; next } f && /^\`\`\`\$/ { exit } f" <<<"$OLD_ADAPTER")" | sort -u | paste -sd " ")" = "<link> <ref>" ]'
+
 bare="$(grep -nE '(^|[^-a-zA-Z_./])orca ' <<<"$MOCKUP_ADAPTER" || true)"
 check "no bare orca command in «Approved picture»${bare:+: $(head -n 1 <<<"$bare")}" [ -z "$bare" ]
 mapfile -t ADAPTER_ARTIFACTS < <(grep -oE '[^ (`]+ artifacts (share|update|unshare|list|delete)' "$ADAPTER")
