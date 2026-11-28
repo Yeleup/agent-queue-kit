@@ -15,7 +15,8 @@
 #                         --pages and --dir, which then review the document that goes with the mock-up or the folder
 #                         too (with --dir, for example, the plan file made from the folder's plan; with --pages, for
 #                         example, the draft of a queue task whose picture the page is — the prompt then asks to compare
-#                         the page's section of that task with it, its «Готово, когда» points both ways)
+#                         the page's section of that task — the one the draft's first line names — with it, its
+#                         «Готово, когда» points both ways)
 #   image...              the document's diagrams as they rendered: png, jpg, jpeg, gif or webp, attached in this order
 #   --request <file>      required: the owner's request and decisions, quoted verbatim; the author's own assessment of
 #                         the document is never passed to Codex
@@ -526,7 +527,8 @@ EOF
             cat <<'EOF'
 When THE DOCUMENT is the draft text of a queue task and the page is its picture (the entry rule's «Picture of a task»),
 compare the page's section of that task with the draft: the scope, «Не делаем» and the «Готово, когда» points both ways —
-a point missing on one side or said otherwise there is a finding.
+a point missing on one side or said otherwise there is a finding. That task's section is the one the draft's first line
+names; on a page of several tasks, a draft whose first line names none of its sections is a finding.
 EOF
         fi
     } >"$PROMPT"

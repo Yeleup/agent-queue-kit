@@ -1219,7 +1219,7 @@ check "the rule has the section «Picture of a task»" [ -n "$PICTURE_RULE" ]
 check "the rule has no section «Mock-up of a design task» and no mock-up only for a task about the design any more" \
     eval 'not contains "$SALA_RULE" "## Mock-up of a design task" && not contains "$SALA_RULE" "A task about the design is enqueued only after" && not contains "$SALA_RULE" "«без макета» (the task is enqueued without one)" && not contains "$SALA_RULE" "Макет: утверждаю?"'
 for want in "- Every task is enqueued only after the user approved its picture: «Picture of a task» below." \
-    "- Every issue body has a section \`## Готово, когда\`: checkable points, the same as on the picture — also for a task without one («без картины»)." \
+    "- Every issue body of \`agent-queue enqueue\` and \`agent-queue enqueue --kit\` has a section \`## Готово, когда\`: checkable points, the same as on the picture — also for a task without one («без картины»)." \
     "If the user says «сразу» (now): enqueue it once its picture is approved."; do
     check "the rule's first section says «$want»" contains "$SALA_RULE" "$want"
 done
@@ -1251,7 +1251,7 @@ for want in "Every task an entry session enqueues — with \`agent-queue enqueue
     "The kit never deletes the approved picture, merged or not: its link stays until the user deletes it in Orca's artifacts panel (the id is in the task) — Orca itself closes it at its expiry (\`- Срок:\`, 30 days after the last \`share\` or \`update\`)." \
     "A coordinator that finds the approved picture gone or expired blocks the task (\`agent:blocked\`): show it again as above and post its new section \`## Утверждённая картина\` as a comment of that issue" \
     "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`, for a task of \`agent-queue enqueue --kit\` \`--repo\` of the repository in its link — the kit's; the newest section counts), or the user answers «без картины» there; then the label comes off." \
-    "With the draft as the document, \`review-doc\` itself asks Codex to compare the picture's section of this task with it, the «Готово, когда» points both ways." \
+    "With the draft as the document, \`review-doc\` itself asks Codex to compare the picture's section of this task with it, the «Готово, когда» points both ways; the draft's first line names that section as its heading reads on the page (\`Раздел картины: «<heading>»\`), so that on a shared page Codex compares the right one." \
     "For a task of \`agent-queue enqueue --kit\` from another project, run \`review-doc\` in the kit's main checkout — the path in \`~/.config/agent-queue-kit/projects\` whose \`.agent-queue/config.json\` names the project \`agent-queue-kit\` (\`cd\` there, the inputs by absolute paths): Codex checks against the code of the repository it runs in." \
     "A task enqueued before v8 may carry a section \`## Утверждённый макет\` (rule v7: the mock-up of a design task): the coordinator treats it as an approved picture"; do
     check "the picture section says «$want»" contains "$PICTURE_RULE" "$want"
