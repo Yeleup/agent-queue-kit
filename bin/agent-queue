@@ -251,7 +251,8 @@ agent-queue — очередь агентов проекта (README.md кита
               test-result <SHA> | self-check <issue> [<file>] | merge <owner> <issue> <SHA> <self-check> <pr-body>
               sync-main [<owner>] | after-merge-done <owner> <SHA> [--failed <i>...] | sync-open
               autopilot task <issue> | autopilot decide <issue> <question|package|review> <file|->
-              autopilot split <issue> <file|-> | autopilot defer <issue> [minutes]   (координатор под автопилотом)
+              autopilot split <issue> <file|-> | autopilot defer <issue> [minutes]   (агент задачи под автопилотом;
+                                                review и split — прежней версии навыка, до #55)
               autopilot limits <E> | autopilot has-work | autopilot state [<E>] | autopilot automation [--check]
               autopilot lease|step|parts|divide|summary|block …                      (драйвер автопилота)
               autopilot worktree|acceptance … | autopilot accept <E> | autopilot resume <E>   (приёмка MVP)

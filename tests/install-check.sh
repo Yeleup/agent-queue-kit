@@ -892,9 +892,9 @@ echo "# doctor"
 cd "$N"
 "$AQI" rules >/dev/null
 printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\n' >orca.yaml
-jq -n --arg main "$N" --arg pre '"$HOME/.local/bin/agent-queue" has-work' '{ok: true, result: {automations: [{name: "new-shop: очередь агентов",
+jq -n --arg main "$N" --arg pre '"$HOME/.local/bin/agent-queue" has-work' --arg prompt "$PROMPT_COORD" '{ok: true, result: {automations: [{name: "new-shop: очередь агентов",
     enabled: true, rrule: "*/5 * * * *", precheck: {command: $pre}, workspaceMode: "existing", reuseSession: false,
-    runContext: {path: $main}}]}}' >"$FAKE/automations.json"
+    runContext: {path: $main}, agentId: "claude", prompt: $prompt}]}}' >"$FAKE/automations.json"
 printf 'agent-queue-watchdog@%s.timer\n' "$(systemd-escape --path "$N")" >"$FAKE/active-units"
 mkdir -p "$HOME/.cache/agent-queue-kit/new-shop/test-results/$(git rev-parse HEAD)"
 echo '{"version": 2}' >"$HOME/.cache/agent-queue-kit/new-shop/test-results/$(git rev-parse HEAD)/run.json"
@@ -988,6 +988,34 @@ check "update-automations with Orca down: exit 1, nothing edited (exit $CODE)" e
 CODE=0
 (cd "$U" && "$AQI" update-automations extra) >/dev/null 2>&1 || CODE=$?
 same 1 "$CODE" "update-automations with an argument: the usage, exit 1"
+# Another agent, or an agent or a prompt Orca does not show: never «like the template» (review 1 of #54).
+jq --arg main "$U" --arg prompt "$PROMPT_COORD" '.result.automations += [{id: "auto-driver-u", name: "shop-u: автопилот", rrule: "*/30 * * * *",
+    precheck: {command: "\"$HOME/.local/bin/agent-queue\" autopilot has-work", timeoutSeconds: 60}, agentId: "claude",
+    prompt: "Ты драйвер автопилота MVP этого проекта. Прочитай ~/.claude/skills/agent-queue/references/autopilot-driver.md навыка agent-queue и сделай по нему один проход драйвера; шагов координатора из SKILL.md не выполняй.",
+    runContext: {kind: "workspace-run", path: $main}, workspaceMode: "existing", workspaceId: "repo-1::\($main)", reuseSession: false, enabled: true}]
+    | .result.automations |= map(if .name == "shop-u: очередь агентов" then .agentId = "codex" | .prompt = $prompt | .enabled = false else . end)' \
+    "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+CODE=0
+OUT="$(cd "$U" && "$AQI" doctor 2>&1)" || CODE=$?
+check "doctor: the agents' automation with another agent (codex), the template's prompt otherwise — named, with the command (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && grep -qF "  !!   автоматизация «shop-u: очередь агентов»: выключена; агент codex, в шаблоне claude — обновить:" <<<"$OUT"'
+update_in "$U"
+same "0 claude false" "$CODE $(auto "shop-u: очередь агентов" '.[0].agentId') $(auto "shop-u: очередь агентов" '.[0].enabled')" \
+    "update-automations: the agent brought back to claude, the automation still disabled ($OUT)"
+check "… the edit named the agent of the template" grep -qF -- "--provider claude" "$FAKE/orca.calls"
+jq '.result.automations |= map(if .name == "shop-u: очередь агентов" then del(.prompt) else . end)' "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+CODE=0
+OUT="$(cd "$U" && "$AQI" doctor 2>&1)" || CODE=$?
+check "doctor: an automation whose prompt Orca does not show is not taken for one like the template (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && grep -qF "промпт не показан Orca (не проверен)" <<<"$OUT"'
+update_in "$U"
+same "0 $PROMPT_COORD" "$CODE $(auto "shop-u: очередь агентов" '.[0].prompt')" "update-automations writes the prompt Orca did not show, and confirms it"
+jq '.result.automations |= map(if .name == "shop-u: очередь агентов" then del(.agentId) else . end)' "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+OUT="$(cd "$U" && "$AQI" doctor 2>&1)" || true
+check "doctor: an automation whose agent Orca does not show is not taken for one like the template" grep -qF "агент не показан Orca (не проверен)" <<<"$OUT"
 
 echo "# the start skill: doctor names a missing or wrong link, install puts it back, a non-link is refused"
 START="$HOME/.claude/skills/agent-queue-start"

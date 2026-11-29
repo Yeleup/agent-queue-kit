@@ -61,18 +61,49 @@ printf '%s\n' "$o"; [ "${o##*$'\n'}" = "writing: 0" ] || exit 3
 Orca creates the worktree: from `origin/<base>`, named `agent-issue-<N>`, with the project's `orca.yaml` setup run before you work there (what it prepares is in `task-rules.md`), linked to the issue (`--reference`, so that a successor finds it by the issue) and with no parent (it is the task's, not this session's). Run it in the main checkout:
 
 ```bash
-S="<S>"; w="$(orca worktree create --name agent-issue-<N> --base-branch origin/<base> --setup run \
-  --reference "https://github.com/<repo>/issues/<N>" --no-parent --json)"; e=$?; printf '%s\n' "${w:-}" > "$S/worktree.json"
+S="<S>"; e=0; w="$(orca worktree create --name agent-issue-<N> --base-branch origin/<base> --setup run \
+  --reference "https://github.com/<repo>/issues/<N>" --no-parent --json)" || e=$?; printf '%s\n' "${w:-}" > "$S/worktree.json"
+[ "$e" = 0 ] || { echo "ERROR: orca worktree create failed (exit $e): ${w:0:400}"; exit 1; }
 L="$(git worktree list --porcelain)" || { echo "ERROR: git worktree list failed"; exit 1; }
 W="$(jq -er --arg l "$L" 'if .ok == true then ($l | split("\n") | map(select(startswith("worktree ")) | .[9:]) | .[1:]) as $a
     | [.result | .. | strings | (if test("::/") then split("::") | .[1:] | join("::") else . end)
       | select(test("/agent-issue-<N>(-[0-9]+)?$") and IN($a[]))] | unique
     | if length == 1 then .[0] else error("no single worktree of this clone in the answer") end else error("not ok") end' <<<"${w:-null}")" \
-  || { echo "ERROR: orca worktree create failed or gave no worktree of this clone (exit $e): ${w:0:400}"; exit 1; }
+  || { echo "ERROR: orca worktree create gave no worktree of this clone: ${w:0:400}"; exit 1; }
+x="$(jq -r 'if (.result.setup | type) == "object" then "Orca did not run the setup (it handed it back)"
+    elif (.result.warning // "" | tostring | test("\\S")) then "Orca warned: \(.result.warning | tostring)" else "" end' <<<"$w")" \
+  || { echo "ERROR: jq failed on Orca's answer"; exit 1; }
+[ -z "$x" ] || { echo "SETUP NOT RUN: $W — $x"; exit 4; }
 echo "W=$W"
 ```
 
-`W=<path>` — the task's worktree `<W>` (Orca may add a suffix to the name, `agent-issue-<N>-2`: always take the path from this answer). `ERROR` — read Orca's answer in `<S>/worktree.json`: a worktree it left (setup failed) is removed (`orca worktree rm --worktree path:<path> --run-hooks --json`) before you run the block again; at most 3 attempts, then block (SKILL step 9) with Orca's error.
+`W=<path>` — the task's worktree `<W>` (Orca may add a suffix to the name, `agent-issue-<N>-2`: always take the path from this answer); go on to its setup, below. Exit 4 `SETUP NOT RUN` — the worktree is there, but Orca did not run the project's setup in it or warned about it: remove it (`orca worktree rm --worktree path:<W> --run-hooks --json`) and run the block again. Exit 1 `ERROR` — Orca's exit, an answer without `ok` or without one worktree of this clone; read Orca's answer in `<S>/worktree.json`: a worktree it left is removed the same way before you run the block again. At most 3 attempts, then block (SKILL step 9) with Orca's answer.
+
+### Setup of the worktree
+
+Orca runs the `orca.yaml` setup of the new worktree in a terminal of that worktree and returns before it ends. No work is done in `<W>` before the setup ended with exit 0 — Orca's own test of a setup (`orca terminal wait --for exit`: `result.wait.exitCode`). The block waits for it up to `T` seconds (at most 500): exit 0 `SETUP DONE` — ended with 0, or the project's `orca.yaml` has no setup; 3 `SETUP RUNNING` — still running when the call ends: a checkpoint, run it again (keep the 2-hour comment rule); 4 `SETUP FAILED` — a non-zero exit, no setup terminal or more than one in `<W>`, or a terminal gone before Orca reported its exit (unconfirmed): remove the worktree and start again from «Task worktree» (the same 3 attempts); 1 — an error of Orca or of jq: run it again; failing again, block (SKILL step 9). Still running after 60 minutes: block with «Подготовка worktree `<W>` (orca.yaml setup) идёт больше часа».
+
+```bash
+W="<W>"; T=500
+grep -qE '^[[:space:]]+setup:' "$W/orca.yaml" 2>/dev/null || { echo "SETUP DONE: $W — orca.yaml has no setup"; exit 0; }
+t="$(orca terminal list --worktree "path:$W" --json)" || { echo "ERROR: orca terminal list failed: ${t:0:400}"; exit 1; }
+H="$(jq -er --arg w "$W" 'if .ok == true and (.result.terminals | type) == "array"
+    then [.result.terminals[] | select(.worktreePath == $w and .agentIdentity == null) | .handle | strings] | if length == 1 then .[0] else "none: \(length)" end
+    else error("not ok") end' <<<"${t:-null}")" || { echo "ERROR: orca terminal list gave no list: ${t:0:400}"; exit 1; }
+[[ "$H" != none:* ]] || { echo "SETUP FAILED: $W — ${H#none: } terminals of the setup in it, not one"; exit 4; }
+end=$((SECONDS + T)); while :; do
+  r="$(orca terminal wait --terminal "$H" --for exit --timeout-ms 30000 --json)"; e=$?
+  s="$(jq -er --argjson e "$e" 'if .ok == true and $e == 0 and .result.wait.satisfied == true and (.result.wait.exitCode | type) == "number" then "exit \(.result.wait.exitCode)"
+      elif .ok == false and .error.code == "timeout" then "running"
+      elif .ok == false and (.error.code | IN("terminal_handle_stale", "terminal_gone", "terminal_not_found")) then "gone (\(.error.code))"
+      else error("not ok or incomplete") end' <<<"${r:-null}")" || { echo "ERROR: orca terminal wait failed or incomplete (exit $e): ${r:0:400}"; exit 1; }
+  [ "$s" = running ] && [ $((SECONDS + 30)) -le "$end" ] || break; done
+case "$s" in
+  "exit 0") echo "SETUP DONE: $W"; exit 0 ;;
+  running) echo "SETUP RUNNING: $W"; exit 3 ;;
+  *) echo "SETUP FAILED: $W — $s"; exit 4 ;;
+esac
+```
 
 Then enter the worktree: the EnterWorktree tool of Claude Code with `path` `<W>` — it moves this session's working directory into `<W>`, so that your edits and commands are the worktree's. Without that tool (or when it refuses), stay where you are and run every command of the task as `cd -- "<W>" && …` and edit its files by their absolute paths under `<W>`. Either way the queue commands run in `<M>` (SKILL, Rules).
 

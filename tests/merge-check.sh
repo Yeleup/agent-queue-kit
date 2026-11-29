@@ -76,6 +76,15 @@ fail_git() {
     chmod +x "$T/bin/git"
 }
 no_fail_git() { rm -f "$T/bin/git"; }
+# fail_jq_program <glob>: a jq first in PATH that fails like a broken jq (exit 5) when one of its arguments matches the
+# glob — a program of one call — and is the real one otherwise; rm -f "$T/bin/jq" removes it.
+fail_jq_program() {
+    printf '#!/usr/bin/env bash
+for a in "$@"; do case "$a" in %s) echo "jq: broken" >&2; exit 5 ;; esac; done
+exec %q "$@"
+' "$1" "$REAL_JQ" >"$T/bin/jq"
+    chmod +x "$T/bin/jq"
+}
 git_fail_hits() { if [ -f "$GIT_FAIL_LOG" ]; then wc -l <"$GIT_FAIL_LOG"; else echo 0; fi; }
 
 PASSED=0
@@ -84,6 +93,8 @@ ok() { PASSED=$((PASSED + 1)); printf 'ok   %s\n' "$*"; }
 bad() { FAILED=$((FAILED + 1)); printf 'FAIL %s\n' "$*"; }
 not() { ! "$@"; }
 contains() { [[ "$1" == *"$2"* ]]; }
+# same <want> <got> <name>: the values are equal.
+same() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3 — want «$1», got «$2»"; fi; }
 quiet() { "$@" >/dev/null; }
 # check <name> <condition...>: the condition is a command.
 check() {
@@ -459,8 +470,8 @@ check "self-check <issue>: the points come from the thread of the issue (gh issu
 # A task of an MVP plan: its points are «Критерии приёмки» (enqueue-plan writes them from `acceptance`).
 printf '<!-- agent-queue:mvp-task mvp=5 key=a stage=1 -->\nMVP: #5\n\n## Что сделать\n\nФорма.\n\n## Критерии приёмки\n\n- Тест: форма сохраняет имя\n- Тест: пустое имя —\n  ошибка под полем\n\n## Пакеты\n\nНовых пакетов задача не ставит.\n' >"$W/gh/issue-body.md"
 self_check "$N"
-check "self-check of a task of an MVP plan: «Критерии приёмки», a point over two lines joined (exit $CODE)" \
-    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.section, [.points[].text]]" <<<"$OUT")" = "[\"Критерии приёмки\",[\"Тест: форма сохраняет имя\",\"Тест: пустое имя — ошибка под полем\"]]" ]'
+check "self-check of a task of an MVP plan: «Критерии приёмки», a point over two lines kept as its two lines (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -r .section <<<"$OUT")" = "Критерии приёмки" ] && [ "$(jq -r ".points[0].text" <<<"$OUT")" = "Тест: форма сохраняет имя" ] && [ "$(jq -r ".points[1].text" <<<"$OUT")" = "$(printf "Тест: пустое имя —\nошибка под полем")" ] && [ "$(jq ".points | length" <<<"$OUT")" = 2 ]'
 # A task with neither section stops before any work: exit 4, nothing on stdout.
 printf '## Запрос пользователя\n\n> Поменять строку 15.\n\n## Не делаем\n\n- Другие строки\n' >"$W/gh/issue-body.md"
 self_check "$N"
@@ -480,6 +491,42 @@ check "the owner's comment with «Готово, когда»: its numbered point
     eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.points[].text]" <<<"$OUT")" = "[\"Первый пункт\",\"Второй пункт\"]" ]'
 self_check abc
 check "self-check of a bad issue number: an error (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" ]
+# Markdown as GitHub shows it (review 1 of #54): a section in a code block or an HTML comment is no section, a heading
+# and points indented by up to 3 spaces are; the texts keep their own blanks and lines.
+printf '%s' "$TASK_BODY" >"$W/gh/issue-body.md"
+echo '[]' >"$W/gh/issue-comments.json"
+comment "$(printf 'Пример для другой задачи:\n\n```markdown\n## Готово, когда\n\n- Пункт из примера\n```\n')"
+comment "$(printf 'Заметка.\n<!--\n## Готово, когда\n\n- Скрытый пункт\n-->\nКонец.\n')"
+self_check "$N"
+same '["Строка 15 изменена веткой задачи","В журнале изменений есть запись задачи 42 (тест)"]' "$(jq -c '[.points[].text]' <<<"$OUT" 2>&1)" \
+    "a «Готово, когда» in a code block or an HTML comment of a later comment is no section: the points stay the body's"
+comment "$(printf '  ## Готово, когда\n\n   - Пункт с отступом\n - Второй  пункт  с двумя пробелами\n   продолжение строкой ниже\n')"
+self_check "$N"
+check "a heading and points indented by up to 3 spaces are visible; blanks inside a point and its lines kept (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -r ".points[0].text" <<<"$OUT")" = "Пункт с отступом" ] && [ "$(jq -r ".points[1].text" <<<"$OUT")" = "$(printf "Второй  пункт  с двумя пробелами\nпродолжение строкой ниже")" ]'
+comment "$(printf '    ## Готово, когда\n\n    - Код с отступом в 4 пробела\n')"
+self_check "$N"
+check "a heading indented by 4 spaces is code, not a section (exit $CODE)" [ "$(jq -r '.points[0].text' <<<"$OUT")" = "Пункт с отступом" ]
+# A task of an MVP plan keeps «Критерии приёмки» when the owner adds a «Готово, когда»; any other task takes it.
+printf '<!-- agent-queue:mvp-task mvp=5 key=a stage=1 -->\nMVP: #5\n\n## Критерии приёмки\n\n- Тест: форма сохраняет имя\n' >"$W/gh/issue-body.md"
+echo '[]' >"$W/gh/issue-comments.json"
+comment "$(printf '## Готово, когда\n\n- Кнопка синяя\n')"
+self_check "$N"
+same '"Критерии приёмки" ["Тест: форма сохраняет имя"]' "$(jq -c '.section, [.points[].text]' <<<"$OUT" | paste -sd ' ')" \
+    "a task of an MVP plan (enqueue-plan's marker) with both headings: its «Критерии приёмки», never a «Готово, когда» of the thread"
+printf 'MVP: #5\n\n## Критерии приёмки\n\n- Тест: форма сохраняет имя\n' >"$W/gh/issue-body.md"
+self_check "$N"
+same '"Готово, когда" ["Кнопка синяя"]' "$(jq -c '.section, [.points[].text]' <<<"$OUT" | paste -sd ' ')" \
+    "a task without the marker of an MVP plan with both headings: «Готово, когда»"
+# A jq that fails on the question «has the task points?» or on the summary of the run is an error, never «no points» or
+# a passed check.
+printf '%s' "$TASK_BODY" >"$W/gh/issue-body.md"
+echo '[]' >"$W/gh/issue-comments.json"
+fail_jq_program '*has_points'
+self_check "$N"
+rm -f "$T/bin/jq"
+check "a failing jq on «has the task points?»: exit 1, nothing on stdout — never exit 4 «no points» (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && not contains "$ERR" "has no points"'
 
 # The file: checked against the task now and the recorded run of its SHA; the section of the PR body printed.
 new_world
@@ -503,6 +550,14 @@ check "a point without evidence: exit 4 (exit $CODE)" eval '[ "$CODE" = 4 ] && c
 jq '.sha = "abc"' "$W/sc.json" >"$W/sc2.json"
 self_check "$N" "$W/sc2.json"
 check "a short SHA: exit 4 (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "sha: the full 40-hex SHA"'
+fail_jq_program '*"\(.name): \(.summary)"*'
+self_check "$N" "$W/sc.json"
+rm -f "$T/bin/jq"
+check "a failing jq on the summary of the run: exit 1, no section printed (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" ]
+jq '.points[0].text = "Строка 15 изменена  веткой задачи"' "$W/sc.json" >"$W/sc2.json"
+self_check "$N" "$W/sc2.json"
+check "a point whose text differs in its blanks only: exit 4 — texts compare character for character (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && contains "$ERR" "points[0]: the text is not point 1 of the task, character for character"'
 self_check "$N" "$W/missing.json"
 check "a self-check file that does not exist: an error (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" ]
 fail_jq "$W/sc.json"
@@ -582,6 +637,19 @@ ready_world; awk '{ print } /^Closes/ { print "" }' "$W/body.md" >"$W/b.tmp"; gr
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "two sections «Самопроверка» in the PR body" self-check "$M0"
 ready_world; sed -i 's/^✓ Строка 15/✗ Строка 15/' "$W/body.md"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point marked not met in the PR body" self-check "$M0"
+# The section must be seen (review 1 of #54): not in an HTML comment, not inside another code block, one block, no
+# other list item in it or beside it.
+ready_world; awk '/^## Самопроверка$/ { print "<!--" } { print } /^Closes/ { print "-->" }' "$W/body.md" >"$W/b.tmp"; mv "$W/b.tmp" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the section «Самопроверка» hidden in an HTML comment" self-check "$M0"
+check "merge: the refusal says no visible section ($(field .reason))" contains "$(field .reason)" "no visible section"
+ready_world; { echo '## Зачем'; echo; echo '`````md'; sed -n '/^## Самопроверка$/,$p' "$W/body.md"; echo '`````'; } >"$W/b.tmp"; mv "$W/b.tmp" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the section «Самопроверка» inside another code block" self-check "$M0"
+ready_world; sed -i 's/^  тест AppTest::line_15$/&\n- лишний пункт другого вида/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "an extra line «- …» inside the block of the list" self-check "$M0"
+ready_world; sed -i 's/^Closes #/- ✓ ещё пункт вне списка\n&/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point beside the block of the list" self-check "$M0"
+ready_world; sed -i 's/^Closes #/<!-- hidden -->\n&/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "an HTML comment in the section" self-check "$M0"
 
 ready_world; rm -rf "${RESULTS:?}/$B"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "no test result" tests "$M0"
@@ -647,7 +715,7 @@ picture_world "$(picture_section pic000001 "$SHOWS")"
 check "self-check of a task with a picture: the section in force with its link, id and expiry" \
     eval '[ "$(jq -c "[.picture.heading, .picture.link, .picture.id, .picture.expiry]" "$W/self-check.json.points")" = "[\"Утверждённая картина\",\"https://share.example.invalid/a/pic000001\",\"pic000001\",\"2027-01-01T00:00:00.000Z\"]" ]'
 check "the PR section names the comparison with the picture: its link, id and what it shows, and how it was viewed" \
-    eval 'grep -qxF "✓ сверено с картиной: https://share.example.invalid/a/pic000001 (id pic000001), Утверждена владельцем. Показывает для этой задачи: $SHOWS" "$W/body.md" && grep -qxF "  просмотр: экран и состояния как на картине" "$W/body.md"'
+    eval '[ "$(grep -A3 -F "✓ сверено с картиной:" "$W/body.md")" = "$(printf "%s\n" "✓ сверено с картиной: https://share.example.invalid/a/pic000001 (id pic000001)" "  Утверждена владельцем." "  Показывает для этой задачи: $SHOWS" "  просмотр: экран и состояния как на картине")" ]'
 export FAKE_GH_AUTOCLOSE=1
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: a task with a picture, the self-check compared with its section → merged (exit $CODE: $(field .outcome))" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
@@ -711,6 +779,34 @@ check "«без картины» does not cancel a «Утверждённый м
 comment "Без макета."
 selfcheck "$W/self-check.json" "$B"
 check "«без макета» cancels it" [ "$(jq -c .picture "$W/self-check.json")" = null ]
+# Only an answer cancels (review 1 of #54): a line that says «без картины», maybe with «делайте» and the like — never
+# a sentence that says more, a negation or a quote.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "Без картины не делайте."
+comment "> без картины"
+comment "Вы предлагали «без картины» — нет, картина остаётся."
+comment "Не без картины."
+comment "$(printf 'Пример ответа:\n\n```\nбез картины\n```\n')"
+selfcheck "$W/self-check.json" "$B"
+check "a negation, a quote, a sentence naming «без картины» or one in a code block cancels nothing" [ "$(jq -r .picture.id "$W/self-check.json")" = pic000001 ]
+comment "«Без картины», продолжайте"
+selfcheck "$W/self-check.json" "$B"
+check "«Без картины», продолжайте — an answer: cancelled" [ "$(jq -c .picture "$W/self-check.json")" = null ]
+picture_world "$(picture_section mock00002 "экраны «Строки»." "" "Утверждённый макет")"
+comment "Без макета не надо, делайте по нему."
+selfcheck "$W/self-check.json" "$B"
+check "«Без макета не надо …» cancels no mock-up" [ "$(jq -r .picture.id "$W/self-check.json")" = mock00002 ]
+# A picture section in a code block or an HTML comment of a later comment is no section: the one in force stays.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "$(printf 'Образец:\n\n```\n%s\n```\n\n<!--\n%s\n-->\n' "$(picture_section pic000009 "другое")" "$(picture_section pic000008 "другое")")"
+selfcheck "$W/self-check.json" "$B"
+check "a picture section in a code block or an HTML comment does not replace the one in force" [ "$(jq -r .picture.id "$W/self-check.json")" = pic000001 ]
+# The section of the picture compares line for line: the same words on other lines are another section.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+selfcheck "$W/self-check.json" "$B" '.picture.section |= sub("\n- Ссылка"; " - Ссылка")'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the picture section with its lines joined" self-check "$M0"
+check "self-check keeps the picture section line by line" eval '[ "$(jq -r .picture.section "$W/self-check.json.points" | wc -l)" -ge 5 ]'
+
 
 # Findings 4 of round 1 and 1 of round 2: a merge counts only when GitHub shows the PR MERGED into master at the tested
 # SHA and origin/master holds it — for a PR merged earlier and for this call's own merge. Otherwise outcome bad-merge,

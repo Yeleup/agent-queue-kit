@@ -931,7 +931,8 @@ AUTOPILOT="$KIT_ROOT/skill/agent-queue/references/autopilot.md"
 check "references/autopilot.md exists" [ -f "$AUTOPILOT" ]
 for want in '**Autopilot first.** When the issue body has a line `MVP: #E`, run `(cd -- "<M>" && "$Q" autopilot task <N>)` right before blocking' \
     'The one exception: under the autopilot you ask the strongest Claude model with effort `max` yourself — currently Fable, the Agent tool with `model: fable`; a name without a version means the latest Fable model' \
-    '«Стоит метка `agent:split` — …»' '`agent:blocked`, or `agent:split` when `split` is true'; do
+    '(or «Стоит метка `<label>` — …» with the label the issue has, `gh issue view <N> --repo <repo> --json labels`)' \
+    '`blocked` true (a label that holds the task for someone else: `agent:blocked`, or `agent:split` of a division an earlier kit version started)'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
 for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model.' \
@@ -971,6 +972,17 @@ check "the skill names the autopilot subcommands task, decide and defer only (${
 for sub in "${named[@]}"; do
     check "autopilot $sub is in agent-queue autopilot --help" grep -q "^agent-queue autopilot $sub " <<<"$AUTOPILOT_HELP"
 done
+
+echo "# the texts name the procedure of one agent as the current one (#54, review 1)"
+stale="$(grep -rnF -e '«Координатор под автопилотом»' -e 'Команды координатора под автопилотом' -e '(координатор под автопилотом)' "$KIT_ROOT/lib" "$KIT_ROOT/bin" "$KIT_ROOT/docs" "$KIT_ROOT/README.md" "$KIT_ROOT/skill" || true)"
+check "no text sends to «Координатор под автопилотом» or calls the agent a coordinator under the autopilot${stale:+: $(head -n 1 <<<"$stale")}" [ -z "$stale" ]
+AP_HELP="$(bash "$AQ" autopilot --help)"
+for want in "Команды агента задачи под автопилотом MVP (docs/autopilot.md кита, «Агент задачи под автопилотом»)" \
+    "Агент задачи (правило v10 — один агент: task, decide question|package, defer; decide … review и split —" \
+    "  split     (прежняя версия навыка) отдать задачу на деление"; do
+    check "the help of autopilot says «$want»" contains "$AP_HELP" "$want"
+done
+check "SKILL.md reads no field split of owner (task #55 removes it)" not grep -qF 'when `split` is true' "$SKILL"
 
 echo "# the driver of the autopilot: its reference, its automation, the commands it names"
 DRIVER="$KIT_ROOT/skill/agent-queue/references/autopilot-driver.md"
@@ -1500,6 +1512,7 @@ case "$1 ${2:-}" in
     "reference add") key=ADD ;;
     "worktree create") key=CREATE ;;
     "terminal list") key=TERMS ;;
+    "terminal wait") key=WAIT ;;
     "terminal read") key=READ ;;
     "worktree rm") key=RM ;;
     *) printf '{"ok":false,"error":{"code":"invalid_argument","message":"not in this fake: %s"}}\n' "$1 ${2:-}"; exit 1 ;;
@@ -1707,7 +1720,7 @@ create_answer() {
     local out="$1"
     shift
     jq -n '{id: "11111111-0000-4000-8000-000000000009", ok: true, result: {worktree: {id: $ARGS.positional[0],
-        name: ($ARGS.positional[0] | split("/") | last), extra: $ARGS.positional[1:]}, setup: {state: "succeeded"}}}' --args "$@" >"$out"
+        name: ($ARGS.positional[0] | split("/") | last), extra: $ARGS.positional[1:]}}}' --args "$@" >"$out"
 }
 create_answer "$AA/create.json" "repo-1::$W955"
 adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create.json"
@@ -1727,8 +1740,79 @@ for case in "down.json|1|a create Orca refused" "down.json|0|a create answering 
     IFS='|' read -r answer code name <<<"$case"
     adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="${answer:+$AA/$answer}" FAKE_CREATE_CODE="$code"
     check "$name: an error, exit 1, no «W=» ($CODE: $SAID)" \
-        eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: orca worktree create failed or gave no worktree of this clone" && not contains "$OUT" "W="'
+        eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: orca worktree create" && not contains "$OUT" "W="'
 done
+adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create.json" FAKE_CREATE_CODE=1
+check "a create that answers its worktree but exits 1: an error, exit 1, no «W=» — Orca's exit checked on its own ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: orca worktree create failed (exit 1)" && not contains "$OUT" "W="'
+jq '.result.setup = {runnerScriptPath: "/tmp/setup-runner.sh", command: "bash /tmp/setup-runner.sh"}' "$AA/create.json" >"$AA/create-handed.json"
+adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-handed.json"
+check "Orca hands the setup back instead of running it: SETUP NOT RUN, exit 4, no «W=» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "SETUP NOT RUN: $W955 — Orca did not run the setup" && not contains "$OUT" "W="'
+jq '.result.warning = "Setup hook failed to start: no shell"' "$AA/create.json" >"$AA/create-warned.json"
+adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-warned.json"
+check "Orca creates the worktree with a warning about its setup: SETUP NOT RUN, exit 4 ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "Orca warned: Setup hook failed to start: no shell"'
+
+echo "# the adapter: no work before Orca's setup of the worktree ended with exit 0 (#54, review 1)"
+SETUP_BLOCK="$(adapter_block 'W="<W>"; T=500')"
+check "«Setup of the worktree» has its block" contains "$SETUP_BLOCK" 'orca terminal wait --terminal "$H" --for exit'
+printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    true\n' >"$W955/orca.yaml"
+# setup_run <answer of terminal wait> <T> [<variable>=<value>...]: the block for agent-issue-955.
+setup_run() {
+    local wait="$1" t="$2" block
+    shift 2
+    block="${SETUP_BLOCK//<W>/$W955}"
+    block="${block/; T=500/; T=$t}"
+    adapter_run "$AM" "$block" FAKE_WAIT="$wait" "$@"
+}
+jq -nc --arg p "$W955" --arg o "$WT/agent-issue-955-2" '{ok: true, result: {terminals: [
+    {handle: "term_setup_955", agentIdentity: null, worktreePath: $p, tabId: "tab-s", leafId: "leaf-s", title: "Setup"},
+    {handle: "term_agent_other", agentIdentity: "claude", worktreePath: $p, tabId: "tab-a", leafId: "leaf-a", title: "Claude Code"},
+    {handle: "term_setup_other", agentIdentity: null, worktreePath: $o, tabId: "tab-o", leafId: "leaf-o", title: "Setup"}]}}' >"$AA/setup-terms.json"
+wait_answer() { jq -nc --argjson c "$1" '{ok: true, result: {wait: {condition: "exit", satisfied: true, exitCode: $c}}}' >"$2"; }
+wait_answer 0 "$AA/wait-0.json"
+wait_answer 2 "$AA/wait-2.json"
+printf '%s\n' '{"ok":false,"error":{"code":"timeout","message":"Timed out"}}' >"$AA/wait-timeout.json"
+printf '%s\n' '{"ok":false,"error":{"code":"terminal_handle_stale","message":"gone"}}' >"$AA/wait-gone.json"
+setup_run "$AA/wait-0.json" 500 FAKE_TERMS="$AA/setup-terms.json"
+check "the setup terminal of the worktree ended with 0: SETUP DONE, exit 0 — one list of its terminals, one wait for that one ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "SETUP DONE: $W955" ] && [ "$CALLS" = "$(printf "%s\n" "terminal list --worktree path:$W955 --json" "terminal wait --terminal term_setup_955 --for exit --timeout-ms 30000 --json")" ]'
+setup_run "$AA/wait-2.json" 500 FAKE_TERMS="$AA/setup-terms.json"
+check "the setup ended with 2: SETUP FAILED, exit 4 ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ "$OUT" = "SETUP FAILED: $W955 — exit 2" ]'
+setup_run "$AA/wait-timeout.json" 0 FAKE_TERMS="$AA/setup-terms.json" FAKE_WAIT_CODE=1
+check "the setup still running when the call ends (T=0): SETUP RUNNING, exit 3 — a checkpoint, never done ($CODE: $SAID)" \
+    eval '[ "$CODE" = 3 ] && [ "$OUT" = "SETUP RUNNING: $W955" ]'
+mkdir -p "$AA/setup-poll"
+cp "$AA/wait-timeout.json" "$AA/setup-poll/1"
+cp "$AA/wait-timeout.json" "$AA/setup-poll/2"
+cp "$AA/wait-0.json" "$AA/setup-poll/3"
+setup_run "$AA/setup-poll" 500 FAKE_TERMS="$AA/setup-terms.json"
+check "T=500: it waits again while the setup runs, until it ended with 0 — exit 0, three waits ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(grep -c "^terminal wait" <<<"$CALLS")" = 3 ]'
+setup_run "$AA/wait-gone.json" 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_WAIT_CODE=1
+check "the setup terminal gone before Orca reported its exit: unconfirmed, SETUP FAILED, exit 4 ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "SETUP FAILED: $W955 — gone (terminal_handle_stale)"'
+jq '.result.terminals |= map(select(.handle != "term_setup_955"))' "$AA/setup-terms.json" >"$AA/setup-none.json"
+setup_run "$AA/wait-0.json" 500 FAKE_TERMS="$AA/setup-none.json"
+check "no setup terminal in the worktree: unconfirmed, SETUP FAILED, exit 4, no wait ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "0 terminals of the setup" && not contains "$CALLS" "terminal wait"'
+jq --arg p "$W955" '.result.terminals += [{handle: "term_shell", agentIdentity: null, worktreePath: $p}]' "$AA/setup-terms.json" >"$AA/setup-two.json"
+setup_run "$AA/wait-0.json" 500 FAKE_TERMS="$AA/setup-two.json"
+check "two terminals that could be the setup: SETUP FAILED, exit 4, no wait ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "2 terminals of the setup" && not contains "$CALLS" "terminal wait"'
+for case in "down.json|1|0|terminal list failing" "not-json.txt|0|0|terminal list answering no JSON" \
+    "setup-terms.json|0|1|terminal wait answering no JSON" "setup-terms.json|0|2|a wait that answers its exit but exits 1"; do
+    IFS='|' read -r terms tcode wcase name <<<"$case"
+    case "$wcase" in 0) wans="$AA/wait-0.json" wcode=0 ;; 1) wans="$AA/not-json.txt" wcode=0 ;; 2) wans="$AA/wait-0.json" wcode=1 ;; esac
+    setup_run "$wans" 500 FAKE_TERMS="$AA/$terms" FAKE_TERMS_CODE="$tcode" FAKE_WAIT_CODE="$wcode"
+    check "$name: an error, exit 1, never SETUP DONE ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: orca terminal" && not contains "$OUT" "SETUP DONE"'
+done
+printf 'scripts:\n  archive: |\n    true\n' >"$W955/orca.yaml"
+setup_run "$AA/wait-2.json" 500 FAKE_TERMS="$AA/setup-terms.json"
+check "a project whose orca.yaml has no setup: SETUP DONE at once, Orca not asked ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP DONE: $W955 — orca.yaml has no setup" && [ -z "$CALLS" ]'
+rm -f "$W955/orca.yaml"
 
 echo "# the adapter: the clean-up removes the task's worktree with Orca's answer"
 RM_CMD="$({ grep -F 'x="$(orca worktree rm --worktree path:<W> --run-hooks --json)"' "$ADAPTER" || true; } | sed "s|<W>|$W955|")"
@@ -1751,7 +1835,7 @@ for want in '- **Approved picture.** A task whose thread has a section `## Ут�
     "the entry rule (v8) writes it into the issue body after the owner's «Утверждаю» to the picture of the task: \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (when the link has one) and what the picture shows for the task (its section of the page, the screens and states)" \
     '— or a section `## Утверждённый макет`, which the entry rule v7 wrote after the owner'"'"'s «Утверждаю» to a mock-up of a design task (the same lines, with the screens and states it shows) — has a public Orca artifact the owner approved.' \
     'A newer section of either name in a comment of the issue author replaces the earlier one: the newest counts, with its name.' \
-    'A later answer «без картины» of the issue author (for a section «Утверждённый макет»: «без макета») — the owner'"'"'s own comment, never a «🤖» comment that quotes these words — cancels the section: the task goes as one without it (no check, no comparison) until a newer section is posted.' \
+    'A later answer «без картины» of the issue author (for a section «Утверждённый макет»: «без макета») — the owner'"'"'s own comment, never a «🤖» comment that quotes these words; a line of it that says just that, maybe with «делайте» or «продолжайте», never a sentence that says more («Без картины не делайте»), a quote or a code block — cancels the section: the task goes as one without it (no check, no comparison) until a newer section is posted.' \
     'The section in force is the one `"$Q" self-check <N>` prints as `picture` (null: none in force) — the kit reads the thread by this rule, and `merge` by the same one.' \
     'Only for such a task: check that the artifact is there before step 3 and again before the self-check (step 5) — adapter, «Approved picture» —, build what it shows and compare your result with it (step 5).' \
     'Never `update` that artifact: you work by the version the owner approved.' \
@@ -1775,8 +1859,12 @@ check "step 3: a gone or expired mock-up of an old task blocks with the message 
 skill_at() { grep -boF -- "$1" "$SKILL" | head -n 1 | cut -d: -f1; }
 CHECK3="$(skill_at 'first check that it is there — the block of the adapter')" WT3="$(skill_at 'Create the task'"'"'s worktree `agent-issue-<N>`')"
 CHECK5="$(skill_at 'check that it is there first, as in step 3')" FILE5="$(skill_at 'Fill the file in:')"
-check "the picture is checked before the worktree (step 3: check at $CHECK3, worktree at $WT3) and before the self-check is filled in (step 5: check at $CHECK5, file at $FILE5)" \
-    eval 'after "$CHECK3" "$WT3" && after "$CHECK5" "$FILE5"'
+OPEN3="$(skill_at 'before the worktree, open the picture by its link as the adapter'"'"'s «How to open the link» says: the content of the approved publication must open')"
+SETUP3="$(skill_at 'Wait until Orca'"'"'s setup of it has ended with exit 0 (adapter, «Setup of the worktree»)')"
+check "the picture is checked and opened before the worktree (step 3: check at $CHECK3, opened at $OPEN3, worktree at $WT3, setup at $SETUP3) and checked before the self-check is filled in (step 5: check at $CHECK5, file at $FILE5)" \
+    eval 'after "$CHECK3" "$OPEN3" "$WT3" && after "$OPEN3" "$WT3" && after "$WT3" "$SETUP3" && after "$CHECK5" "$FILE5"'
+check "step 3: a picture whose content does not open blocks before the worktree" \
+    grep -qF "It does not open — an error of Orca, the page or its file gone — block (step 9) with Orca's answer, as for exit 4 above: nothing of the task is done without it." "$SKILL"
 # skill_part <from> <to>: SKILL.md from the line that starts with <from> up to the line that starts with <to>.
 skill_part() { awk -v a="$1" -v z="$2" 'index($0, a) == 1 { f = 1 } f && index($0, z) == 1 { exit } f' "$SKILL"; }
 START_PART="$(skill_part '## Start' '## Rules')"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check of the coordinator under the autopilot (docs/autopilot.md, «Координатор под автопилотом») against a fake gh that
+# Check of the agent of a task under the autopilot (docs/autopilot.md, «Агент задачи под автопилотом») against a fake gh that
 # keeps the issues, comments and labels of the repository in files: `autopilot task` reads whether a task is under the
 # autopilot (a line «MVP: #E», #E an open MVP issue of the owner with agent:autopilot; removing the label turns it off at
 # once), its part line «Часть #N», its packages, the owner-only list of its MVP and the new attempts, and changes nothing;

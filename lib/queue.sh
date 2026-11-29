@@ -64,7 +64,7 @@
 #                                     step 6 of SKILL.md: check, merge the PR, delete the branch, close the issue,
 #                                     print JSON (see cmd_merge); exit 4 when a check refuses (nothing merged), 5 when
 #                                     the PR is MERGED but not as the tested SHA into <base> (branch and issue kept)
-#   autopilot task <issue>            whether the issue is under the autopilot (docs/autopilot.md, «Координатор под
+#   autopilot task <issue>            whether the issue is under the autopilot (docs/autopilot.md, «Агент задачи под
 #                                     автопилотом»): JSON {issue, mvp, autopilot, reason, part_of, attempts, packages,
 #                                     packages_in_task, owner_only, takeovers, returns, history}; changes nothing
 #   autopilot decide <issue> <question|package|review> <body-file|->
@@ -2457,70 +2457,118 @@ cmd_test_result() {
 
 # --- self-check: the points of a task and the agent's check of them (SKILL.md step 5) ---------------------------------
 
-# jq definitions of the self-check, over the thread of an issue (`gh issue view --json author,body,comments`):
+# jq definitions of the self-check, over the thread of an issue (`gh issue view --json author,body,comments`). Markdown
+# is read as GitHub shows it: only visible lines count — never a line inside a fenced code block or an HTML comment —,
+# headings and list items may be indented by up to 3 spaces, and texts keep their own blanks (only the ends of lines
+# and the list markup are dropped).
+#   marked        the lines of a text as {raw, text, kind}: kind «text» — a visible line (HTML comments cut out of it),
+#                 «fence» — a fence of a code block, «code» — inside one, «hidden» — wholly inside an HTML comment
+#   heading       the title of a level-2 heading line («## Готово, когда» → «Готово, когда»), null otherwise
 #   sources       the body, then the comments of the issue author that do not start with «🤖», oldest first: only the
 #                 owner's own words set the points and the picture (a 🤖 comment of an agent that quotes them never does)
-#   heading       the title of a level-2 Markdown heading line («## Готово, когда» → «Готово, когда»), null otherwise
-#   found($hs)    every section with one of the titles $hs, in the order of the sources and of their lines:
-#                 {source, heading, lines} — the lines up to the next heading of level 1 or 2
-#   points        the points of a section: its top-level list items (-, *, + or 1. / 1), a checkbox [ ] or [x] dropped),
-#                 each with its continuation lines (indented, or straight after it) joined, blanks collapsed; a paragraph
-#                 after a blank line ends the list
-#   expected      {section, points, picture} of the task now. section: «Готово, когда» — its newest section — or, without
-#                 one, «Критерии приёмки» (the task of an MVP plan, enqueue-plan writes it from `acceptance`); null with
-#                 neither. picture: the effective approved picture — the newest section «Утверждённая картина» or
-#                 «Утверждённый макет» (rule v7), unless a later source says «без картины» (for «Утверждённый макет»:
-#                 «без макета»); null without one: {heading, section (its text), link, id, expiry (its lines «- Ссылка:»,
+#   found($hs)    every visible section with one of the titles $hs, in the order of the sources and of their lines:
+#                 {source, heading, lines} — its marked lines up to the next visible heading of level 1 or 2
+#   points        the points of a section: its top-level list items (-, *, + or 1. / 1), up to 3 spaces before the
+#                 marker, a checkbox [ ] or [x] dropped), each with its continuation lines (indented at least to its
+#                 text, or straight after it) as lines of their own; a paragraph after a blank line ends the list
+#   cancels($w)   a comment that answers «без картины» ($w «картины») or «без макета» ($w «макета»): a visible line,
+#                 not a quote, that says just that — optionally with «делайте», «продолжайте», «ведите», «можно»,
+#                 «ок», «да» before or after it; a line that says more («Без картины не делайте») cancels nothing
+#   mvp_task      the task is a task of an MVP plan: its body starts with the marker «<!-- agent-queue:mvp-task …»
+#                 that enqueue-plan writes
+#   expected      {section, points, picture} of the task now. section: for a task of an MVP plan «Критерии приёмки»
+#                 (its newest section; «Готово, когда» only when it has none), for any other task «Готово, когда»
+#                 («Критерии приёмки» only when it has none); null with neither. picture: the effective approved
+#                 picture — the newest section «Утверждённая картина» or «Утверждённый макет» (rule v7), unless a later
+#                 source cancels it (cancels: «без картины», for «Утверждённый макет» «без макета»); null without one:
+#                 {heading, section (its visible lines, line by line), link, id, expiry (its lines «- Ссылка:»,
 #                 «- id:», «- Срок:», null when missing)}
 #   problems($e; $issue; $sha)
 #                 why a self-check file (the input) is not the self-check of the task $e now, one text each, nothing for
 #                 a valid one: issue $issue, sha 40 hex ($sha when given), the same section, the same points in the same
-#                 order and by text (blanks collapsed), each met (true) and with evidence (a text); with a picture the
-#                 comparison with it — the same heading, link, id and section text — met and with evidence; without one,
-#                 no comparison
-#   list_lines    the lines of a section «Самопроверка» that hold the list — «Задача #…», «✓ …» and the indented lines of
-#                 evidence — blanks collapsed: what merge compares between the PR body and the file
+#                 order and by text, character for character, each met (true) and with evidence (a text); with a
+#                 picture the comparison with it — the same heading, link, id and section text, line for line — met and
+#                 with evidence; without one, no comparison
+#   pr_problem($want)
+#                 why the section «Самопроверка» of a PR body (the input) is not the one of the rendering $want: one
+#                 visible section, nothing hidden in it, its one code block line for line the same (the line of the
+#                 full run may name another run of the same commit), no list item or mark outside the block
 SELF_CHECK_JQ='
-def norm: gsub("[\\s ]+"; " ") | sub("^ "; "") | sub(" $"; "");
 def text_lines: gsub("\r"; "") | split("\n");
-def heading: if test("^##[ \t]") then sub("^##[ \t]+"; "") | sub("[ \t#]*$"; "") else null end;
+def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+def trim_end: sub("\\s+$"; "");
+def indent: capture("^(?<i>[ \t]*)").i | gsub("\t"; "    ") | length;
+def uncomment($open):
+    if $open then ([capture("^.*?-->(?<rest>.*)$")] | .[0]) as $m
+        | if $m == null then {text: "", open: true} else ($m.rest | uncomment(false)) end
+    else ([capture("^(?<pre>.*?)<!--(?<rest>.*)$")] | .[0]) as $m
+        | if $m == null then {text: ., open: false} else ($m.rest | uncomment(true)) | .text = $m.pre + .text end
+    end;
+def fence_open: ([capture("^ {0,3}(?<f>`{3,}|~{3,})(?<info>.*)$")] | .[0]) as $m
+    | if $m == null or ($m.f[0:1] == "`" and ($m.info | test("`"))) then null else {ch: $m.f[0:1], len: ($m.f | length)} end;
+def fence_closes($f): test("^ {0,3}" + (if $f.ch == "`" then "`" else "~" end) + "{" + ($f.len | tostring) + ",}[ \t]*$");
+def marked: reduce text_lines[] as $l ({out: [], fence: null, comment: false};
+        if .fence != null then .fence as $f
+            | if ($l | fence_closes($f)) then .out += [{raw: $l, text: "", kind: "fence"}] | .fence = null
+              else .out += [{raw: $l, text: "", kind: "code"}] end
+        else .comment as $c | ($l | uncomment($c)) as $u | ($u.text | fence_open) as $fo
+            | if ($c | not) and $fo != null and ($u.open | not) then .out += [{raw: $l, text: "", kind: "fence"}] | .fence = $fo
+              elif $c and ($u.text | test("^\\s*$")) then .out += [{raw: $l, text: "", kind: "hidden"}] | .comment = $u.open
+              else .out += [{raw: $l, text: $u.text, kind: "text"}] | .comment = $u.open end
+        end) | .out;
+def heading: ([capture("^ {0,3}##(?:[ \t]+(?<h>.*?))?(?:[ \t]+#+)?[ \t]*$")] | .[0]) as $m
+    | if $m == null then null else ($m.h // "") end;
+def boundary: test("^ {0,3}#{1,2}([ \t]|$)");
 def sources: (.author.login // "") as $a
     | [.body // ""] + [(.comments // [])[] | select((.author.login // "") == $a) | (.body // "") | select(test("^\\s*🤖") | not)];
 def section_at($l; $i): $l[$i + 1:] as $rest
-    | ([$rest | to_entries[] | select(.value | test("^#{1,2}[ \t]")) | .key] | first // ($rest | length)) as $end
+    | ([$rest | to_entries[] | select(.value.kind == "text" and (.value.text | boundary)) | .key] | first // ($rest | length)) as $end
     | $rest[0:$end];
-def found($hs): [sources | to_entries[] | .key as $s | (.value | text_lines) as $l
-    | range(0; $l | length) as $i | ($l[$i] | heading) as $h
+def found($hs): [sources | to_entries[] | .key as $s | (.value | marked) as $l
+    | range(0; $l | length) as $i | select($l[$i].kind == "text") | ($l[$i].text | heading) as $h
     | select($h != null and ($hs | index([$h])) != null) | {source: $s, heading: $h, lines: section_at($l; $i)}];
-def points: reduce .[] as $line ({p: [], cur: null, blank: false};
-        if ($line | test("^([-*+]|[0-9]+[.)])[ \t]+")) then
+def item: [capture("^(?<ind> {0,3})(?<m>[-*+]|[0-9]{1,9}[.)])(?<sp>[ \t]+|$)(?<rest>.*)$")] | .[0];
+def points: reduce (.[] | select(.kind == "text") | .text | trim_end) as $line ({p: [], cur: null, ci: 0, blank: false};
+        ($line | item) as $it
+        | if .cur != null and ($line | test("\\S")) and ($line | indent) >= .ci then .cur += [$line | trim] | .blank = false
+          elif $it != null then
             .p += (if .cur == null then [] else [.cur] end)
-            | .cur = ($line | sub("^([-*+]|[0-9]+[.)])[ \t]+"; "") | sub("^\\[[ xX]\\][ \t]+"; "")) | .blank = false
-        elif ($line | test("^\\s*$")) then .blank = true
-        elif .cur != null and (($line | test("^[ \t]")) or (.blank | not)) then .cur += " " + $line | .blank = false
-        else .p += (if .cur == null then [] else [.cur] end) | .cur = null | .blank = false end)
-    | .p + (if .cur == null then [] else [.cur] end) | map(norm) | map(select(. != ""));
-def field_of($lines; $name): first($lines[] | select(test("^\\s*[-*+]?\\s*" + $name + ":\\s*\\S"))
-    | sub("^\\s*[-*+]?\\s*" + $name + ":\\s*"; "") | norm) // null;
-def section_text: map(sub("\\s+$"; "")) | join("\n") | sub("^\\n+"; "") | sub("\\n+$"; "");
+            | .cur = [$it.rest | sub("^\\[[ xX]\\]([ \t]+|$)"; "") | trim]
+            | .ci = ($it.ind | length) + ($it.m | length) + (($it.sp | gsub("\t"; "    ") | length) as $n | if $n == 0 or $n > 4 then 1 else $n end)
+            | .blank = false
+          elif ($line | test("^\\s*$")) then .blank = true
+          elif .cur != null and (.blank | not) and ($line | test("^ {0,3}#{1,6}([ \t]|$)") | not) then .cur += [$line | trim]
+          else .p += (if .cur == null then [] else [.cur] end) | .cur = null | .blank = false end)
+    | .p + (if .cur == null then [] else [.cur] end) | map(map(select(test("\\S"))) | join("\n")) | map(select(. != ""));
+def field_of($lines; $name): first($lines[] | select(.kind == "text") | .text | select(test("^\\s*[-*+]?\\s*" + $name + ":\\s*\\S"))
+    | sub("^\\s*[-*+]?\\s*" + $name + ":\\s*"; "") | trim) // null;
+def section_text: map(select(.kind == "text") | .text | trim_end) | join("\n") | sub("^\\n+"; "") | sub("\\n+$"; "");
+def canon_text: gsub("\r"; "") | split("\n") | map(trim_end) | join("\n") | sub("^\\n+"; "") | sub("\\n+$"; "");
+def cancels($w): ("(делай(те)?|продолжай(те)?|веди(те)?|можно|ок|ok|да)") as $go
+    | any(marked[] | select(.kind == "text") | .text | select(test("^ {0,3}>") | not)
+        | gsub("[«»\"“”„]"; "") | trim | sub("[\\s.!]+$"; "");
+        test("^(" + $go + "[\\s,:—–-]+)?без\\s+" + $w + "([\\s,:—–-]+" + $go + ")?$"; "i"));
+def mvp_task: (.body // "") | test("^\\s*<!-- agent-queue:mvp-task ");
 def picture: found(["Утверждённая картина", "Утверждённый макет"]) as $f
     | if ($f | length) == 0 then null
       else ($f | last) as $s
-        | (if $s.heading == "Утверждённая картина" then "без\\s+картины" else "без\\s+макета" end) as $cancel
-        | if any(sources | .[$s.source + 1:][]; test($cancel; "i")) then null
+        | (if $s.heading == "Утверждённая картина" then "картины" else "макета" end) as $w
+        | if any(sources | .[$s.source + 1:][]; cancels($w)) then null
           else {heading: $s.heading, section: ($s.lines | section_text), link: field_of($s.lines; "Ссылка"),
                 id: field_of($s.lines; "id"), expiry: field_of($s.lines; "Срок")} end end;
-def expected: ((found(["Готово, когда"]) | last) // (found(["Критерии приёмки"]) | last)) as $p
+def expected: (if mvp_task then ["Критерии приёмки", "Готово, когда"] else ["Готово, когда", "Критерии приёмки"] end) as $order
+    | ((found([$order[0]]) | last) // (found([$order[1]]) | last)) as $p
     | {section: (if $p == null then null else $p.heading end), points: (if $p == null then [] else $p.lines | points end),
        picture: picture};
+def has_points: .section != null and (.points | length) > 0;
 def skeleton($issue; $e): {issue: $issue, sha: null, section: $e.section,
     points: [$e.points[] | {text: ., met: null, evidence: null}],
     picture: (if $e.picture == null then null else $e.picture + {met: null, evidence: null} end)};
 def sha40: type == "string" and test("^[0-9a-f]{40}$");
-def said: type == "string" and (norm | length) > 0;
+def said: type == "string" and test("\\S");
 def problems($e; $issue; $sha):
     if type != "object" then "not a JSON object"
-    elif $e.section == null or ($e.points | length) == 0 then
+    elif ($e | has_points | not) then
         "the task has no points: no section «Готово, когда» or «Критерии приёмки» with a list in it — the owner adds one"
     else
         (if (.issue | tostring) == $issue then empty else "issue: \(.issue | tojson), expected \($issue)" end),
@@ -2535,8 +2583,8 @@ def problems($e; $issue; $sha):
             (.points | to_entries[] | .key as $i | .value as $p
                 | if ($p | type) != "object" then "points[\($i)]: an object expected"
                   else
-                    (if $i < ($e.points | length) and (($p.text // "") | tostring | norm) == $e.points[$i] then empty
-                        elif $i < ($e.points | length) then "points[\($i)]: the text is not point \($i + 1) of the task: «\($e.points[$i])»"
+                    (if $i < ($e.points | length) and ($p.text | type) == "string" and ($p.text | gsub("\r"; "")) == $e.points[$i] then empty
+                        elif $i < ($e.points | length) then "points[\($i)]: the text is not point \($i + 1) of the task, character for character: «\($e.points[$i])»"
                         else "points[\($i)]: not a point of the task" end),
                     (if $p.met == true then empty else "points[\($i)]: not met (met must be true) — a point not met or not checkable blocks the task" end),
                     (if $p.evidence | said then empty else "points[\($i)]: no evidence — say how it was checked (a test, a command or a viewing)" end)
@@ -2552,17 +2600,37 @@ def problems($e; $issue; $sha):
                 else "picture: the comparison names «\($c.heading)», the section in force is «\($e.picture.heading)»" end),
               (if $c.link == $e.picture.link and $c.id == $e.picture.id then empty
                 else "picture: the comparison names \($c.link // "no link") (id \($c.id // "none")), the picture in force is \($e.picture.link // "no link") (id \($e.picture.id // "none"))" end),
-              (if (($c.section // "") | tostring | norm) == ($e.picture.section | norm) then empty
-                else "picture: the comparison is with another section, other screens or states than the section «\($e.picture.heading)» in force" end),
+              (if ($c.section | type) == "string" and ($c.section | canon_text) == $e.picture.section then empty
+                else "picture: the comparison is with another section, other screens or states than the section «\($e.picture.heading)» in force (its text, line for line)" end),
               (if $c.met == true then empty else "picture: the comparison is not met (met must be true)" end),
               (if $c.evidence | said then empty else "picture: no evidence of the comparison (what was viewed)" end)
          end)
     end;
-def picture_text: (.section | text_lines | map(select(test("^\\s*[-*+]?\\s*(Ссылка|id|Срок):") | not))
-        | map(sub("^\\s*[-*+]\\s+"; "")) | join(" ") | norm) as $shows
-    | "сверено с \(if .heading == "Утверждённый макет" then "макетом" else "картиной" end): \(.link // "без ссылки") (id \(.id // "нет"))"
-      + (if $shows == "" then "" else ", \($shows)" end);
-def list_lines: text_lines | map(sub("\\s+$"; "")) | map(select(test("^(Задача #|✓)") or test("^\\s+\\S")) | norm);
+def shown($first): text_lines | map(trim) | map(select(. != "")) | (.[0:1] | map($first + .)) + (.[1:] | map("  " + .));
+def picture_lines: (.section | text_lines | map(select(test("^\\s*[-*+]?\\s*(Ссылка|id|Срок):") | not))
+        | map(trim | sub("^[-*+][ \t]+"; "")) | map(select(. != ""))) as $shows
+    | ["✓ сверено с \(if .heading == "Утверждённый макет" then "макетом" else "картиной" end): \(.link // "без ссылки") (id \(.id // "нет"))"]
+      + ($shows | map("  " + .));
+def run_line: if test("^Полный прогон: .* на [0-9a-f]+$") then sub("^Полный прогон: .* на "; "Полный прогон: … на ") else . end;
+def pr_parts: marked as $l
+    | [range(0; $l | length) | select($l[.].kind == "text" and ($l[.].text | heading) == "Самопроверка")] as $at
+    | if ($at | length) != 1 then {count: ($at | length)}
+      else section_at($l; $at[0]) as $s
+        | {count: 1, comment: any($s[]; .raw | test("<!--|-->")),
+           blocks: ([$s[] | select(.kind == "fence")] | length / 2 | ceil),
+           block: ([$s | to_entries[] | select(.value.kind == "fence") | .key] as $f
+                   | if ($f | length) >= 2 then [$s[$f[0] + 1:$f[1]][] | .raw | trim_end] else [] end),
+           extra: [$s[] | select(.kind == "text") | .text | trim | select(test("^([-*+]|[0-9]+[.)]|✓|✗)([ \t]|$)"))]} end;
+def pr_problem($want): pr_parts as $have | ($want | pr_parts) as $w
+    | if $have.count == 0 then "the PR body has no visible section «## Самопроверка» (one in an HTML comment or a code block does not count)"
+      elif $have.count > 1 then "the PR body has \($have.count) visible sections «## Самопроверка»"
+      elif $have.comment then "the section «Самопроверка» of the PR body has an HTML comment: nothing of it may be hidden"
+      elif $have.blocks != 1 then "the section «Самопроверка» of the PR body has \($have.blocks) code blocks, not the one of the list"
+      elif ($have.extra | length) > 0 then "the section «Самопроверка» of the PR body has a point outside its list: «\($have.extra[0])»"
+      else ($have.block | map(run_line)) as $h | ($w.block | map(run_line)) as $x
+        | if $h == $x then empty
+          else ([range(0; [($h | length), ($x | length)] | max)] | map(select($h[.] != $x[.])) | first) as $i
+            | "line \($i + 1) of the list: the PR body has «\($h[$i] // "nothing")», the self-check file «\($x[$i] // "nothing")»" end end;
 '
 
 # issue_thread <issue>: the thread of the issue as `gh issue view --json author,body,comments` gives it (every comment).
@@ -2587,12 +2655,13 @@ run_summary() {
 }
 
 # self_check_section <file> <run summary>: the section «Самопроверка» of the PR body for a valid self-check file, in the
-# format the owner approved (rule v10): the task, the commit, the count of points; each point «✓ <text>» with how it
-# was checked under it; the comparison with the picture; the full run. In a code block, so that GitHub keeps its lines.
+# format the owner approved (rule v10): the task, the commit, the count of points; each point «✓ <its first line>», its
+# further lines and how it was checked under it, indented; the comparison with the picture; the full run. In a code
+# block, so that GitHub keeps its lines.
 self_check_section() {
     jq -r --arg summary "$2" "$SELF_CHECK_JQ"'
-        . as $f | ([.points[] | "✓ \(.text | norm)", "  \(.evidence | norm)"]
-            + (if .picture == null then [] else ["✓ \(.picture | picture_text)", "  \(.picture.evidence | norm)"] end)) as $items
+        ([.points[] | ((.text | shown("✓ ")) + (.evidence | shown("  ")))[]]
+            + (if .picture == null then [] else (.picture | picture_lines) + (.picture.evidence | shown("  ")) end)) as $items
         | (["Задача #\(.issue), коммит \(.sha[0:7]), пункты «\(.section)»: \(.points | length) из \(.points | length)"] + $items
             + ["", "Полный прогон: \($summary) на \(.sha[0:7])"]) as $body
         | ([$body[] | [match("`+"; "g").length] | max // 0] | max // 0) as $ticks
@@ -2601,30 +2670,26 @@ self_check_section() {
 }
 
 # pr_list_problem <pr-body-file> <expected section>: why the section «Самопроверка» of the PR body is not the list of
-# the self-check — no such section, two of them, or the first line of the list that differs; nothing when it is.
-pr_list_problem() {
-    jq -Rrs --arg want "$2" "$SELF_CHECK_JQ"'
-        (text_lines | [to_entries[] | select(.value | heading == "Самопроверка") | .key]) as $at
-        | if ($at | length) == 0 then "the PR body has no section «## Самопроверка»"
-          elif ($at | length) > 1 then "the PR body has \($at | length) sections «## Самопроверка»"
-          else (text_lines | section_at(.; $at[0]) | join("\n") | list_lines) as $have
-            | ($want | list_lines) as $list
-            | if $have == $list then empty
-              else ([range(0; [($have | length), ($list | length)] | max)] | map(select($have[.] != $list[.])) | first) as $i
-                | "line \($i + 1) of the list: the PR body has «\($have[$i] // "nothing")», the self-check file «\($list[$i] // "nothing")»" end end' "$1"
-}
+# the self-check (SELF_CHECK_JQ, pr_problem); nothing when it is.
+pr_list_problem() { jq -Rrs --arg want "$2" "$SELF_CHECK_JQ"'pr_problem($want)' "$1"; }
 
 # self-check <issue> [<file>]: the points of the task, or the check of a self-check file and its section of the PR body.
+# Every jq is an assignment of its own: a failing one is an error (exit 1), never «no points» or a passed check.
 cmd_self_check() {
-    local number="${1:-}" file="${2:-}" thread expected problems line run sha
+    local number="${1:-}" file="${2:-}" thread expected problems line run sha has summary section
     require_issue_number "$number"
     thread="$(issue_thread "$number")"
     expected="$(self_check_expected "$thread")"
     if [ -z "$file" ]; then
-        if [ "$(jq -r '.section != null and (.points | length) > 0' <<<"$expected")" != true ]; then
-            log "#$number has no points to check: no section «## Готово, когда» (or, for a task of an MVP plan, «## Критерии приёмки») with a list in it. The owner adds one; nothing of the task is done before that."
-            answer 4
-        fi
+        has="$(jq -r "$SELF_CHECK_JQ"'has_points' <<<"$expected")"
+        case "$has" in
+            true) ;;
+            false)
+                log "#$number has no points to check: no section «## Готово, когда» (for a task of an MVP plan «## Критерии приёмки») with a list in it. The owner adds one; nothing of the task is done before that."
+                answer 4
+                ;;
+            *) die "Could not read the points of #$number (jq gave «$has»)." ;;
+        esac
         jq --argjson n "$number" --argjson e "$expected" -n "$SELF_CHECK_JQ"'skeleton($n; $e)'
         return 0
     fi
@@ -2640,7 +2705,9 @@ cmd_self_check() {
         while IFS= read -r line; do log "  $line"; done <<<"$problems"
         answer 4
     fi
-    self_check_section "$file" "$(run_summary "$run")"
+    summary="$(run_summary "$run")"
+    section="$(self_check_section "$file" "$summary")"
+    printf '%s\n' "$section"
 }
 
 # Renews the merge lock's lease when owner $1 holds it. Otherwise prints its holder (nothing when it is free) and
@@ -2759,7 +2826,7 @@ verify_merged() {
 # error (stderr only) at any point, maybe after the merge: run merge again.
 cmd_merge() {
     local owner="${1:-}" number="${2:-}" tested="${3:-}" selfcheck="${4:-}" body="${5:-}" branch status holder prs pick
-    local pr="" state draft base origin_branch touched problems reviewed="" run merge_commit="" outcome expected section
+    local pr="" state draft base origin_branch touched problems reviewed="" run merge_commit="" outcome expected section thread
     local branch_deleted=false branch_moved="" remote_head issue_closed=false issue_state waited=0 record
     [ -n "$owner" ] && [ -n "$selfcheck" ] && [ -n "$body" ] \
         || die "usage: agent-queue merge <owner> <issue> <tested SHA> <self-check file> <pr-body-file>"
@@ -2837,7 +2904,8 @@ cmd_merge() {
         # The self-check of this task at the tested SHA, against the task as it is now (its points, its picture in force),
         # and the same list in the PR body.
         [ -f "$selfcheck" ] || merge_refuse self-check "no self-check file $selfcheck"
-        expected="$(self_check_expected "$(issue_thread "$number")")"
+        thread="$(issue_thread "$number")"
+        expected="$(self_check_expected "$thread")"
         problems="$(self_check_problems "$selfcheck" "$number" "$tested" "$expected")"
         [ -z "$problems" ] || merge_refuse self-check "$selfcheck: ${problems//$'\n'/; }"
         # The list only: the line of the full run is not compared (a later run of the same commit may word it otherwise).
