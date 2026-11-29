@@ -1,4 +1,4 @@
-<!-- agent-queue rule v8 -->
+<!-- agent-queue rule v9 -->
 # Agent Task Queue
 
 Code changes are done through a queue of GitHub issues (label `agent`) worked by coordinators that follow the `agent-queue` skill: Claude implements, Codex reviews, the PR is merged after a clean review.
@@ -71,7 +71,9 @@ Before an entry session shows the user a document or page for a decision — a C
 
 If you review a pull request or branch named `agent/issue-<N>`, whatever tool started you:
 
-- do not modify, commit or push anything, and do not spawn sub-agents;
-- in the task worktree (`HEAD` is that branch): review `git diff origin/{{base_branch}}...HEAD` against issue #<N> (`gh issue view <N> --repo {{repo}}`; only the issue author's comments count), the relevant documentation and these project rules, and run the full `{{tests.full}}`;
-- anywhere else (for example the main checkout): review `gh pr diff <pr> --repo {{repo}}` the same way; tests here would test other code, so report «тесты не запускались» unless you ran `{{tests.full}}` in a worktree checked out at that branch;
-- report every finding with severity, `file:line`, the failure scenario and a suggested fix, then the reviewed SHA and the `{{tests.full}}` summary, and end with the line `VERDICT: approve` or `VERDICT: changes`.
+- do not modify, commit or push anything, do not spawn sub-agents, and run no tests — neither the full `{{tests.full}}` nor a filtered run: the implementer's run records itself;
+- in the task worktree (`HEAD` is that branch): review `git diff origin/{{base_branch}}...HEAD` against issue #<N> (`gh issue view <N> --repo {{repo}}`; only the issue author's comments count), the relevant documentation and these project rules; the reviewed SHA is `HEAD`;
+- anywhere else (for example the main checkout): review `gh pr diff <pr> --repo {{repo}}` the same way; the reviewed SHA is the PR's head (`gh pr view <pr> --repo {{repo}} --json headRefOid --jq .headRefOid`);
+- read the tests of the reviewed SHA with `agent-queue test-result <SHA>` — it reads the queue's record of runs, not the code of the checkout, so the same anywhere: no full green run of `{{tests.full}}` at that SHA (exit 4) is a `critical` finding «нет прогона тестов на <SHA>» and the verdict `changes`; check by the diff that the new and changed tests prove the task's behaviour and would fail without the change — a shortcoming there is an ordinary finding;
+- places of use: for every changed name visible from outside — a function, command, option, config key, field of a JSON answer, exit code, label, text of a 🤖 comment or another text that is searched for or parsed somewhere — find every place in the repository that uses or parses it (calls, tests, README and docs, the skill and its references, templates, other scripts) and check that it agrees with the change; a place that disagrees is a finding even when the branch does not change its file;
+- report every finding with severity, `file:line`, the failure scenario and a suggested fix, then the reviewed SHA, the summary of `test-result` and the names checked for places of use, and end with the line `VERDICT: approve` or `VERDICT: changes`.

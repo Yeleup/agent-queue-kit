@@ -372,6 +372,27 @@ for want in "- **Change** — the concrete result, derived from the issue and th
     "  - a choice of technology this task text does not fix — what a screen or a part of the application is built on (an installed package, another installed one, or the project's own code), whether a stock part of an installed package is kept, replaced or removed: ask the coordinator with the options, never choose yourself; a detail within the way of building this text fixes is yours;"; do
     check "SKILL.md step 3 (the implementer task) says «$want»" contains "$COORD3" "$want"
 done
+# #52: the reviewer runs no tests and reads the implementer's run with test-result (no full green run: critical and
+# changes), checks the places of use of every changed name; the coordinator takes the summary of test-result as the
+# marker of a report without a verdict, the adapter does not wait for a reviewer's run.
+for want in "Only you send the final report: exactly once, when the review is done (except the head-mismatch stop below).»" \
+    "- «Do not run any tests — neither the full \`<tests.full>\` nor a filtered run, whatever the project rules say of tests (they are the implementer's): the implementer's run of this commit is recorded under \`<cache>/test-results/<SHA>/\` by the run itself. Read it with \`~/.local/bin/agent-queue test-result <SHA>\`" \
+    "Exit 4 — no full green run of <SHA>: a \`critical\` finding «нет прогона тестов на <SHA>» (file and line null) and the verdict \`changes\`." \
+    "Check by the diff that the new and changed tests prove the task's behaviour and would fail without the change; a shortcoming there is an ordinary finding.»;" \
+    "- «Places of use: for every changed name visible from outside — a function, command, option, config key, field of a JSON answer, exit code, label, text of a 🤖 comment or another text that is searched for or parsed somewhere — find every place in the repository that uses or parses it (calls, tests, README and docs, the skill and its references, templates, other scripts) and check that it agrees with the change. A place that disagrees is a finding even when this branch does not change its file: it is a consequence of the change, not a follow-up. The report names briefly which names were checked.»;" \
+    "the reviewed SHA; the summary of \`test-result <SHA>\` (its \`file\` and the summaries of its steps, or its exit 4); the names checked for places of use;" \
+    '"tests": "<the summary of test-result <SHA>: its result file <cache>/test-results/<SHA>/….json and step summaries>"}' \
+    "a place of use the change makes disagree is a finding (the places-of-use item above).»" \
+    "A report without one is the review only when it names the expected HEAD SHA and has the summary of the tests (of \`test-result <SHA>\`);"; do
+    check "SKILL.md step 4 (#52) says «$want»" contains "$COORD4" "$want"
+done
+for gone in "after \`<tests.full>\` has finished" "- run the full \`<tests.full>\`" "the summary lines of \`<tests.full>\`" "path of your run's result file"; do
+    check "SKILL.md step 4 (#52) no longer says «$gone»" not contains "$COORD4" "$gone"
+done
+check "the adapter: a reviewer's report without a verdict is the review with the summary of test-result, no run of its own to wait for (#52)" \
+    contains "$(cat "$ADAPTER")" "without one it is the review only when it names the expected HEAD SHA and the summary of the tests (of \`test-result <SHA>\`: the reviewer runs no tests, so never wait for a run of its own)."
+check "the adapter no longer takes the summary of <tests.full> as the marker of a reviewer's report (#52)" \
+    not contains "$(cat "$ADAPTER")" "names the expected HEAD SHA and the summary of \`<tests.full>\`"
 check "SKILL.md step 4: the reviewer reports a choice of technology the docs do not fix as a major finding, a detail within the way of building not" \
     contains "$COORD4" "- «A choice of technology the change makes that the issue and the docs do not fix — what a screen or a part of the application is built on (an installed package, another installed one, or the project's own code), whether a stock part of an installed package is kept, replaced or removed — is a \`major\` finding, whatever this task text says of it: only the owner can settle it, so name it with the options. A detail within the way of building the issue and the docs fix is no such finding.»;"
 # Step 4: whatever the verdict or severity, such a finding goes to step 9 (a question) before anything else is done with
@@ -1112,16 +1133,32 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v8 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v9 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
     check "$name: sends a change of the queue itself to the kit's queue" \
         eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
 done
 check "satu-plus: tests.full, base and data_rule with & substituted as written" \
-    eval 'contains "$SATU_RULE" "run the full \`make test-worktree\`" && contains "$SATU_RULE" "origin/master...HEAD" && contains "$SATU_RULE" "customer data & more. Describe"'
-check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "run the full \`make test\`" && contains "$SALA_RULE" "origin/main...HEAD"'
+    eval 'contains "$SATU_RULE" "neither the full \`make test-worktree\` nor a filtered run" && contains "$SATU_RULE" "no full green run of \`make test-worktree\` at that SHA" && contains "$SATU_RULE" "origin/master...HEAD" && contains "$SATU_RULE" "customer data & more. Describe"'
+check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "neither the full \`make test\` nor a filtered run" && contains "$SALA_RULE" "origin/main...HEAD"'
 check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr diff <pr> --repo Yeleup/sala"'
 check "esepteu: a backslash in data_rule stays as written" contains "$ESEP_RULE" 'phone numbers \ keys).'
+
+echo "# the entry rule: the reviewer of a queue task runs no tests, reads test-result, checks places of use (v9, #52)"
+review_section() { awk '/^## Reviewing a queue task$/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
+SALA_REVIEW="$(review_section "$SALA_RULE")"
+check "the rule has the section «Reviewing a queue task»" [ -n "$SALA_REVIEW" ]
+for want in "- do not modify, commit or push anything, do not spawn sub-agents, and run no tests — neither the full \`make test\` nor a filtered run: the implementer's run records itself;" \
+    "the reviewed SHA is the PR's head (\`gh pr view <pr> --repo Yeleup/sala --json headRefOid --jq .headRefOid\`);" \
+    "- read the tests of the reviewed SHA with \`agent-queue test-result <SHA>\` — it reads the queue's record of runs, not the code of the checkout, so the same anywhere: no full green run of \`make test\` at that SHA (exit 4) is a \`critical\` finding «нет прогона тестов на <SHA>» and the verdict \`changes\`;" \
+    "check by the diff that the new and changed tests prove the task's behaviour and would fail without the change — a shortcoming there is an ordinary finding;" \
+    "- places of use: for every changed name visible from outside — a function, command, option, config key, field of a JSON answer, exit code, label, text of a 🤖 comment or another text that is searched for or parsed somewhere — find every place in the repository that uses or parses it (calls, tests, README and docs, the skill and its references, templates, other scripts) and check that it agrees with the change; a place that disagrees is a finding even when the branch does not change its file;" \
+    "then the reviewed SHA, the summary of \`test-result\` and the names checked for places of use, and end with the line \`VERDICT: approve\` or \`VERDICT: changes\`."; do
+    check "«Reviewing a queue task» says «$want»" contains "$SALA_REVIEW" "$want"
+done
+for gone in "run the full" "тесты не запускались" "the \`make test\` summary"; do
+    check "«Reviewing a queue task» no longer says «$gone»" not contains "$SALA_REVIEW" "$gone"
+done
 
 echo "# the entry rule: the start skill and a new project (v5)"
 start_section() { awk '/^## Start of an MVP$/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
@@ -1292,7 +1329,7 @@ cd "$K"
 run_aq rules --check
 check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
-check "the kit's rule is v8" eval 'grep -qx "<!-- agent-queue rule v8 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v8 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's rule is v9" eval 'grep -qx "<!-- agent-queue rule v9 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v9 -->" "$KIT_ROOT/AGENTS.md"'
 check "the kit's CLAUDE.md and AGENTS.md offer the start skill by a check of the kit's own repository" \
     eval '[ "$(grep -lF "\`gh issue list --repo Yeleup/agent-queue-kit --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "\`/agent-queue-start\` starts it in any project" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
@@ -1451,7 +1488,7 @@ run_aq rules --check
 check "files: another tests.full: --check exits 4" [ "$CODE" = 4 ]
 run_aq rules
 check "files: rewritten, the text around kept" \
-    eval 'contains "$(cat CLAUDE.md)" "run the full \`make check\`" && contains "$(cat CLAUDE.md)" "Keep this." && contains "$(cat CLAUDE.md)" "After the block." && [ "$(grep -c "agent-queue:begin" CLAUDE.md)" = 1 ]'
+    eval 'contains "$(cat CLAUDE.md)" "neither the full \`make check\` nor a filtered run" && contains "$(cat CLAUDE.md)" "Keep this." && contains "$(cat CLAUDE.md)" "After the block." && [ "$(grep -c "agent-queue:begin" CLAUDE.md)" = 1 ]'
 sed -i '/agent-queue:end/d' AGENTS.md
 cp AGENTS.md "$T/agents.half"
 run_aq rules
