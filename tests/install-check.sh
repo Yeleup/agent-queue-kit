@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Check of install (the command, the coordinator skill and the start skill; «Не хватает:» — what the machine lacks, read
+# Check of install (the command, the skill of the agent of a task and the start skill; «Не хватает:» — what the machine lacks, read
 # from the tool lists of bin/agent-queue, the Orca CLI of ORCA_CLI_COMMAND named as a file that is not there, one tool
 # at a path with a space too: found, or named once and whole, by install and doctor),
 # bin/activate (switch, rollback, status, the barrier over the projects, the refusal of a non-link where install puts a
 # link, every missing tool of the check of a copy named at once), init (the config, the labels, the projects file, the
-# Orca automations of the coordinators and of the driver from their templates, the watchdog timer, never twice, a
-# partial failure finished by a repeat) and doctor (a project without an open MVP issue: one «--» line of the autopilot;
-# the machine), in a fake HOME with fake gh, orca (the shim Orca puts
+# Orca automations of the queue's agents and of the driver from their templates, the watchdog timer, never twice, a
+# partial failure finished by a repeat), doctor (a project without an open MVP issue: one «--» line of the autopilot;
+# the machine; an automation with the prompt of a kit version before rule v10 named with the command that updates it)
+# and update-automations (#54: the prompt and the settings of both automations brought to their templates by one
+# `orca automations edit` each, never --enabled or --disabled — a disabled one stays disabled, an enabled one enabled;
+# nothing edited when nothing differs; a failing edit, a missing automation, Orca down: exit 1), in a fake HOME with fake gh, orca (the shim Orca puts
 # into ~/.config/orca/linux-orca-cli-shim), systemctl, systemd-escape, codex, claude, orca-ide (the Orca CLI of
 # review-doc --pages | --dir and review-app, as the caller's ORCA_CLI_COMMAND is cleared) and notify-send. The kit is
 # committed into a throw-away repository with its own `origin`, so that bin/activate archives and switches real
@@ -79,8 +82,10 @@ cat >"$SHIM" <<'EOF'
 # no-break spaces… at its ends; nothing left — «Untitled automation»), and answers it; with $FAKE/orca-create-fail it
 # answers Orca's error with the message in that file and exit 1, with $FAKE/orca-create-lost it answers ok and keeps
 # nothing, with $FAKE/orca-create-notok it answers ok false with exit 0, with $FAKE/orca-create-no-updated it keeps and
-# answers one without createdAt and updatedAt. edit <id> --enabled|--disabled --json switches it and, as Orca does on
-# every change, sets its updatedAt to the time of the edit; with $FAKE/orca-edit-fail it answers Orca's error with the
+# answers one without createdAt and updatedAt. edit <id> [--enabled|--disabled] [--trigger …] [--provider …]
+# [--workspace path:…] [--workspace-mode …] [--fresh-session|--reuse-session] [--precheck …] [--prompt …] --json changes
+# what it names, only that (without --enabled or --disabled it stays on or off), and, as Orca does on every change, sets
+# its updatedAt to the time of the edit; with $FAKE/orca-edit-fail it answers Orca's error with the
 # message in that file and exit 1, changing nothing; after an edit with $FAKE/orca-list-fail-after-edit the listing
 # fails. The time is a clock of the fake: one millisecond more for every create and edit.
 set -euo pipefail
@@ -147,14 +152,33 @@ case "${1:-} ${2:-}" in
         fi
         jq -nc --argjson a "$auto" '{ok: true, result: {automation: $a}}' ;;
     "automations edit")
-        [ "$#" = 5 ] && [ "$5" = --json ] && { [ "$4" = --enabled ] || [ "$4" = --disabled ]; } \
-            || { echo "fake orca: unexpected $*" >&2; exit 99; }
+        id="${3:-}" change='{}' json=no
+        [ -n "$id" ] || { echo "fake orca: unexpected $*" >&2; exit 99; }
+        shift 3
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --enabled) change="$(jq -c '. + {enabled: true}' <<<"$change")"; shift ;;
+                --disabled) change="$(jq -c '. + {enabled: false}' <<<"$change")"; shift ;;
+                --fresh-session) change="$(jq -c '. + {reuseSession: false}' <<<"$change")"; shift ;;
+                --reuse-session) change="$(jq -c '. + {reuseSession: true}' <<<"$change")"; shift ;;
+                --trigger) change="$(jq -c --arg v "$2" '. + {rrule: $v}' <<<"$change")"; shift 2 ;;
+                --provider) change="$(jq -c --arg v "$2" '. + {agentId: $v}' <<<"$change")"; shift 2 ;;
+                --workspace) change="$(jq -c --arg v "${2#path:}" '. + {runContext: {kind: "workspace-run", path: $v}, workspaceId: "repo-1::\($v)"}' <<<"$change")"; shift 2 ;;
+                --workspace-mode) change="$(jq -c --arg v "$2" '. + {workspaceMode: $v}' <<<"$change")"; shift 2 ;;
+                --precheck) change="$(jq -c --arg v "$2" '. + {precheck: {command: $v, timeoutSeconds: 60}}' <<<"$change")"; shift 2 ;;
+                --prompt) change="$(jq -c --arg v "$2" '. + {prompt: $v}' <<<"$change")"; shift 2 ;;
+                --json) json=yes; shift ;;
+                *) echo "fake orca: unexpected edit argument $1" >&2; exit 99 ;;
+            esac
+        done
+        [ "$json" = yes ] && [ "$change" != '{}' ] || { echo "fake orca: unexpected edit" >&2; exit 99; }
         [ ! -f "$FAKE/orca-edit-fail" ] || error runtime_error "$(cat "$FAKE/orca-edit-fail")"
-        jq -e --arg id "$3" '.result.automations | any(.id == $id)' "$store" >/dev/null || error not_found "No automation $3"
-        jq --arg id "$3" --argjson on "$([ "$4" = --enabled ] && echo true || echo false)" --argjson now "$(tick)" \
-            '.result.automations |= map(if .id == $id then .enabled = $on | (if has("updatedAt") then .updatedAt = $now else . end) else . end)' \
+        jq -e --arg id "$id" '.result.automations | any(.id == $id)' "$store" >/dev/null || error not_found "No automation $id"
+        jq --arg id "$id" --argjson c "$change" --argjson now "$(tick)" \
+            '.result.automations |= map(if .id == $id then . + $c | (if has("updatedAt") then .updatedAt = $now else . end) else . end)' \
             "$store" >"$store.tmp"
         mv "$store.tmp" "$store"
+        set -- automations edit "$id"
         if [ -f "$FAKE/orca-list-fail-after-edit" ]; then
             rm "$FAKE/orca-list-fail-after-edit"
             touch "$FAKE/orca-list-fail"
@@ -435,7 +459,9 @@ check "init in a worktree: exit 1" eval '[ "$CODE" = 1 ] && grep -q "not in a wo
 echo "# init: the Orca automations and the watchdog timer"
 # What init must give the Orca CLI, as the fake records it: the command of the template with the project's values, by
 # hand — coord_args <name> <trigger> <main> <enabled|disabled>, driver_args <project> <main> — then --json.
-PROMPT_COORD="Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди."
+PROMPT_COORD="Ты агент очереди задач этого проекта. Выполни навык agent-queue: возьми следующую задачу из очереди и сделай её сам, от захвата до слияния, один — без исполнителей и ревьюеров."
+# The prompt of the coordinators' automation of kit versions before rule v10 (#54).
+PROMPT_OLD="Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди."
 PROMPT_DRIVER="Ты драйвер автопилота MVP этого проекта. Прочитай ~/.claude/skills/agent-queue/references/autopilot-driver.md навыка agent-queue и сделай по нему один проход драйвера; шагов координатора из SKILL.md не выполняй."
 coord_args() {
     printf '%q ' automations create --name "$1" --trigger "$2" --provider claude --workspace "path:$3" --workspace-mode existing \
@@ -584,7 +610,7 @@ same "0 1 1 0" "$CODE $(orca_calls create) $(creates "$(driver_args shop-h "$H")
     "a hand-made automation of that name: exit 0, only the missing driver's created ($(said))"
 same "$HAND_BEFORE" "$(auto "shop-h: очередь агентов" .)" "… the hand-made one unchanged"
 check "… its settings that differ from the template named, as doctor does" \
-    contains "$OUT" "«shop-h: очередь агентов» — расходится с шаблоном: расписание */10 * * * *, в конфиге */5 * * * *; проверка «bash .ai/skills/implement-review/queue.sh has-work» — init её не меняет"
+    contains "$OUT" "«shop-h: очередь агентов» — расходится с шаблоном: расписание */10 * * * *, в конфиге */5 * * * *; проверка «bash .ai/skills/implement-review/queue.sh has-work»; промпт не по шаблону — init её не меняет; обновить: agent-queue update-automations"
 same "0 1" "$(enables) $(grep -c "уже включён и работает" <<<"$OUT")" \
     "a timer enabled by hand: not enabled again, said so"
 
@@ -896,6 +922,73 @@ check "doctor with GH_REPO pointing elsewhere: still healthy, the repository fro
 check "doctor: the kit line names the command and both skills" \
     grep -q "^  ок   кит: активна версия [0-9a-f]\{12\}, команда и навыки agent-queue agent-queue-start установлены$" <<<"$OUT"
 
+echo "# an automation of an earlier kit version (#54): doctor names it and the command; update-automations updates it, never its switch"
+U="$T/shop-u"
+fresh_project "$U" acme/shop-u
+mkdir -p "$U/docker"
+cp "$KIT_ROOT/reference/test-result.sh" "$U/docker/test-result.sh"
+init_in "$U"
+COORD_U="$(auto "shop-u: очередь агентов" '.[0].id')" DRIVER_U="$(auto "shop-u: автопилот" '.[0].id')"
+same "true true" "$(auto "shop-u: очередь агентов" '.[0].enabled') $(auto "shop-u: автопилот" '.[0].enabled')" "setup: init made both automations, enabled"
+# The coordinators' automation as a kit version before v10 made it, and disabled by the owner; the driver's with
+# another schedule, enabled.
+jq --arg id "$COORD_U" --arg old "$PROMPT_OLD" --arg d "$DRIVER_U" '.result.automations |= map(if .id == $id then .prompt = $old | .enabled = false
+    elif .id == $d then .rrule = "*/10 * * * *" else . end)' "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+BEFORE_U="$(jq -c --arg id "$COORD_U" '.result.automations[] | select(.id == $id) | del(.prompt, .updatedAt)' "$FAKE/automations.json")"
+CODE=0
+OUT="$(cd "$U" && "$AQI" doctor 2>&1)" || CODE=$?
+check "doctor names the automation with the prompt of an earlier version and the command that updates it (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && grep -qxF "  !!   автоматизация «shop-u: очередь агентов»: выключена; промпт прежней версии кита (координатор с исполнителем и ревьюером) — обновить: (cd '"'"'$U'"'"' && agent-queue update-automations)" <<<"$OUT"'
+update_in() {
+    : >"$FAKE/orca.calls"
+    CODE=0
+    OUT="$(cd "$1" && "$AQI" update-automations 2>&1)" || CODE=$?
+}
+update_in "$U"
+same 0 "$CODE" "update-automations: exit 0 ($OUT)"
+same "2 0" "$(orca_calls edit) $(grep -c -- '--enabled\|--disabled' "$FAKE/orca.calls" || true)" \
+    "update-automations: one edit per automation that differs, never --enabled or --disabled"
+same "$PROMPT_COORD false" "$(auto "shop-u: очередь агентов" '.[0].prompt') $(auto "shop-u: очередь агентов" '.[0].enabled')" \
+    "… the agents' automation has the prompt of the template now, and is still disabled as the owner left it"
+same "*/30 * * * * true" "$(auto "shop-u: автопилот" '.[0].rrule') $(auto "shop-u: автопилот" '.[0].enabled')" \
+    "… the driver's has the template's schedule, and is still enabled"
+same "$BEFORE_U" "$(jq -c --arg id "$COORD_U" '.result.automations[] | select(.id == $id) | del(.prompt, .updatedAt)' "$FAKE/automations.json")" \
+    "… the agents' automation otherwise as it was: its id, name, schedule, precheck, workspace and switch"
+check "update-automations names what it changed and that the switch stayed" \
+    eval 'contains "$OUT" "orca       «shop-u: очередь агентов» — обновлена по шаблону (было: промпт прежней версии кита (координатор с исполнителем и ревьюером)); выключена, как и была" && contains "$OUT" "orca       «shop-u: автопилот» — обновлена по шаблону (было: расписание */10 * * * *, в шаблоне */30 * * * *); включена, как и была"'
+CODE=0
+OUT="$(cd "$U" && "$AQI" doctor 2>&1)" || CODE=$?
+check "doctor after the update: the agents' automation only «выключена», no update command (exit $CODE)" \
+    eval 'grep -qxF "  !!   автоматизация «shop-u: очередь агентов»: выключена" <<<"$OUT"'
+update_in "$U"
+check "update-automations again: nothing to do, no edit (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(orca_calls edit)" = 0 ] && contains "$OUT" "«shop-u: очередь агентов» — уже по шаблону (выключена)" && contains "$OUT" "«shop-u: автопилот» — уже по шаблону (включена)"'
+# An enabled one stays enabled; a failing edit is named, exit 1; a missing one is init's.
+jq --arg id "$COORD_U" --arg old "$PROMPT_OLD" '.result.automations |= map(if .id == $id then .prompt = $old | .enabled = true else . end)' \
+    "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+echo "Orca is busy" >"$FAKE/orca-edit-fail"
+update_in "$U"
+rm "$FAKE/orca-edit-fail"
+check "update-automations with a failing edit: exit 1, named, the automation unchanged (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "«shop-u: очередь агентов» — не обновлена: Orca is busy" && [ "$(auto "shop-u: очередь агентов" ".[0].prompt")" = "$PROMPT_OLD" ]'
+update_in "$U"
+same "0 $PROMPT_COORD true" "$CODE $(auto "shop-u: очередь агентов" '.[0].prompt') $(auto "shop-u: очередь агентов" '.[0].enabled')" \
+    "update-automations of an enabled one: the new prompt, still enabled"
+jq --arg d "$DRIVER_U" '.result.automations |= map(select(.id != $d))' "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+update_in "$U"
+check "update-automations without the driver's automation: exit 1, init named, nothing created (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "«shop-u: автопилот» — нет в Orca: её создаёт agent-queue init" && [ "$(orca_calls create)" = 0 ]'
+touch "$FAKE/orca-down"
+update_in "$U"
+rm "$FAKE/orca-down"
+check "update-automations with Orca down: exit 1, nothing edited (exit $CODE)" eval '[ "$CODE" = 1 ] && [ "$(orca_calls edit)" = 0 ]'
+CODE=0
+(cd "$U" && "$AQI" update-automations extra) >/dev/null 2>&1 || CODE=$?
+same 1 "$CODE" "update-automations with an argument: the usage, exit 1"
+
 echo "# the start skill: doctor names a missing or wrong link, install puts it back, a non-link is refused"
 START="$HOME/.claude/skills/agent-queue-start"
 rm "$START"
@@ -995,7 +1088,7 @@ OUT="$(PATH="$T/m" "$AQI" install 2>&1)" || CODE=$?
 MISSING="$(sed -n '/^Не хватает:$/,$p' <<<"$OUT")"
 same "0 5" "$CODE $(wc -l <<<"$MISSING")" "install on a machine that lacks four things: exit 0 all the same, «Не хватает:» and four lines ($MISSING)"
 for want in "  notify-send — нет в PATH, нужен для: сторож (agent-queue watchdog)" \
-    "  claude — нет в PATH, нужен для: координаторы и исполнители очереди (их запускает Orca)" \
+    "  claude — нет в PATH, нужен для: агенты задач очереди (их запускает Orca)" \
     "  gh auth status — gh не вошёл в GitHub (или GitHub не ответил): gh auth login" \
     "  Orca — недоступна (orca status): запустите приложение Orca"; do
     check "install names «${want#  }»" grep -qxF -- "$want" <<<"$MISSING"

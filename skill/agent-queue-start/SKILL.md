@@ -1,6 +1,6 @@
 ---
 name: agent-queue-start
-description: "MVP start of a new project of the agent queue (agent-queue-kit), in Orca: asks the owner block by block, writes the specification (ТЗ, screens in words), after its «утверждаю» the design (a board page docs/mvp/maket/index.html) and the plan — files in docs/mvp/ on the branch mvp/spec in its own worktree; has Codex review every version and shows the owner the reviewed one as an Orca artifact; after «утверждаю» to the design and «да» to the launch question (the owner is needed five times in all) puts the plan into the queue with `agent-queue enqueue-plan`, with the autopilot or without. Use when the owner runs /agent-queue-start or asks to start a project's MVP, write its ТЗ and design, or launch it without stops — in a Claude session in Orca, in the main checkout of a project with .agent-queue/config.json. Not for coordinators, workers or reviewers, not for a project with an open «MVP» issue, and not for changes to an MVP already started (those are tasks of that MVP)."
+description: "MVP start of a new project of the agent queue (agent-queue-kit), in Orca: asks the owner block by block, writes the specification (ТЗ, screens in words), after its «утверждаю» the design (a board page docs/mvp/maket/index.html) and the plan — files in docs/mvp/ on the branch mvp/spec in its own worktree; has Codex review every version and shows the owner the reviewed one as an Orca artifact; after «утверждаю» to the design and «да» to the launch question (the owner is needed five times in all) puts the plan into the queue with `agent-queue enqueue-plan`, with the autopilot or without. Use when the owner runs /agent-queue-start or asks to start a project's MVP, write its ТЗ and design, or launch it without stops — in a Claude session in Orca, in the main checkout of a project with .agent-queue/config.json. Not for the agents of queue tasks, not for a project with an open «MVP» issue, and not for changes to an MVP already started (those are tasks of that MVP)."
 ---
 
 # Agent queue: start of an MVP
@@ -149,7 +149,7 @@ The owner answers in the chat: an Orca artifact takes no comments from here. Eve
 
 ## 5. The design
 
-Only after «ТЗ: утверждаю»: the screens of «Экраны» drawn on one board page, as on a Figma board — `docs/mvp/maket/index.html`, the only file of `maket/`. The page is what Codex reviews, what the owner is shown (an Orca HTML artifact) and approves, and what the plan, the implementers, the task reviews and the acceptance of the MVP read.
+Only after «ТЗ: утверждаю»: the screens of «Экраны» drawn on one board page, as on a Figma board — `docs/mvp/maket/index.html`, the only file of `maket/`. The page is what Codex reviews, what the owner is shown (an Orca HTML artifact) and approves, and what the plan, the agents of its tasks and the acceptance of the MVP read.
 
 - `maket/` holds `index.html` only: the files of an earlier mock-up there go first (`git -C "$W" rm -rq --ignore-unmatch -- docs/mvp/maket`).
 - Self-contained: CSS, scripts and pictures inside the page (drawings as inline SVG or CSS, no embedded photos) — Orca publishes the one file, and a relative link of it loads nothing. Anything external only over https from the font and CDN hosts of the design (fonts.googleapis.com, fonts.gstatic.com, cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com, cdn.tailwindcss.com, code.jquery.com), never another host: the review's browser lets the page load anything, so this list is the board's own rule, and a frame that does not load is a finding.
@@ -176,7 +176,7 @@ A later change of `tz.md` needs «ТЗ: утверждаю» again (step 4), and
 
 Two files with the same tasks: the plan file `$R/plan.json` for `enqueue-plan` (the format: `docs/autopilot.md` of the kit, «Файл плана»; never in the repository) and `docs/mvp/plan.md` from the template, every task with all its fields as in the plan file. Change them together, always.
 
-- A task is one PR that one implementer does in one go and Codex reviews at once: split anything bigger.
+- A task is one PR that one agent does in one go, checked by its full tests and its self-check against its `acceptance`: split anything bigger.
 - `what` holds everything the task needs from the ТЗ and the design — screens, fields, rules, texts, errors — not «см. ТЗ»; it names the functions (`Ф<n>`) and the screens as frames of the design: `maket/index.html` and the title of the frame. `acceptance`: the checks, «Тест: …» each. `packages`: the packages the task installs, by the project's package managers. `depends_on`, `stage`.
 - The interface technology, when the ТЗ names it (step 2): the `what` of every task with screens names it as the owner decided — what its screens and their parts are built on, and what of the installed package stays or goes when the owner said so —, never leaves it to the implementer; «Сводка» of `plan.md` names it too. A fork of it the owner has not decided is asked first (step 2), never written into the plan as the session's own choice.
 - The texts have no line «Зависит от #N» or «MVP: #N» and nothing has `<!-- agent-queue:`: the command writes them and refuses a plan with them. `data_rule` holds here too.
@@ -264,7 +264,7 @@ First show the plan: the showing of step 4 with `<file>` `plan.md`, a Markdown a
    - Exit 4 or 1: nothing is enqueued — the autopilot is not launched without its driver. Tell the owner what is wrong — `missing`: `init` did not create it — its output says why (its line about «<project>: автопилот», or its error); `disabled`: only the owner turns it on, `init` never does (above); exit 1: Orca's error — and keep `W`: the start continues from here (step 2). Once the owner has fixed it, run this item again. When the owner answers «В обычную очередь» instead: that answer verbatim into `decisions.md`, commit and `<SHA>` as in item 1, the push of item 3, then item 6 without `--autopilot`.
 5. «Да» only, when the stand check passed (exit 0 above) and the config has no `autopilot.app`: in `$M`, `"$Q" autopilot stand save "$R/stand.json"` — under the merge lock it writes that stand as `autopilot.app` into `.agent-queue/config.json` of the main checkout, commits the config alone and pushes it to `<base>`; only the stand of the last check, and only when it passed; only from a main checkout on `<base>`, clean and at `origin/<base>`.
    - Exit 0: written, committed and pushed (`commit`).
-   - Exit 2: a coordinator holds the merge lock — run it again in a minute.
+   - Exit 2: an agent of the queue holds the merge lock — run it again in a minute.
    - Exit 4 (refused, nothing written; the reason on stderr) or 1 (an error: the change undone — or, said first, the reset failed too and the main checkout needs the owner): tell the owner and give the key as text to add by hand — `"autopilot": {"app": …}` with the content of `$R/stand.json`. The launch goes on either way: without the key the driver blocks the «MVP» issue at the acceptance until the owner adds it.
 6. In `$M`: `"$Q" enqueue-plan --autopilot "$R/plan.json"` for «Да», `"$Q" enqueue-plan "$R/plan.json"` for «В обычную очередь».
    - Exit 0: the JSON names the «MVP» issue (`mvp`) and the tasks — give the owner `https://github.com/<repo>/issues/<mvp>` and the number of tasks created.
@@ -274,7 +274,7 @@ First show the plan: the showing of step 4 with `<file>` `plan.md`, a Markdown a
 
 «Нет»: nothing is enqueued or pushed. The answer into `decisions.md`, commit, the links taken down (item 2), then `git -C "$M" worktree remove "$W"`; the branch `mvp/spec` keeps every round. Tell the owner: `/agent-queue-start` continues from it (the showings are shared anew), `git branch -D mvp/spec` drops it.
 
-After the launch the implementers, the task reviews and the acceptance read `docs/mvp/` from their worktrees, once `mvp-docs` is merged. A change of the ТЗ after the start is a task of the same MVP (`agent-queue enqueue-plan --mvp <E>`), never a new start.
+After the launch the agents of the tasks and the acceptance read `docs/mvp/` from their worktrees, once `mvp-docs` is merged. A change of the ТЗ after the start is a task of the same MVP (`agent-queue enqueue-plan --mvp <E>`), never a new start.
 
 ## 8. The line for task-rules.md
 
@@ -284,7 +284,7 @@ After a launch, offer the line for `.agent-queue/task-rules.md` as text:
 - MVP: ТЗ — docs/mvp/tz.md, план — docs/mvp/plan.md, макет — docs/mvp/maket/, решения владельца — docs/mvp/decisions.md. Задача со строкой «MVP: #<E>» читает их перед работой.
 ```
 
-AskUserQuestion: «Записать эту строку в .agent-queue/task-rules.md?» — «Да: записать, закоммитить и запушить в <base>» or «Нет: добавлю сам». Only on «Да», in one Bash call, under the merge lock, so that no coordinator updates the main checkout meanwhile. Every read of the checkout is checked on its own exit code before anything is compared: a failing git is an error, never a clean checkout or a matching commit, and nothing is written after it.
+AskUserQuestion: «Записать эту строку в .agent-queue/task-rules.md?» — «Да: записать, закоммитить и запушить в <base>» or «Нет: добавлю сам». Only on «Да», in one Bash call, under the merge lock, so that no agent of the queue updates the main checkout meanwhile. Every read of the checkout is checked on its own exit code before anything is compared: a failing git is an error, never a clean checkout or a matching commit, and nothing is written after it.
 
 ```bash
 M="<main checkout>"; Q="$HOME/.local/bin/agent-queue"; B="<base>"; F=.agent-queue/task-rules.md
@@ -313,7 +313,7 @@ exit "$status"
 - `status=0`: written, committed and pushed.
 - `status=2`: checked, and the main checkout is not on `<base>`, not clean, not at `origin/<base>`, or `task-rules.md` is not a file of `<base>` — nothing written: give the owner the line to add by hand.
 - `status=1`: an error, its reason on stderr — git failed while the checkout was read (nothing written), the write, commit or push failed (the change undone: the checkout is back at the checked commit), or `merge-lock release` failed. Tell the owner the error and give the line as text. When the reset failed too, say so first: the main checkout holds a change or a commit no one pushed, and only the owner resolves it.
-- No `status=` line: `merge-lock acquire` did not take the lock — exit 2, a coordinator is merging: run the block again in a minute; exit 1, an error: tell the owner and give the line.
+- No `status=` line: `merge-lock acquire` did not take the lock — exit 2, an agent of the queue is merging: run the block again in a minute; exit 1, an error: tell the owner and give the line.
 
 Every other file of `.agent-queue/` stays the owner's.
 

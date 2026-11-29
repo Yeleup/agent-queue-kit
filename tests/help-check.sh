@@ -8,7 +8,10 @@
 # the holds of the limits of an MVP, of enqueue-plan the limit total, of review-doc each of its
 # options (--dir too) and Orca's browser it views mock-ups in (no npx, python3 or headless browser any more), of
 # review-app its options, the stand, Orca's browser and its codes, of autopilot the subcommands of the acceptance, the
-# check of the driver's automation (automation --check) and the stand check of the start skill (stand check|save); the help of each queue command names its synopsis from the header of lib/queue.sh word for word,
+# check of the driver's automation (automation --check) and the stand check of the start skill (stand check|save), of
+# self-check the points and the picture in force and its section of the PR body, of merge the self-check instead of a
+# review file, of doctor and update-automations the update of an automation that keeps its switch (#54); the help of
+# each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
 # print that fails (with status 3 as well) — is an error, exit 1 (2 for has-work), never the command itself; help and an
@@ -111,7 +114,7 @@ mapfile -t QUEUE_COMMANDS < <(sed -n '/^    setup-labels | enqueue/,/)$/p' "$AQ"
 mapfile -t COMMANDS < <(sed -n '/^case "\$COMMAND" in$/,/^esac$/p' "$AQ" | sed -z 's/\\\n */ /g' \
     | sed -nE 's/^    ([^ ][^)]*)\).*$/\1/p' | tr '|' '\n' | tr -d " '" | sed '/^$/d' | grep -vxE 'help|-h|--help|\*')
 missing=""
-for cmd in "${QUEUE_COMMANDS[@]}" watchdog install init doctor rules review-doc review-app config version; do
+for cmd in "${QUEUE_COMMANDS[@]}" watchdog install init update-automations doctor rules review-doc review-app config version; do
     contains " ${COMMANDS[*]} " " $cmd " || missing+=" $cmd"
 done
 check "the commands of bin/agent-queue are read (${#QUEUE_COMMANDS[@]} of the queue, ${#COMMANDS[@]} in all)${missing:+, missing:$missing}" \
@@ -199,7 +202,9 @@ help_is merge-lock merge-lock acquire someone 60 -h
 help_is merge-lock merge-lock release someone --help
 help_is review-check review-check "$T/review.json" "$SHA" --help
 help_is test-result test-result "$SHA" -h
-help_is merge merge someone 5 "$SHA" "$T/review.json" "$T/body.md" --help
+help_is self-check self-check 5 --help
+help_is self-check self-check 5 "$T/body.md" -h
+help_is merge merge someone 5 "$SHA" "$T/self-check.json" "$T/body.md" --help
 help_is sync-main sync-main someone --help
 help_is after-merge-done after-merge-done someone "$SHA" --failed 1 --help
 help_is doctor doctor --all --help
@@ -238,6 +243,8 @@ echo "# a repository without a config (init's place) and outside any git checkou
 cd "$FRESH"
 help_is init init --help
 help_is init init -h
+help_is update-automations update-automations --help
+help_is update-automations update-automations -h
 cd "$T/elsewhere"
 for cmd in "${COMMANDS[@]}"; do
     help_is "$cmd" "$cmd" --help
@@ -306,8 +313,22 @@ for want in --mvp --autopilot agent:mvp agent:autopilot "MVP: #E" "Зависи�
     check "the help of enqueue-plan names «$want»" contains "${HELP[enqueue-plan]}" "$want"
 done
 
+echo "# the help of self-check, merge, doctor and update-automations: one agent, merged by its tests and self-check (#54)"
+for want in "agent-queue self-check <issue> [<file>]" "«Готово, когда»" "«Критерии приёмки»" "«без картины» / «без макета»" \
+    "met: true и evidence" "«Самопроверка»" "Код 0; 4 — у задачи нет пунктов" "нет полного зелёного прогона этого"; do
+    check "the help of self-check names «$want»" contains "${HELP[self-check]}" "$want"
+done
+for want in "<self-check file>" "agent-queue self-check" "check self-check" "сверка с действующим разделом картины"; do
+    check "the help of merge names «$want»" contains "${HELP[merge]}" "$want"
+done
+check "the help of merge no longer names a review file" not contains "${HELP[merge]}" "review"
+check "the help of doctor names the command that updates an automation" contains "${HELP[doctor]}" "agent-queue update-automations"
+for want in "без --enabled и --disabled" "включена ли автоматизация, остаётся как было" "промпт" "создаёт agent-queue init, а не эта команда"; do
+    check "the help of update-automations names «$want»" contains "${HELP[update-automations]}" "$want"
+done
+
 echo "# the help of install names both skills it links"
-for want in "skills/agent-queue (координатор)" "skills/agent-queue-start (старт MVP нового проекта)"; do
+for want in "skills/agent-queue (агент задачи)" "skills/agent-queue-start (старт MVP нового проекта)"; do
     check "the help of install names «$want»" contains "${HELP[install]}" "$want"
 done
 

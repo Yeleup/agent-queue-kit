@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Check of review-check, test-result and merge (satu-plus #317 and #323, carried over into the kit), on throw-away
-# repositories only: a failing git in merge (the commit check of verify_merged, the base check of an open PR) is an
-# error of the command (exit 1, nothing on stdout), not bad-merge or a refusal; a fake `git` first in PATH (fail_git)
-# fails the one targeted invocation; «origin/<base> does not contain the tested SHA» only after a complete read of its
-# history. Kit additions: the refusal `config` (.agent-queue/ changed by the branch) and rebase_ignore.
+# Check of review-check, test-result, self-check and merge (satu-plus #317 and #323, carried over into the kit), on
+# throw-away repositories only: a failing git in merge (the commit check of verify_merged, the base check of an open PR)
+# is an error of the command (exit 1, nothing on stdout), not bad-merge or a refusal; a fake `git` first in PATH
+# (fail_git) fails the one targeted invocation; «origin/<base> does not contain the tested SHA» only after a complete
+# read of its history. Kit additions: the refusal `config` (.agent-queue/ changed by the branch); rule v10 (#54): merge
+# takes the agent's self-check instead of a review file — the points of the task now («Готово, когда», for a task of an
+# MVP plan «Критерии приёмки»), each met and with evidence, at the tested SHA (an old SHA after a rebase refused), the
+# comparison with exactly the approved picture in force (another publication, another section or other screens of the
+# same one refused; a picture cancelled by «без картины» needs none), the same list in the section «Самопроверка» of
+# the PR body (a difference refused) — and `self-check` itself: the points of a task, a task without any (exit 4), the
+# check of a file and the section of the PR body in the format the owner approved.
 #
 #   bash tests/merge-check.sh                  base branch master, tests.full «make test-worktree» (satu-plus)
 #   CHECK_BASE=main bash tests/merge-check.sh  base branch main, tests.full «make test»
@@ -77,6 +83,7 @@ FAILED=0
 ok() { PASSED=$((PASSED + 1)); printf 'ok   %s\n' "$*"; }
 bad() { FAILED=$((FAILED + 1)); printf 'FAIL %s\n' "$*"; }
 not() { ! "$@"; }
+contains() { [[ "$1" == *"$2"* ]]; }
 quiet() { "$@" >/dev/null; }
 # check <name> <condition...>: the condition is a command.
 check() {
@@ -86,7 +93,9 @@ check() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Fake gh. State in $FAKE_GH_DIR: pr.json (one PR of the branch), issue.state, calls.log, comments.log;
+# Fake gh. State in $FAKE_GH_DIR: pr.json (one PR of the branch), issue.state, issue-body.md and issue-comments.json (the
+# thread `issue view` shows: the body and the comments, {author: {login}, body} each, the issue's author «owner»),
+# calls.log, comments.log;
 # FAKE_GH_AUTOCLOSE=1 closes the issue on merge (as `Closes #N` does), FAKE_GH_FAIL=<subcommand> fails it with exit 4,
 # FAKE_GH_PUSH_AFTER_MERGE=1 pushes an untested commit onto the branch right after the merge (someone kept working),
 # FAKE_GH_RETARGET=<subcommand> changes the PR's base to develop just before that subcommand acts (someone retargets
@@ -120,6 +129,8 @@ if [ -n "${FAKE_GH_RETARGET:-}" ] && [ "$sub" = "$FAKE_GH_RETARGET" ]; then
 fi
 out() { if [ -n "$jq_expr" ]; then jq -r "$jq_expr"; else cat; fi; }
 opt() { local i; for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[$i]}" != "$1" ] || { echo "${args[$((i + 1))]}"; return 0; }; done; return 1; }
+# FAKE_GH_FAIL_STATE=1: `issue view --json state` (merge's wait for `Closes #N`) fails with exit 4, the thread reads on.
+if [ -n "${FAKE_GH_FAIL_STATE:-}" ] && [ "$sub" = "issue view" ] && [ "$(opt --json || true)" = state ]; then echo "fake gh: issue view failed" >&2; exit 4; fi
 # The PR with headRefOid from the bare origin while it is open (GitHub follows the branch), frozen once merged.
 pr() {
     local head
@@ -157,7 +168,8 @@ case "$sub" in
             echo "$late" >"$S/late.sha"
         fi
         ;;
-    "issue view") jq -nc --arg state "$(cat "$S/issue.state")" '{state: $state}' | out ;;
+    "issue view") jq -nc --arg state "$(cat "$S/issue.state")" --rawfile body "$S/issue-body.md" --slurpfile comments "$S/issue-comments.json" \
+        '{state: $state, author: {login: "owner"}, body: $body, comments: $comments[0]}' | out ;;
     "issue close") echo CLOSED >"$S/issue.state"; opt --comment >>"$S/comments.log" ;;
     *) echo "fake gh: unsupported: ${args[*]}" >&2; exit 2 ;;
 esac
@@ -170,6 +182,25 @@ chmod +x "$T/bin/gh"
 # app.txt line 15 and adds a changelog entry. Sets W, C, R, M0, B (the branch commit). PR #7 is an open draft.
 N=42
 BR=agent/issue-42
+# The task #42 as its author wrote it: its points (rule v8: every task has «Готово, когда»).
+TASK_BODY='## Запрос пользователя
+
+> Поменять строку 15 и записать это в журнал.
+
+## Готово, когда
+
+- Строка 15 изменена веткой задачи
+- В журнале изменений есть запись задачи 42 (тест)
+
+## Не делаем
+
+- Другие строки
+'
+# A picture section of a task (invented link and id), as the entry rule v8 writes it.
+picture_section() {
+    printf '## %s\n\nУтверждена владельцем.\n\n- Ссылка: https://share.example.invalid/a/%s\n- id: %s\n- Срок: 2027-01-01T00:00:00.000Z\n- Показывает для этой задачи: %s\n' \
+        "${4:-Утверждённая картина}" "$1" "$1" "$2${3:+ $3}"
+}
 OWNER_ID="orca:me"
 world=0
 new_world() {
@@ -208,7 +239,9 @@ new_world() {
     : >"$W/gh/calls.log"
     : >"$W/gh/comments.log"
     printf '## Зачем\n\nПроверка.\n\nCloses #%s\n' "$N" >"$W/body.md"
-    unset FAKE_GH_AUTOCLOSE FAKE_GH_FAIL FAKE_GH_PUSH_AFTER_MERGE FAKE_GH_RETARGET FAKE_GH_STEAL_AT FAKE_GH_SYNC_AT FAKE_GH_STEAL_MERGED FAKE_GH_SYNC_MERGED
+    printf '%s' "$TASK_BODY" >"$W/gh/issue-body.md"
+    echo '[]' >"$W/gh/issue-comments.json"
+    unset FAKE_GH_AUTOCLOSE FAKE_GH_FAIL FAKE_GH_FAIL_STATE FAKE_GH_PUSH_AFTER_MERGE FAKE_GH_RETARGET FAKE_GH_STEAL_AT FAKE_GH_SYNC_AT FAKE_GH_STEAL_MERGED FAKE_GH_SYNC_MERGED
     export FAKE_LOCK="$W/clone/.git/agent-merge.lock" FAKE_SYNC="$AGENT_QUEUE_CACHE_DIR/last-sync.json"
     rm -f "$AGENT_QUEUE_CACHE_DIR/last-sync.json"
     rm -f "$T/bin/jq" "$T/bin/git" "$GIT_FAIL_LOG"
@@ -223,6 +256,35 @@ lock() {
 review() {
     jq -n --argjson issue "$N" --arg verdict "$2" --arg sha "$3" --argjson findings "${4:-[]}" --argjson extra "${5:-{\}}" \
         '{issue: $issue, round: 1, reviewed_sha: $sha, verdict: $verdict, findings: $findings, tests: "see the result file"} + $extra' >"$1"
+}
+
+# comment <body>: a comment of the issue's author in the thread `issue view` shows (after the earlier ones).
+comment() {
+    jq --arg b "$1" --arg who "${2:-owner}" '. + [{author: {login: $who}, body: $b}]' "$W/gh/issue-comments.json" >"$W/gh/c.tmp" \
+        && mv "$W/gh/c.tmp" "$W/gh/issue-comments.json"
+}
+# self_check <args...>: run `agent-queue self-check` in the clone; sets OUT, ERR, CODE.
+self_check() {
+    CODE=0
+    OUT="$(cd "$C" && bash "$AQ" self-check "$@" 2>"$W/err")" || CODE=$?
+    ERR="$(cat "$W/err")"
+}
+# selfcheck <file> <sha> [jq filter]: the agent's self-check of #42 at <sha>: the points `self-check 42` prints for the
+# task now, each met with evidence, the comparison with the picture in force when there is one; the filter changes it.
+selfcheck() {
+    local code=0
+    (cd "$C" && bash "$AQ" self-check "$N") >"$1.points" 2>"$W/err" || code=$?
+    [ "$code" = 0 ] || { bad "setup: self-check $N printed no points (exit $code): $(cat "$W/err")"; return 0; }
+    jq --arg sha "$2" '.sha = $sha | .points |= map(.met = true | .evidence = "тест AppTest::line_15")
+        | if .picture == null then . else .picture.met = true | .picture.evidence = "просмотр: экран и состояния как на картине" end' \
+        "$1.points" | jq "${3:-.}" >"$1"
+}
+# pr_body <self-check file>: $W/body.md with the section «Самопроверка» `self-check 42 <file>` prints for it.
+pr_body() {
+    local code=0 section
+    section="$(cd "$C" && bash "$AQ" self-check "$N" "$1" 2>"$W/err")" || code=$?
+    [ "$code" = 0 ] || { bad "setup: self-check $N $1 did not pass (exit $code): $(cat "$W/err")"; return 0; }
+    printf '## Зачем\n\nПроверка.\n\n%s\n\nCloses #%s\n' "$section" "$N" >"$W/body.md"
 }
 
 # record <sha> <test_args> <php exit> [dirty]: one make test-worktree run of <sha> through the real writer
@@ -387,50 +449,152 @@ rm -f "$T/bin/jq"
 check "test-result: a failing jq is an error (exit $CODE), not «no run»" [ "$CODE" = 1 -a -z "$OUT" ]
 
 # ---------------------------------------------------------------------------------------------------------------------
+echo "== self-check: the points of the task and the check of a self-check file (#54)"
+new_world
+self_check "$N"
+check "self-check <issue>: exit 0, the points of «Готово, когда» in order, nothing met yet, no picture (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.issue, .sha, .section, [.points[].text], [.points[].met], .picture]" <<<"$OUT")" = "[42,null,\"Готово, когда\",[\"Строка 15 изменена веткой задачи\",\"В журнале изменений есть запись задачи 42 (тест)\"],[null,null],null]" ]'
+check "self-check <issue>: the points come from the thread of the issue (gh issue view with author, body and comments)" \
+    grep -q "^issue view $N -R acme/shop --json author,body,comments" "$W/gh/calls.log"
+# A task of an MVP plan: its points are «Критерии приёмки» (enqueue-plan writes them from `acceptance`).
+printf '<!-- agent-queue:mvp-task mvp=5 key=a stage=1 -->\nMVP: #5\n\n## Что сделать\n\nФорма.\n\n## Критерии приёмки\n\n- Тест: форма сохраняет имя\n- Тест: пустое имя —\n  ошибка под полем\n\n## Пакеты\n\nНовых пакетов задача не ставит.\n' >"$W/gh/issue-body.md"
+self_check "$N"
+check "self-check of a task of an MVP plan: «Критерии приёмки», a point over two lines joined (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.section, [.points[].text]]" <<<"$OUT")" = "[\"Критерии приёмки\",[\"Тест: форма сохраняет имя\",\"Тест: пустое имя — ошибка под полем\"]]" ]'
+# A task with neither section stops before any work: exit 4, nothing on stdout.
+printf '## Запрос пользователя\n\n> Поменять строку 15.\n\n## Не делаем\n\n- Другие строки\n' >"$W/gh/issue-body.md"
+self_check "$N"
+check "self-check of a task without «Готово, когда» and «Критерии приёмки»: exit 4, nothing on stdout, the owner asked to add one (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$OUT" ] && contains "$ERR" "has no points to check" && contains "$ERR" "nothing of the task is done before that"'
+printf '## Готово, когда\n\nПока без пунктов.\n' >"$W/gh/issue-body.md"
+self_check "$N"
+check "self-check of a task whose «Готово, когда» has no list: exit 4 (exit $CODE)" [ "$CODE" = 4 -a -z "$OUT" ]
+# The owner adds the points in a comment; a comment of someone else and a 🤖 comment count for nothing.
+comment "$(printf '## Готово, когда\n\n- Пункт чужого\n')" stranger
+comment "$(printf '🤖 Цитата:\n\n## Готово, когда\n\n- Пункт агента\n')"
+self_check "$N"
+check "a «Готово, когда» of another author or of a 🤖 comment is no point (exit $CODE)" [ "$CODE" = 4 ]
+comment "$(printf 'Добавил пункты.\n\n## Готово, когда\n\n1. Первый пункт\n2. [x] Второй пункт\n\nПримечание после списка.\n')"
+self_check "$N"
+check "the owner's comment with «Готово, когда»: its numbered points, a checkbox dropped, the paragraph after the list not a point (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.points[].text]" <<<"$OUT")" = "[\"Первый пункт\",\"Второй пункт\"]" ]'
+self_check abc
+check "self-check of a bad issue number: an error (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" ]
+
+# The file: checked against the task now and the recorded run of its SHA; the section of the PR body printed.
+new_world
+selfcheck "$W/sc.json" "$B"
+self_check "$N" "$W/sc.json"
+check "self-check <issue> <file> without a full green run of its SHA: exit 4, the run named (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$OUT" ] && contains "$ERR" "no full green make test" && contains "$ERR" "the self-check comes after the full tests of the same commit"'
+record "$B" --compact 0
+self_check "$N" "$W/sc.json"
+WANT_SECTION="$(printf '## Самопроверка\n\n```text\nЗадача #42, коммит %s, пункты «Готово, когда»: 2 из 2\n✓ Строка 15 изменена веткой задачи\n  тест AppTest::line_15\n✓ В журнале изменений есть запись задачи 42 (тест)\n  тест AppTest::line_15\n\nПолный прогон: js: tests 2, pass 2, fail 0; php: Tests: 3 passed (5 assertions) на %s\n```' "${B:0:7}" "${B:0:7}")"
+check "self-check <issue> <file>: exit 0 and the section «Самопроверка» in the approved format — the task, the commit, k of k points, each «✓ point» with how it was checked, the full run (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$WANT_SECTION" ]'
+[ "$OUT" = "$WANT_SECTION" ] || printf '    got:\n%s\n    want:\n%s\n' "$OUT" "$WANT_SECTION"
+jq '.points[0].met = false | .points[0].evidence = "не получилось"' "$W/sc.json" >"$W/sc2.json"
+self_check "$N" "$W/sc2.json"
+check "a point not met: exit 4, the point named — the agent blocks the task with a question (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$OUT" ] && contains "$ERR" "points[0]: not met (met must be true) — a point not met or not checkable blocks the task"'
+jq '.points[1].evidence = ""' "$W/sc.json" >"$W/sc2.json"
+self_check "$N" "$W/sc2.json"
+check "a point without evidence: exit 4 (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "points[1]: no evidence"'
+jq '.sha = "abc"' "$W/sc.json" >"$W/sc2.json"
+self_check "$N" "$W/sc2.json"
+check "a short SHA: exit 4 (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "sha: the full 40-hex SHA"'
+self_check "$N" "$W/missing.json"
+check "a self-check file that does not exist: an error (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" ]
+fail_jq "$W/sc.json"
+self_check "$N" "$W/sc.json"
+rm -f "$T/bin/jq"
+check "a failing jq on the file: an error (exit $CODE), not «invalid»" [ "$CODE" = 1 -a -z "$OUT" ]
+export FAKE_GH_FAIL="issue view"
+self_check "$N"
+unset FAKE_GH_FAIL
+check "a failing gh: an error (exit $CODE), never «no points»" [ "$CODE" = 1 -a -z "$OUT" ]
+
+# ---------------------------------------------------------------------------------------------------------------------
 echo "== merge: refusals"
 # Every refusal world is the success setup of the fast path with one thing wrong.
 ready_world() {
     new_world
     lock "$OWNER_ID"
-    review "$W/review.json" approve "$B"
     record "$B" --compact 0
+    selfcheck "$W/self-check.json" "$B"
+    pr_body "$W/self-check.json"
 }
 
 ready_world; lock ""
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "lock is free" lock "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "lock is free" lock "$M0"
 ready_world; lock "orca:other"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "lock held by another coordinator" lock "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "lock held by another coordinator" lock "$M0"
 check "merge: a foreign lock stays as it is" [ "$(cat "$C/.git/agent-merge.lock")" = orca:other ]
 
 ready_world
-merge "$OWNER_ID" "$N" "$M0" "$W/review.json" "$W/body.md"; expect_refused "tested SHA is not origin/<branch>" branch "$M0"
+merge "$OWNER_ID" "$N" "$M0" "$W/self-check.json" "$W/body.md"; expect_refused "tested SHA is not origin/<branch>" branch "$M0"
 
 ready_world
 (cd "$W/seed" && git checkout -q "$BASE" && echo more >>other.txt && git commit -qam M1 && git push -q origin "$BASE")
 M1="$(origin_master)"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "outdated base" base "$M1"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "outdated base" base "$M1"
 
+# The self-check (rule v10, #54): of this task at the tested SHA, every point of the task now met and with evidence, the
+# same list in the PR body.
+ready_world; rm -f "$W/self-check.json"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "no self-check file" self-check "$M0"
+check "merge: no review file is asked for (#54)" not grep -q 'review' <<<"$(field .reason)"
+ready_world; selfcheck "$W/self-check.json" "$B" '.issue = 43'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a self-check of another issue" self-check "$M0"
+ready_world; selfcheck "$W/self-check.json" "$B" '.points[1].met = false'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point not met" self-check "$M0"
+check "merge: the refusal names the point not met ($(field .reason))" grep -q 'points\[1\]: not met' <<<"$(field .reason)"
+ready_world; selfcheck "$W/self-check.json" "$B" 'del(.points[1])'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point of the task left out" self-check "$M0"
+ready_world; selfcheck "$W/self-check.json" "$B" '.points[0].text = "Строка 15 изменена"'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point reworded" self-check "$M0"
+ready_world; selfcheck "$W/self-check.json" "$B" '.points |= reverse'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the points in another order" self-check "$M0"
+ready_world; selfcheck "$W/self-check.json" "$B" '.points[0].evidence = "  "'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point without evidence" self-check "$M0"
+ready_world; selfcheck "$W/self-check.json" "$B" '.points += [{text: "Лишний пункт", met: true, evidence: "тест X"}]'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point the task does not have" self-check "$M0"
+ready_world; selfcheck "$W/self-check.json" "$B" '.section = "Критерии приёмки"'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "another section of the task" self-check "$M0"
+ready_world; printf '{"issue": 42, "sha":' >"$W/self-check.json"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a self-check file that is not JSON" self-check "$M0"
+# The owner changes the points after the self-check: the self-check is of the task as it was.
 ready_world
-review "$W/review.json" changes "$B" '[{"severity":"major","file":"app.txt","line":15,"summary":"bug"}]'
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "review says changes" review "$M0"
+sed -i 's/^- В журнале изменений есть запись задачи 42 (тест)$/&\n- Строка 16 не тронута/' "$W/gh/issue-body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point added to the task after the self-check" self-check "$M0"
 ready_world
-review "$W/review.json" approve "$B"; jq '.issue = 43' "$W/review.json" >"$W/r.tmp" && mv "$W/r.tmp" "$W/review.json"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "review of another issue" review "$M0"
-ready_world; rm -f "$W/review.json"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "no review.json" review "$M0"
+comment "$(printf 'Уточняю.\n\n## Готово, когда\n\n- Строка 15 изменена веткой задачи\n')"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a newer «Готово, когда» of the owner's comment replaces the body's" self-check "$M0"
+# The PR body holds the list of the file.
+ready_world; printf '## Зачем\n\nПроверка.\n\nCloses #%s\n' "$N" >"$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a PR body without the section «Самопроверка»" self-check "$M0"
+ready_world; sed -i 's/тест AppTest::line_15/тест AppTest::other/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the list in the PR body differs from the file (evidence)" self-check "$M0"
+check "merge: the refusal names the line that differs ($(field .reason))" grep -q 'тест AppTest::other' <<<"$(field .reason)"
+ready_world; sed -i '/^✓ В журнале/,+1d' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point missing from the list in the PR body" self-check "$M0"
+ready_world; awk '{ print } /^Closes/ { print "" }' "$W/body.md" >"$W/b.tmp"; grep -A 12 '^## Самопроверка' "$W/body.md" >>"$W/b.tmp"; mv "$W/b.tmp" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "two sections «Самопроверка» in the PR body" self-check "$M0"
+ready_world; sed -i 's/^✓ Строка 15/✗ Строка 15/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point marked not met in the PR body" self-check "$M0"
 
 ready_world; rm -rf "${RESULTS:?}/$B"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "no test result" tests "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "no test result" tests "$M0"
 ready_world; rm -rf "${RESULTS:?}/$B"; record "$B" "--compact --filter=Foo" 0
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "only a filtered run" tests "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "only a filtered run" tests "$M0"
 ready_world; rm -rf "${RESULTS:?}/$B"; record "$B" --compact 0 dirty
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "only a dirty run" tests "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "only a dirty run" tests "$M0"
 ready_world; rm -rf "${RESULTS:?}/$B"; record "$B" --compact 1
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "only a failed run" tests "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "only a failed run" tests "$M0"
 
 # rebase <master change> <branch change on top of the new master>: master gets commit M1 (the first command, run in
 # the seed on master), the branch is rebuilt on it as T (the second, on a branch from M1) and force-pushed; T has a
-# full green run, the review stays the one of B. Sets M1 and TS.
+# full green run, the self-check stays the one of B. Sets M1 and TS.
 rebase() {
     (cd "$W/seed" && git checkout -q "$BASE" && eval "$1" && git commit -qam M1 && git push -q origin "$BASE")
     M1="$(origin_master)"
@@ -438,28 +602,115 @@ rebase() {
     TS="$(git -C "$W/seed" rev-parse "$BR")"
     record "$TS" --compact 0
 }
+# After a rebase the self-check of the old SHA is refused, however the change looks: the full run and the self-check of
+# the new commit decide (there is no review of a conflict resolution any more).
+ready_world
+rebase "echo more >>other.txt" \
+    "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
+merge "$OWNER_ID" "$N" "$TS" "$W/self-check.json" "$W/body.md"; expect_refused "a clean rebase with the self-check of the old SHA" self-check "$M1"
+check "merge: the refusal says to run the tests and the self-check again ($(field .reason))" \
+    grep -q "is not the tested SHA $TS: after a new commit or a rebase run the full tests and the self-check again" <<<"$(field .reason)"
 ready_world
 rebase "echo more >>other.txt" \
     "sed -i 's/^line 15\$/line 15 changed differently/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_refused "rebase changed app.txt" rebase "$M1"
-ready_world
-rebase "echo more >>other.txt" \
-    "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt && echo extra >new.txt && git add new.txt"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_refused "rebase added a file" rebase "$M1"
+merge "$OWNER_ID" "$N" "$TS" "$W/self-check.json" "$W/body.md"; expect_refused "a rebase that changed app.txt, the self-check of the old SHA" self-check "$M1"
+selfcheck "$W/self-check.json" "$TS"
+merge "$OWNER_ID" "$N" "$TS" "$W/self-check.json" "$W/body.md"; expect_refused "the self-check of the new SHA, but the PR body lists the old commit" self-check "$M1"
 
 ready_world
 export FAKE_GH_FAIL="pr list"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 unset FAKE_GH_FAIL
 check "merge: a gh failure with gh's exit 4 exits 1, not «refused» (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 ]
 
-# Finding 6 of round 1 in merge: a failing jq on the review file is an error, nothing merged.
+# Finding 6 of round 1 in merge: a failing jq on the self-check file is an error, nothing merged.
 ready_world
-fail_jq "$W/review.json"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+fail_jq "$W/self-check.json"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 rm -f "$T/bin/jq"
-check "merge: a failing jq on the review file exits 1, not «refused review» (exit $CODE)" \
+check "merge: a failing jq on the self-check file exits 1, not «refused self-check» (exit $CODE)" \
     [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 -a "$(origin_master)" = "$M0" ]
+
+# The approved picture in force (rule v8): the comparison names its section whole — link, id and what it shows for the
+# task —, and merge compares it with the section the task has now.
+# picture_world <section...>: a ready world whose task has the picture section(s) (picture_section) in its body.
+picture_world() {
+    new_world
+    printf '%s\n%s' "$TASK_BODY" "$*" >"$W/gh/issue-body.md"
+    lock "$OWNER_ID"
+    record "$B" --compact 0
+    selfcheck "$W/self-check.json" "$B"
+    pr_body "$W/self-check.json"
+}
+SHOWS="раздел «Задача 42» — экран «Строки» в состояниях «пусто» и «изменено»."
+picture_world "$(picture_section pic000001 "$SHOWS")"
+check "self-check of a task with a picture: the section in force with its link, id and expiry" \
+    eval '[ "$(jq -c "[.picture.heading, .picture.link, .picture.id, .picture.expiry]" "$W/self-check.json.points")" = "[\"Утверждённая картина\",\"https://share.example.invalid/a/pic000001\",\"pic000001\",\"2027-01-01T00:00:00.000Z\"]" ]'
+check "the PR section names the comparison with the picture: its link, id and what it shows, and how it was viewed" \
+    eval 'grep -qxF "✓ сверено с картиной: https://share.example.invalid/a/pic000001 (id pic000001), Утверждена владельцем. Показывает для этой задачи: $SHOWS" "$W/body.md" && grep -qxF "  просмотр: экран и состояния как на картине" "$W/body.md"'
+export FAKE_GH_AUTOCLOSE=1
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
+check "merge: a task with a picture, the self-check compared with its section → merged (exit $CODE: $(field .outcome))" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
+unset FAKE_GH_AUTOCLOSE
+picture_world "$(picture_section pic000001 "$SHOWS")"
+selfcheck "$W/self-check.json" "$B" '.picture = null'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a task with a picture, the self-check without the comparison" self-check "$M0"
+picture_world "$(picture_section pic000001 "$SHOWS")"
+selfcheck "$W/self-check.json" "$B" '.picture.met = false'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the comparison with the picture not met" self-check "$M0"
+picture_world "$(picture_section pic000001 "$SHOWS")"
+selfcheck "$W/self-check.json" "$B" '.picture.evidence = null'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the comparison with the picture without evidence" self-check "$M0"
+# The owner shows the picture again after the self-check: another publication in a comment — the newest counts.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "$(printf 'Показал заново.\n\n%s' "$(picture_section pic000002 "$SHOWS")")"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the comparison with another publication than the picture in force" self-check "$M0"
+check "merge: the refusal names both publications ($(field .reason))" eval 'contains "$(field .reason)" "pic000001" && contains "$(field .reason)" "pic000002"'
+selfcheck "$W/self-check.json" "$B"; pr_body "$W/self-check.json"
+export FAKE_GH_AUTOCLOSE=1
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
+check "merge: compared again with the new publication → merged (exit $CODE: $(field .outcome))" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
+unset FAKE_GH_AUTOCLOSE
+# The same publication, another section, screens or states of it.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "$(picture_section pic000001 "раздел «Задача 42» — экран «Итоги» в состоянии «пусто».")"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the same publication, another section and screens of it" self-check "$M0"
+check "merge: the refusal says it is another section ($(field .reason))" contains "$(field .reason)" "another section, other screens or states"
+picture_world "$(picture_section pic000001 "$SHOWS")"
+selfcheck "$W/self-check.json" "$B" '.picture.section |= sub("«изменено»"; "«удалено»")'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the comparison names other states than the section" self-check "$M0"
+# «без картины» of the owner cancels it: no comparison needed — and one made is no comparison of the task's picture.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "Делайте без картины."
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the picture cancelled by «без картины», the self-check still compares with it" self-check "$M0"
+selfcheck "$W/self-check.json" "$B"
+check "self-check of a task whose picture is cancelled: no picture" [ "$(jq -c .picture "$W/self-check.json")" = null ]
+pr_body "$W/self-check.json"
+export FAKE_GH_AUTOCLOSE=1
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
+check "merge: a picture cancelled by «без картины», the self-check without the comparison → merged (exit $CODE: $(field .outcome))" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
+unset FAKE_GH_AUTOCLOSE
+# A 🤖 comment that quotes «без картины», or one of someone else, cancels nothing; a newer section after the
+# cancellation counts again.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "🤖 Утверждённой картины нет в Orca: … или ответьте «без картины»"
+comment "без картины" stranger
+selfcheck "$W/self-check.json" "$B"
+check "a 🤖 comment or another author's «без картины» cancels nothing" [ "$(jq -r .picture.id "$W/self-check.json")" = pic000001 ]
+comment "без картины"
+comment "$(picture_section pic000003 "$SHOWS")"
+selfcheck "$W/self-check.json" "$B"
+check "a section posted after «без картины» is in force again" [ "$(jq -r .picture.id "$W/self-check.json")" = pic000003 ]
+# A task of rule v7: «Утверждённый макет», cancelled only by «без макета».
+picture_world "$(picture_section mock00001 "экраны «Строки»: пусто и изменено." "" "Утверждённый макет")"
+check "a «Утверждённый макет» is the picture of the task, named as a mock-up in the PR" \
+    eval '[ "$(jq -r .picture.heading "$W/self-check.json")" = "Утверждённый макет" ] && grep -q "^✓ сверено с макетом: https://share.example.invalid/a/mock00001 (id mock00001)" "$W/body.md"'
+comment "без картины"
+selfcheck "$W/self-check.json" "$B"
+check "«без картины» does not cancel a «Утверждённый макет»" [ "$(jq -r .picture.id "$W/self-check.json")" = mock00001 ]
+comment "Без макета."
+selfcheck "$W/self-check.json" "$B"
+check "«без макета» cancels it" [ "$(jq -c .picture "$W/self-check.json")" = null ]
 
 # Findings 4 of round 1 and 1 of round 2: a merge counts only when GitHub shows the PR MERGED into master at the tested
 # SHA and origin/master holds it — for a PR merged earlier and for this call's own merge. Otherwise outcome bad-merge,
@@ -485,19 +736,19 @@ ready_world
 dev_merge="$(git --git-dir="$W/origin.git" commit-tree "$B^{tree}" -p "$M0" -p "$B" -m "Merge into develop")"
 git --git-dir="$W/origin.git" update-ref refs/heads/develop "$dev_merge"
 merged_pr develop "$B" "$dev_merge"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_bad_merge "a PR MERGED earlier into develop" 0
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_bad_merge "a PR MERGED earlier into develop" 0
 ready_world
 merged_pr "$BASE" "$B" "$B"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_bad_merge "a PR MERGED earlier into master that origin/master does not hold" 0
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_bad_merge "a PR MERGED earlier into master that origin/master does not hold" 0
 ready_world
 merged_pr "$BASE" "$M0" "$M0"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_bad_merge "a PR MERGED earlier at another head" 0
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_bad_merge "a PR MERGED earlier at another head" 0
 
 # Round 2: the PR is retargeted to develop after merge read it. During `gh pr ready`: the check right before the merge
 # refuses, nothing is merged anywhere. During `gh pr merge` (GitHub merges into develop): verify_merged stops the call
 # before the cleanup, and a repeat says the same.
 ready_world; export FAKE_GH_RETARGET="pr ready"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 if [ "$CODE" = 4 ] && [ "$(field .outcome)" = refused ] && [ "$(field .check)" = pr ] && [ "$(merge_calls)" = 0 ] \
     && [ "$(origin_master)" = "$M0" ] && [ "$(git --git-dir="$W/origin.git" rev-parse refs/heads/develop)" = "$M0" ] \
     && git --git-dir="$W/origin.git" rev-parse -q --verify "refs/heads/$BR" >/dev/null && [ "$(cat "$W/gh/issue.state")" = OPEN ]; then
@@ -506,11 +757,11 @@ else
     bad "merge refuses: PR retargeted to develop before the merge — exit $CODE, out: $OUT, err: $ERR"
 fi
 ready_world; export FAKE_GH_RETARGET="pr merge"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_bad_merge "PR retargeted to develop at the merge itself" 1
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_bad_merge "PR retargeted to develop at the merge itself" 1
 check "merge: the bad-merge answer names develop's merge commit ($(field .merge_commit))" \
     [ "$(field .merge_commit)" = "$(git --git-dir="$W/origin.git" rev-parse refs/heads/develop)" -a "$(field .merge_commit)" != "$M0" ]
 unset FAKE_GH_RETARGET
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_bad_merge "repeat after the merge into develop" 1
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_bad_merge "repeat after the merge into develop" 1
 
 # ---------------------------------------------------------------------------------------------------------------------
 echo "== merge: a failing git is an error, not an answer (#323)"
@@ -542,10 +793,10 @@ fail_commit_check() { fail_git "cat-file -e $B" '*' "rev-list refs/remotes/origi
 # bad-merge: the same call again finishes the merge.
 ready_world
 fail_commit_check
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 no_fail_git
 expect_git_error "A: the commit check of verify_merged fails after this call's merge" 1
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: A, the same call again with a working git → already-merged, branch deleted, issue closed (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged -a "$(field .branch_deleted)" = true -a "$(field .issue_closed)" = true \
       -a "$(merge_calls)" = 1 ]
@@ -553,11 +804,11 @@ check "merge: A, the same call again with a working git → already-merged, bran
 # Case A, repeat: the PR is MERGED by an earlier call, the commit check of verify_merged fails.
 earlier_merge_world
 fail_commit_check
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 no_fail_git
 expect_git_error "A: the commit check of verify_merged fails on a repeat after MERGED" 0
 check "merge: A, origin/master untouched by the failed repeat" [ "$(origin_master)" = "$earlier" ]
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: A, the repeat again with a working git → already-merged (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged -a "$(field .branch_deleted)" = true -a "$(merge_calls)" = 0 ]
 
@@ -567,7 +818,7 @@ ready_world
 X="$(git -C "$W/seed" commit-tree "$B^{tree}" -p "$B" -m "never pushed")"
 merged_pr "$BASE" "$X" "$X"
 fail_git "rev-parse --is-shallow-repository"
-merge "$OWNER_ID" "$N" "$X" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$X" "$W/self-check.json" "$W/body.md"
 no_fail_git
 expect_git_error "A3: the shallow check of verify_merged fails for a tested SHA that is not in the history" 0
 
@@ -584,7 +835,7 @@ chmod 000 "$shard"
 status=0
 git -C "$C" cat-file -e "$B" 2>/dev/null || status=$?
 check "setup A5: real git says 1 to cat-file -e of the unreadable commit (exit $status)" [ "$status" = 1 ]
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 chmod 755 "$shard"
 if [ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "ERROR: git rev-list origin/$BASE failed (exit 128)" <<<"$ERR" \
     && grep -q 'Permission denied' <<<"$ERR" && [ "$(merge_calls)" = 0 ] && [ "$(origin_master)" = "$earlier" ] \
@@ -594,7 +845,7 @@ if [ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "ERROR: git rev-list origin/$BASE
 else
     bad "merge: A5: an unreadable objects/<xx> directory — exit $CODE (want 1), out: $OUT, err: $ERR, pr merge calls: $(merge_calls)"
 fi
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: A5, the repeat again with the directory readable → already-merged (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged -a "$(field .branch_deleted)" = true -a "$(merge_calls)" = 0 ]
 
@@ -604,7 +855,7 @@ earlier_merge_world
 git -C "$C" fetch -q --depth=1 origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
 check "setup A6: the clone is shallow, the tested commit is here but beyond the depth" \
     [ "$(git -C "$C" rev-parse --is-shallow-repository)" = true -a "$(git -C "$C" cat-file -t "$B")" = commit ]
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 if [ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q 'ERROR: This clone is shallow' <<<"$ERR" && [ "$(merge_calls)" = 0 ] \
     && [ "$(git --git-dir="$W/origin.git" rev-parse -q --verify "refs/heads/$BR" || true)" = "$B" ] \
     && [ "$(cat "$W/gh/issue.state")" = OPEN ] && ! grep -q '^issue close' "$W/gh/calls.log"; then
@@ -613,14 +864,14 @@ else
     bad "merge: A6: a shallow clone that cannot show the tested commit — exit $CODE (want 1), out: $OUT, err: $ERR"
 fi
 git -C "$C" fetch -q --unshallow origin
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: A6, the repeat after --unshallow → already-merged (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged -a "$(field .branch_deleted)" = true -a "$(merge_calls)" = 0 ]
 # Case A7 (round 2): a shallow clone that holds the tested commit within its depth merges as before.
 earlier_merge_world
 git -C "$C" fetch -q --depth=2 origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
 check "setup A7: the clone is shallow" [ "$(git -C "$C" rev-parse --is-shallow-repository)" = true ]
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: A7: a shallow clone with the tested commit within its depth → already-merged (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged -a "$(field .branch_deleted)" = true -a "$(merge_calls)" = 0 ]
 
@@ -630,18 +881,18 @@ ready_world
 X="$(git -C "$W/seed" commit-tree "$B^{tree}" -p "$B" -m "never pushed")"
 check "setup: the commit X is in no ref of origin and not in the clone" not git -C "$C" cat-file -e "$X"
 merged_pr "$BASE" "$X" "$X"
-merge "$OWNER_ID" "$N" "$X" "$W/review.json" "$W/body.md"; expect_bad_merge "A2: a PR MERGED earlier at a tested SHA the clone does not have" 0
+merge "$OWNER_ID" "$N" "$X" "$W/self-check.json" "$W/body.md"; expect_bad_merge "A2: a PR MERGED earlier at a tested SHA the clone does not have" 0
 # Case A4: the tested SHA is here, but as a tree, not a commit — bad-merge, exit 5, as before.
 ready_world
 TREE="$(git -C "$C" rev-parse "$B^{tree}")"
 merged_pr "$BASE" "$TREE" "$M0"
-merge "$OWNER_ID" "$N" "$TREE" "$W/review.json" "$W/body.md"; expect_bad_merge "A4: a PR MERGED earlier at a tested SHA that is a tree here" 0
+merge "$OWNER_ID" "$N" "$TREE" "$W/self-check.json" "$W/body.md"; expect_bad_merge "A4: a PR MERGED earlier at a tested SHA that is a tree here" 0
 
 # Case B: the base check of an open PR fails — exit 1, nothing merged. «Not an ancestor» (git's exit 1) is still the
 # refusal `base`, exit 4: «merge refuses: outdated base» above.
 ready_world
 fail_git "merge-base --is-ancestor refs/remotes/origin/$BASE $B"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 no_fail_git
 if [ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q 'ERROR: git merge-base failed (exit 128)' <<<"$ERR" && [ "$(git_fail_hits)" -ge 1 ] \
     && [ "$(merge_calls)" = 0 ] && [ "$(origin_master)" = "$M0" ] && [ "$(jq -r .state "$W/gh/pr.json")" = OPEN ] \
@@ -650,7 +901,7 @@ if [ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q 'ERROR: git merge-base failed (ex
 else
     bad "merge: B: the base check fails — exit $CODE (want 1), out: $OUT, err: $ERR, fake git hits: $(git_fail_hits), pr merge calls: $(merge_calls)"
 fi
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: B, the same call again with a working git → merged (exit $CODE: $OUT)" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -674,13 +925,13 @@ expect_merged() {
 
 ready_world; export FAKE_GH_AUTOCLOSE=1
 touch -d '-50 minutes' "$C/.git/agent-merge.lock"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_merged "fast path" "$B" false
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_merged "fast path" "$B" false
 check "merge: issue closed by Closes #N, no comment of its own" \
     [ "$(field .issue_closed)" = false -a "$(cat "$W/gh/issue.state")" = CLOSED -a ! -s "$W/gh/comments.log" ]
 check "merge: the lease of the caller's lock is renewed, the lock kept" \
     [ -n "$(find "$C/.git/agent-merge.lock" -mmin -1)" -a "$(cat "$C/.git/agent-merge.lock")" = "$OWNER_ID" ]
 calls_before="$(merge_calls)"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: repeat after MERGED, branch gone, issue closed → already-merged, nothing more (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged -a "$(field .branch_deleted)" = false \
       -a "$(field .issue_closed)" = false -a "$(merge_calls)" = "$calls_before" -a ! -s "$W/gh/comments.log" ]
@@ -690,84 +941,78 @@ rebase "sed -i 's/^line 13\$/line 13 changed on master/' app.txt && { seq -f 'to
     "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
 check "setup: after the rebase app.txt's hunk moved and its context changed" \
     [ "$(git -C "$W/seed" diff -U0 "$M1" "$TS" -- app.txt | grep '^@@')" != "$(git -C "$W/seed" diff -U0 "$M0" "$B" -- app.txt | grep '^@@')" ]
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_merged "clean rebase, only context lines and offsets moved" "$TS" true
+selfcheck "$W/self-check.json" "$TS"; pr_body "$W/self-check.json"
+merge "$OWNER_ID" "$N" "$TS" "$W/self-check.json" "$W/body.md"; expect_merged "a rebase, then the full run and the self-check of the new SHA" "$TS" false
 
 ready_world
 rebase "printf '# Changelog\n\n- master entry\n- old entry\n' >docs/changelog.md" \
     "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- master entry\n- old entry\n' >docs/changelog.md"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_merged "rebase that differs only in docs/changelog.md" "$TS" true
+selfcheck "$W/self-check.json" "$TS"; pr_body "$W/self-check.json"
+merge "$OWNER_ID" "$N" "$TS" "$W/self-check.json" "$W/body.md"; expect_merged "a rebase with a conflict in docs/changelog.md resolved, the self-check of the new SHA" "$TS" false
 
-# Finding 5 of round 1: renames. rebase_world <branch commands> <master commands> [<after-rebase commands>]: the branch
-# becomes M0 + one commit made by the first commands (reviewed and approved as B, known to the clone), master gets M1
-# from the second, the branch is rebased onto it with git rebase (no conflicts) and, with the third commands, amended;
-# the result TS has a full green run.
+# Renames: rebase_world <branch commands> <master commands>: the branch becomes M0 + one commit made by the first
+# commands, master gets M1 from the second, the branch is rebased onto it with git rebase (no conflicts); the result TS
+# has a full green run and the self-check of TS.
 rebase_world() {
     ready_world
     (cd "$W/seed" && git checkout -q "$BR" && git reset -q --hard "$M0" && eval "$1" && git add -A && git commit -qm "feat: issue 42" \
         && git push -qf origin "$BR")
     B="$(git -C "$W/seed" rev-parse "$BR")"
     git -C "$C" fetch -q origin
-    review "$W/review.json" approve "$B"
     (cd "$W/seed" && git checkout -q "$BASE" && eval "$2" && git add -A && git commit -qm M1 && git push -q origin "$BASE")
     M1="$(origin_master)"
-    (cd "$W/seed" && git checkout -q "$BR" && git rebase -q "$BASE" && { [ -z "${3:-}" ] || { eval "$3" && git commit -qa --amend --no-edit; }; } \
-        && git push -qf origin "$BR")
+    (cd "$W/seed" && git checkout -q "$BR" && git rebase -q "$BASE" && git push -qf origin "$BR")
     TS="$(git -C "$W/seed" rev-parse "$BR")"
     record "$TS" --compact 0
+    selfcheck "$W/self-check.json" "$TS"
+    pr_body "$W/self-check.json"
 }
 rebase_world "git mv app.txt renamed.txt" "sed -i 's/^line 5\$/line 5 from master/' app.txt"
 check "setup: the rebase carried master's edit into renamed.txt" grep -qx 'line 5 from master' "$W/seed/renamed.txt"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_merged "clean rebase of a rename over master's edit of the file" "$TS" true
-rebase_world "git mv app.txt renamed.txt && sed -i 's/^line 20\$/line 20 by the branch/' renamed.txt" \
-    "sed -i 's/^line 5\$/line 5 from master/' app.txt"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_merged "clean rebase of a rename with an edit over master's edit of another line" "$TS" true
-rebase_world "git mv app.txt renamed.txt && sed -i 's/^line 20\$/line 20 by the branch/' renamed.txt" \
-    "sed -i 's/^line 5\$/line 5 from master/' app.txt" "sed -i 's/^line 20 by the branch\$/line 20 resolved differently/' renamed.txt"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_refused "rebase changed the content of a renamed file" rebase "$M1"
-check "merge: the refusal names the renamed pair ($(field .reason))" grep -q 'app.txt → renamed.txt' <<<"$(field .reason)"
+merge "$OWNER_ID" "$N" "$TS" "$W/self-check.json" "$W/body.md"; expect_merged "clean rebase of a rename over master's edit of the file" "$TS" false
 rebase_world "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt" "git mv app.txt moved.txt"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_refused "master renamed the file the branch changes (a review round decides)" rebase "$M1"
+merge "$OWNER_ID" "$N" "$TS" "$W/self-check.json" "$W/body.md"; expect_merged "master renamed the file the branch changes: no review round, the self-check of the new SHA" "$TS" false
 
 # Partial success: the merge and the branch deletion happen, then gh fails; the repeat closes the issue itself.
 ready_world
-export FAKE_GH_FAIL="issue view"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
-unset FAKE_GH_FAIL
+export FAKE_GH_FAIL_STATE=1
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
+unset FAKE_GH_FAIL_STATE
 check "merge: gh failure after the merge → exit 1, PR merged, branch deleted (exit $CODE)" \
     [ "$CODE" = 1 -a "$(jq -r .state "$W/gh/pr.json")" = MERGED -a "$(cat "$W/gh/issue.state")" = OPEN ]
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 mc="$(jq -r .mergeCommit.oid "$W/gh/pr.json")"
 check "merge: repeat after MERGED, branch already deleted, issue open → closed with a 🤖 comment (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged -a "$(field .branch_deleted)" = false -a "$(field .issue_closed)" = true \
       -a "$(cat "$W/gh/issue.state")" = CLOSED -a "$(merge_calls)" = 1 ]
 check "merge: the comment names the PR and the merge commit: $(cat "$W/gh/comments.log")" \
     grep -q "^🤖 .*PR #7.*$mc" "$W/gh/comments.log"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: third call, issue already closed → nothing more (exit $CODE)" \
     [ "$CODE" = 0 -a "$(field .issue_closed)" = false -a "$(wc -l <"$W/gh/comments.log")" = 1 -a "$(merge_calls)" = 1 ]
 lock "orca:other"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: a repeat still needs the caller's lock (exit $CODE)" [ "$CODE" = 4 -a "$(field .check)" = lock ]
 
 # Finding 3 of round 1: the branch is deleted only while it is the tested SHA. First call: a commit lands on the branch
 # right after the merge; repeat: the branch was recreated at an untested descendant after the deletion.
 remote_branch() { git --git-dir="$W/origin.git" rev-parse -q --verify "refs/heads/$BR" || true; }
 ready_world; export FAKE_GH_AUTOCLOSE=1 FAKE_GH_PUSH_AFTER_MERGE=1
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 late="$(cat "$W/gh/late.sha" 2>/dev/null || true)"
 check "merge: a branch that moved during the merge is kept and named (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = merged -a "$(field .branch_deleted)" = false -a -n "$late" \
       -a "$(field .branch_moved)" = "$late" -a "$(remote_branch)" = "$late" ]
 ready_world; export FAKE_GH_AUTOCLOSE=1
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 newer="$(git --git-dir="$W/origin.git" commit-tree "$B^{tree}" -p "$B" -m "new untested work")"
 git --git-dir="$W/origin.git" update-ref "refs/heads/$BR" "$newer"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: repeat after MERGED keeps a branch recreated at an untested commit (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged -a "$(field .branch_deleted)" = false \
       -a "$(field .branch_moved)" = "$newer" -a "$(remote_branch)" = "$newer" ]
 git --git-dir="$W/origin.git" update-ref "refs/heads/$BR" "$B"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: repeat after MERGED deletes the branch back at the tested SHA (exit $CODE: $OUT)" \
     [ "$CODE" = 0 -a "$(field .branch_deleted)" = true -a "$(field .branch_moved)" = null -a -z "$(remote_branch)" ]
 
@@ -775,48 +1020,49 @@ check "merge: repeat after MERGED deletes the branch back at the tested SHA (exi
 # ---------------------------------------------------------------------------------------------------------------------
 echo "== merge: the queue's settings are the owner's (refusal config)"
 # config_world <commands>: a ready world whose branch is rebuilt on <base> with one more commit made by the commands;
-# it is reviewed and has a full green run. Sets B.
+# it has a full green run and its self-check. Sets B.
 config_world() {
     ready_world
     (cd "$W/seed" && git checkout -q "$BR" && eval "$1" && git add -A && git commit -qm "feat: issue 42 settings" && git push -q origin "$BR")
     B="$(git -C "$W/seed" rev-parse "$BR")"
-    review "$W/review.json" approve "$B"
     record "$B" --compact 0
+    selfcheck "$W/self-check.json" "$B"
+    pr_body "$W/self-check.json"
 }
 config_world "jq '.tests.full = \"true\"' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "the branch changes .agent-queue/config.json" config "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the branch changes .agent-queue/config.json" config "$M0"
 check "merge: the refusal names the file ($(field .reason))" grep -q '.agent-queue/config.json' <<<"$(field .reason)"
-check "merge: nothing changed in GitHub before the refusal" not grep -q '^pr edit\|^pr ready\|^issue' "$W/gh/calls.log"
+check "merge: nothing changed in GitHub before the refusal" not grep -q '^pr edit\|^pr ready\|^issue close\|^issue comment' "$W/gh/calls.log"
 config_world "echo rules >.agent-queue/task-rules.md"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "the branch adds .agent-queue/task-rules.md" config "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the branch adds .agent-queue/task-rules.md" config "$M0"
 config_world "git mv .agent-queue/config.json config.json"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "the branch moves the config out of .agent-queue/" config "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the branch moves the config out of .agent-queue/" config "$M0"
 config_world "mkdir -p .AGENT-QUEUE && echo '{}' >.AGENT-QUEUE/config.json"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "the branch adds .AGENT-QUEUE/ (a case alias)" config "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the branch adds .AGENT-QUEUE/ (a case alias)" config "$M0"
 config_world "git init -q .agent-queue/module && git -C .agent-queue/module commit -q --allow-empty -m module && git add .agent-queue/module 2>/dev/null"
 git -C "$C" config diff.ignoreSubmodules all
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "a gitlink under .agent-queue/ with diff.ignoreSubmodules=all" config "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a gitlink under .agent-queue/ with diff.ignoreSubmodules=all" config "$M0"
 config_world "jq '.tests.full = \"true\"' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json"
 git -C "$C" config diff.relative true
 mkdir -p "$C/sub"
 CODE=0
-OUT="$(cd "$C/sub" && bash "$AQ" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md" 2>"$W/err")" || CODE=$?
+OUT="$(cd "$C/sub" && bash "$AQ" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md" 2>"$W/err")" || CODE=$?
 ERR="$(cat "$W/err")"
 expect_refused "from a subdirectory with diff.relative=true" config "$M0"
 config_world "jq '.tests.full = \"true\"' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json"
 CODE=0
-OUT="$(cd "$C" && GIT_LITERAL_PATHSPECS=1 bash "$AQ" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md" 2>"$W/err")" || CODE=$?
+OUT="$(cd "$C" && GIT_LITERAL_PATHSPECS=1 bash "$AQ" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md" 2>"$W/err")" || CODE=$?
 ERR="$(cat "$W/err")"
 expect_refused "with GIT_LITERAL_PATHSPECS=1 inherited" config "$M0"
 config_world "mkdir -p docs/agent-queue && echo x >docs/agent-queue/notes.md && echo y >.agent-queue.md"
 export FAKE_GH_AUTOCLOSE=1
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: paths that only look alike (.agent-queue.md, docs/agent-queue/) merge (exit $CODE: $(field .outcome))" \
     [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
 unset FAKE_GH_AUTOCLOSE
 config_world "jq '.tests.full = \"true\"' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json"
 fail_git "--no-literal-pathspecs diff --name-only --no-renames --no-relative --ignore-submodules=none --no-ext-diff --no-textconv refs/remotes/origin/$BASE...$B" '*'
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 no_fail_git
 check "merge: a failing git diff in the config check exits 1, not a refusal (exit $CODE)" \
     [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 -a "$(git_fail_hits)" -ge 1 ]
@@ -825,54 +1071,12 @@ config_world "jq '.tests.full = \"true\"' .agent-queue/config.json >c.tmp && mv 
 earlier="$(git --git-dir="$W/origin.git" commit-tree "$B^{tree}" -p "$M0" -p "$B" -m "Merge pull request #7")"
 git --git-dir="$W/origin.git" update-ref "refs/heads/$BASE" "$earlier" "$M0"
 merged_pr "$BASE" "$B" "$earlier"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: a PR MERGED earlier that changed .agent-queue/ → already-merged (exit $CODE: $(field .outcome))" \
     [ "$CODE" = 0 -a "$(field .outcome)" = already-merged ]
 
 # ---------------------------------------------------------------------------------------------------------------------
-echo "== merge: rebase_ignore"
-# A conflict in docs/changelog.md resolved with other words: the change itself differs there, not only its context.
-CHANGELOG_REBASE=("printf '# Changelog\n\n- master entry\n- old entry\n' >docs/changelog.md"
-    "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt && printf '# Changelog\n\n- issue 42 entry, resolved\n- master entry\n- old entry\n' >docs/changelog.md")
-ready_world
-rebase "${CHANGELOG_REBASE[@]}"
-export FAKE_GH_AUTOCLOSE=1
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_merged "default rebase_ignore: the entry in docs/changelog.md reworded" "$TS" true
-unset FAKE_GH_AUTOCLOSE
-CONFIG_EDIT='.rebase_ignore = []'
-ready_world
-rebase "${CHANGELOG_REBASE[@]}"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_refused "rebase_ignore []: the entry in docs/changelog.md reworded" rebase "$M1"
-check "merge: without rebase_ignore the reason has no «outside» ($(field .reason))" \
-    [ "$(field .reason)" = "the change differs from the reviewed one in: docs/changelog.md (step 6.4)" ]
-CONFIG_EDIT='.rebase_ignore = ["docs/changelog.md", "notes"]'
-ready_world
-(cd "$W/seed" && git checkout -q "$BR" && mkdir -p notes && echo branch >notes/a.md && git add -A && git commit -qm "feat: issue 42 notes" \
-    && git push -q origin "$BR")
-B="$(git -C "$W/seed" rev-parse "$BR")"
-git -C "$C" fetch -q origin
-review "$W/review.json" approve "$B"
-rebase "mkdir -p notes && echo master >notes/b.md && git add -A" \
-    "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md && mkdir -p notes && echo rebased >notes/a.md && git add -A"
-export FAKE_GH_AUTOCLOSE=1
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_merged "rebase_ignore with a directory: a rebase that differs only under notes/" "$TS" true
-unset FAKE_GH_AUTOCLOSE
-ready_world
-rebase "echo more >>other.txt" \
-    "sed -i 's/^line 15\$/line 15 changed differently/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"; expect_refused "rebase_ignore with two paths: app.txt still counts" rebase "$M1"
-check "merge: the reason names both ignored paths ($(field .reason))" \
-    grep -q 'outside docs/changelog.md, notes in: app.txt' <<<"$(field .reason)"
-CONFIG_EDIT='.rebase_ignore = ["notes,archive"]'
-ready_world
-rebase "echo more >>other.txt" \
-    "sed -i 's/^line 15\$/line 15 changed differently/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"
-check "merge: a path with a comma is named as it is ($(field .reason))" grep -q 'outside notes,archive in: ' <<<"$(field .reason)"
-CONFIG_EDIT="."
-
-# ---------------------------------------------------------------------------------------------------------------------
-echo "== merge: an open update of the main checkout, an unreadable lock, the reviewed commit (kit, #323 follow-ups)"
+echo "== merge: an open update of the main checkout, an unreadable lock (kit, #323 follow-ups)"
 # sync_record <completed>: last-sync.json as sync-main <owner> leaves it.
 sync_record() {
     mkdir -p "$AGENT_QUEUE_CACHE_DIR"
@@ -881,24 +1085,24 @@ sync_record() {
 }
 ready_world
 sync_record false
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_refused "an open update of the main checkout" pending "$M0"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "an open update of the main checkout" pending "$M0"
 check "merge: the refusal says what to run ($(field .reason))" grep -q 'sync-main <owner>' <<<"$(field .reason)"
 check "merge: nothing in GitHub was read for the PR before the refusal" not grep -q '^pr ' "$W/gh/calls.log"
 sync_record true
 export FAKE_GH_AUTOCLOSE=1
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"; expect_merged "the update closed: merged" "$B" false
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_merged "the update closed: merged" "$B" false
 unset FAKE_GH_AUTOCLOSE
 ready_world
 printf 'broken' >"$AGENT_QUEUE_CACHE_DIR/last-sync.json"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: a broken last-sync.json is an error (exit $CODE), not «no record»" [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 ]
 : >"$AGENT_QUEUE_CACHE_DIR/last-sync.json"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: an empty last-sync.json is an error (exit $CODE), not «no record»" [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 ]
 
 ready_world
 chmod 000 "$C/.git/agent-merge.lock"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 check "merge: an unreadable merge lock is an error (exit $CODE), not a free or foreign lock" [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 ]
 CODE=0
 (cd "$C" && bash "$AQ" merge-lock acquire "orca:other" 0) >/dev/null 2>&1 || CODE=$?
@@ -909,52 +1113,29 @@ check "merge-lock release: an unreadable lock is an error (exit $CODE)" [ "$CODE
 chmod 644 "$C/.git/agent-merge.lock"
 check "the lock file is still there and names its owner" [ "$(cat "$C/.git/agent-merge.lock")" = "$OWNER_ID" ]
 
-# The reviewed commit is read from this clone (the reviewer worked in one of its worktrees): one that is missing or
-# cannot be read is an error for the owner, not a review round.
-ready_world
-GHOST="$(printf 'e%.0s' {1..40})"
-review "$W/review.json" approve "$GHOST"
-rebase "echo more >>other.txt" \
-    "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"
-check "merge: a reviewed commit missing from the clone — an error (exit $CODE), nothing merged" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ "$(merge_calls)" = 0 ] && grep -q "reviewed commit $GHOST cannot be read" <<<"$ERR"'
-ready_world
-rebase "echo more >>other.txt" \
-    "sed -i 's/^line 15\$/line 15 changed by the branch/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
-git -C "$C" fetch -q origin
-check "setup: the reviewed commit is a loose object of the clone" test -f "$C/.git/objects/${B:0:2}/${B:2}"
-chmod 000 "$C/.git/objects/${B:0:2}/${B:2}"
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"
-chmod 444 "$C/.git/objects/${B:0:2}/${B:2}"
-check "merge: a reviewed commit that cannot be read — an error (exit $CODE), nothing merged" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ "$(merge_calls)" = 0 ] && grep -q "reviewed commit $B cannot be read" <<<"$ERR"'
-merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"
-check "merge: readable again — the same call merges (exit $CODE: $(field .outcome))" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
-
 echo "== merge: the lease broken or an update opened while merge checked (fencing of the GitHub changes)"
 ready_world
 export FAKE_GH_STEAL_AT="pr list"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 unset FAKE_GH_STEAL_AT
 expect_refused "another coordinator took the lock after the first check" lock "$M0"
 check "merge: the refusal names the thief ($(field .reason))" grep -q "orca:thief" <<<"$(field .reason)"
 ready_world
 export FAKE_GH_SYNC_AT="pr list"
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 unset FAKE_GH_SYNC_AT
 expect_refused "an update of the main checkout opened after the first check" pending "$M0"
 # After the merge: the clean-up (branch, issue) is fenced too — for this call's merge and for an earlier one.
 ready_world
 export FAKE_GH_STEAL_MERGED=1
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 unset FAKE_GH_STEAL_MERGED
 check "merge: the lease lost right after the merge — exit 1, the branch and the issue left to the new holder (exit $CODE)" \
     [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 1 -a "$(cat "$W/gh/issue.state")" = OPEN ] && \
     git --git-dir="$W/origin.git" rev-parse -q --verify "refs/heads/$BR" >/dev/null
 earlier_merge_world
 export FAKE_GH_SYNC_MERGED=1
-merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 unset FAKE_GH_SYNC_MERGED
 check "merge: an already-merged repeat while an update gets opened — exit 1, nothing cleaned up (exit $CODE)" \
     [ "$CODE" = 1 -a -z "$OUT" -a "$(cat "$W/gh/issue.state")" = OPEN ] && \
@@ -964,17 +1145,17 @@ check "merge: an already-merged repeat while an update gets opened — exit 1, n
 echo "== startup: a failing jq while lib/queue.sh reads the config's lists"
 ready_world
 mkdir -p "$T/jqfail"
-printf '#!/bin/sh\ncase "$*" in *".rebase_ignore | .[]"*) echo "jq: injected" >&2; exit 4 ;; esac\nexec %q "$@"\n' "$REAL_JQ" >"$T/jqfail/jq"
+printf '#!/bin/sh\ncase "$*" in *".cache_dir + "*) echo "jq: injected" >&2; exit 4 ;; esac\nexec %q "$@"\n' "$REAL_JQ" >"$T/jqfail/jq"
 chmod +x "$T/jqfail/jq"
 CODE=0
 (cd "$C" && PATH="$T/jqfail:$PATH" bash "$AQ" has-work) >/dev/null 2>&1 || CODE=$?
 check "has-work: exit 2, not «nothing to claim» (exit $CODE)" [ "$CODE" = 2 ]
 CODE=0
-OUT="$(cd "$C" && PATH="$T/jqfail:$PATH" bash "$AQ" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md" 2>/dev/null)" || CODE=$?
+OUT="$(cd "$C" && PATH="$T/jqfail:$PATH" bash "$AQ" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md" 2>/dev/null)" || CODE=$?
 check "merge: exit 1 and nothing on stdout, not a refusal code without its JSON (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 ]
-# The same for the join of the paths (exit 3 or 2 are answers of claim and merge-lock).
+# The same for another value of the config (exit 3 or 2 are answers of claim and merge-lock).
 for code in 3 2; do
-    printf '#!/bin/sh\ncase "$*" in *"rebase_ignore | join"*) echo "jq: injected" >&2; exit %s ;; esac\nexec %q "$@"\n' "$code" "$REAL_JQ" >"$T/jqfail/jq"
+    printf '#!/bin/sh\ncase "$*" in *".tests.recorder + "*) echo "jq: injected" >&2; exit %s ;; esac\nexec %q "$@"\n' "$code" "$REAL_JQ" >"$T/jqfail/jq"
     CODE=0
     (cd "$C" && PATH="$T/jqfail:$PATH" bash "$AQ" claim "$OWNER_ID") >/dev/null 2>&1 || CODE=$?
     check "claim: a jq failing with $code while reading the config exits 1, not «queue empty» (exit $CODE)" [ "$CODE" = 1 ]
@@ -1006,7 +1187,7 @@ EOF
     (cd "$C" && PATH="$T/jqfail:$PATH" bash "$AQ" has-work) >/dev/null 2>/dev/full || CODE=$?
     check "has-work: the same with stderr full (the diagnostic fails too) exits 2 (exit $CODE)" [ "$CODE" = 2 ]
     CODE=0
-    OUT="$(cd "$C" && PATH="$T/jqfail:$PATH" bash "$AQ" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md" 2>/dev/null)" || CODE=$?
+    OUT="$(cd "$C" && PATH="$T/jqfail:$PATH" bash "$AQ" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md" 2>/dev/null)" || CODE=$?
     check "merge: gh api user failing with $code exits 1, nothing merged (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 ]
 done
 rm -f "$T/jqfail/gh"
@@ -1031,6 +1212,7 @@ if [ -n "$OLDQ" ] && [ "$BASE" = master ]; then
         ready_world
         rm -rf "${RESULTS:?}"
         record_v2 "$B"
+        review "$W/review.json" approve "$B"
     }
     compare_world
     same_answer "review-check approve" review-check "$W/review.json" "$B" "$N"
@@ -1039,23 +1221,14 @@ if [ -n "$OLDQ" ] && [ "$BASE" = master ]; then
     same_answer "test-result of a green run" test-result "$B"
     same_answer "test-result without runs" test-result "$M0"
     lock ""
-    same_answer "merge with a free lock" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+    same_answer "merge with a free lock" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
     lock "$OWNER_ID"
-    same_answer "merge of a SHA that is not the branch" merge "$OWNER_ID" "$N" "$M0" "$W/review.json" "$W/body.md"
+    same_answer "merge of a SHA that is not the branch" merge "$OWNER_ID" "$N" "$M0" "$W/self-check.json" "$W/body.md"
     rm -rf "${RESULTS:?}/$B"
-    same_answer "merge without a test run" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
-    record_v2 "$B"
-    review "$W/review.json" changes "$B" '[{"severity":"major","file":"app.txt","line":15,"summary":"bug"}]'
-    same_answer "merge with changes" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
-    compare_world
-    rebase "echo more >>other.txt" \
-        "sed -i 's/^line 15\$/line 15 changed differently/' app.txt && printf '# Changelog\n\n- issue 42 entry\n- old entry\n' >docs/changelog.md"
-    rm -rf "${RESULTS:?}"
-    record_v2 "$TS"
-    same_answer "merge of a rebase that changed the code" merge "$OWNER_ID" "$N" "$TS" "$W/review.json" "$W/body.md"
+    # The old copy takes a review file where the kit takes the self-check (rule v10): no refusal past the base compares.
     compare_world
     (cd "$W/seed" && git checkout -q "$BASE" && echo more >>other.txt && git commit -qam M1 && git push -q origin "$BASE")
-    same_answer "merge on an outdated base" merge "$OWNER_ID" "$N" "$B" "$W/review.json" "$W/body.md"
+    same_answer "merge on an outdated base" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 fi
 
 echo

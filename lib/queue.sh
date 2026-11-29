@@ -47,14 +47,21 @@
 #   merge-lock acquire <owner> [wait-seconds]   take (or refresh) the repository-wide merge lock;
 #                                               exit 2 if someone else holds it after waiting (default 540 s)
 #   merge-lock release <owner>                  release it
-#   review-check <file> <expected SHA> [issue]  check a reviewer's review.json (format: SKILL.md step 4, rules: REVIEW_JQ)
+#   review-check <file> <expected SHA> [issue]  check a reviewer's review.json (the format of the skill before rule v10,
+#                                     unused since; task #55 removes it; rules: REVIEW_JQ)
 #                                     and print its verdict: `approve`, `changes` or `head-mismatch <HEAD SHA>`;
 #                                     exit 3 when the file does not exist, 4 when it fails a check (reason on stderr);
 #                                     a file that cannot be read, or a failing jq, is an error (exit 1)
 #   test-result <SHA>                 print the latest full green run of the full test command for the commit as JSON
 #                                     (the result file plus `file`); exit 4 when there is none (the runs found on stderr)
-#   merge <owner> <issue> <tested SHA> <review.json> <pr-body-file>
-#                                     step 6.5 of SKILL.md: check, merge the PR, delete the branch, close the issue,
+#   self-check <issue> [<file>]       without a file: the points of the task now as the skeleton of a self-check file
+#                                     (JSON {issue, sha, section, points, picture}, SELF_CHECK_JQ); exit 4 when the task
+#                                     has none (no «Готово, когда», for a task of an MVP plan no «Критерии приёмки»).
+#                                     With a file: check it against the task now and the recorded full green run of its
+#                                     SHA and print the section «Самопроверка» of the PR body; exit 4 with the problems
+#                                     on stderr (SKILL.md step 5)
+#   merge <owner> <issue> <tested SHA> <self-check file> <pr-body-file>
+#                                     step 6 of SKILL.md: check, merge the PR, delete the branch, close the issue,
 #                                     print JSON (see cmd_merge); exit 4 when a check refuses (nothing merged), 5 when
 #                                     the PR is MERGED but not as the tested SHA into <base> (branch and issue kept)
 #   autopilot task <issue>            whether the issue is under the autopilot (docs/autopilot.md, «Координатор под
@@ -148,7 +155,7 @@ has_work_failed() {
     log "ERROR: has-work could not read the queue (exit $status)." || :
     exit 2
 }
-# Exit codes of review-check, test-result, merge and enqueue-plan are answers. answer exits with one; the EXIT trap turns
+# Exit codes of review-check, test-result, self-check, merge and enqueue-plan are answers. answer exits with one; the EXIT trap turns
 # any other failure (gh, git or jq failed, whatever its code) into 1, so that an error never reads as «no file» or
 # «refused».
 ANSWER_CODE=""
@@ -200,12 +207,6 @@ BASE="$AQ_BASE_BRANCH"
 CACHE_DIR="$AQ_CACHE_DIR"
 TESTS_FULL="$AQ_TESTS_FULL"
 RECORDER="$AQ_RECORDER"
-# Paths whose changes a clean rebase may bring on its own (rebase_ignore): change_differs leaves them out. Read
-# NUL-separated, so that a path stays one path whatever it holds.
-json_list REBASE_IGNORE .rebase_ignore "$AQ_RESOLVED"
-IGNORE_TEXT="$(jq -r '.rebase_ignore | join(", ")' <<<"$AQ_RESOLVED")" || die "Could not read rebase_ignore."
-IGNORED=()
-for ignored in "${REBASE_IGNORE[@]}"; do IGNORED+=(":(top,exclude,literal)$ignored"); done
 
 common_dir() { git rev-parse --path-format=absolute --git-common-dir; }
 
@@ -2325,7 +2326,7 @@ cmd_merge_lock() {
 is_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]]; }
 
 
-# jq definitions that check a review.json (SKILL.md step 4). Arguments: $sha (the expected reviewed SHA, empty: any)
+# jq definitions that check a review.json (step 4 of the skill before rule v10; merge takes the self-check since). Arguments: $sha (the expected reviewed SHA, empty: any)
 # and $issue (empty: any). `problems` yields one text per problem, nothing for a valid file. Beyond the types:
 # reviewed_sha is the expected SHA whatever the verdict; head-mismatch names the actual HEAD, another SHA, in `head`;
 # approve has no critical or major finding; changes has at least one finding.
@@ -2454,6 +2455,194 @@ cmd_test_result() {
     printf '%s\n' "$run"
 }
 
+# --- self-check: the points of a task and the agent's check of them (SKILL.md step 5) ---------------------------------
+
+# jq definitions of the self-check, over the thread of an issue (`gh issue view --json author,body,comments`):
+#   sources       the body, then the comments of the issue author that do not start with «🤖», oldest first: only the
+#                 owner's own words set the points and the picture (a 🤖 comment of an agent that quotes them never does)
+#   heading       the title of a level-2 Markdown heading line («## Готово, когда» → «Готово, когда»), null otherwise
+#   found($hs)    every section with one of the titles $hs, in the order of the sources and of their lines:
+#                 {source, heading, lines} — the lines up to the next heading of level 1 or 2
+#   points        the points of a section: its top-level list items (-, *, + or 1. / 1), a checkbox [ ] or [x] dropped),
+#                 each with its continuation lines (indented, or straight after it) joined, blanks collapsed; a paragraph
+#                 after a blank line ends the list
+#   expected      {section, points, picture} of the task now. section: «Готово, когда» — its newest section — or, without
+#                 one, «Критерии приёмки» (the task of an MVP plan, enqueue-plan writes it from `acceptance`); null with
+#                 neither. picture: the effective approved picture — the newest section «Утверждённая картина» or
+#                 «Утверждённый макет» (rule v7), unless a later source says «без картины» (for «Утверждённый макет»:
+#                 «без макета»); null without one: {heading, section (its text), link, id, expiry (its lines «- Ссылка:»,
+#                 «- id:», «- Срок:», null when missing)}
+#   problems($e; $issue; $sha)
+#                 why a self-check file (the input) is not the self-check of the task $e now, one text each, nothing for
+#                 a valid one: issue $issue, sha 40 hex ($sha when given), the same section, the same points in the same
+#                 order and by text (blanks collapsed), each met (true) and with evidence (a text); with a picture the
+#                 comparison with it — the same heading, link, id and section text — met and with evidence; without one,
+#                 no comparison
+#   list_lines    the lines of a section «Самопроверка» that hold the list — «Задача #…», «✓ …» and the indented lines of
+#                 evidence — blanks collapsed: what merge compares between the PR body and the file
+SELF_CHECK_JQ='
+def norm: gsub("[\\s ]+"; " ") | sub("^ "; "") | sub(" $"; "");
+def text_lines: gsub("\r"; "") | split("\n");
+def heading: if test("^##[ \t]") then sub("^##[ \t]+"; "") | sub("[ \t#]*$"; "") else null end;
+def sources: (.author.login // "") as $a
+    | [.body // ""] + [(.comments // [])[] | select((.author.login // "") == $a) | (.body // "") | select(test("^\\s*🤖") | not)];
+def section_at($l; $i): $l[$i + 1:] as $rest
+    | ([$rest | to_entries[] | select(.value | test("^#{1,2}[ \t]")) | .key] | first // ($rest | length)) as $end
+    | $rest[0:$end];
+def found($hs): [sources | to_entries[] | .key as $s | (.value | text_lines) as $l
+    | range(0; $l | length) as $i | ($l[$i] | heading) as $h
+    | select($h != null and ($hs | index([$h])) != null) | {source: $s, heading: $h, lines: section_at($l; $i)}];
+def points: reduce .[] as $line ({p: [], cur: null, blank: false};
+        if ($line | test("^([-*+]|[0-9]+[.)])[ \t]+")) then
+            .p += (if .cur == null then [] else [.cur] end)
+            | .cur = ($line | sub("^([-*+]|[0-9]+[.)])[ \t]+"; "") | sub("^\\[[ xX]\\][ \t]+"; "")) | .blank = false
+        elif ($line | test("^\\s*$")) then .blank = true
+        elif .cur != null and (($line | test("^[ \t]")) or (.blank | not)) then .cur += " " + $line | .blank = false
+        else .p += (if .cur == null then [] else [.cur] end) | .cur = null | .blank = false end)
+    | .p + (if .cur == null then [] else [.cur] end) | map(norm) | map(select(. != ""));
+def field_of($lines; $name): first($lines[] | select(test("^\\s*[-*+]?\\s*" + $name + ":\\s*\\S"))
+    | sub("^\\s*[-*+]?\\s*" + $name + ":\\s*"; "") | norm) // null;
+def section_text: map(sub("\\s+$"; "")) | join("\n") | sub("^\\n+"; "") | sub("\\n+$"; "");
+def picture: found(["Утверждённая картина", "Утверждённый макет"]) as $f
+    | if ($f | length) == 0 then null
+      else ($f | last) as $s
+        | (if $s.heading == "Утверждённая картина" then "без\\s+картины" else "без\\s+макета" end) as $cancel
+        | if any(sources | .[$s.source + 1:][]; test($cancel; "i")) then null
+          else {heading: $s.heading, section: ($s.lines | section_text), link: field_of($s.lines; "Ссылка"),
+                id: field_of($s.lines; "id"), expiry: field_of($s.lines; "Срок")} end end;
+def expected: ((found(["Готово, когда"]) | last) // (found(["Критерии приёмки"]) | last)) as $p
+    | {section: (if $p == null then null else $p.heading end), points: (if $p == null then [] else $p.lines | points end),
+       picture: picture};
+def skeleton($issue; $e): {issue: $issue, sha: null, section: $e.section,
+    points: [$e.points[] | {text: ., met: null, evidence: null}],
+    picture: (if $e.picture == null then null else $e.picture + {met: null, evidence: null} end)};
+def sha40: type == "string" and test("^[0-9a-f]{40}$");
+def said: type == "string" and (norm | length) > 0;
+def problems($e; $issue; $sha):
+    if type != "object" then "not a JSON object"
+    elif $e.section == null or ($e.points | length) == 0 then
+        "the task has no points: no section «Готово, когда» or «Критерии приёмки» with a list in it — the owner adds one"
+    else
+        (if (.issue | tostring) == $issue then empty else "issue: \(.issue | tojson), expected \($issue)" end),
+        (if .sha | sha40 then empty else "sha: the full 40-hex SHA of the checked commit expected" end),
+        (if $sha == "" or .sha == $sha then empty
+            else "sha: \(.sha | tojson) is not the tested SHA \($sha): after a new commit or a rebase run the full tests and the self-check again" end),
+        (if .section == $e.section then empty else "section: \(.section | tojson), the task'"'"'s points are in «\($e.section)»" end),
+        (if (.points | type) != "array" then "points: an array expected"
+         else
+            (if (.points | length) == ($e.points | length) then empty
+                else "points: \(.points | length) in the file, the task has \($e.points | length) in «\($e.section)»" end),
+            (.points | to_entries[] | .key as $i | .value as $p
+                | if ($p | type) != "object" then "points[\($i)]: an object expected"
+                  else
+                    (if $i < ($e.points | length) and (($p.text // "") | tostring | norm) == $e.points[$i] then empty
+                        elif $i < ($e.points | length) then "points[\($i)]: the text is not point \($i + 1) of the task: «\($e.points[$i])»"
+                        else "points[\($i)]: not a point of the task" end),
+                    (if $p.met == true then empty else "points[\($i)]: not met (met must be true) — a point not met or not checkable blocks the task" end),
+                    (if $p.evidence | said then empty else "points[\($i)]: no evidence — say how it was checked (a test, a command or a viewing)" end)
+                  end)
+         end),
+        (if $e.picture == null then
+            (if .picture == null then empty
+                else "picture: the task has no approved picture in force now (none, or cancelled by «без картины» / «без макета»): no comparison point" end)
+         elif (.picture | type) != "object" then
+            "picture: the task has the section «\($e.picture.heading)» in force: the comparison with it is missing"
+         else .picture as $c
+            | (if $c.heading == $e.picture.heading then empty
+                else "picture: the comparison names «\($c.heading)», the section in force is «\($e.picture.heading)»" end),
+              (if $c.link == $e.picture.link and $c.id == $e.picture.id then empty
+                else "picture: the comparison names \($c.link // "no link") (id \($c.id // "none")), the picture in force is \($e.picture.link // "no link") (id \($e.picture.id // "none"))" end),
+              (if (($c.section // "") | tostring | norm) == ($e.picture.section | norm) then empty
+                else "picture: the comparison is with another section, other screens or states than the section «\($e.picture.heading)» in force" end),
+              (if $c.met == true then empty else "picture: the comparison is not met (met must be true)" end),
+              (if $c.evidence | said then empty else "picture: no evidence of the comparison (what was viewed)" end)
+         end)
+    end;
+def picture_text: (.section | text_lines | map(select(test("^\\s*[-*+]?\\s*(Ссылка|id|Срок):") | not))
+        | map(sub("^\\s*[-*+]\\s+"; "")) | join(" ") | norm) as $shows
+    | "сверено с \(if .heading == "Утверждённый макет" then "макетом" else "картиной" end): \(.link // "без ссылки") (id \(.id // "нет"))"
+      + (if $shows == "" then "" else ", \($shows)" end);
+def list_lines: text_lines | map(sub("\\s+$"; "")) | map(select(test("^(Задача #|✓)") or test("^\\s+\\S")) | norm);
+'
+
+# issue_thread <issue>: the thread of the issue as `gh issue view --json author,body,comments` gives it (every comment).
+issue_thread() { gh issue view "$1" -R "$REPO" --json author,body,comments; }
+
+# self_check_expected <thread>: {section, points, picture} of the task now (SELF_CHECK_JQ, expected).
+self_check_expected() { jq -c "$SELF_CHECK_JQ"'expected' <<<"$1"; }
+
+# self_check_problems <file> <issue> <tested SHA or empty> <expected>: the problems of the file, one per line, nothing
+# for a valid one. The file is read as text and parsed here: a file that is not exactly one JSON value is a problem,
+# while a failing jq or an unreadable file fails the call (an error, never «invalid»).
+self_check_problems() {
+    jq -Rrs --arg issue "$2" --arg sha "$3" --argjson e "$4" "$SELF_CHECK_JQ"'
+        (try {value: fromjson} catch null) as $doc
+        | if $doc == null then "not valid JSON (exactly one JSON value expected)" else $doc.value | problems($e; $issue; $sha) end' "$1"
+}
+
+# run_summary <run JSON>: the summaries of a full green run in one line.
+run_summary() {
+    jq -r "$TEST_RUN_JQ"'if .version == 3 then [steps[] | "\(.name): \(.summary)"] | join("; ")
+        else [(.js.summary // empty), (.php.summary // empty)] | join("; ") end' <<<"$1"
+}
+
+# self_check_section <file> <run summary>: the section «Самопроверка» of the PR body for a valid self-check file, in the
+# format the owner approved (rule v10): the task, the commit, the count of points; each point «✓ <text>» with how it
+# was checked under it; the comparison with the picture; the full run. In a code block, so that GitHub keeps its lines.
+self_check_section() {
+    jq -r --arg summary "$2" "$SELF_CHECK_JQ"'
+        . as $f | ([.points[] | "✓ \(.text | norm)", "  \(.evidence | norm)"]
+            + (if .picture == null then [] else ["✓ \(.picture | picture_text)", "  \(.picture.evidence | norm)"] end)) as $items
+        | (["Задача #\(.issue), коммит \(.sha[0:7]), пункты «\(.section)»: \(.points | length) из \(.points | length)"] + $items
+            + ["", "Полный прогон: \($summary) на \(.sha[0:7])"]) as $body
+        | ([$body[] | [match("`+"; "g").length] | max // 0] | max // 0) as $ticks
+        | ([range([$ticks + 1, 3] | max)] | map("`") | add) as $fence
+        | (["## Самопроверка", "", $fence + "text"] + $body + [$fence]) | join("\n")' "$1"
+}
+
+# pr_list_problem <pr-body-file> <expected section>: why the section «Самопроверка» of the PR body is not the list of
+# the self-check — no such section, two of them, or the first line of the list that differs; nothing when it is.
+pr_list_problem() {
+    jq -Rrs --arg want "$2" "$SELF_CHECK_JQ"'
+        (text_lines | [to_entries[] | select(.value | heading == "Самопроверка") | .key]) as $at
+        | if ($at | length) == 0 then "the PR body has no section «## Самопроверка»"
+          elif ($at | length) > 1 then "the PR body has \($at | length) sections «## Самопроверка»"
+          else (text_lines | section_at(.; $at[0]) | join("\n") | list_lines) as $have
+            | ($want | list_lines) as $list
+            | if $have == $list then empty
+              else ([range(0; [($have | length), ($list | length)] | max)] | map(select($have[.] != $list[.])) | first) as $i
+                | "line \($i + 1) of the list: the PR body has «\($have[$i] // "nothing")», the self-check file «\($list[$i] // "nothing")»" end end' "$1"
+}
+
+# self-check <issue> [<file>]: the points of the task, or the check of a self-check file and its section of the PR body.
+cmd_self_check() {
+    local number="${1:-}" file="${2:-}" thread expected problems line run sha
+    require_issue_number "$number"
+    thread="$(issue_thread "$number")"
+    expected="$(self_check_expected "$thread")"
+    if [ -z "$file" ]; then
+        if [ "$(jq -r '.section != null and (.points | length) > 0' <<<"$expected")" != true ]; then
+            log "#$number has no points to check: no section «## Готово, когда» (or, for a task of an MVP plan, «## Критерии приёмки») with a list in it. The owner adds one; nothing of the task is done before that."
+            answer 4
+        fi
+        jq --argjson n "$number" --argjson e "$expected" -n "$SELF_CHECK_JQ"'skeleton($n; $e)'
+        return 0
+    fi
+    [ -f "$file" ] || die "Self-check file $file not found."
+    problems="$(self_check_problems "$file" "$number" "" "$expected")"
+    if [ -z "$problems" ]; then
+        sha="$(jq -r .sha "$file")"
+        run="$(green_test_run "$sha")"
+        [ -n "$run" ] || problems="no full green $TESTS_FULL run of $sha is recorded (agent-queue test-result $sha): the self-check comes after the full tests of the same commit"
+    fi
+    if [ -n "$problems" ]; then
+        log "Self-check file $file fails the check against #$number now:"
+        while IFS= read -r line; do log "  $line"; done <<<"$problems"
+        answer 4
+    fi
+    self_check_section "$file" "$(run_summary "$run")"
+}
+
 # Renews the merge lock's lease when owner $1 holds it. Otherwise prints its holder (nothing when it is free) and
 # returns 2: merge never takes the lock itself.
 merge_lock_renew() {
@@ -2468,58 +2657,6 @@ merge_lock_renew() {
         fi
         touch "$lock"
     ) 7>"$(common_dir)/agent-merge.mutex"
-}
-
-# The change from commit $1 to $2 without what a clean rebase changes: no context lines (-U0), hunk headers without
-# positions, no blob ids or similarity scores; renames are paired, so a renamed file is one change and not a deletion
-# plus an addition holding the whole old and new file. The paths of rebase_ignore are left out; paths $3... limit it to one file
-# or one renamed pair. Explicit options: user diff settings must not make two sides differ.
-change_of() {
-    local from="$1" to="$2" path
-    local -a paths=()
-    shift 2
-    for path in "$@"; do paths+=(":(top,literal)$path"); done
-    [ "${#paths[@]}" -gt 0 ] || paths=(':(top)')
-    git diff --binary --unified=0 --no-color --no-ext-diff --no-textconv --no-relative --find-renames \
-        --diff-algorithm=myers --src-prefix=a/ --dst-prefix=b/ "$from" "$to" -- "${paths[@]}" "${IGNORED[@]}" \
-        | sed -E -e '/^index [0-9a-f]+\.\.[0-9a-f]+/d' -e '/^(dis)?similarity index [0-9]+%$/d' \
-            -e 's/^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@.*/@@/'
-}
-
-# The changed files of $1..$2 as NUL-terminated "<old path>\t<new path>" records, the same path twice unless renamed.
-change_files() {
-    local status old new
-    git diff --name-status -z --no-relative --find-renames "$1" "$2" -- ':(top)' "${IGNORED[@]}" \
-        | while IFS= read -r -d '' status && IFS= read -r -d '' old; do
-            new="$old"
-            case "$status" in R* | C*) IFS= read -r -d '' new ;; esac
-            printf '%s\t%s\0' "$old" "$new"
-        done
-}
-
-# Whether the branch's change differs between the reviewed commit $1 (against its merge base with origin/<base>) and
-# the tested commit $2 (against origin/<base>), the paths of rebase_ignore left out: prints the files that differ, one per line
-# ("<old> → <new>" for a renamed pair), nothing when it is the same. The whole change is compared at once; the files
-# only name the difference. A clean rebase moves hunks and changes their context lines, blob ids and similarity
-# scores, which change_of drops, and carries <base>'s edits of a renamed file into it on both sides of the pair; a
-# conflict resolution or a new commit changes the removed or added lines, or the files, which it keeps. A file that
-# <base> renamed under the branch's change pairs differently on the two sides: refused, a review round decides.
-change_differs() {
-    local base reviewed_change tested_change record old new named=""
-    base="$(git merge-base "$1" "refs/remotes/origin/$BASE")"
-    reviewed_change="$(change_of "$base" "$1")"
-    tested_change="$(change_of "refs/remotes/origin/$BASE" "$2")"
-    [ "$reviewed_change" != "$tested_change" ] || return 0
-    while IFS= read -r -d '' record; do
-        old="${record%%$'\t'*}"
-        new="${record#*$'\t'}"
-        reviewed_change="$(change_of "$base" "$1" "$old" "$new")"
-        tested_change="$(change_of "refs/remotes/origin/$BASE" "$2" "$old" "$new")"
-        [ "$reviewed_change" != "$tested_change" ] || continue
-        if [ "$old" = "$new" ]; then printf '%s\n' "$old"; else printf '%s → %s\n' "$old" "$new"; fi
-        named=1
-    done < <({ change_files "$base" "$1"; change_files "refs/remotes/origin/$BASE" "$2"; } | sort -zu)
-    [ -n "$named" ] || echo "the change as a whole"
 }
 
 # The commit origin's branch $1 points at, nothing when there is no such branch; dies when origin is unreachable.
@@ -2590,19 +2727,20 @@ verify_merged() {
     esac
 }
 
-# Step 6.5 of SKILL.md, run while the caller holds the merge lock. Merges the PR of agent/issue-<issue> only when every
+# Step 6 of SKILL.md, run while the caller holds the merge lock. Merges the PR of agent/issue-<issue> only when every
 # check holds, in this order (the first that fails names `check` and refuses: nothing is merged):
-#   lock     the merge lock names <owner> (its lease is renewed; a free or foreign lock is never taken)
-#   pending  no update of the main checkout is left open in last-sync.json (sync-main <owner>, after-merge-done)
-#   pr       the branch has an open PR into <base> (or a MERGED one, below); checked again right before the merge
-#   branch   after a fetch, origin/<branch> is <tested SHA>
-#   base     origin/<base> is an ancestor of it
-#   config   the branch's change does not touch .agent-queue/: the queue's settings are the owner's to change
-#   review   <review.json> passes review-check for this issue, verdict approve
-#   tests    a full green run of the full test command at <tested SHA> is recorded (test-result)
-#   rebase   <tested SHA> is the reviewed SHA, or the branch's change is the same apart from the paths of rebase_ignore
-#            (a reviewed commit that cannot be read in this clone is an error, exit 1)
-#            (change_differs); otherwise the rebase needs a review round (SKILL.md step 6.4)
+#   lock        the merge lock names <owner> (its lease is renewed; a free or foreign lock is never taken)
+#   pending     no update of the main checkout is left open in last-sync.json (sync-main <owner>, after-merge-done)
+#   pr          the branch has an open PR into <base> (or a MERGED one, below); checked again right before the merge
+#   branch      after a fetch, origin/<branch> is <tested SHA>
+#   base        origin/<base> is an ancestor of it
+#   config      the branch's change does not touch .agent-queue/: the queue's settings are the owner's to change
+#   self-check  <self-check file> is the self-check of this task now at <tested SHA> (self_check_problems: the issue,
+#               the SHA, the section and every point of the task by text, each met and with evidence, the comparison
+#               with the approved picture in force — exactly its section — or none when the task has none), and the
+#               section «Самопроверка» of <pr-body-file> holds the same list (pr_list_problem). An old SHA — a self-check
+#               made before a new commit or a rebase — is refused: the agent runs the full tests and the self-check again
+#   tests       a full green run of the full test command at <tested SHA> is recorded (test-result)
 # Then: PR body from <pr-body-file>, gh pr ready, gh pr merge --merge --match-head-commit <tested SHA>, and
 # verify_merged: the PR is MERGED into <base> at <tested SHA> and origin/<base> contains it — otherwise outcome
 # bad-merge, exit 5, and nothing more. Only then the remote branch is deleted and the issue closed — with a 🤖 comment
@@ -2612,17 +2750,19 @@ verify_merged() {
 # exit 5, when it fails), merges nothing and finishes the rest.
 # Prints one JSON line {issue, pr, outcome: merged|already-merged|refused|bad-merge, check (`merged` for bad-merge),
 # reason (both null unless refused or bad-merge),
-# tested_sha, reviewed_sha, rebase (tested ≠ reviewed), merge_commit, branch_deleted, branch_moved, issue_closed};
-# branch_deleted and issue_closed say whether this call deleted the branch and closed the issue, branch_moved is the
-# commit a kept branch points at (null otherwise). Exit 0: merged and finished — the issue closed and the branch gone
-# unless branch_moved; 4: refused, nothing merged; 5: bad-merge, a human must look; any other: an error (stderr only)
-# at any point, maybe after the merge: run merge again.
+# tested_sha, reviewed_sha (the SHA of the self-check file — the tested SHA once it passed — null when the file gives
+# none), rebase (reviewed_sha ≠ tested_sha; false once the self-check passed), merge_commit, branch_deleted,
+# branch_moved, issue_closed}; the names of reviewed_sha and rebase stay from the review of rule v9, for the readers of
+# the answer. branch_deleted and issue_closed say whether this call deleted the branch and closed the issue,
+# branch_moved is the commit a kept branch points at (null otherwise). Exit 0: merged and finished — the issue closed
+# and the branch gone unless branch_moved; 4: refused, nothing merged; 5: bad-merge, a human must look; any other: an
+# error (stderr only) at any point, maybe after the merge: run merge again.
 cmd_merge() {
-    local owner="${1:-}" number="${2:-}" tested="${3:-}" review="${4:-}" body="${5:-}" branch status holder prs pick
-    local pr="" state draft base origin_branch touched problems verdict reviewed="" run differs merge_commit="" outcome
+    local owner="${1:-}" number="${2:-}" tested="${3:-}" selfcheck="${4:-}" body="${5:-}" branch status holder prs pick
+    local pr="" state draft base origin_branch touched problems reviewed="" run merge_commit="" outcome expected section
     local branch_deleted=false branch_moved="" remote_head issue_closed=false issue_state waited=0 record
-    [ -n "$owner" ] && [ -n "$review" ] && [ -n "$body" ] \
-        || die "usage: agent-queue merge <owner> <issue> <tested SHA> <review.json> <pr-body-file>"
+    [ -n "$owner" ] && [ -n "$selfcheck" ] && [ -n "$body" ] \
+        || die "usage: agent-queue merge <owner> <issue> <tested SHA> <self-check file> <pr-body-file>"
     require_issue_number "$number"
     is_sha "$tested" || die "The tested SHA must be 40 hex digits, got '$tested'."
     [ -f "$body" ] || die "PR body file $body not found."
@@ -2657,9 +2797,9 @@ cmd_merge() {
 
     if [ "$state" = MERGED ]; then
         verify_merged
-        if [ -e "$review" ]; then
-            problems="$(review_problems "$review" "" "$number")"
-            [ -n "$problems" ] || reviewed="$(jq -r .reviewed_sha "$review")"
+        # The SHA of the self-check, for the answer only: the PR is merged, nothing is checked against the task any more.
+        if [ -f "$selfcheck" ]; then
+            reviewed="$(jq -Rr '(try fromjson catch null) | if type == "object" and (.sha | type == "string" and test("^[0-9a-f]{40}$")) then .sha else "" end' "$selfcheck")"
         fi
         outcome=already-merged
     else
@@ -2694,28 +2834,22 @@ cmd_merge() {
             || die "git diff origin/$BASE...$tested failed (exit $?)."
         [ -z "$touched" ] || merge_refuse config "the branch changes ${touched//$'\n'/, }: the queue's settings (.agent-queue/) are changed by the owner only"
 
-        [ -e "$review" ] || merge_refuse review "no review file $review"
-        problems="$(review_problems "$review" "" "$number")"
-        [ -z "$problems" ] || merge_refuse review "$review: ${problems//$'\n'/; }"
-        verdict="$(jq -r .verdict "$review")"
-        [ "$verdict" = approve ] || merge_refuse review "the verdict of $review is $verdict, not approve"
-        reviewed="$(jq -r .reviewed_sha "$review")"
+        # The self-check of this task at the tested SHA, against the task as it is now (its points, its picture in force),
+        # and the same list in the PR body.
+        [ -f "$selfcheck" ] || merge_refuse self-check "no self-check file $selfcheck"
+        expected="$(self_check_expected "$(issue_thread "$number")")"
+        problems="$(self_check_problems "$selfcheck" "$number" "$tested" "$expected")"
+        [ -z "$problems" ] || merge_refuse self-check "$selfcheck: ${problems//$'\n'/; }"
+        # The list only: the line of the full run is not compared (a later run of the same commit may word it otherwise).
+        section="$(self_check_section "$selfcheck" "")"
+        problems="$(pr_list_problem "$body" "$section")"
+        [ -z "$problems" ] || merge_refuse self-check "the section «Самопроверка» of $body is not the list of $selfcheck: $problems (agent-queue self-check $number $selfcheck prints it)"
+        reviewed="$tested"
 
         run="$(green_test_run "$tested")"
         if [ -z "$run" ]; then
             problems="$(test_run_notes "$tested")"
             merge_refuse tests "no full green $TESTS_FULL run of the tested SHA is recorded ($([ -n "$problems" ] && echo "runs: ${problems//$'\n'/; }" || echo "no runs at all"))"
-        fi
-
-        if [ "$reviewed" != "$tested" ]; then
-            # The reviewer worked in a worktree of this clone, so the reviewed commit is here (a rebase keeps it): one that
-            # git cannot read — missing or not readable, cat-file cannot tell which — means a broken clone or a review
-            # from elsewhere, an error for the owner, never a review round that would hide it.
-            git cat-file -e "$reviewed^{commit}" 2>/dev/null \
-                || die "The reviewed commit $reviewed cannot be read in this clone (missing or unreadable): the change cannot be compared with the reviewed one."
-            differs="$(change_differs "$reviewed" "$tested")"
-            [ -z "$differs" ] \
-                || merge_refuse rebase "the change differs from the reviewed one${IGNORE_TEXT:+ outside $IGNORE_TEXT} in: ${differs//$'\n'/, } (step 6.4)"
         fi
 
         # The changes in GitHub happen under the merge mutex, after checking again that <owner> holds the lock and no update
@@ -2804,14 +2938,14 @@ merge_cleanup() {
 
 # The config and the GitHub user are read (under the startup trap): from here on each command's own trap.
 case "$command" in
-    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | merge) init_github ;;
+    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | self-check | merge) init_github ;;
     # The lease, the automation's command and its check, the worktree of the acceptance and the stand check need no GitHub.
     autopilot) case "$subcommand" in lease | automation | worktree | stand) ;; *) init_github ;; esac ;;
 esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;
     autopilot) if [ "$subcommand" = has-work ]; then trap driver_has_work_failed EXIT; else trap answer_or_error EXIT; fi ;;
-    review-check | test-result | merge | enqueue-plan) trap answer_or_error EXIT ;;
+    review-check | test-result | self-check | merge | enqueue-plan) trap answer_or_error EXIT ;;
     *) trap - EXIT ;;
 esac
 case "$command" in
@@ -2831,7 +2965,8 @@ case "$command" in
     sync-open) cmd_sync_open ;;
     review-check) cmd_review_check "${2:-}" "${3:-}" "${4:-}" ;;
     test-result) cmd_test_result "${2:-}" ;;
+    self-check) cmd_self_check "${2:-}" "${3:-}" ;;
     merge) cmd_merge "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" ;;
     autopilot) cmd_autopilot "${@:2}" ;;
-    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|salvage|block|release|merge-lock|sync-main|review-check|test-result|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
+    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|salvage|block|release|merge-lock|sync-main|review-check|test-result|self-check|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
 esac

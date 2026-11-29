@@ -22,13 +22,24 @@
 #                                         precheck, prompt}; status 1 for words that are not orca automations create …
 #   aq_automation_problems <automation> <settings> <where>
 #                                         how an automation of `orca automations list --json` differs from the settings —
-#                                         its schedule, precheck, workspace mode, fresh session and working directory, in
-#                                         doctor's words joined by «; », nothing when it does not; whether it is enabled
-#                                         is the caller's. <where> says where the expected schedule comes from
-#                                         («в конфиге», «в шаблоне»)
+#                                         its schedule, precheck, workspace mode, fresh session, working directory and
+#                                         prompt (AQ_PREVIOUS_PROMPT: the coordinators' one of kit versions before rule
+#                                         v10 is named as such; a listing without the prompt does not compare it), in
+#                                         doctor's words joined by «; », nothing when it does
+#                                         not; whether it is enabled is the caller's. <where> says where the expected
+#                                         schedule comes from («в конфиге», «в шаблоне»)
+#   aq_automation_edit_args <array> <settings>
+#                                         the arguments of `orca automations edit <id> …` that give an existing automation
+#                                         these settings — schedule, agent, working directory and mode, fresh session,
+#                                         precheck and prompt — and never --enabled or --disabled: whether it runs stays
+#                                         the owner's (agent-queue update-automations)
 
 # shellcheck disable=SC2034 # read by the scripts that source this file
 AQ_DRIVER_TRIGGER='*/30 * * * *'
+# The prompt of the coordinators' automation of kit versions before rule v10 (a coordinator with an implementer and a
+# Codex reviewer). An agent of v10 started with it still follows the skill of one agent (SKILL.md, the top); doctor names
+# it, and agent-queue update-automations replaces it.
+AQ_PREVIOUS_PROMPT='Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди.'
 
 aq_driver_name() { printf '%s: автопилот\n' "$1"; }
 
@@ -199,9 +210,11 @@ aq_automation_settings() {
          fresh: $fresh, enabled: $enabled, precheck: $precheck, prompt: $prompt}'
 }
 
-# The precheck of the template names $HOME as written; Orca may show it so or expanded.
+# The precheck of the template names $HOME as written; Orca may show it so or expanded. Prompts are compared with their
+# blanks collapsed.
 aq_automation_problems() {
-    jq -r --argjson s "$2" --arg where "$3" --arg home "$HOME" '
+    jq -r --argjson s "$2" --arg where "$3" --arg home "$HOME" --arg previous "$AQ_PREVIOUS_PROMPT" '
+        def same: gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ");
         [ (if (.rrule // "" | gsub("\\s+"; " ")) == ($s.trigger | gsub("\\s+"; " ")) then empty
            else "расписание \(.rrule), \($where) \($s.trigger)" end),
           (if (.precheck.command // "") as $c | $c == $s.precheck or $c == ($s.precheck | sub("\\$HOME"; $home)) then empty
@@ -210,6 +223,25 @@ aq_automation_problems() {
           (if $s.fresh == null or .reuseSession == ($s.fresh | not) then empty
            elif $s.fresh then "не fresh-session" else "fresh-session" end),
           (if (.runContext.path // (.workspaceId // "" | sub("^[^:]*::"; ""))) == $s.path then empty
-           else "рабочая папка \(.runContext.path // .workspaceId)" end)
+           else "рабочая папка \(.runContext.path // .workspaceId)" end),
+          (if (.prompt | type) != "string" or (.prompt | same) == ($s.prompt | same) then empty
+           elif (.prompt | same) == ($previous | same) then "промпт прежней версии кита (координатор с исполнителем и ревьюером)"
+           else "промпт не по шаблону" end)
         ] | join("; ")' <<<"$1"
+}
+
+aq_automation_edit_args() {
+    local -n _aq_edit="$1"
+    local _aq_s="$2" _aq_v
+    _aq_edit=()
+    for _aq_v in trigger provider path workspace_mode precheck prompt; do
+        jq -e --arg k "$_aq_v" '.[$k] | type == "string" and length > 0' >/dev/null <<<"$_aq_s" || return 1
+    done
+    _aq_edit=(--trigger "$(jq -r .trigger <<<"$_aq_s")" --provider "$(jq -r .provider <<<"$_aq_s")"
+        --workspace "path:$(jq -r .path <<<"$_aq_s")" --workspace-mode "$(jq -r .workspace_mode <<<"$_aq_s")")
+    case "$(jq -r .fresh <<<"$_aq_s")" in
+        true) _aq_edit+=(--fresh-session) ;;
+        false) _aq_edit+=(--reuse-session) ;;
+    esac
+    _aq_edit+=(--precheck "$(jq -r .precheck <<<"$_aq_s")" --prompt "$(jq -r .prompt <<<"$_aq_s")")
 }
