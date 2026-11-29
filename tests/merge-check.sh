@@ -361,8 +361,12 @@ check "test-result: the summary names the result file of the run (#52)" [ -f "$T
 review "$W/r.json" approve "$B" '[]' "$(jq -nc --arg t "$TR_SUMMARY" '{tests: $t}')"
 rc "$W/r.json" "$B" "$N"; expect_rc "tests is the summary of test-result, not of the reviewer's run (#52)" 0 approve
 review "$W/r.json" changes "$B" "[{\"severity\":\"critical\",\"file\":null,\"line\":null,\"summary\":\"нет прогона тестов на $B\"}]" \
-    '{"tests": "test-result: exit 4, no full green run"}'
+    "$(jq -nc --arg t "test-result $B: exit 4 — нет прогона тестов на $B" '{tests: $t}')"
 rc "$W/r.json" "$B" "$N"; expect_rc "no full green run: a critical finding without file and line, changes (#52)" 0 changes
+# test-result failed twice for the reviewer: its «test-result error: …» is a valid file (the coordinator reads
+# test-result itself, then the reviewer replaces that summary in both files — SKILL step 4).
+review "$W/r.json" approve "$B" '[]' '{"tests": "test-result error: exit 1: [agent-queue] ERROR: cannot read the cache"}'
+rc "$W/r.json" "$B" "$N"; expect_rc "a summary «test-result error: …» is a valid file, its verdict as written (#52)" 0 approve
 review "$W/r.json" approve "$B" '[]' "$(jq -nc --arg t "$TR_FILE" '{tests: $t}')"
 rc "$W/r.json" "$B" "$N"; expect_rc "tests is the path of the result file from test-result (#52)" 0 approve
 # Version 1 called a run with a narrowed JS collection full: such a file does not count.
