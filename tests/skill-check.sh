@@ -36,7 +36,7 @@
 # background) and reads the driver's automation (autopilot automation --check) before the launch question, and after
 # «Да» and the push runs init and that check, writes the stand (autopilot stand save), then enqueue-plan --autopilot —
 # nothing enqueued without the driver, the launch going on without the stand's key; the
-# entry rule (v8) renders for the three projects of the design without a placeholder or an old path to queue.sh,
+# entry rule renders for the three projects of the design without a placeholder or an old path to queue.sh,
 # has every task of enqueue and enqueue --kit enqueued only after the owner's «Утверждаю» to its picture (section
 # «Picture of a task», no «Mock-up of a design task» left: «без картины» and «покажи картину», «сразу» included, never
 # «сделай сам», «без очереди», the owner's remarks to an MVP — said in «Acceptance of an MVP» too — or the start skill;
@@ -376,23 +376,28 @@ done
 # changes), checks the places of use of every changed name; the coordinator takes the summary of test-result as the
 # marker of a report without a verdict, the adapter does not wait for a reviewer's run.
 for want in "Only you send the final report: exactly once, when the review is done (except the head-mismatch stop below).»" \
-    "- «Do not run any tests — neither the full \`<tests.full>\` nor a filtered run, whatever the project rules say of tests (they are the implementer's): the implementer's run of this commit is recorded under \`<cache>/test-results/<SHA>/\` by the run itself. Read it with \`~/.local/bin/agent-queue test-result <SHA>\`" \
+    "«Do not run any tests — neither the full \`<tests.full>\` nor a filtered run, whatever the project rules say of tests (they are the implementer's): the implementer's run of this commit is recorded under \`<cache>/test-results/<SHA>/\` by the run itself. Read it in the project's main checkout \`<M>\`, not in this worktree: \`cd <M> && ~/.local/bin/agent-queue test-result <SHA>\` (the command picks the project by its directory and only reads the cache)." \
+    "- with \`<M>\` the path of \`\$M\`: «Do not run any tests" \
+    "Any other non-zero exit is an error of the command, not of the change and no finding: run it once more; failing again, write \`test-result error: exit <code>: <the end of its stderr>\` as the summary of the tests (in the report and in \`tests\` of the JSON) and give the verdict on the rest." \
+    "A review whose summary of the tests is \`test-result error: …\` (in the report or in \`tests\` of its file): before acting on its verdict run \`\"\$Q\" test-result <expected SHA>\` yourself. Exit 0: the review stands as it is. Exit 4: the run is missing — a \`critical\` finding «нет прогона тестов на <SHA>» of that round (the implementer runs the full \`<tests.full>\` at that SHA, step 5). Any other exit: run it again, then block (step 9) with the error — an error of the command is never a finding and never «no run»." \
     "Exit 4 — no full green run of <SHA>: a \`critical\` finding «нет прогона тестов на <SHA>» (file and line null) and the verdict \`changes\`." \
     "Check by the diff that the new and changed tests prove the task's behaviour and would fail without the change; a shortcoming there is an ordinary finding.»;" \
     "- «Places of use: for every changed name visible from outside — a function, command, option, config key, field of a JSON answer, exit code, label, text of a 🤖 comment or another text that is searched for or parsed somewhere — find every place in the repository that uses or parses it (calls, tests, README and docs, the skill and its references, templates, other scripts) and check that it agrees with the change. A place that disagrees is a finding even when this branch does not change its file: it is a consequence of the change, not a follow-up. The report names briefly which names were checked.»;" \
-    "the reviewed SHA; the summary of \`test-result <SHA>\` (its \`file\` and the summaries of its steps, or its exit 4); the names checked for places of use;" \
+    "the reviewed SHA; the summary of \`test-result <SHA>\` (its \`file\` and the summaries of its steps, its exit 4, or its \`test-result error: …\`); the names checked for places of use;" \
     '"tests": "<the summary of test-result <SHA>: its result file <cache>/test-results/<SHA>/….json and step summaries>"}' \
     "a place of use the change makes disagree is a finding (the places-of-use item above).»" \
-    "A report without one is the review only when it names the expected HEAD SHA and has the summary of the tests (of \`test-result <SHA>\`);"; do
+    "A report without one is the review only when it names the expected HEAD SHA and has the summary of the tests — of \`test-result <SHA>\`, or of a run of \`<tests.full>\` (a reviewer started under an earlier version of this skill);"; do
     check "SKILL.md step 4 (#52) says «$want»" contains "$COORD4" "$want"
 done
-for gone in "after \`<tests.full>\` has finished" "- run the full \`<tests.full>\`" "the summary lines of \`<tests.full>\`" "path of your run's result file"; do
+for gone in "name it in the report as a \`critical\` finding too" "after \`<tests.full>\` has finished" "- run the full \`<tests.full>\`" "the summary lines of \`<tests.full>\`" "path of your run's result file"; do
     check "SKILL.md step 4 (#52) no longer says «$gone»" not contains "$COORD4" "$gone"
 done
-check "the adapter: a reviewer's report without a verdict is the review with the summary of test-result, no run of its own to wait for (#52)" \
-    contains "$(cat "$ADAPTER")" "without one it is the review only when it names the expected HEAD SHA and the summary of the tests (of \`test-result <SHA>\`: the reviewer runs no tests, so never wait for a run of its own)."
-check "the adapter no longer takes the summary of <tests.full> as the marker of a reviewer's report (#52)" \
-    not contains "$(cat "$ADAPTER")" "names the expected HEAD SHA and the summary of \`<tests.full>\`"
+check "the adapter: a reviewer's report without a verdict is the review with the summary of test-result or of a run of <tests.full>, no run of its own to wait for (#52)" \
+    contains "$(cat "$ADAPTER")" "without one it is the review only when it names the expected HEAD SHA and the summary of the tests — of \`test-result <SHA>\` or of a run of \`<tests.full>\` (a reviewer started under an earlier version of the skill); a reviewer now runs no tests, so never wait for a run of its own. A summary \`test-result error: …\`: SKILL step 4 says what to do before its verdict."
+COORD6="$(section_of "$SKILL" '^### 6\. ' '^### ')"
+check "SKILL.md step 6.2: the fast path compares the branch with reviewed_sha of the approving review, not a SHA the review tested (#52)" \
+    contains "$COORD6" "equals \`reviewed_sha\` of the accepted approving review, that is the tested SHA (\`merge\` checks its full green run): go to 5."
+check "SKILL.md step 6 no longer speaks of the SHA the approving review tested (#52)" not contains "$COORD6" "the SHA the approving review tested"
 check "SKILL.md step 4: the reviewer reports a choice of technology the docs do not fix as a major finding, a detail within the way of building not" \
     contains "$COORD4" "- «A choice of technology the change makes that the issue and the docs do not fix — what a screen or a part of the application is built on (an installed package, another installed one, or the project's own code), whether a stock part of an installed package is kept, replaced or removed — is a \`major\` finding, whatever this task text says of it: only the owner can settle it, so name it with the options. A detail within the way of building the issue and the docs fix is no such finding.»;"
 # Step 4: whatever the verdict or severity, such a finding goes to step 9 (a question) before anything else is done with
@@ -1141,7 +1146,7 @@ done
 check "satu-plus: tests.full, base and data_rule with & substituted as written" \
     eval 'contains "$SATU_RULE" "neither the full \`make test-worktree\` nor a filtered run" && contains "$SATU_RULE" "no full green run of \`make test-worktree\` at that SHA" && contains "$SATU_RULE" "origin/master...HEAD" && contains "$SATU_RULE" "customer data & more. Describe"'
 check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "neither the full \`make test\` nor a filtered run" && contains "$SALA_RULE" "origin/main...HEAD"'
-check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr diff <pr> --repo Yeleup/sala"'
+check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr view <pr> --repo Yeleup/sala --json headRefOid"'
 check "esepteu: a backslash in data_rule stays as written" contains "$ESEP_RULE" 'phone numbers \ keys).'
 
 echo "# the entry rule: the reviewer of a queue task runs no tests, reads test-result, checks places of use (v9, #52)"
@@ -1149,14 +1154,16 @@ review_section() { awk '/^## Reviewing a queue task$/ { f = 1; next } /^## / { f
 SALA_REVIEW="$(review_section "$SALA_RULE")"
 check "the rule has the section «Reviewing a queue task»" [ -n "$SALA_REVIEW" ]
 for want in "- do not modify, commit or push anything, do not spawn sub-agents, and run no tests — neither the full \`make test\` nor a filtered run: the implementer's run records itself;" \
-    "the reviewed SHA is the PR's head (\`gh pr view <pr> --repo Yeleup/sala --json headRefOid --jq .headRefOid\`);" \
-    "- read the tests of the reviewed SHA with \`agent-queue test-result <SHA>\` — it reads the queue's record of runs, not the code of the checkout, so the same anywhere: no full green run of \`make test\` at that SHA (exit 4) is a \`critical\` finding «нет прогона тестов на <SHA>» and the verdict \`changes\`;" \
+    "- in the task worktree (\`HEAD\` is that branch): the reviewed SHA is \`HEAD\`;" \
+    "first pin the reviewed SHA, the PR's head (\`gh pr view <pr> --repo Yeleup/sala --json headRefOid --jq .headRefOid\`), and fetch it with its base (\`git fetch origin main <SHA>\`: it changes no file of the checkout); review \`git diff origin/main...<SHA>\` the same way, never the files of the checkout or a later head; when the PR's head has moved by the end of the review, start again at the new head;" \
+    "- read the tests of the reviewed SHA with \`agent-queue test-result <SHA>\`, run in this project's main checkout or one of its worktrees (\`cd\` there first from anywhere else: the command picks the project by its directory and reads only the queue's record of runs, never the code of the checkout): no full green run of \`make test\` at that SHA (exit 4) is a \`critical\` finding «нет прогона тестов на <SHA>» and the verdict \`changes\`;" \
+    "any other exit is an error of the command, never a finding: run it once more, and when it fails again name its exit code and stderr in the report instead of the summary;" \
     "check by the diff that the new and changed tests prove the task's behaviour and would fail without the change — a shortcoming there is an ordinary finding;" \
-    "- places of use: for every changed name visible from outside — a function, command, option, config key, field of a JSON answer, exit code, label, text of a 🤖 comment or another text that is searched for or parsed somewhere — find every place in the repository that uses or parses it (calls, tests, README and docs, the skill and its references, templates, other scripts) and check that it agrees with the change; a place that disagrees is a finding even when the branch does not change its file;" \
+    "- places of use: for every changed name visible from outside — a function, command, option, config key, field of a JSON answer, exit code, label, text of a 🤖 comment or another text that is searched for or parsed somewhere — find every place in the tree of the reviewed SHA that uses or parses it (the task worktree, or \`git grep <name> <SHA>\` elsewhere: calls, tests, README and docs, the skill and its references, templates, other scripts) and check that it agrees with the change; a place that disagrees is a finding even when the branch does not change its file;" \
     "then the reviewed SHA, the summary of \`test-result\` and the names checked for places of use, and end with the line \`VERDICT: approve\` or \`VERDICT: changes\`."; do
     check "«Reviewing a queue task» says «$want»" contains "$SALA_REVIEW" "$want"
 done
-for gone in "run the full" "тесты не запускались" "the \`make test\` summary"; do
+for gone in "run the full" "тесты не запускались" "the \`make test\` summary" "so the same anywhere" "review \`gh pr diff"; do
     check "«Reviewing a queue task» no longer says «$gone»" not contains "$SALA_REVIEW" "$gone"
 done
 
