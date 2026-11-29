@@ -36,7 +36,7 @@
 # background) and reads the driver's automation (autopilot automation --check) before the launch question, and after
 # «Да» and the push runs init and that check, writes the stand (autopilot stand save), then enqueue-plan --autopilot —
 # nothing enqueued without the driver, the launch going on without the stand's key; the
-# entry rule (v8) renders for the three projects of the design without a placeholder or an old path to queue.sh,
+# entry rule renders for the three projects of the design without a placeholder or an old path to queue.sh,
 # has every task of enqueue and enqueue --kit enqueued only after the owner's «Утверждаю» to its picture (section
 # «Picture of a task», no «Mock-up of a design task» left: «без картины» and «покажи картину», «сразу» included, never
 # «сделай сам», «без очереди», the owner's remarks to an MVP — said in «Acceptance of an MVP» too — or the start skill;
@@ -372,6 +372,35 @@ for want in "- **Change** — the concrete result, derived from the issue and th
     "  - a choice of technology this task text does not fix — what a screen or a part of the application is built on (an installed package, another installed one, or the project's own code), whether a stock part of an installed package is kept, replaced or removed: ask the coordinator with the options, never choose yourself; a detail within the way of building this text fixes is yours;"; do
     check "SKILL.md step 3 (the implementer task) says «$want»" contains "$COORD3" "$want"
 done
+# #52: the reviewer runs no tests and reads the implementer's run with test-result (no full green run: critical and
+# changes), checks the places of use of every changed name; the coordinator takes the summary of test-result as the
+# marker of a report without a verdict, the adapter does not wait for a reviewer's run.
+# shellcheck disable=SC1003 # the texts quote the rule's own '\'' as written
+for want in "Only you send the final report: exactly once, when the review is done (except the head-mismatch stop below).»" \
+    "Check by the diff that the new and changed tests prove the task's behaviour and would fail without the change; a shortcoming there is an ordinary finding.»;" \
+    "the reviewed SHA; the summary of \`test-result <SHA>\` (its \`file\` and the summaries of its steps, its exit 4, or its \`test-result error: …\`); the names checked for places of use;" \
+    '"tests": "<the summary of test-result <SHA>: its result file <cache>/test-results/<SHA>/….json and step summaries>"}' \
+    "a place of use the change makes disagree is a finding (the places-of-use item above).»" \
+    "A report without one is the review only when it names the expected HEAD SHA and has the summary of the tests — of \`test-result <SHA>\`, or of a run of \`<tests.full>\` (a reviewer started under an earlier version of this skill);" \
+    '«Do not run any tests — neither the full `<tests.full>` nor a filtered run, whatever the project rules say of tests (they are the implementer'\''s): the implementer'\''s run of this commit is recorded under `<cache>/test-results/<SHA>/` by the run itself.' \
+    'Read it in the project'\''s main checkout, never in this worktree, in a subshell, so that this shell stays in this worktree: `(m="$(git rev-parse --path-format=absolute --git-common-dir)" && cd -- "$(dirname -- "$m")" && ~/.local/bin/agent-queue test-result <SHA>)` (git'\''s common directory without its last part is the main checkout; a failed `git rev-parse` stops the command before `test-result`, with its own non-zero exit; the command picks the project by its directory and only reads the cache).' \
+    'Every attempt the same way: exit 0 — its summary is the summary of the tests; exit 4 — no full green run of <SHA>: a `critical` finding «нет прогона тестов на <SHA>» (file and line null) and the verdict `changes`; another non-zero exit — an error of the command, not of the change and no finding: run it once more, and when the retry also ends with an exit other than 0 and 4, write `test-result error: exit <code>: <the end of its stderr>` as the summary of the tests (in the report and in `tests` of the JSON) and give the verdict on the rest.' \
+    'A review whose summary of the tests is `test-result error: …` (in the report or in `tests` of its file): before acting on its verdict run `"$Q" test-result <expected SHA>` yourself and make both files of the round agree with it — by the same reviewer (same terminal), as corrected files, not a round:' \
+    'as corrected files, not a round: the reviewer replaces the summary `test-result error: …` with your result in `review-r<k>.md` and in `tests` of `review-r<k>.json`, so that neither file says `test-result error` any more.' \
+    'Exit 0: that summary in its place, and the verdict stays. Exit 4: `test-result <SHA>: exit 4 — нет прогона тестов на <SHA>` in its place, the `critical` finding «нет прогона тестов на <SHA>» (file and line null) added and the verdict `changes`, in both files.' \
+    'Then classify the corrected file again (`review-check`); a pair of files that still says `test-result error` goes back to the reviewer the same way. Go on by the corrected verdict — on exit 4 `changes`, with the critical finding to the implementer (step 5). Another non-zero exit: run it once more (its exit classified the same way), then block (step 9) with the error — an error of the command is never a finding and never «no run».' \
+    '- «Places of use: for every changed name visible from outside — a function, command, option, config key, field of a JSON answer, exit code, label, text of a 🤖 comment or another text that is searched for or parsed somewhere — find every place in the whole tree of <SHA> that uses or parses it, from the root of this worktree and with the name as a literal pattern, `(r="$(git rev-parse --show-toplevel)" && git -C "$r" grep -n -F -e <name> <SHA> --)` (a failed `git rev-parse` stops it before the search) with `<name>` one shell word in single quotes, every `'\''` in it as `'\''\'\'''\''` (`'\''"$Q" test-result'\''`, `'\''the owner'\''\'\'''\''s answer'\''`), so that the shell hands it to git exactly as written (calls, tests, README and docs, the skill and its references, templates, other scripts), and check that it agrees with the change.'; do
+    check "SKILL.md step 4 (#52) says «$want»" contains "$COORD4" "$want"
+done
+for gone in '`cd <M> &&' '(cd -- "<M>"' '(cd -- "$(dirname "$(git' 'git -C "$(git rev-parse --show-toplevel)"' 'with `<M>` the path of `$M`' '-e "<name>"' 'and sets the verdict `changes` in both files. Then classify' 'the reviewer writes that summary into' 'failing again, write' "name it in the report as a \`critical\` finding too" "after \`<tests.full>\` has finished" "- run the full \`<tests.full>\`" "the summary lines of \`<tests.full>\`" "path of your run's result file"; do
+    check "SKILL.md step 4 (#52) no longer says «$gone»" not contains "$COORD4" "$gone"
+done
+check "the adapter: a reviewer's report without a verdict is the review with the summary of test-result or of a run of <tests.full>, no run of its own to wait for (#52)" \
+    contains "$(cat "$ADAPTER")" 'without one it is the review only when it names the expected HEAD SHA and the summary of the tests — of `test-result <SHA>` or of a run of `<tests.full>` (a reviewer started under an earlier version of the skill); a reviewer now runs no tests, so never wait for a run of its own. A summary `test-result error: …`: before its verdict, SKILL step 4 — your own `test-result`, then corrected files from the same reviewer (`H2`), not a round, your result in place of `test-result error: …` in both files: its summary on exit 0; on exit 4 its exit 4, the `critical` finding and `changes`; neither corrected file says `test-result error` any more.'
+COORD6="$(section_of "$SKILL" '^### 6\. ' '^### ')"
+check "SKILL.md step 6.2: the fast path compares the branch with reviewed_sha of the approving review, not a SHA the review tested (#52)" \
+    contains "$COORD6" "equals \`reviewed_sha\` of the accepted approving review, that is the tested SHA (\`merge\` checks its full green run): go to 5."
+check "SKILL.md step 6 no longer speaks of the SHA the approving review tested (#52)" not contains "$COORD6" "the SHA the approving review tested"
 check "SKILL.md step 4: the reviewer reports a choice of technology the docs do not fix as a major finding, a detail within the way of building not" \
     contains "$COORD4" "- «A choice of technology the change makes that the issue and the docs do not fix — what a screen or a part of the application is built on (an installed package, another installed one, or the project's own code), whether a stock part of an installed package is kept, replaced or removed — is a \`major\` finding, whatever this task text says of it: only the owner can settle it, so name it with the options. A detail within the way of building the issue and the docs fix is no such finding.»;"
 # Step 4: whatever the verdict or severity, such a finding goes to step 9 (a question) before anything else is done with
@@ -1112,16 +1141,164 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v8 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v9 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
     check "$name: sends a change of the queue itself to the kit's queue" \
         eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
 done
 check "satu-plus: tests.full, base and data_rule with & substituted as written" \
-    eval 'contains "$SATU_RULE" "run the full \`make test-worktree\`" && contains "$SATU_RULE" "origin/master...HEAD" && contains "$SATU_RULE" "customer data & more. Describe"'
-check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "run the full \`make test\`" && contains "$SALA_RULE" "origin/main...HEAD"'
-check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr diff <pr> --repo Yeleup/sala"'
+    eval 'contains "$SATU_RULE" "neither the full \`make test-worktree\` nor a filtered run" && contains "$SATU_RULE" "no full green run of \`make test-worktree\` at that SHA" && contains "$SATU_RULE" "origin/master...HEAD" && contains "$SATU_RULE" "customer data & more. Describe"'
+check "sala: make test and origin/main" eval 'contains "$SALA_RULE" "neither the full \`make test\` nor a filtered run" && contains "$SALA_RULE" "origin/main...HEAD"'
+check "the reviewer's gh calls name the project's repository" eval 'contains "$SALA_RULE" "gh issue view <N> --repo Yeleup/sala" && contains "$SALA_RULE" "gh pr view <pr> --repo Yeleup/sala --json baseRefOid,headRefOid"'
 check "esepteu: a backslash in data_rule stays as written" contains "$ESEP_RULE" 'phone numbers \ keys).'
+
+echo "# the entry rule: the reviewer of a queue task runs no tests, reads test-result, checks places of use (v9, #52)"
+review_section() { awk '/^## Reviewing a queue task$/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
+SALA_REVIEW="$(review_section "$SALA_RULE")"
+check "the rule has the section «Reviewing a queue task»" [ -n "$SALA_REVIEW" ]
+# shellcheck disable=SC1003 # the texts quote the rule's own '\'' as written
+for want in '- do not modify, commit or push anything, do not spawn sub-agents, and run no tests — neither the full `make test` nor a filtered run: the implementer'\''s run records itself;' \
+    '- in the commands below write the root `<root>` and a name `<name>` each as one shell word in single quotes, every `'\''` in it as `'\''\'\'''\''` (`'\''my shop'\''\'\'''\''s main'\''`, `'\''"$Q" test-result'\''`): the shell then hands it to git exactly as written, `$`, quotes and spaces included; the SHAs and `<pr>` go in as they are;' \
+    '- in the task worktree (`HEAD` is that branch): the root `<root>` is the worktree and the reviewed SHA `<SHA>` is `HEAD`;' \
+    '- anywhere else (for example the main checkout): the root `<root>` is this project'\''s main checkout; first pin both SHAs with one call, `gh pr view <pr> --repo Yeleup/sala --json baseRefOid,headRefOid --jq '\''.baseRefOid + " " + .headRefOid'\''` (`<base SHA> <SHA>`, the reviewed SHA is the head), fetch them by SHA, `git -C <root> fetch -q origin <base SHA> <SHA>` (it changes no file of the checkout), and review `git -C <root> diff <base SHA>...<SHA>` the same way, never the files of the checkout or a later head; when the PR'\''s head has moved by the end of the review, start again at the new head;' \
+    '- read the tests of the reviewed SHA in this project'\''s main checkout, from the task worktree too (never in the worktree), in a subshell, so that the shell stays where it was: `(m="$(git -C <root> rev-parse --path-format=absolute --git-common-dir)" && cd -- "$(dirname -- "$m")" && agent-queue test-result <SHA>)` — git'\''s common directory without its last part is the main checkout, for the worktree and for the main checkout alike, and a failed `git rev-parse` stops the command before `test-result`, with its own non-zero exit; the command picks the project by its directory and reads only the queue'\''s record of runs, never the code of the checkout.' \
+    'Every attempt the same way: exit 0 — its summary is the summary of the tests; exit 4 — no full green run of `make test` at that SHA: a `critical` finding «нет прогона тестов на <SHA>» and the verdict `changes`; another non-zero exit — an error of the command, never a finding: run it once more, and when the retry also ends with an exit other than 0 and 4, name its exit code and stderr in the report instead of the summary.' \
+    'Check by the diff that the new and changed tests prove the task'\''s behaviour and would fail without the change — a shortcoming there is an ordinary finding;' \
+    'find every place in the whole tree of the reviewed SHA that uses or parses it, from the root and with the name as a literal pattern, `git -C <root> grep -n -F -e <name> <SHA> --` (calls, tests, README and docs, the skill and its references, templates, other scripts), and check that it agrees with the change; a place that disagrees is a finding even when the branch does not change its file;' \
+    'then the reviewed SHA, the summary of `test-result` (or its error) and the names checked for places of use, and end with the line `VERDICT: approve` or `VERDICT: changes`.'; do
+    check "«Reviewing a queue task» says «$want»" contains "$SALA_REVIEW" "$want"
+done
+for gone in "run the full" "тесты не запускались" "the \`make test\` summary" "so the same anywhere" "review \`gh pr diff" 'git fetch origin main' '`cd` there first' \
+    '(cd -- "<root>"' 'git -C "<root>"' '-e "<name>"' '(cd -- "$(dirname "$(git'; do
+    check "«Reviewing a queue task» no longer says «$gone»" not contains "$SALA_REVIEW" "$gone"
+done
+
+echo "# the reviewer's commands of the rule and of SKILL step 4 run as written (#52)"
+# A base branch named «tag»; a main checkout cloned before the PR's head was published and a task worktree, both at
+# paths with a space, an apostrophe, a quote and a dollar; calls from a subdirectory; names with a leading dash, a
+# quote, a dollar and an apostrophe. The commands are taken from the rendered rule and the skill as written, and their
+# placeholders filled the way the rule says: <root> and <name> one shell word in single quotes, every ' as '\''.
+TAG_RULE="$(render_for tagged Yeleup/tagged tag "make test" "No real data.")"
+TAG_REVIEW="$(review_section "$TAG_RULE")"
+# rule_cmd <start> <text>: the first command in backquotes of <text> that begins with <start>, as written.
+rule_cmd() { local rest="${2#*\`"$1"}"; [ "$rest" != "$2" ] || return 1; printf '%s%s' "$1" "${rest%%\`*}"; }
+# cmd_of <start> <text>: that command, or `false` when <text> has none (each one is checked below, so a missing command
+# fails its own check and every check that runs it, and never stops the script).
+cmd_of() { rule_cmd "$1" "$2" || printf 'false'; }
+# sq <text>: <text> as one shell word in single quotes, every ' in it as '\'' — the rule's own quoting.
+sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+RV="$T/review-cmds"
+mkdir -p "$RV"
+git init -q --bare -b tag "$RV/origin.git"
+git clone -q "$RV/origin.git" "$RV/work" 2>/dev/null
+(
+    cd "$RV/work"
+    git config user.email t@example.invalid && git config user.name t
+    mkdir docs && printf '%s\n' 'use --body-file here' '"$Q" test-result <SHA>' >lib.sh && printf 'docs\n' >docs/a.md
+    git add . && git commit -qm base && git push -q origin HEAD:tag
+)
+# The main checkout knows only the base: the PR's head is published after it was cloned.
+ROOT="$RV/my shop's \"\$x\" main"
+git clone -q "$RV/origin.git" "$ROOT" 2>/dev/null
+(
+    cd "$RV/work"
+    git checkout -qb agent/issue-7 && printf '%s\n' 'call --body-file' "\"\$Q\" test-result again; it's \"\$Q\"" >>lib.sh
+    git commit -qam change && git push -q origin agent/issue-7
+)
+RB="$(git -C "$RV/work" rev-parse tag)"
+RH="$(git -C "$RV/work" rev-parse agent/issue-7)"
+ROOT_P="$(cd "$ROOT" && pwd -P)"
+mkdir -p "$RV/bin"
+cat >"$RV/bin/gh" <<GH
+#!/usr/bin/env bash
+[ "\$*" = "pr view 7 --repo Yeleup/tagged --json baseRefOid,headRefOid --jq .baseRefOid + \" \" + .headRefOid" ] || { echo "gh: unexpected \$*" >&2; exit 9; }
+echo "$RB $RH"
+GH
+# The fake agent-queue prints the directory it runs in and its arguments, and keeps them in a list of its calls.
+cat >"$RV/bin/agent-queue" <<AQF
+#!/usr/bin/env bash
+printf '%s|%s\n' "\$(pwd -P)" "\$*" | tee -a "$RV/agent-queue.calls"
+AQF
+chmod +x "$RV/bin/gh" "$RV/bin/agent-queue"
+# fill <command> <root> [<name>]: the placeholders of <command> replaced, <root> and <name> quoted as the rule says.
+fill() {
+    local c="$1" root name
+    root="$(sq "$2")" name="$(sq "${3:-}")"
+    c="${c//<root>/$root}"; c="${c//<base SHA>/$RB}"; c="${c//<SHA>/$RH}"; c="${c//<pr>/7}"
+    printf '%s' "${c//<name>/$name}"
+}
+# run_in <directory> <command>: <command> in a shell of its own in <directory>, the fakes first in PATH.
+run_in() { (cd "$1" && PATH="$RV/bin:$PATH" bash -c "$2"); }
+PIN="$(cmd_of "gh pr view <pr>" "$TAG_REVIEW")"
+FETCH="$(cmd_of 'git -C <root> fetch' "$TAG_REVIEW")"
+DIFF="$(cmd_of 'git -C <root> diff' "$TAG_REVIEW")"
+GREP="$(cmd_of 'git -C <root> grep' "$TAG_REVIEW")"
+TR="$(cmd_of '(m="$(git -C <root> rev-parse' "$TAG_REVIEW")"
+SKILL_GREP="$(cmd_of '(r="$(git rev-parse --show-toplevel)" && git -C "$r" grep' "$COORD4")"
+SKILL_TR="$(cmd_of '(m="$(git rev-parse' "$COORD4")"
+for cmd in PIN FETCH DIFF GREP TR SKILL_GREP SKILL_TR; do
+    check "the command $cmd is in the text, in backquotes" [ "${!cmd}" != false ]
+done
+same "$RB $RH" "$(run_in "$ROOT/docs" "$(fill "$PIN" "$ROOT")" 2>&1)" "the rule pins the base and head SHAs with one gh pr view"
+check "before the rule's fetch the main checkout has not got the PR's head" not git -C "$ROOT" cat-file -e "$RH^{commit}" 2>/dev/null
+check "the rule's fetch by SHA works with a base named tag, from a subdirectory of a path with a space, an apostrophe, a quote and a dollar" \
+    run_in "$ROOT/docs" "$(fill "$FETCH" "$ROOT")"
+check "the rule's fetch by SHA got the PR's head into the main checkout" git -C "$ROOT" cat-file -e "$RH^{commit}"
+same " lib.sh | 2 ++" "$(run_in "$ROOT/docs" "$(fill "$DIFF" "$ROOT") --stat" | head -n 1)" "the rule's diff of the two pinned SHAs shows the change"
+# The task worktree, at the head, beside the main checkout (its branch fetched by name: the checks of the rule's fetch
+# are above).
+WT="$RV/wt it's \"\$y\""
+git -C "$ROOT" fetch -q origin agent/issue-7
+git -C "$ROOT" worktree add -q --detach "$WT" "$RH"
+for item in "--body-file|2" '"$Q" test-result|2' "it's \"\$Q\"|1"; do
+    name="${item%|*}" lines="${item##*|}"
+    same "$lines" "$(run_in "$ROOT/docs" "$(fill "$GREP" "$ROOT" "$name")" | grep -c '^[0-9a-f]*:lib.sh:')" \
+        "the rule's search outside the worktree finds every line of «$name» in the whole tree, from a subdirectory"
+    same "$lines" "$(run_in "$WT/docs" "$(fill "$GREP" "$WT" "$name")" | grep -c '^[0-9a-f]*:lib.sh:')" \
+        "the rule's search in the task worktree finds every line of «$name»"
+    same "$lines" "$(run_in "$WT/docs" "$(fill "$SKILL_GREP" "$WT" "$name")" | grep -c '^[0-9a-f]*:lib.sh:')" \
+        "SKILL step 4: the search from a subdirectory of the worktree finds every line of «$name»"
+done
+# test-result: git in one directory, test-result in another — always the main checkout, the caller's shell unchanged.
+same "$ROOT_P|test-result $RH"$'\n'"$WT/docs" "$(run_in "$WT/docs" "$(fill "$TR" "$WT"); pwd")" \
+    "the rule's test-result from the task worktree runs in the main checkout and leaves the shell where it was"
+same "$ROOT_P|test-result $RH"$'\n'"$ROOT/docs" "$(run_in "$ROOT/docs" "$(fill "$TR" "$ROOT"); pwd")" \
+    "the rule's test-result outside the worktree runs in the main checkout and leaves the shell where it was"
+# A home of its own: $HOME/.local/bin/agent-queue of this script is a link to the kit (above), never overwritten.
+mkdir -p "$RV/home/.local/bin" && cp "$RV/bin/agent-queue" "$RV/home/.local/bin/agent-queue"
+same "$ROOT_P|test-result $RH"$'\n'"$WT/docs" \
+    "$( (cd "$WT/docs" && HOME="$RV/home" bash -c "$(fill "$SKILL_TR" "$WT"); pwd") )" \
+    "SKILL step 4: test-result from a subdirectory of the worktree runs in the main checkout, in a subshell — the reviewer's shell stays in the worktree"
+# git fails: the shell is not in a checkout (nor is the rule's <root>), so git rev-parse exits non-zero — the command
+# stops there: neither test-result nor git grep runs (never in the current directory or in «git -C ""»), and its exit
+# is git's own, neither 0 nor the 4 of «no run». A git that keeps a list of its calls is first in PATH.
+NOGIT="$RV/not a checkout"
+mkdir -p "$NOGIT" "$RV/git-log"
+cat >"$RV/git-log/git" <<GITF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$RV/git.calls"
+exec $(printf '%q' "$(command -v git)") "\$@"
+GITF
+chmod +x "$RV/git-log/git"
+# when_git_fails <command>: <command> in NOGIT — no repository there or above it —, its exit code on stdout.
+when_git_fails() {
+    local code=0
+    : >"$RV/agent-queue.calls"
+    : >"$RV/git.calls"
+    (cd "$NOGIT" && GIT_CEILING_DIRECTORIES="$RV" HOME="$RV/home" PATH="$RV/git-log:$RV/bin:$PATH" bash -c "$1") \
+        >/dev/null 2>&1 || code=$?
+    printf '%s' "$code"
+}
+# only_rev_parse: every call of git was a rev-parse (never a grep, fetch or anything after it).
+only_rev_parse() { [ -s "$RV/git.calls" ] && not grep -qv -e '^rev-parse ' -e '^-C .* rev-parse ' "$RV/git.calls"; }
+for cmd in TR SKILL_TR; do
+    code="$(when_git_fails "$(fill "${!cmd}" "$NOGIT")")"
+    check "$cmd: a failed git rev-parse stops the command before test-result (exit $code, neither 0 nor 4)" \
+        eval '[ "$code" != 0 ] && [ "$code" != 4 ] && [ ! -s "$RV/agent-queue.calls" ] && only_rev_parse'
+done
+code="$(when_git_fails "$(fill "$SKILL_GREP" "$NOGIT" --body-file)")"
+check "SKILL_GREP: a failed git rev-parse stops the command before git grep (exit $code)" \
+    eval '[ "$code" != 0 ] && only_rev_parse'
 
 echo "# the entry rule: the start skill and a new project (v5)"
 start_section() { awk '/^## Start of an MVP$/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
@@ -1292,7 +1469,7 @@ cd "$K"
 run_aq rules --check
 check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
-check "the kit's rule is v8" eval 'grep -qx "<!-- agent-queue rule v8 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v8 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's rule is v9" eval 'grep -qx "<!-- agent-queue rule v9 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v9 -->" "$KIT_ROOT/AGENTS.md"'
 check "the kit's CLAUDE.md and AGENTS.md offer the start skill by a check of the kit's own repository" \
     eval '[ "$(grep -lF "\`gh issue list --repo Yeleup/agent-queue-kit --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "\`/agent-queue-start\` starts it in any project" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
@@ -1451,7 +1628,7 @@ run_aq rules --check
 check "files: another tests.full: --check exits 4" [ "$CODE" = 4 ]
 run_aq rules
 check "files: rewritten, the text around kept" \
-    eval 'contains "$(cat CLAUDE.md)" "run the full \`make check\`" && contains "$(cat CLAUDE.md)" "Keep this." && contains "$(cat CLAUDE.md)" "After the block." && [ "$(grep -c "agent-queue:begin" CLAUDE.md)" = 1 ]'
+    eval 'contains "$(cat CLAUDE.md)" "neither the full \`make check\` nor a filtered run" && contains "$(cat CLAUDE.md)" "Keep this." && contains "$(cat CLAUDE.md)" "After the block." && [ "$(grep -c "agent-queue:begin" CLAUDE.md)" = 1 ]'
 sed -i '/agent-queue:end/d' AGENTS.md
 cp AGENTS.md "$T/agents.half"
 run_aq rules

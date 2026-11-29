@@ -352,6 +352,23 @@ check "test-result: a full green run survives later filtered and failed runs (3 
 check "test-result: summaries from the writer" \
     [ "$(jq -r '[.steps[].summary] | join(" | ")' <<<"$OUT")" = "tests 2, pass 2, fail 0 | Tests: 3 passed (5 assertions)" ]
 check "test-result: the writer's format is version 3" [ "$(jq -r .version <<<"$OUT")" = 3 ]
+# #52: the reviewer runs no tests; its review-r<k>.json gives the summary of the implementer's run from test-result
+# (the result file and its step summaries, not a run of its own) in `tests` — review-check takes it, and so does the
+# path of that file alone; a merge with such a review is checked in «merge: success» below (`review` writes a text).
+TR_SUMMARY="$(jq -r '"test-result \(.sha): \(.file) — " + ([.steps[].summary] | join(" | "))' <<<"$OUT")"
+TR_FILE="$(jq -r .file <<<"$OUT")"
+check "test-result: the summary names the result file of the run (#52)" [ -f "$TR_FILE" ]
+review "$W/r.json" approve "$B" '[]' "$(jq -nc --arg t "$TR_SUMMARY" '{tests: $t}')"
+rc "$W/r.json" "$B" "$N"; expect_rc "tests is the summary of test-result, not of the reviewer's run (#52)" 0 approve
+review "$W/r.json" changes "$B" "[{\"severity\":\"critical\",\"file\":null,\"line\":null,\"summary\":\"нет прогона тестов на $B\"}]" \
+    "$(jq -nc --arg t "test-result $B: exit 4 — нет прогона тестов на $B" '{tests: $t}')"
+rc "$W/r.json" "$B" "$N"; expect_rc "no full green run: a critical finding without file and line, changes (#52)" 0 changes
+# test-result failed twice for the reviewer: its «test-result error: …» is a valid file (the coordinator reads
+# test-result itself, then the reviewer replaces that summary in both files — SKILL step 4).
+review "$W/r.json" approve "$B" '[]' '{"tests": "test-result error: exit 1: [agent-queue] ERROR: cannot read the cache"}'
+rc "$W/r.json" "$B" "$N"; expect_rc "a summary «test-result error: …» is a valid file, its verdict as written (#52)" 0 approve
+review "$W/r.json" approve "$B" '[]' "$(jq -nc --arg t "$TR_FILE" '{tests: $t}')"
+rc "$W/r.json" "$B" "$N"; expect_rc "tests is the path of the result file from test-result (#52)" 0 approve
 # Version 1 called a run with a narrowed JS collection full: such a file does not count.
 mkdir -p "$RESULTS/$M0"
 jq -n --arg sha "$M0" '{version: 1, sha: $sha, filtered: false, clean: true, full: true, green: true, exit: 0,
