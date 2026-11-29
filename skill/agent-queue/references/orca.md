@@ -238,7 +238,11 @@ After an Orca or machine restart the implementer may be gone (`terminal_missing`
 
 ## Approved mock-up (SKILL steps 3 and 4)
 
-Only for a task with the section «Утверждённый макет» (SKILL, «Rules for the coordinator»): a public Orca artifact the owner approved before the task was enqueued. The coordinator only checks it: it never changes or removes it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel. Orca's artifact commands run as `"$O"`, `O="${ORCA_CLI_COMMAND:-orca-ide}"` — never a bare `orca`: on Linux outside an Orca terminal that is GNOME's screen reader. `artifacts list` pages the artifacts of the owner's Orca account (`result.artifacts[]`: `artifact.slug` — the id —, `artifact.expiresAt`, `artifact.deletedAt`, `shareUrl` — the link; `result.nextCursor` while there is a next page, for `--cursor`).
+A coordinator that loaded the skill of an earlier kit version (entry rule v7) looks for this heading: the section «Утверждённый макет» is checked by the block of «Approved picture» below, unchanged, and «How to open the link» there is the text for both task texts.
+
+## Approved picture (SKILL steps 3 and 4)
+
+Only for a task with the section «Утверждённая картина» — or «Утверждённый макет» of a task enqueued by the entry rule v7, checked the same way (SKILL, «Rules for the coordinator»): a public Orca artifact the owner approved before the task was enqueued. The coordinator only checks it: it never changes or removes it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel. Orca's artifact commands run as `"$O"`, `O="${ORCA_CLI_COMMAND:-orca-ide}"` — never a bare `orca`: on Linux outside an Orca terminal that is GNOME's screen reader. `artifacts list` pages the artifacts of the owner's Orca account (`result.artifacts[]`: `artifact.slug` — the id —, `artifact.expiresAt`, `artifact.deletedAt`, `shareUrl` — the link; `result.nextCursor` while there is a next page, for `--cursor`).
 
 The block — before step 3 and before every review round; `<id>` and `<link>` from the section (`- id:`, `- Ссылка:`). It runs as written with and without `set -euo pipefail`: every answer of Orca and every jq is checked on its own, and an answer counts only as exactly one JSON object of the expected shape (jq 1.6 reads an answer of blanks as no value at all):
 
@@ -273,7 +277,7 @@ Exit 0 `PRESENT` — the artifact of the id has the task's link and its link has
 
 ### How to open the link
 
-The owner saw the mock-up at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the mock-up in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up. Copy this text into both task texts (SKILL steps 3 and 4), `<link>` replaced by the link of the section — the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex:
+The owner saw the mock-up (or the picture) at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the mock-up in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up. Copy this text into both task texts (SKILL steps 3 and 4), `<link>` replaced by the link of the section, and for a section «Утверждённая картина» every «mock-up» by «picture» — the way checked on a real publication with Orca 1.4.261, by a Claude implementer and by Codex:
 
 ```text
 Open the approved mock-up in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the mock-up. The Orca CLI is O="${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca); run each command on its own:

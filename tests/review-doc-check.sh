@@ -770,17 +770,47 @@ for want in "A page artifact: index.html at file://$RUN/pages/index.html — vie
     "$(cat "$T/in/changed.md")" "$(cat "$T/in/previous.md")" "$(cat "$T/in/answers.md")" "Check every previous finding"; do
     check "the prompt has «${want//$'\n'/ }»" contains "$PROMPT_TEXT" "$want"
 done
+# With a document, the --pages prompt asks to compare the page's section of a queue task with its draft — in the
+# command's own text, before the quotation: between the markers of the request only the owner's words.
+REQUEST_BLOCK="$(sed -n '/^===== BEGIN THE OWNER'"'"'S REQUEST AND DECISIONS (verbatim) =====$/,/^===== END THE OWNER'"'"'S REQUEST AND DECISIONS (verbatim) =====$/p' <<<"$PROMPT_TEXT" | sed '1d;$d')"
+# shellcheck disable=SC2034 # read by the check below (eval)
+PICTURE_ASK="When THE DOCUMENT is the draft text of a queue task and the page is its picture (the entry rule's «Picture of a task»),
+compare the page's section of that task with the draft: the scope, «Не делаем» and the «Готово, когда» points both ways —
+a point missing on one side or said otherwise there is a finding. That task's section is the one the draft's first line
+names; on a page of several tasks, a draft whose first line names none of its sections is a finding."
+check "--pages with a document: the prompt asks to compare the picture's section of the task with the draft, «Готово, когда» both ways, before the quotation of the request" \
+    eval 'contains "$PROMPT_TEXT" "$PICTURE_ASK" && [ "$(grep -bF -- "compare the page'"'"'s section of that task" <<<"$PROMPT_TEXT" | head -n 1 | cut -d: -f1)" -lt "$(grep -bF -- "===== BEGIN THE OWNER" <<<"$PROMPT_TEXT" | head -n 1 | cut -d: -f1)" ]'
+check "between the markers of the request only the owner's words, as in the request file" [ "$REQUEST_BLOCK" = "$(cat "$T/in/request.md")" ]
 check "no canvas words for a page artifact" \
     eval 'contains "$PROMPT_TEXT" "A page artifact:" && not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "support.js"'
 check "from a worktree: both checkouts are clean while codex runs" clean_during
 check "reviewed, and the page exported is unchanged" eval '[ "$CODE" = 4 ] && [ "$(fingerprint "$PAGE")" = "$PAGE_PRINT" ]'
 check "after exit 4: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
 
+echo "# --pages with the draft of a task on a shared page: the draft's first line names the chosen card"
+# Two cards, A and B, with the same first point; A has a second one. The draft of A misses it: only the first line,
+# which names card A, tells it from a correct draft of B — the prompt carries that line and says it chooses the section.
+mkdir -p "$T/in/shared"
+printf '<!doctype html><title>Картина</title><section><h2>Задача A</h2><ul><li>Кнопка видна</li><li>Кнопка работает</li></ul></section><section><h2>Задача B</h2><ul><li>Кнопка видна</li></ul></section>\n' \
+    >"$T/in/shared/index.html"
+printf 'Раздел картины: «Задача A»\n\n## Готово, когда\n\n- Кнопка видна\n' >"$T/in/draft.md"
+mode browse
+fresh
+run_aq review-doc --request ../in/request.md --pages ../in/shared ../in/draft.md
+prompt
+check "exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
+check "the prompt has the draft whole, its first line naming card A, as THE DOCUMENT" \
+    eval 'contains "$PROMPT_TEXT" "THE DOCUMENT (draft.md)" && contains "$PROMPT_TEXT" "$(cat "$T/in/draft.md")"'
+check "the prompt says the draft's first line names the section to compare, and a draft naming none on a shared page is a finding" \
+    contains "$PROMPT_TEXT" "$PICTURE_ASK"
+check "everything of the run closed" eval 'orca_left && tmp_clean'
+
 echo "# --pages in an Orca terminal: ORCA_CLI_COMMAND is the Orca CLI"
 mode browse
 fresh
 ORCA_CLI_COMMAND="$T/shim/orca" run_aq review-doc --request ../in/request.md --pages ../in/page
 prompt
+check "--pages without a document: no comparison with a draft asked" not contains "$PROMPT_TEXT" "compare the page's section of that task with the draft"
 check "exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
 check "the prompt names ORCA_CLI_COMMAND as the Orca CLI" contains "$PROMPT_TEXT" "with the Orca CLI $T/shim/orca. This run"
 check "every Orca call went through ORCA_CLI_COMMAND — the command's and codex's —, none through orca-ide or the bare orca" \
