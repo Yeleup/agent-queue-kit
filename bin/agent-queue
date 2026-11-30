@@ -4,19 +4,21 @@
 # Finds the project from the current directory (its main checkout, from any checkout of the clone), reads its
 # .agent-queue/config.json, sets PATH, checks the tools and runs the command. Commands and the config: README.md.
 #
-#   agent-queue <queue command> [args]   setup-labels, enqueue, enqueue-plan, list, has-work, claim, owner, salvage,
-#                                        block, release, merge-lock, review-check, test-result, merge, sync-main,
-#                                        after-merge-done, sync-open, autopilot
+#   agent-queue <queue command> [args]   setup-labels, enqueue, enqueue-plan, list, has-work, claim, owner, confirm,
+#                                        starter, worktree-setup, finish, salvage, block, release, merge-lock,
+#                                        review-check, test-result, self-check, merge, sync-main, after-merge-done,
+#                                        sync-open, autopilot
 #                                        (lib/queue.sh)
 #   agent-queue enqueue --kit <title> [file|-] | list --kit
 #                                        the same in the kit's own queue, from any directory: the project of the
 #                                        projects file (~/.config/agent-queue-kit/projects) named agent-queue-kit
 #   agent-queue watchdog <main checkout> one check of the queue watchdog of that project (watchdog/watchdog.sh); the
 #                                        systemd unit agent-queue-watchdog@.service runs it
-#   agent-queue install | init | doctor [--all]
+#   agent-queue install | init | update-automations | doctor [--all]
 #                                        set up the kit (naming what the machine lacks: COMMAND_TOOLS below and more)
-#                                        and a project (its Orca automations and watchdog timer too), check both
-#                                        (lib/setup.sh); no config needed
+#                                        and a project (its Orca automations and watchdog timer too), bring the
+#                                        project's automations to their templates, check both (lib/setup.sh); no
+#                                        config needed (update-automations reads the project's)
 #   agent-queue rules [--check]          the project's entry rule from templates/agent-queue.md (lib/rules.sh)
 #   agent-queue review-doc --request <file> [options] <document> [image...]
 #   agent-queue review-doc --request <file> --pages <dir> [options] [<document> [image...]]
@@ -112,7 +114,7 @@ export PATH GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 # them. `agent-queue install` and `doctor` read it too (AQ_COMMAND_TOOLS, lib/setup.sh) to name what the machine lacks,
 # so a tool goes into a command's list here and nowhere else.
 #   queue               the queue commands (setup-labels … autopilot)   watchdog            agent-queue watchdog
-#   setup               install, init, doctor                          rules, config       those commands
+#   setup               install, init, update-automations, doctor      rules, config       those commands
 #   review-doc          review-doc without --pages and --dir           review-doc-browser  review-doc --pages | --dir
 #   review-app          review-app
 # Orca's browser of review-doc --pages | --dir and review-app is driven by the Orca CLI as lib/review-browser.sh finds
@@ -120,7 +122,7 @@ export PATH GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 # the lists it is the word <orca-cli>, which tool_path turns into that path: one tool, whatever the path holds (a space
 # too), so a list stays words.
 declare -A COMMAND_TOOLS=(
-    [queue]="git gh jq flock tar"
+    [queue]="git gh jq flock tar timeout"
     [watchdog]="git gh jq flock tar timeout notify-send"
     [setup]="git jq"
     [rules]="git jq"
@@ -246,16 +248,21 @@ agent-queue — очередь агентов проекта (README.md кита
               enqueue --kit <title> [file|-] | list --kit       (очередь самого кита)
               enqueue-plan [--mvp <E> [--driver]] [--autopilot] <plan-file>   (план MVP в очередь, docs/autopilot.md)
               owner <issue> [wait] | salvage <issue> | block <issue> <file|-> | release <issue>
+              confirm <owner> <issue> <starter> <worktree name> <instance>   (агент задачи берёт задачу у сессии запуска)
+              starter <owner> <issue> takeover|cancel|launched|block …   (записи сессии запуска под блокировкой claim)
+              worktree-setup --check | <worktree> <log>        (подготовка worktree задачи: worktree_setup конфига)
+              finish <owner> <issue> <worktree> <comment-file>  (конец влитой задачи: worktree, очистка, итог)
               merge-lock acquire|release <owner> [wait] | review-check <file> <SHA> [issue]
-              test-result <SHA> | merge <owner> <issue> <SHA> <review.json> <pr-body>
+              test-result <SHA> | self-check <issue> [<file>] | merge <owner> <issue> <SHA> <self-check> <pr-body>
               sync-main [<owner>] | after-merge-done <owner> <SHA> [--failed <i>...] | sync-open
               autopilot task <issue> | autopilot decide <issue> <question|package|review> <file|->
-              autopilot split <issue> <file|-> | autopilot defer <issue> [minutes]   (координатор под автопилотом)
+              autopilot split <issue> <file|-> | autopilot defer <issue> [minutes]   (агент задачи под автопилотом;
+                                                review и split — прежней версии навыка, до #55)
               autopilot limits <E> | autopilot has-work | autopilot state [<E>] | autopilot automation [--check]
               autopilot lease|step|parts|divide|summary|block …                      (драйвер автопилота)
               autopilot worktree|acceptance … | autopilot accept <E> | autopilot resume <E>   (приёмка MVP)
               autopilot stand check|save <app-file> …          (стенд приёмки до записи в конфиг, навык старта)
-  agent-queue install | init | doctor [--all]
+  agent-queue install | init | update-automations | doctor [--all]
   agent-queue watchdog <main checkout>
   agent-queue rules [--check]
   agent-queue review-doc --request <file> [--changed <file>] [--previous <file> [--answers <file>]]
@@ -273,8 +280,9 @@ EOF
 }
 
 case "$COMMAND" in
-    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | salvage | block | release | merge-lock \
-        | review-check | test-result | merge | sync-main | after-merge-done | sync-open | autopilot)
+    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | confirm | starter | worktree-setup | finish | salvage \
+        | block | release | merge-lock | review-check | test-result | self-check | merge | sync-main | after-merge-done \
+        | sync-open | autopilot)
         answer_help "$@"
         require_tools queue
         # --kit: the kit's own queue, whatever the current directory; a body file is found from where the command started.
@@ -325,7 +333,7 @@ case "$COMMAND" in
         exec "$BASH" "$KIT/watchdog/watchdog.sh"
         fail "could not start $KIT/watchdog/watchdog.sh."
         ;;
-    install | init | doctor)
+    install | init | update-automations | doctor)
         answer_help "$@"
         require_tools setup
         [ -f "$KIT/lib/setup.sh" ] && [ -r "$KIT/lib/setup.sh" ] || fail "$KIT/lib/setup.sh is missing or unreadable."

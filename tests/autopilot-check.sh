@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check of the coordinator under the autopilot (docs/autopilot.md, «Координатор под автопилотом») against a fake gh that
+# Check of the agent of a task under the autopilot (docs/autopilot.md, «Агент задачи под автопилотом») against a fake gh that
 # keeps the issues, comments and labels of the repository in files: `autopilot task` reads whether a task is under the
 # autopilot (a line «MVP: #E», #E an open MVP issue of the owner with agent:autopilot; removing the label turns it off at
 # once), its part line «Часть #N», its packages, the owner-only list of its MVP and the new attempts, and changes nothing;
@@ -972,9 +972,12 @@ printf '#!/usr/bin/env bash\nexit 3\n' >"$T/bin/systemctl"
 chmod +x "$SHIM" "$T/bin/systemctl"
 # doctor_autopilot: the autopilot lines of `agent-queue doctor` (the other checks fail in this throw-away project).
 doctor_autopilot() { bash "$AQ" doctor 2>&1 | grep -E 'автопилот|автоматизация драйвера' || true; }
+# The prompts of the templates, as init gives them to Orca.
+PROMPT_COORD="$(sed -n 's/^  --prompt "\(.*\)"$/\1/p' "$KIT_ROOT/templates/orca-automation.txt")"
+PROMPT_DRIVER="$(sed -n 's/^  --prompt "\(.*\)"$/\1/p' "$KIT_ROOT/templates/orca-autopilot.txt")"
 driver() { # driver <enabled> [<schedule>]: the automations of the project in Orca's shape; the driver's «shop: автопилот» as init creates it
-    jq -n --argjson on "$1" --arg rrule "${2:-*/30 * * * *}" --arg main "$T/shop" '
-        def auto($id; $name; $on; $rrule; $pre): {id: $id, name: $name, prompt: "…", precheck: {command: $pre, timeoutSeconds: 60},
+    jq -n --argjson on "$1" --arg rrule "${2:-*/30 * * * *}" --arg main "$T/shop" --arg coord "$PROMPT_COORD" --arg drv "$PROMPT_DRIVER" '
+        def auto($id; $name; $on; $rrule; $pre): {id: $id, name: $name, prompt: (if $name | endswith("автопилот") then $drv else $coord end), precheck: {command: $pre, timeoutSeconds: 60},
             agentId: "claude", runContext: {kind: "workspace-run", path: $main}, workspaceMode: "existing",
             workspaceId: "repo-1::\($main)", reuseSession: false, rrule: $rrule, enabled: $on};
         {ok: true, result: {automations: [auto("auto-1"; "shop: очередь агентов"; true; "*/5 * * * *"; "\"$HOME/.local/bin/agent-queue\" has-work"),
@@ -990,10 +993,10 @@ same "$(sort <<'EOF'
   ок   автопилот: задача «MVP» #46 «Задача 46» — метки agent:autopilot нет, задачи идут обычной очередью
   ок   автопилот #46: в работе 0 из 3, взято за сутки 0 из 20, всего задач 1 из 8
   !!   автопилот: в конфиге нет autopilot.app — стенда приёмки: когда закроются все задачи MVP, драйвер заблокирует задачу «MVP», приёмка Codex не начнётся (ключ — README кита, «Настройки проекта»)
-  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; её создаёт agent-queue init (повторите его в основном чекауте)
+  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё нет ни сводок, ни приёмки MVP; её создаёт agent-queue init (повторите его в основном чекауте)
 EOF
 )" "$(sort <<<"$OUT")" "doctor: every open MVP issue of the owner (not the stranger's #49), its label, limits and counts; no stand of the acceptance and the driver missing are «!!»"
-same "  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё застрявшие задачи MVP никто не делит; её создаёт agent-queue init (повторите его в основном чекауте)" \
+same "  !!   автоматизация драйвера «shop: автопилот» не найдена — без неё нет ни сводок, ни приёмки MVP; её создаёт agent-queue init (повторите его в основном чекауте)" \
     "$(tail -n 1 <<<"$OUT")" "doctor: the driver's line comes after the MVP issues"
 jq '.autopilot = {app: {up: "make up", url: "http://127.0.0.1:8080", down: "make down"}}' .agent-queue/config.json >"$T/config.json"
 cp .agent-queue/config.json "$T/config.saved"
