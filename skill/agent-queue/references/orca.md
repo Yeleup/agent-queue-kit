@@ -70,39 +70,48 @@ W="$(jq -er --arg l "$L" 'if .ok == true then ($l | split("\n") | map(select(sta
       | select(test("/agent-issue-<N>(-[0-9]+)?$") and IN($a[]))] | unique
     | if length == 1 then .[0] else error("no single worktree of this clone in the answer") end else error("not ok") end' <<<"${w:-null}")" \
   || { echo "ERROR: orca worktree create gave no worktree of this clone: ${w:0:400}"; exit 1; }
-x="$(jq -r 'if (.result.setup | type) == "object" then "Orca did not run the setup (it handed it back)"
-    elif (.result.warning // "" | tostring | test("\\S")) then "Orca warned: \(.result.warning | tostring)" else "" end' <<<"$w")" \
+x="$(jq -r '[(if (.result.setup | type) == "object" then "Orca did not run the setup (it handed it back)" else empty end),
+    (.result.warnings // [] | if type == "array" then .[] else . end | tostring | select(test("setup|hook"; "i")) | "Orca warned: \(.)")] | join("; ")' <<<"$w")" \
   || { echo "ERROR: jq failed on Orca's answer"; exit 1; }
 [ -z "$x" ] || { echo "SETUP NOT RUN: $W — $x"; exit 4; }
-echo "W=$W"
+jq -r '.result.warnings // [] | if type == "array" then .[] else . end | tostring | "Orca warned: \(.)"' <<<"$w"; echo "W=$W"
 ```
 
-`W=<path>` — the task's worktree `<W>` (Orca may add a suffix to the name, `agent-issue-<N>-2`: always take the path from this answer); go on to its setup, below. Exit 4 `SETUP NOT RUN` — the worktree is there, but Orca did not run the project's setup in it or warned about it: remove it (`orca worktree rm --worktree path:<W> --run-hooks --json`) and run the block again. Exit 1 `ERROR` — Orca's exit, an answer without `ok` or without one worktree of this clone; read Orca's answer in `<S>/worktree.json`: a worktree it left is removed the same way before you run the block again. At most 3 attempts, then block (SKILL step 9) with Orca's answer.
+`W=<path>` — the task's worktree `<W>` (Orca may add a suffix to the name, `agent-issue-<N>-2`: always take the path from this answer); go on to its setup, below. A line `Orca warned: …` above it is a warning of Orca that does not name the setup: it goes into your report. Exit 4 `SETUP NOT RUN` — the worktree is there, but Orca handed the project's setup back instead of running it, or warned about the setup or a hook: block (SKILL step 9) with Orca's answer, `<S>/worktree.json`. Exit 1 `ERROR` — Orca's exit, an answer without `ok` or without one worktree of this clone; read Orca's answer in `<S>/worktree.json`: a worktree it left is removed (`orca worktree rm --worktree path:<W> --run-hooks --json`) before you run the block again. At most 3 attempts, then block (SKILL step 9) with Orca's answer.
 
 ### Setup of the worktree
 
-Orca runs the `orca.yaml` setup of the new worktree in a terminal of that worktree and returns before it ends. No work is done in `<W>` before the setup ended with exit 0 — Orca's own test of a setup (`orca terminal wait --for exit`: `result.wait.exitCode`). The block waits for it up to `T` seconds (at most 500): exit 0 `SETUP DONE` — ended with 0, or the project's `orca.yaml` has no setup; 3 `SETUP RUNNING` — still running when the call ends: a checkpoint, run it again (keep the 2-hour comment rule); 4 `SETUP FAILED` — a non-zero exit, no setup terminal or more than one in `<W>`, or a terminal gone before Orca reported its exit (unconfirmed): remove the worktree and start again from «Task worktree» (the same 3 attempts); 1 — an error of Orca or of jq: run it again; failing again, block (SKILL step 9). Still running after 60 minutes: block with «Подготовка worktree `<W>` (orca.yaml setup) идёт больше часа».
+What Orca 1.4.282 does with `--setup run` and no `--agent` (seen on throwaway worktrees of the kit's repository): when the project has a setup — Orca's own choice, from `orca.yaml` of `<base>` and the repository's settings — it writes the script `setup-runner.sh` into the `orca/` directory of the worktree's git directory before `create` returns, and opens two terminals in the worktree a moment later: an ordinary shell, and one whose `paneTitle` is `Setup`, into which it types `bash <that script>`. With no setup it writes no script and opens the shell only. The Setup terminal is a shell that stays open after the script ended: its `status` stays `running`, `exitCode` stays null, `orca terminal wait --for exit` only times out, and Orca's answers name no exit code of the setup. So the block takes the setup as ended when no process runs that script any more and the Setup terminal shows output after the line that started it — twice in a row, 3 seconds apart — and then prints that output: Orca does not report how the setup ended, you read it. No work is done in `<W>` before the block says `SETUP DONE` or `SETUP ENDED`; it never removes the worktree, and neither do you for a setup that has not been seen to end: such a worktree stays as it is for the owner.
+
+The block waits up to `T` seconds (at most 500; give the call a tool timeout of 10 minutes): exit 0 `SETUP DONE` — Orca wrote no setup script: the project has no setup; exit 0 `SETUP ENDED` — the setup ended, its output follows: the script stops at its first failing command (`set -e`), so an error in that output (a failed command, a missing tool, a refused download) is a failed setup, and so is a thing `task-rules.md` says the setup prepares that is missing in `<W>`: block (SKILL step 9) with that output; otherwise go on; 3 `SETUP RUNNING` — the script still runs when the call ends: a checkpoint, run it again (keep the 2-hour comment rule); 4 `SETUP UNCONFIRMED` — no single Setup terminal of this machine in `<W>`, or for 2 minutes no process runs the script and the Setup terminal shows no end of it (not opened, closed, its output gone): block (SKILL step 9) with that line, keeping the worktree; 1 — an error of git, `ps`, Orca or jq: run it again; failing again, block (SKILL step 9). Still running after 60 minutes: block with «Подготовка worktree `<W>` (orca.yaml setup) идёт больше часа», keeping the worktree.
 
 ```bash
-W="<W>"; T=500
-grep -qE '^[[:space:]]+setup:' "$W/orca.yaml" 2>/dev/null || { echo "SETUP DONE: $W — orca.yaml has no setup"; exit 0; }
-t="$(orca terminal list --worktree "path:$W" --json)" || { echo "ERROR: orca terminal list failed: ${t:0:400}"; exit 1; }
-H="$(jq -er --arg w "$W" 'if .ok == true and (.result.terminals | type) == "array"
-    then [.result.terminals[] | select(.worktreePath == $w and .agentIdentity == null) | .handle | strings] | if length == 1 then .[0] else "none: \(length)" end
-    else error("not ok") end' <<<"${t:-null}")" || { echo "ERROR: orca terminal list gave no list: ${t:0:400}"; exit 1; }
-[[ "$H" != none:* ]] || { echo "SETUP FAILED: $W — ${H#none: } terminals of the setup in it, not one"; exit 4; }
-end=$((SECONDS + T)); while :; do
-  r="$(orca terminal wait --terminal "$H" --for exit --timeout-ms 30000 --json)"; e=$?
-  s="$(jq -er --argjson e "$e" 'if .ok == true and $e == 0 and .result.wait.satisfied == true and (.result.wait.exitCode | type) == "number" then "exit \(.result.wait.exitCode)"
-      elif .ok == false and .error.code == "timeout" then "running"
-      elif .ok == false and (.error.code | IN("terminal_handle_stale", "terminal_gone", "terminal_not_found")) then "gone (\(.error.code))"
-      else error("not ok or incomplete") end' <<<"${r:-null}")" || { echo "ERROR: orca terminal wait failed or incomplete (exit $e): ${r:0:400}"; exit 1; }
-  [ "$s" = running ] && [ $((SECONDS + 30)) -le "$end" ] || break; done
-case "$s" in
-  "exit 0") echo "SETUP DONE: $W"; exit 0 ;;
-  running) echo "SETUP RUNNING: $W"; exit 3 ;;
-  *) echo "SETUP FAILED: $W — $s"; exit 4 ;;
-esac
+W="<W>"; T=500; G="$(git -C "$W" rev-parse --absolute-git-dir)" && [ -n "$G" ] && [ -d "$G" ] || { echo "ERROR: git cannot read the worktree $W"; exit 1; }
+R="$G/orca/setup-runner.sh"
+if [ ! -e "$R" ]; then [ -r "$G" ] && [ -x "$G" ] && { [ ! -e "$G/orca" ] || { [ -r "$G/orca" ] && [ -x "$G/orca" ]; }; } \
+    || { echo "ERROR: cannot read $G/orca"; exit 1; }; echo "SETUP DONE: $W — Orca wrote no setup script (no setup in the project)"; exit 0; fi
+end=$((SECONDS + T)); i=0; ok=0; q=0; while :; do i=$((i + 1))
+  t="$(orca terminal list --worktree "path:$W" --json)" || { echo "ERROR: orca terminal list failed: ${t:0:400}"; exit 1; }
+  H="$(jq -er --arg w "$W" 'if .ok == true and (.result.terminals | type) == "array" and .result.truncated != true
+      then [.result.terminals[] | select(.worktreePath == $w and .paneTitle == "Setup")] | if length == 0 then "none"
+        elif length > 1 then "unconfirmed: \(length) Setup terminals in it, not one"
+        elif .[0].executionHostId != "local" then "unconfirmed: its Setup terminal runs on \(.[0].executionHostId), not on this machine"
+        else .[0].handle | if type == "string" and test("^[^ ]+$") then "handle:" + . else error("no handle") end end
+      else error("not ok") end' <<<"${t:-null}")" || { echo "ERROR: orca terminal list gave no list: ${t:0:400}"; exit 1; }
+  [[ "$H" != unconfirmed:* ]] || { echo "SETUP UNCONFIRMED: $W — ${H#unconfirmed: }"; exit 4; }
+  a="$(ps -ww -A -o args=)" && p="$(R="$R" awk 'index($0, ENVIRON["R"]) { n++ } END { print n + 0 }' <<<"$a")" || { echo "ERROR: ps failed"; exit 1; }
+  o="no Setup terminal"; if [ "$H" != none ]; then
+    r="$(orca terminal read --terminal "${H#handle:}" --limit 5000 --json)" || { echo "ERROR: orca terminal read failed: ${r:0:400}"; exit 1; }
+    o="$(jq -er --arg r "$R" 'if .ok == true and (.result.terminal.tail | type) == "array" then .result.terminal.tail
+        | ([range(length) as $i | select(.[$i] | tostring | contains($r)) | $i] | last) as $k
+        | if $k == null then "its output does not show the setup started" else .[$k + 1:] | map(tostring)
+          | if any(.[]; test("\\S")) then "ended\n" + (.[-60:] | join("\n")) else "nothing after its start" end end
+      else error("not ok") end' <<<"${r:-null}")" || { echo "ERROR: orca terminal read gave no output: ${r:0:400}"; exit 1; }; fi
+  if [ "$p" != 0 ]; then ok=0; q=0; elif [[ "$o" == ended* ]]; then ok=$((ok + 1)); q=0; else ok=0; q=$((q + 1)); fi
+  [ "$ok" -lt 2 ] || { echo "SETUP ENDED: $W — Orca reports no exit code; read the output of its Setup terminal after the start:"; printf '%s\n' "${o#ended$'\n'}"; exit 0; }
+  [ "$q" -lt 40 ] || { echo "SETUP UNCONFIRMED: $W — for 2 minutes no process runs $R: $o"; exit 4; }
+  [ "$i" -lt $((T / 3)) ] && [ $((SECONDS + 3)) -le "$end" ] || { echo "SETUP RUNNING: $W"; exit 3; }
+  sleep 3; done
 ```
 
 Then enter the worktree: the EnterWorktree tool of Claude Code with `path` `<W>` — it moves this session's working directory into `<W>`, so that your edits and commands are the worktree's. Without that tool (or when it refuses), stay where you are and run every command of the task as `cd -- "<W>" && …` and edit its files by their absolute paths under `<W>`. Either way the queue commands run in `<M>` (SKILL, Rules).

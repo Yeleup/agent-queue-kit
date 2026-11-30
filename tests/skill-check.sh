@@ -1499,10 +1499,11 @@ echo "# the adapter's blocks, run as written with a fake orca"
 AD="$(cd "$T" && pwd -P)/adapter"
 AA="$AD/answers"
 mkdir -p "$AD/bin" "$AD/s" "$AD/no-git" "$AA"
-# A fake orca answering as Orca 1.4.250 does: it logs its arguments to FAKE_CALLS and answers a command with the file
-# FAKE_<KEY> — or, when that is a directory, with its files 1, 2, … in turn, the last one again — and the exit code
-# FAKE_<KEY>_CODE (0 by default), after FAKE_<KEY>_ERR on stderr. Keys: PS worktree ps, FIND reference find, ADD
-# reference add, CREATE worktree create, TERMS terminal list, READ terminal read, RM worktree rm.
+# A fake orca answering as Orca 1.4.250 does (worktree create and the terminals of a new worktree as 1.4.282 does): it
+# logs its arguments to FAKE_CALLS and answers a command with the file FAKE_<KEY> — or, when that is a directory, with its
+# files 1, 2, … in turn, the last one again — and the exit code FAKE_<KEY>_CODE (0 by default), after FAKE_<KEY>_ERR on
+# stderr. Keys: PS worktree ps, FIND reference find, ADD reference add, CREATE worktree create, TERMS terminal list, WAIT
+# terminal wait, READ terminal read, RM worktree rm.
 cat >"$AD/bin/orca" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_CALLS"
@@ -1531,7 +1532,22 @@ exit "${!code:-0}"
 STUB
 # A sleep that returns at once: a poll goes on without waiting, and the calls show each pause.
 printf '#!/bin/sh\nprintf "sleep %%s\\n" "$*" >>"$FAKE_CALLS"\n' >"$AD/bin/sleep"
-chmod +x "$AD/bin/orca" "$AD/bin/sleep"
+# A ps that lists the processes of FAKE_PROCS (a file, or a directory of files 1, 2, … in turn, the last one again) with
+# the exit code FAKE_PROCS_CODE; the calls show each look.
+cat >"$AD/bin/ps" <<'STUB'
+#!/usr/bin/env bash
+printf 'ps %s\n' "$*" >>"$FAKE_CALLS"
+src="${FAKE_PROCS:-}"
+if [ -d "$src" ]; then
+    n=$(($(cat "$src/n" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$src/n"
+    [ -f "$src/$n" ] || n="$(find "$src" -name '[0-9]*' -printf '%f\n' | sort -n | tail -n 1)"
+    src="$src/$n"
+fi
+[ -z "$src" ] || cat -- "$src"
+exit "${FAKE_PROCS_CODE:-0}"
+STUB
+chmod +x "$AD/bin/orca" "$AD/bin/sleep" "$AD/bin/ps"
 # adapter_block <text>: the first ```bash block of the adapter holding the text, de-indented.
 adapter_block() {
     awk -v want="$1" '/^ *```bash$/ { f = 1; match($0, /^ */); ind = RLENGTH; body = ""; next }
@@ -1715,12 +1731,14 @@ CREATE_BLOCK="${CREATE_BLOCK//<repo>/acme/shop}"
 CREATE_BLOCK="${CREATE_BLOCK//<N>/955}"
 CREATE_BLOCK="${CREATE_BLOCK//<base>/main}"
 CREATE_BLOCK="${CREATE_BLOCK//<S>/$AD/s}"
-# create_answer <file> <worktree id or path>...: an answer of `orca worktree create --json` naming them (ids invented).
+# create_answer <file> <worktree id or path>...: an answer of `orca worktree create --json` naming them, in the shape of
+# Orca 1.4.282 (ids invented): no setup receipt, `warnings` an array.
 create_answer() {
     local out="$1"
     shift
     jq -n '{id: "11111111-0000-4000-8000-000000000009", ok: true, result: {worktree: {id: $ARGS.positional[0],
-        name: ($ARGS.positional[0] | split("/") | last), extra: $ARGS.positional[1:]}}}' --args "$@" >"$out"
+        name: ($ARGS.positional[0] | split("/") | last), extra: $ARGS.positional[1:], baseRef: "origin/main", linkedIssue: null},
+        lineage: null, workspaceLineage: null, warnings: [], catalogVersion: {epoch: "33333333-0000-4000-8000-000000000001", sequence: 24}}}' --args "$@" >"$out"
 }
 create_answer "$AA/create.json" "repo-1::$W955"
 adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create.json"
@@ -1749,70 +1767,143 @@ jq '.result.setup = {runnerScriptPath: "/tmp/setup-runner.sh", command: "bash /t
 adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-handed.json"
 check "Orca hands the setup back instead of running it: SETUP NOT RUN, exit 4, no «W=» ($CODE: $SAID)" \
     eval '[ "$CODE" = 4 ] && contains "$OUT" "SETUP NOT RUN: $W955 — Orca did not run the setup" && not contains "$OUT" "W="'
-jq '.result.warning = "Setup hook failed to start: no shell"' "$AA/create.json" >"$AA/create-warned.json"
+jq '.result.warnings = ["Base branch is 3 commits behind its remote", "Setup hook failed to start: no shell"]' "$AA/create.json" >"$AA/create-warned.json"
 adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-warned.json"
-check "Orca creates the worktree with a warning about its setup: SETUP NOT RUN, exit 4 ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && contains "$OUT" "Orca warned: Setup hook failed to start: no shell"'
+check "Orca creates the worktree with a warning about its setup (in its list «warnings»): SETUP NOT RUN, exit 4, no «W=» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && [ "$OUT" = "SETUP NOT RUN: $W955 — Orca warned: Setup hook failed to start: no shell" ]'
+jq '.result.warnings = ["Base branch is 3 commits behind its remote"]' "$AA/create.json" >"$AA/create-other-warning.json"
+adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-other-warning.json"
+check "a warning of Orca that does not name the setup or a hook: printed for the report, then «W=», exit 0 ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "Orca warned: Base branch is 3 commits behind its remote" "W=$W955")" ]'
 
-echo "# the adapter: no work before Orca's setup of the worktree ended with exit 0 (#54, review 1)"
+echo "# the adapter: no work before Orca's setup of the worktree ended — as Orca 1.4.282 runs it without an agent (#54, review 2)"
 SETUP_BLOCK="$(adapter_block 'W="<W>"; T=500')"
-check "«Setup of the worktree» has its block" contains "$SETUP_BLOCK" 'orca terminal wait --terminal "$H" --for exit'
-printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    true\n' >"$W955/orca.yaml"
-# setup_run <answer of terminal wait> <T> [<variable>=<value>...]: the block for agent-issue-955.
+check "«Setup of the worktree» has its block" contains "$SETUP_BLOCK" 'R="$G/orca/setup-runner.sh"'
+check "the block never waits for the Setup terminal to exit: Orca's Setup terminal is a shell that stays open" not contains "$SETUP_BLOCK" 'terminal wait'
+G955="$(git -C "$W955" rev-parse --absolute-git-dir)"
+R955="$G955/orca/setup-runner.sh"
+# The project's orca.yaml names its setup in a form a line search does not see; whether Orca runs one is Orca's choice
+# (orca.yaml of the base and the repository's settings), told by the script it writes.
+printf 'scripts: {"setup": "make bootstrap", archive: "true"}\n' >"$W955/orca.yaml"
+# setup_run <T> [<variable>=<value>...]: the block for agent-issue-955.
 setup_run() {
-    local wait="$1" t="$2" block
-    shift 2
+    local t="$1" block
+    shift
     block="${SETUP_BLOCK//<W>/$W955}"
-    block="${block/; T=500/; T=$t}"
-    adapter_run "$AM" "$block" FAKE_WAIT="$wait" "$@"
+    block="${block/; T=500;/; T=$t;}"
+    adapter_run "$AM" "$block" "$@"
 }
-jq -nc --arg p "$W955" --arg o "$WT/agent-issue-955-2" '{ok: true, result: {terminals: [
-    {handle: "term_setup_955", agentIdentity: null, worktreePath: $p, tabId: "tab-s", leafId: "leaf-s", title: "Setup"},
-    {handle: "term_agent_other", agentIdentity: "claude", worktreePath: $p, tabId: "tab-a", leafId: "leaf-a", title: "Claude Code"},
-    {handle: "term_setup_other", agentIdentity: null, worktreePath: $o, tabId: "tab-o", leafId: "leaf-o", title: "Setup"}]}}' >"$AA/setup-terms.json"
-wait_answer() { jq -nc --argjson c "$1" '{ok: true, result: {wait: {condition: "exit", satisfied: true, exitCode: $c}}}' >"$2"; }
-wait_answer 0 "$AA/wait-0.json"
-wait_answer 2 "$AA/wait-2.json"
-printf '%s\n' '{"ok":false,"error":{"code":"timeout","message":"Timed out"}}' >"$AA/wait-timeout.json"
-printf '%s\n' '{"ok":false,"error":{"code":"terminal_handle_stale","message":"gone"}}' >"$AA/wait-gone.json"
-setup_run "$AA/wait-0.json" 500 FAKE_TERMS="$AA/setup-terms.json"
-check "the setup terminal of the worktree ended with 0: SETUP DONE, exit 0 — one list of its terminals, one wait for that one ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$OUT" = "SETUP DONE: $W955" ] && [ "$CALLS" = "$(printf "%s\n" "terminal list --worktree path:$W955 --json" "terminal wait --terminal term_setup_955 --for exit --timeout-ms 30000 --json")" ]'
-setup_run "$AA/wait-2.json" 500 FAKE_TERMS="$AA/setup-terms.json"
-check "the setup ended with 2: SETUP FAILED, exit 4 ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ "$OUT" = "SETUP FAILED: $W955 — exit 2" ]'
-setup_run "$AA/wait-timeout.json" 0 FAKE_TERMS="$AA/setup-terms.json" FAKE_WAIT_CODE=1
-check "the setup still running when the call ends (T=0): SETUP RUNNING, exit 3 — a checkpoint, never done ($CODE: $SAID)" \
-    eval '[ "$CODE" = 3 ] && [ "$OUT" = "SETUP RUNNING: $W955" ]'
-mkdir -p "$AA/setup-poll"
-cp "$AA/wait-timeout.json" "$AA/setup-poll/1"
-cp "$AA/wait-timeout.json" "$AA/setup-poll/2"
-cp "$AA/wait-0.json" "$AA/setup-poll/3"
-setup_run "$AA/setup-poll" 500 FAKE_TERMS="$AA/setup-terms.json"
-check "T=500: it waits again while the setup runs, until it ended with 0 — exit 0, three waits ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$(grep -c "^terminal wait" <<<"$CALLS")" = 3 ]'
-setup_run "$AA/wait-gone.json" 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_WAIT_CODE=1
-check "the setup terminal gone before Orca reported its exit: unconfirmed, SETUP FAILED, exit 4 ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && contains "$OUT" "SETUP FAILED: $W955 — gone (terminal_handle_stale)"'
-jq '.result.terminals |= map(select(.handle != "term_setup_955"))' "$AA/setup-terms.json" >"$AA/setup-none.json"
-setup_run "$AA/wait-0.json" 500 FAKE_TERMS="$AA/setup-none.json"
-check "no setup terminal in the worktree: unconfirmed, SETUP FAILED, exit 4, no wait ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && contains "$OUT" "0 terminals of the setup" && not contains "$CALLS" "terminal wait"'
-jq --arg p "$W955" '.result.terminals += [{handle: "term_shell", agentIdentity: null, worktreePath: $p}]' "$AA/setup-terms.json" >"$AA/setup-two.json"
-setup_run "$AA/wait-0.json" 500 FAKE_TERMS="$AA/setup-two.json"
-check "two terminals that could be the setup: SETUP FAILED, exit 4, no wait ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && contains "$OUT" "2 terminals of the setup" && not contains "$CALLS" "terminal wait"'
-for case in "down.json|1|0|terminal list failing" "not-json.txt|0|0|terminal list answering no JSON" \
-    "setup-terms.json|0|1|terminal wait answering no JSON" "setup-terms.json|0|2|a wait that answers its exit but exits 1"; do
-    IFS='|' read -r terms tcode wcase name <<<"$case"
-    case "$wcase" in 0) wans="$AA/wait-0.json" wcode=0 ;; 1) wans="$AA/not-json.txt" wcode=0 ;; 2) wans="$AA/wait-0.json" wcode=1 ;; esac
-    setup_run "$wans" 500 FAKE_TERMS="$AA/$terms" FAKE_TERMS_CODE="$tcode" FAKE_WAIT_CODE="$wcode"
-    check "$name: an error, exit 1, never SETUP DONE ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: orca terminal" && not contains "$OUT" "SETUP DONE"'
+# What Orca 1.4.282 answers after `worktree create --setup run` without an agent (seen on throwaway worktrees of the kit's
+# repository; host, user and ids invented): an ordinary shell and, a moment later, a shell titled Setup into which it
+# typed `bash <runner>`; the Setup shell stays open after the script, `status` running, no exit code anywhere.
+P955='dev@box:~/ws/agent-issue-955$'
+terms_answer() { # terms_answer <file> <row>...: shell, setup, setup2, remote, other (Setup of another worktree)
+    local out="$1"
+    shift
+    jq -nc --arg p "$W955" --arg o "$WT/agent-issue-955-2" '{id: "11111111-0000-4000-8000-000000000020", ok: true, result: {terminals: [
+        $ARGS.positional[] as $k | {shell: {handle: "term_shell_955", title: "dev@box: ~/ws/agent-issue-955"},
+            setup: {handle: "term_setup_955", title: "dev@box: ~/ws/agent-issue-955", paneTitle: "Setup"},
+            setup2: {handle: "term_setup_955b", title: "dev@box: ~/ws/agent-issue-955", paneTitle: "Setup"},
+            remote: {handle: "term_setup_955r", title: "dev@vm: ~/ws/agent-issue-955", paneTitle: "Setup", executionHostId: "vm-1"},
+            other: {handle: "term_setup_other", title: "dev@box: ~/ws/agent-issue-955-2", paneTitle: "Setup", worktreePath: $o}}[$k]
+        | {ptyId: "repo-1::\($p)@@0000000\(.handle | length)", incarnationId: "22222222-0000-4000-8000-000000000001",
+           orphaned: false, worktreeId: "repo-1::\($p)", worktreePath: $p, branch: "refs/heads/agent/issue-955",
+           tabId: "tab-\(.handle)", leafId: "leaf-\(.handle)", connected: true, writable: true,
+           lastOutputAt: 1795986927264, preview: "", executionHostId: "local"} + .],
+        hostScope: {hostIds: ["local"], omittedHostIds: []}, totalCount: ($ARGS.positional | length), truncated: false}}' --args "$@" >"$out"
+}
+read_answer() { # read_answer <file> <line>...: `terminal read` of the Setup shell, its stream of lines
+    local out="$1"
+    shift
+    jq -nc '{id: "11111111-0000-4000-8000-000000000021", ok: true, result: {terminal: {handle: "term_setup_955", status: "running",
+        tail: $ARGS.positional, truncated: false, limited: false, oldestCursor: "0", nextCursor: "\($ARGS.positional | length)",
+        latestCursor: "\($ARGS.positional | length)", returnedLineCount: ($ARGS.positional | length), source: "stream"}}}' --args "$@" >"$out"
+}
+terms_answer "$AA/setup-terms.json" shell setup other
+terms_answer "$AA/setup-shell.json" shell other
+terms_answer "$AA/setup-two.json" shell setup setup2
+terms_answer "$AA/setup-remote.json" shell remote
+read_answer "$AA/setup-typed.json" "$P955 bash $R955"
+read_answer "$AA/setup-running.json" "$P955 bash $R955" "Installing dependencies"
+read_answer "$AA/setup-ended.json" "$P955 bash $R955" "Installing dependencies" "Bootstrap done" "$P955"
+read_answer "$AA/setup-failed.json" "$P955" "${P955}bash $R955" "make: *** [bootstrap] Error 2" "$P955"
+read_answer "$AA/setup-gone.json" "Installing dependencies" "$P955"
+# The processes `ps -ww -A -o args=` lists: with and without the runner (the argument line of `bash <runner>`).
+printf '%s\n' "/usr/lib/orca/orca-ide --type=renderer" "-bash" "bash $R955" "make bootstrap" >"$AA/procs-runner.txt"
+printf '%s\n' "/usr/lib/orca/orca-ide --type=renderer" "-bash" "bash $AM/.git/worktrees/agent-issue-955-2/orca/setup-runner.sh" >"$AA/procs-none.txt"
+mkdir -p "$G955/orca"
+printf '#!/usr/bin/env bash\nset -e\nmake bootstrap\n' >"$R955"
+calls_of() { grep -c "^$1" <<<"$CALLS" || true; }
+
+setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-none.txt"
+check "a shell beside the Setup terminal, the setup already ended (a fast exit): SETUP ENDED, exit 0, its output printed — two looks 3 s apart, the Setup terminal read, never the shell or another worktree's ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(head -n 1 <<<"$OUT")" = "SETUP ENDED: $W955 — Orca reports no exit code; read the output of its Setup terminal after the start:" ] \
+        && [ "$(tail -n +2 <<<"$OUT")" = "$(printf "%s\n" "Installing dependencies" "Bootstrap done" "$P955")" ] \
+        && [ "$CALLS" = "$(printf "%s\n" "terminal list --worktree path:$W955 --json" "ps -ww -A -o args=" "terminal read --terminal term_setup_955 --limit 5000 --json" "sleep 3" \
+            "terminal list --worktree path:$W955 --json" "ps -ww -A -o args=" "terminal read --terminal term_setup_955 --limit 5000 --json")" ]'
+setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-failed.json" FAKE_PROCS="$AA/procs-none.txt"
+check "a setup that failed (the prompt drawn without its space, \`\$bash <runner>\`): SETUP ENDED with the error in its output — Orca gives no code, the agent reads it; nothing removed ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP ENDED: $W955" && contains "$OUT" "make: *** [bootstrap] Error 2" && not contains "$CALLS" "worktree rm"'
+mkdir -p "$AA/terms-late" "$AA/read-late" "$AA/procs-late"
+cp "$AA/setup-shell.json" "$AA/terms-late/1"; cp "$AA/setup-terms.json" "$AA/terms-late/2"
+cp "$AA/procs-none.txt" "$AA/procs-late/1"; cp "$AA/procs-runner.txt" "$AA/procs-late/2"; cp "$AA/procs-runner.txt" "$AA/procs-late/3"; cp "$AA/procs-none.txt" "$AA/procs-late/4"
+cp "$AA/setup-typed.json" "$AA/read-late/1"; cp "$AA/setup-running.json" "$AA/read-late/2"; cp "$AA/setup-ended.json" "$AA/read-late/3"
+setup_run 500 FAKE_TERMS="$AA/terms-late" FAKE_READ="$AA/read-late" FAKE_PROCS="$AA/procs-late"
+check "the Setup terminal opened after the first look, then the script ran and ended: it waits — SETUP ENDED after five looks, four reads of the Setup terminal ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP ENDED: $W955" && contains "$OUT" "Bootstrap done" && [ "$(calls_of "terminal list")" = 5 ] && [ "$(calls_of "terminal read")" = 4 ] && [ "$(calls_of "sleep 3")" = 4 ]'
+mkdir -p "$AA/read-echo" "$AA/procs-echo"
+read_answer "$AA/read-echo/1" "bash $R955" "$P955"
+cp "$AA/setup-ended.json" "$AA/read-echo/2"
+cp "$AA/procs-none.txt" "$AA/procs-echo/1"; cp "$AA/procs-runner.txt" "$AA/procs-echo/2"; cp "$AA/procs-none.txt" "$AA/procs-echo/3"
+setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/read-echo" FAKE_PROCS="$AA/procs-echo"
+check "a first look that seems ended (the command echoed before the shell ran it) is not enough: ended only after two looks in a row — four looks ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP ENDED: $W955" && [ "$(calls_of "terminal list")" = 4 ]'
+setup_run 30 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-running.json" FAKE_PROCS="$AA/procs-runner.txt"
+check "the script still runs when the call ends: SETUP RUNNING, exit 3 — a checkpoint after T/3 looks, never ended ($CODE: $SAID)" \
+    eval '[ "$CODE" = 3 ] && [ "$OUT" = "SETUP RUNNING: $W955" ] && [ "$(calls_of "terminal list")" = 10 ]'
+setup_run 0 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-none.txt"
+check "T=0: one look, a checkpoint — never ended on a single look ($CODE: $SAID)" eval '[ "$CODE" = 3 ] && [ "$OUT" = "SETUP RUNNING: $W955" ]'
+for case in "setup-two.json|2 Setup terminals in it, not one|two Setup terminals" \
+    "setup-remote.json|its Setup terminal runs on vm-1, not on this machine|a Setup terminal on another host"; do
+    IFS='|' read -r terms said name <<<"$case"
+    setup_run 500 FAKE_TERMS="$AA/$terms" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-none.txt"
+    check "$name: SETUP UNCONFIRMED, exit 4 at once — no read, nothing removed ($CODE: $SAID)" \
+        eval '[ "$CODE" = 4 ] && [ "$OUT" = "SETUP UNCONFIRMED: $W955 — $said" ] && not contains "$CALLS" "terminal read" && not contains "$CALLS" "worktree rm"'
 done
-printf 'scripts:\n  archive: |\n    true\n' >"$W955/orca.yaml"
-setup_run "$AA/wait-2.json" 500 FAKE_TERMS="$AA/setup-terms.json"
-check "a project whose orca.yaml has no setup: SETUP DONE at once, Orca not asked ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP DONE: $W955 — orca.yaml has no setup" && [ -z "$CALLS" ]'
-rm -f "$W955/orca.yaml"
+for case in "setup-shell.json|setup-ended.json|no Setup terminal|no Setup terminal ever opened (only the shell)" \
+    "setup-terms.json|setup-typed.json|nothing after its start|the command typed, nothing after it, no process" \
+    "setup-terms.json|setup-gone.json|its output does not show the setup started|the Setup terminal's output without the start"; do
+    IFS='|' read -r terms answer said name <<<"$case"
+    setup_run 500 FAKE_TERMS="$AA/$terms" FAKE_READ="$AA/$answer" FAKE_PROCS="$AA/procs-none.txt"
+    check "$name: for 40 looks (2 minutes) no process runs the script — SETUP UNCONFIRMED «$said», exit 4, nothing removed ($CODE: $SAID)" \
+        eval '[ "$CODE" = 4 ] && [ "$OUT" = "SETUP UNCONFIRMED: $W955 — for 2 minutes no process runs $R955: $said" ] && [ "$(calls_of "terminal list")" = 40 ] && not contains "$CALLS" "worktree rm"'
+done
+setup_run 30 FAKE_TERMS="$AA/setup-shell.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-runner.txt"
+check "the script runs but Orca has not opened the Setup terminal yet: it keeps waiting — SETUP RUNNING at the end of the call, not UNCONFIRMED ($CODE: $SAID)" \
+    eval '[ "$CODE" = 3 ] && [ "$OUT" = "SETUP RUNNING: $W955" ]'
+for case in "down.json|1|setup-ended.json|0|procs-none.txt|0|terminal list failing" "not-json.txt|0|setup-ended.json|0|procs-none.txt|0|terminal list answering no JSON" \
+    "setup-terms.json|0|down.json|1|procs-none.txt|0|terminal read failing" "setup-terms.json|0|not-json.txt|0|procs-none.txt|0|terminal read answering no JSON" \
+    "setup-terms.json|0|setup-ended.json|1|procs-none.txt|0|a read that shows the end but exits 1" "setup-terms.json|0|setup-ended.json|0|procs-none.txt|1|ps failing"; do
+    IFS='|' read -r terms tcode answer rcode procs pcode name <<<"$case"
+    setup_run 500 FAKE_TERMS="$AA/$terms" FAKE_TERMS_CODE="$tcode" FAKE_READ="$AA/$answer" FAKE_READ_CODE="$rcode" FAKE_PROCS="$AA/$procs" FAKE_PROCS_CODE="$pcode"
+    check "$name: an error, exit 1, never SETUP ENDED ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: " && not contains "$OUT" "SETUP ENDED" && not contains "$OUT" "SETUP DONE"'
+done
+rm -f "$R955"
+setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-runner.txt"
+check "Orca wrote no setup script (the project has no setup — whatever a line of orca.yaml looks like): SETUP DONE at once, Orca not asked ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "SETUP DONE: $W955 — Orca wrote no setup script (no setup in the project)" ] && [ -z "$CALLS" ]'
+if [ "$(id -u)" != 0 ]; then # root reads a directory of mode 000
+    chmod 000 "$G955/orca"
+    setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-none.txt"
+    chmod 755 "$G955/orca"
+    check "the orca directory of the worktree's git directory cannot be read: an error, exit 1, never SETUP DONE ($CODE: $SAID)" \
+        eval '[ "$CODE" = 1 ] && [ "$OUT" = "ERROR: cannot read $G955/orca" ] && [ -z "$CALLS" ]'
+fi
+block="${SETUP_BLOCK//<W>/$AD/no-git}"
+adapter_run "$AM" "$block" FAKE_TERMS="$AA/setup-terms.json"
+check "a path git does not know as a worktree: an error, exit 1, never SETUP DONE ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: git cannot read the worktree $AD/no-git" && [ -z "$CALLS" ]'
+rm -rf "$G955/orca" "$W955/orca.yaml"
 
 echo "# the adapter: the clean-up removes the task's worktree with Orca's answer"
 RM_CMD="$({ grep -F 'x="$(orca worktree rm --worktree path:<W> --run-hooks --json)"' "$ADAPTER" || true; } | sed "s|<W>|$W955|")"
@@ -1835,7 +1926,8 @@ for want in '- **Approved picture.** A task whose thread has a section `## Ут�
     "the entry rule (v8) writes it into the issue body after the owner's «Утверждаю» to the picture of the task: \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (when the link has one) and what the picture shows for the task (its section of the page, the screens and states)" \
     '— or a section `## Утверждённый макет`, which the entry rule v7 wrote after the owner'"'"'s «Утверждаю» to a mock-up of a design task (the same lines, with the screens and states it shows) — has a public Orca artifact the owner approved.' \
     'A newer section of either name in a comment of the issue author replaces the earlier one: the newest counts, with its name.' \
-    'A later answer «без картины» of the issue author (for a section «Утверждённый макет»: «без макета») — the owner'"'"'s own comment, never a «🤖» comment that quotes these words; a line of it that says just that, maybe with «делайте» or «продолжайте», never a sentence that says more («Без картины не делайте»), a quote or a code block — cancels the section: the task goes as one without it (no check, no comparison) until a newer section is posted.' \
+    'A later answer «без картины» of the issue author (for a section «Утверждённый макет»: «без макета») — the owner'"'"'s own comment, never a «🤖» comment that quotes these words; a paragraph of it that says just that, maybe with «делайте» or «продолжайте», never one that says more (also on its next line: «Без картины» and then «не делайте»), a quote, a list item or a code block (fenced or indented) — cancels the section: the task goes as one without it (no check, no comparison) until a newer section is posted.' \
+    'Exit 4 with «cannot be read for sure» on stderr: HTML right above or inside a section of the task (a line that starts with a tag), so that GitHub may show it otherwise than the kit reads it — block the same way with «🤖 Разделы задачи не читаются однозначно: <причины из stderr>. Перепишите их обычным Markdown — пустая строка перед заголовком, без HTML в разделе и над ним — и снимите метку `agent:blocked`.»' \
     'The section in force is the one `"$Q" self-check <N>` prints as `picture` (null: none in force) — the kit reads the thread by this rule, and `merge` by the same one.' \
     'Only for such a task: check that the artifact is there before step 3 and again before the self-check (step 5) — adapter, «Approved picture» —, build what it shows and compare your result with it (step 5).' \
     'Never `update` that artifact: you work by the version the owner approved.' \
@@ -1860,9 +1952,19 @@ skill_at() { grep -boF -- "$1" "$SKILL" | head -n 1 | cut -d: -f1; }
 CHECK3="$(skill_at 'first check that it is there — the block of the adapter')" WT3="$(skill_at 'Create the task'"'"'s worktree `agent-issue-<N>`')"
 CHECK5="$(skill_at 'check that it is there first, as in step 3')" FILE5="$(skill_at 'Fill the file in:')"
 OPEN3="$(skill_at 'before the worktree, open the picture by its link as the adapter'"'"'s «How to open the link» says: the content of the approved publication must open')"
-SETUP3="$(skill_at 'Wait until Orca'"'"'s setup of it has ended with exit 0 (adapter, «Setup of the worktree»)')"
+SETUP3="$(skill_at 'Wait until Orca'"'"'s setup of it has ended (adapter, «Setup of the worktree»)')"
 check "the picture is checked and opened before the worktree (step 3: check at $CHECK3, opened at $OPEN3, worktree at $WT3, setup at $SETUP3) and checked before the self-check is filled in (step 5: check at $CHECK5, file at $FILE5)" \
     eval 'after "$CHECK3" "$OPEN3" "$WT3" && after "$OPEN3" "$WT3" && after "$WT3" "$SETUP3" && after "$CHECK5" "$FILE5"'
+for want in "no work in \`<W>\` before \`SETUP DONE\` or \`SETUP ENDED\`. Orca reports no exit code of the setup: read the output the block prints." \
+    "An error in it, a setup Orca did not run (\`SETUP NOT RUN\`) or one whose end cannot be confirmed (\`SETUP UNCONFIRMED\`, or still running after 60 minutes): block (step 9) with that output; a worktree whose setup has not been seen to end is never removed." \
+    "a predecessor's worktree that step 1 has not verified stays for the next takeover, and so does the task's worktree whose setup has not been seen to end (step 3)."; do
+    check "SKILL.md: «$want»" grep -qF -- "$want" "$SKILL"
+done
+check "SKILL.md no longer removes and re-creates a worktree whose setup was not confirmed" not grep -qF 'remove the worktree and create it again (at most 3 attempts)' "$SKILL"
+for want in "it never removes the worktree, and neither do you for a setup that has not been seen to end: such a worktree stays as it is for the owner." \
+    "The Setup terminal is a shell that stays open after the script ended: its \`status\` stays \`running\`, \`exitCode\` stays null, \`orca terminal wait --for exit\` only times out, and Orca's answers name no exit code of the setup."; do
+    check "the adapter: «$want»" grep -qF -- "$want" "$ADAPTER"
+done
 check "step 3: a picture whose content does not open blocks before the worktree" \
     grep -qF "It does not open — an error of Orca, the page or its file gone — block (step 9) with Orca's answer, as for exit 4 above: nothing of the task is done without it." "$SKILL"
 # skill_part <from> <to>: SKILL.md from the line that starts with <from> up to the line that starts with <to>.

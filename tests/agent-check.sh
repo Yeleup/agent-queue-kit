@@ -8,7 +8,8 @@
 # launch`), codex never runs and no review file is written: the PR merges by the full run and the self-check. A task
 # without points stops before any work (self-check exit 4, blocked, no worktree made). A silent agent is taken over
 # after 3 hours: the issue's worktrees found by the adapter's block (the one Orca made for the task), no agent writing
-# there, and salvage saves the commit it never pushed and its uncommitted change.
+# there, and salvage saves the commit it never pushed and its uncommitted change. The setup of a worktree runs as Orca
+# 1.4.282 runs it without an agent: the adapter's block waits for its end and prints its output; a failed setup blocks.
 #
 #   bash tests/agent-check.sh
 set -euo pipefail
@@ -50,7 +51,9 @@ SH
         cache_dir: $cache, tests: {full: "TEST_RESULT_DIR=\($cache)/test-results bash run-tests.sh", recorder: "rec.sh"},
         data_rule: "Invented data only.", automation: {name: "shop: очередь агентов", trigger: "*/5 * * * *"}}' >.agent-queue/config.json
     printf '# Правила задач\n\nТесты — только run-tests.sh.\n' >.agent-queue/task-rules.md
-    printf 'scripts:\n  setup: |\n    true\n  archive: |\n    true\n' >orca.yaml
+    # The setup of a worktree: a second, a line of output, and the failure of make when the test asks for it.
+    printf '%s\n' 'scripts:' '  setup: |' '    echo "setup of ${PWD##*/}"' '    sleep 1' \
+        '    [ ! -e "$ORCA_STATE/setup-fails" ] || { echo "make: *** [bootstrap] Error 2"; exit 2; }' '  archive: |' '    true' >orca.yaml
     git add -A && git commit -qm init
     git remote add origin "$T/origin.git"
     git push -q origin master
@@ -161,25 +164,54 @@ case "${args[0]:-} ${args[1]:-}" in
 esac
 EOF
 # --- fake Orca CLI: what the adapter asks of Orca, every call logged to $ORCA_STATE/calls ---------------------------
-# worktree create --name <n> … --json: a real worktree of the main checkout at $FAKE_WS/<n> (Orca's own branch), its
-# id in the answer, and the terminal of its orca.yaml setup (term_setup_<n>), which Orca runs after it answered, as
-# Orca 1.4.282 does; worktree rm --worktree path:<p> … --json: removes it; worktree ps: a row for every worktree, no
-# agent working; reference find: no link; terminal list: the setup terminals of a worktree (--worktree path:<p>), no
-# other agent terminal of the main checkout; terminal wait --terminal term_setup_<n> --for exit: the setup's exit,
-# $ORCA_STATE/setup-exit-<n> (0 when missing). Anything else — starting an agent or a worker among it — is an error of
-# this fake and stays in the log.
+# As Orca 1.4.282 answers without an agent (seen on throwaway worktrees of the kit's repository; host and ids invented):
+# worktree create --name <n> --setup run … --json: a real worktree of the main checkout at $FAKE_WS/<n> (Orca's own
+# branch), its id in the answer, no setup receipt, `warnings` []; when its orca.yaml has a setup, the script
+# <git dir of the worktree>/orca/setup-runner.sh (#!/usr/bin/env bash, set -e, the setup) written before the answer, and
+# after it, in the background, a terminal with paneTitle Setup opened a moment later, into which `bash <script>` is
+# typed and run for real — its output and then the prompt in that terminal's stream; an ordinary shell beside it always.
+# The Setup terminal is a shell that stays open: status running, no exit code; terminal wait --for exit only times out.
+# worktree rm --worktree path:<p> … --json: removes it; worktree ps: a row for every worktree, no agent working;
+# reference find: no link; terminal list: the terminals of the worktrees (of one with --worktree path:<p>), no agent
+# terminal of the main checkout; terminal read --terminal <h>: the stream of that terminal. Anything else — starting an
+# agent or a worker among it — is an error of this fake and stays in the log.
 cat >"$T/bin/orca" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$ORCA_STATE/calls"
+prompt() { printf 'dev@box:~/ws/%s$' "$1"; }
+row() { # row <name> <shell|setup>
+    jq -nc --arg n "$1" --arg k "$2" --arg p "$(cat "$ORCA_STATE/wt_$1")" '{handle: "term_\($k)_\($n)", ptyId: "repo-1::\($p)@@\($k)",
+        worktreeId: "repo-1::\($p)", worktreePath: $p, tabId: "tab-\($k)-\($n)", leafId: "leaf-\($k)-\($n)", title: "dev@box: ~/ws/\($n)",
+        connected: true, writable: true, orphaned: false, preview: "", executionHostId: "local"} + (if $k == "setup" then {paneTitle: "Setup"} else {} end)'
+}
 case "$1 ${2:-}" in
     "worktree create")
-        name="" i=3
-        while [ "$i" -le "$#" ]; do [ "${!i}" != --name ] || { j=$((i + 1)); name="${!j}"; }; i=$((i + 1)); done
+        name="" setup="" i=3
+        while [ "$i" -le "$#" ]; do
+            j=$((i + 1))
+            case "${!i}" in --name) name="${!j}" ;; --setup) setup="${!j}" ;; esac
+            i=$((i + 1))
+        done
         path="$FAKE_WS/$name"
         git -C "$FAKE_MAIN" fetch -q origin master
         git -C "$FAKE_MAIN" worktree add -q -B "orca/$name" "$path" origin/master || { echo '{"ok":false,"error":{"code":"create_failed"}}'; exit 1; }
-        printf '%s\n' "$path" >"$ORCA_STATE/term_setup_$name"
-        jq -nc --arg id "repo-1::$path" --arg name "$name" '{id: "1", ok: true, result: {worktree: {id: $id, name: $name}}}' ;;
+        printf '%s\n' "$path" >"$ORCA_STATE/wt_$name"
+        script="$(awk '/^  setup: \|$/ { f = 1; next } f && /^  [^ ]/ { exit } f { sub(/^    /, ""); print }' "$path/orca.yaml" 2>/dev/null)"
+        if [ "$setup" = run ] && [ -n "$script" ]; then
+            runner="$(git -C "$path" rev-parse --absolute-git-dir)/orca/setup-runner.sh"
+            mkdir -p "${runner%/*}"
+            printf '#!/usr/bin/env bash\nset -e\n%s\n' "$script" >"$runner"
+            out="$ORCA_STATE/stream_setup_$name"
+            (
+                sleep 0.5
+                touch "$ORCA_STATE/pane_setup_$name"
+                printf '%s bash %s\n' "$(prompt "$name")" "$runner" >>"$out"
+                cd "$path" && bash "$runner" >>"$out" 2>&1
+                printf '%s\n' "$(prompt "$name")" >>"$out"
+            ) </dev/null >/dev/null 2>&1 &
+        fi
+        jq -nc --arg id "repo-1::$path" --arg name "$name" --arg p "$path" '{id: "1", ok: true, result: {worktree: {id: $id, name: $name,
+            path: $p, branch: "refs/heads/orca/\($name)", baseRef: "origin/master", linkedIssue: null}, lineage: null, workspaceLineage: null, warnings: []}}' ;;
     "worktree rm")
         path=""
         for a in "$@"; do case "$a" in path:*) path="${a#path:}" ;; esac; done
@@ -191,15 +223,20 @@ case "$1 ${2:-}" in
     "terminal list")
         wt=""
         for a in "$@"; do case "$a" in path:*) wt="${a#path:}" ;; esac; done
-        for f in "$ORCA_STATE"/term_setup_*; do
-            [ -f "$f" ] && [ -n "$wt" ] && [ "$(cat "$f")" = "$wt" ] || continue
-            jq -nc --arg h "${f##*/}" --arg p "$wt" '{handle: $h, agentIdentity: null, worktreePath: $p, tabId: "tab-s", leafId: "leaf-s", title: "Setup"}'
-        done | jq -sc '{ok: true, result: {terminals: .}}' ;;
-    "terminal wait")
-        h="$4"
-        [ -f "$ORCA_STATE/$h" ] || { echo '{"ok":false,"error":{"code":"terminal_not_found"}}'; exit 1; }
-        code="$(cat "$ORCA_STATE/setup-exit-${h#term_setup_}" 2>/dev/null || echo 0)"
-        jq -nc --argjson c "$code" '{ok: true, result: {wait: {condition: "exit", satisfied: true, exitCode: $c}}}' ;;
+        for f in "$ORCA_STATE"/wt_*; do
+            [ -f "$f" ] && [ -d "$(cat "$f")" ] && { [ -z "$wt" ] || [ "$(cat "$f")" = "$wt" ]; } || continue
+            n="${f##*/wt_}"
+            row "$n" shell
+            [ ! -e "$ORCA_STATE/pane_setup_$n" ] || row "$n" setup
+        done | jq -sc '{ok: true, result: {terminals: ., hostScope: {hostIds: ["local"], omittedHostIds: []}, totalCount: length, truncated: false}}' ;;
+    "terminal read")
+        h="$4" n="${4#term_*_}"
+        [ -f "$ORCA_STATE/wt_$n" ] || { echo '{"ok":false,"error":{"code":"terminal_not_found"}}'; exit 1; }
+        case "$h" in term_setup_*) [ -e "$ORCA_STATE/pane_setup_$n" ] || { echo '{"ok":false,"error":{"code":"terminal_not_found"}}'; exit 1; }
+            lines="$(cat "$ORCA_STATE/stream_setup_$n" 2>/dev/null)" ;; *) lines="$(prompt "$n")" ;; esac
+        jq -Rsc --arg h "$h" 'split("\n") | map(select(. != "")) | {ok: true, result: {terminal: {handle: $h, status: "running", tail: .,
+            truncated: false, limited: false, nextCursor: "\(length)", source: "stream"}}}' <<<"$lines" ;;
+    "terminal wait") echo '{"ok":false,"error":{"code":"timeout","message":"timeout"}}'; exit 1 ;;
     *) echo "{\"ok\":false,\"error\":{\"code\":\"not_in_this_fake\",\"message\":\"$*\"}}"; exit 1 ;;
 esac
 EOF
@@ -249,9 +286,11 @@ OUT="$(cd "$M" && bash -c "$WT_BLOCK" 2>&1)" && CODE=0 || CODE=$?
 W="${OUT#W=}"
 check "step 3: Orca makes the task's worktree agent-issue-1 from origin/master (exit $CODE: $OUT)" eval '[ "$CODE" = 0 ] && [ "$W" = "$FAKE_WS/agent-issue-1" ] && [ -d "$W" ]'
 SETUP_BLOCK="$(block_of 'W="<W>"; T=500' "$ADAPTER")"
-check "the adapter has the block «Setup of the worktree»" contains "$SETUP_BLOCK" 'orca terminal wait --terminal "$H" --for exit'
+check "the adapter has the block «Setup of the worktree»" contains "$SETUP_BLOCK" 'R="$G/orca/setup-runner.sh"'
 OUT="$(cd "$M" && bash -c "${SETUP_BLOCK//<W>/$W}" 2>&1)" && CODE=0 || CODE=$?
-check "step 3: no work before Orca's setup of the worktree ended with exit 0 (exit $CODE: $OUT)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "SETUP DONE: $W" ]'
+check "step 3: no work before Orca's setup of the worktree ended — its Setup terminal beside the shell, its output for the agent to read (exit $CODE: ${OUT//$'\n'/ | })" \
+    eval '[ "$CODE" = 0 ] && [ "$(head -n 1 <<<"$OUT")" = "SETUP ENDED: $W — Orca reports no exit code; read the output of its Setup terminal after the start:" ] && [ "$(sed -n 2p <<<"$OUT")" = "setup of agent-issue-1" ] && not contains "$OUT" "Error"'
+check "… and the setup really ended before: no process runs its script" not pgrep -f "$(git -C "$W" rev-parse --absolute-git-dir)/orca/setup-runner.sh"
 # Step 4 in the worktree: the code, a commit, the push, the draft PR, the full run.
 (cd -- "$W" && printf 'line 1\nline two\n' >app.txt && git commit -qam "fix: строка 2" && git push -q origin HEAD:agent/issue-1)
 printf '## Зачем\n\nСтрока 2.\n\nCloses #1\n' >"$S/pr-body.md"
@@ -288,8 +327,8 @@ RM_CMD="$(grep -F 'x="$(orca worktree rm --worktree path:<W> --run-hooks --json)
 OUT="$(cd "$M" && bash -c "$RM_CMD")"
 check "step 8: Orca removes the task's worktree ($OUT)" eval '[ "$(jq -r .ok <<<"$OUT")" = true ] && [ ! -d "$W" ]'
 q release 1 2>/dev/null
-check "Orca was asked to make the worktree, wait for its setup and remove it only: no agent, no worker, no Run ($(paste -sd ';' "$ORCA_STATE/calls"))" \
-    eval '[ "$(cut -d" " -f1,2 "$ORCA_STATE/calls" | sort -u | paste -sd ";")" = "terminal list;terminal wait;worktree create;worktree rm" ] && not grep -qE "orchestration|--agent( |=|$)|agent launch|--prompt" "$ORCA_STATE/calls"'
+check "Orca was asked to make the worktree, show the terminals of its setup and remove it only: no agent, no worker, no Run ($(paste -sd ';' "$ORCA_STATE/calls"))" \
+    eval '[ "$(cut -d" " -f1,2 "$ORCA_STATE/calls" | sort -u | paste -sd ";")" = "terminal list;terminal read;worktree create;worktree rm" ] && not grep -qE "orchestration|--agent( |=|$)|agent launch|--prompt" "$ORCA_STATE/calls"'
 check "codex never ran" [ ! -e "$ORCA_STATE/codex-calls" ]
 check "no review file anywhere in the cache" eval '[ -z "$(find "$T/cache" -name "review*" -print -quit)" ]'
 
@@ -337,25 +376,27 @@ check "salvage saves the commit the agent never pushed and its uncommitted work,
     eval '[ "$(jq -r ".worktrees[0].path" <<<"$SALV")" = "$W3" ] && [ "$(jq -r ".worktrees[0].ahead" <<<"$SALV")" = 1 ] && [ "$(jq -r ".worktrees[0].commits[0].sha" <<<"$SALV")" = "$LOST" ] && [ "$(jq -c ".worktrees[0].changed" <<<"$SALV")" = "[\"app.txt\"]" ] && [ "$(jq -c ".worktrees[0].untracked" <<<"$SALV")" = "[\"notes.txt\"]" ] && [ -s "$(jq -r ".worktrees[0].saved.bundle" <<<"$SALV")" ] && [ -s "$(jq -r ".worktrees[0].saved.patch" <<<"$SALV")" ]'
 check "… still without any agent or worker of Orca" not grep -qE "orchestration|--agent( |=|$)|agent launch" "$ORCA_STATE/calls"
 
-echo "# a setup that failed, or one Orca did not run: no work in the worktree (#54, review 1)"
+echo "# a setup that failed: Orca gives no exit code, the agent reads the error in its output and blocks (#54, review 2)"
 : >"$ORCA_STATE/calls"
 issue 4 "Строка 1 снова" "$(printf '## Готово, когда\n\n- Строка 1 короче\n')"
 q claim "$ME" 4 >/dev/null
-echo 3 >"$ORCA_STATE/setup-exit-agent-issue-4"
+touch "$ORCA_STATE/setup-fails"
 WT4="${WT_BLOCK//agent-issue-1/agent-issue-4}" WT4="${WT4//issues\/1/issues\/4}"
 OUT="$(cd "$M" && bash -c "$WT4" 2>&1)"
 W4="${OUT#W=}"
 OUT="$(cd "$M" && bash -c "${SETUP_BLOCK//<W>/$W4}" 2>&1)" && CODE=0 || CODE=$?
-check "a setup that exits 3: SETUP FAILED, exit 4 — the worktree is removed and made again, nothing done in it (exit $CODE: $OUT)" \
-    eval '[ "$CODE" = 4 ] && contains "$OUT" "SETUP FAILED: $W4 — exit 3"'
+rm -f "$ORCA_STATE/setup-fails"
+check "a setup that failed: SETUP ENDED with make's error in its output — no exit code from Orca, the setup's own words (exit $CODE: ${OUT//$'\n'/ | })" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP ENDED: $W4" && contains "$OUT" "make: *** [bootstrap] Error 2"'
+check "… Orca was never asked to wait for the Setup terminal to exit, and nothing removed the worktree" \
+    eval 'not grep -qE "^(terminal wait|worktree rm)" "$ORCA_STATE/calls" && [ -d "$W4" ]'
+# Step 9: nothing to commit; the setup ended, so its worktree goes as in step 8; the block with the setup's output.
 (cd "$M" && bash -c "${RM_CMD//$W/$W4}") >/dev/null
-rm -f "$ORCA_STATE/setup-exit-agent-issue-4"
-OUT="$(cd "$M" && bash -c "$WT4" 2>&1)"
-W4="${OUT#W=}"
-OUT="$(cd "$M" && bash -c "${SETUP_BLOCK//<W>/$W4}" 2>&1)" && CODE=0 || CODE=$?
-check "… made again, its setup ends with 0: SETUP DONE (exit $CODE: $OUT)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "SETUP DONE: $W4" ]'
-(cd "$M" && bash -c "${RM_CMD//$W/$W4}") >/dev/null
-q release 4 2>/dev/null
+printf '%s\n' "Подготовка worktree упала: make: *** [bootstrap] Error 2. Ответьте в комментарии и снимите метку \`agent:blocked\` — задача вернётся в очередь" | q block 4 - >/dev/null 2>&1
+same "agent,agent:blocked" "$(labels_of 4)" "… blocked with the setup's output, nothing done in the worktree"
+check "… no commit of the task on origin" not git --git-dir="$T/origin.git" rev-parse -q --verify refs/heads/agent/issue-4
+check "… the worktree removed by Orca after the block's end of the setup" [ ! -d "$W4" ]
+q release 4 2>/dev/null || true
 
 echo "# a point of the self-check not met in a task of an MVP under the autopilot: the owner's question, no Fable (#54, review 1)"
 : >"$ORCA_STATE/calls"
