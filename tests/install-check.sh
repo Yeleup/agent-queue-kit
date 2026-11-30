@@ -459,7 +459,7 @@ check "init in a worktree: exit 1" eval '[ "$CODE" = 1 ] && grep -q "not in a wo
 echo "# init: the Orca automations and the watchdog timer"
 # What init must give the Orca CLI, as the fake records it: the command of the template with the project's values, by
 # hand — coord_args <name> <trigger> <main> <enabled|disabled>, driver_args <project> <main> — then --json.
-PROMPT_COORD="Ты агент очереди задач этого проекта. Выполни навык agent-queue: возьми следующую задачу из очереди и сделай её сам, от захвата до слияния, один — без исполнителей и ревьюеров."
+PROMPT_COORD="Ты запускаешь задачи очереди этого проекта. Выполни навык agent-queue: возьми следующую задачу из очереди и запусти её единственного агента задачи — дальше задачу ведёт он, сам и один."
 # The prompt of the coordinators' automation of kit versions before rule v10 (#54).
 PROMPT_OLD="Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди."
 PROMPT_DRIVER="Ты драйвер автопилота MVP этого проекта. Прочитай ~/.claude/skills/agent-queue/references/autopilot-driver.md навыка agent-queue и сделай по нему один проход драйвера; шагов координатора из SKILL.md не выполняй."
@@ -891,7 +891,7 @@ done
 echo "# doctor"
 cd "$N"
 "$AQI" rules >/dev/null
-printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\n' >orca.yaml
+printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\nsetupAgentStartupPolicy: wait-for-setup\n' >orca.yaml
 jq -n --arg main "$N" --arg pre '"$HOME/.local/bin/agent-queue" has-work' --arg prompt "$PROMPT_COORD" '{ok: true, result: {automations: [{name: "new-shop: очередь агентов",
     enabled: true, rrule: "*/5 * * * *", precheck: {command: $pre}, workspaceMode: "existing", reuseSession: false,
     runContext: {path: $main}, agentId: "claude", prompt: $prompt}]}}' >"$FAKE/automations.json"
@@ -1063,6 +1063,14 @@ check "doctor on a broken project: exit 4" [ "$CODE" = 4 ]
 for what in "выключена" "проверка «bash .ai/skills/implement-review/queue.sh has-work»" "сторож: таймер" "не версии 2" "прослойка" "правило входа отличается: CLAUDE.md"; do
     check "doctor names «$what»" contains "$OUT" "$what"
 done
+printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\n' >orca.yaml
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: orca.yaml without «setupAgentStartupPolicy: wait-for-setup» — the task agent would start before the setup ended (#54)" \
+    contains "$OUT" "!!   orca.yaml: нет строки «setupAgentStartupPolicy: wait-for-setup» — Orca запустила бы агента задачи до конца подготовки worktree, поэтому сессия запуска задач не берёт"
+printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\nsetupAgentStartupPolicy: "wait-for-setup"\n' >orca.yaml
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: the policy only as the plain line at the start of a line (a quoted value is refused, as the starting session refuses it)" \
+    contains "$OUT" "!!   orca.yaml: нет строки «setupAgentStartupPolicy: wait-for-setup»"
 printf 'scripts:\n  nested:\n    setup: x\n    archive: y\nother:\n  setup: z\n' >orca.yaml
 OUT="$("$AQI" doctor 2>&1)" || true
 check "doctor: setup and archive outside scripts do not count" contains "$OUT" "!!   orca.yaml"

@@ -9,7 +9,8 @@
 # options (--dir too) and Orca's browser it views mock-ups in (no npx, python3 or headless browser any more), of
 # review-app its options, the stand, Orca's browser and its codes, of autopilot the subcommands of the acceptance, the
 # check of the driver's automation (automation --check) and the stand check of the start skill (stand check|save), of
-# self-check the points and the picture in force and its section of the PR body, of merge the self-check instead of a
+# self-check the points, the picture in force, the simple format of the sections (30.11.2026) and its section of the
+# PR body, of merge the self-check instead of a
 # review file, of doctor and update-automations the update of an automation that keeps its switch (#54); the help of
 # each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
@@ -318,11 +319,18 @@ for want in "agent-queue self-check <issue> [<file>]" "«Готово, когд�
     "met: true и evidence" "«Самопроверка»" "Код 0; 4 — у задачи нет пунктов" "нет полного зелёного прогона этого"; do
     check "the help of self-check names «$want»" contains "${HELP[self-check]}" "$want"
 done
-for want in "<self-check file>" "agent-queue self-check" "check self-check" "сверка с действующим разделом картины"; do
+for want in "Разделы читаются в простом формате (решение владельца 30.11.2026): заголовок — строка «## <название>» с начала" \
+    "в пунктах и в разделе" "картины нет блоков кода и HTML. Всё другое — отказ с разделом и строкой (код 4, «cannot be read for sure»)." \
+    "комментарий автора из одних"; do
+    check "the help of self-check names the simple format: «$want»" contains "${HELP[self-check]}" "$want"
+done
+for want in "<self-check file>" "agent-queue self-check" "check self-check" "сверка с действующим разделом картины" \
+    "заголовок — строка «## Самопроверка» с начала строки, вне списков, цитат, блоков кода и HTML"; do
     check "the help of merge names «$want»" contains "${HELP[merge]}" "$want"
 done
 check "the help of merge no longer names a review file" not contains "${HELP[merge]}" "review"
 check "the help of doctor names the command that updates an automation" contains "${HELP[doctor]}" "agent-queue update-automations"
+check "the help of doctor names the setup policy of orca.yaml (#54)" contains "${HELP[doctor]}" "строка «setupAgentStartupPolicy: wait-for-setup» — без неё Orca запустила бы агента задачи до конца подготовки"
 for want in "без --enabled и --disabled" "включена ли автоматизация, остаётся как было" "промпт" "создаёт agent-queue init, а не эта команда"; do
     check "the help of update-automations names «$want»" contains "${HELP[update-automations]}" "$want"
 done

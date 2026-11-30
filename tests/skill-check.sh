@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Check of the skills, the Orca adapter, the templates and `agent-queue rules`: no project of the owner is baked into
 # them (no master, make test-worktree or satu outside the placeholders), every queue command the skill names exists.
-# The skill agent-queue is the procedure of one agent per task (rule v10, #54): one Claude session from the claim to the
-# merge, no Orca worker, implementer or Codex reviewer, no review rounds; queue commands run with the installed command
-# in the main checkout, never bin/agent-queue of a worktree; the points of the task (`self-check <N>`) read before the
-# worktree and any work — a task without them blocked; the self-check of every point (a point not met blocked, under
+# The skill agent-queue is the procedure of one agent per task (rule v10, #54): a starting session in the main checkout
+# claims the task and starts its one task agent in a worktree Orca makes with it (option «в» of 30.11.2026: Orca starts
+# the agent only after the setup ended with exit 0), the task agent does the rest from the claim to the merge — no Orca
+# worker, implementer or Codex reviewer, no review rounds; queue commands run with the installed command in the main
+# checkout, never bin/agent-queue of a worktree; the points of the task (`self-check <N>`) read before any work — a task
+# without them blocked; the self-check of every point (a point not met blocked, under
 # the autopilot too); the merge by the full run and the self-check (a self-check of the old SHA after a rebase refused,
 # no review of a conflict resolution); an automation of an earlier version named and updated
 # (update-automations). A task under the autopilot of an MVP goes to references/autopilot.md before every block (Fable
@@ -22,10 +24,12 @@
 # version of Fable in the kit's texts. The adapter's blocks, run as written with a fake orca first in PATH answering in
 # the shapes of Orca 1.4.250: the issue's worktrees by Orca's link and by their path with their agents (any agent
 # working there holds a takeover; a failing or incomplete answer of Orca is an error, never «not working»), the agent
-# terminals of the main checkout and the lines of one that name the issue, the task's worktree made by
-# `orca worktree create` (only a worktree of this clone and this task taken), its removal; the approved picture of a
-# task (v8) — or the approved mock-up of v7 — checked before the worktree and before the self-check, built and compared
-# by the agent, never deleted; the block of «Approved picture», run as written with a fake Orca CLI of artifacts list,
+# terminals of the main checkout and the lines of one that name the issue, the setup policy (orca.yaml of origin/<base>,
+# the repository's setting of Orca), the start of the task agent with its worktree (answers in the shape of Orca
+# 1.4.282, a lost answer retried by --retry-launch with the same command, nothing ever removed), the task agent's
+# worktree and its Orca instance, the removal of another worktree and of the agent's own (a process of its own); the
+# approved picture of a task (v8) — or the approved mock-up of v7 — checked before any work and before the self-check,
+# built and compared by the agent, never deleted; the block of «Approved picture», run as written with a fake Orca CLI of artifacts list,
 # takes every failing, missing or incomplete answer of Orca as an error.
 #
 #   bash tests/skill-check.sh
@@ -291,21 +295,27 @@ for want in "| a question the issue and docs cannot answer (step 2, or one you m
 done
 
 echo "# the skill of one agent per task (#54): claim to merge in one session, no implementer, no reviewer, the self-check"
-for want in "One agent — you, a Claude session — takes one issue and does it from the claim to the merge" \
+for want in "One agent — a Claude session — does one issue from the claim to the merge" \
     "No other agent works on the task: no implementer, no reviewer, no review rounds." \
-    "- **You are the only agent of the task.** You write the code and the tests, run them, check your work and merge it yourself. Never start another agent for the task — no Orca worker (\`orca orchestration worker-start\`), no implementer, no Codex or other reviewer, no sub-agent that writes code or reviews it." \
+    "- **One agent does the task.** The task agent writes the code and the tests, runs them, checks its work and merges it itself. Never start another agent for the task — no Orca worker (\`orca orchestration worker-start\`), no implementer, no Codex or other reviewer, no sub-agent that writes code or reviews it. The one agent the starting session starts is the task agent (step 1)" \
     "- **Queue commands: the installed version, from the main checkout.**" \
     "runs as \`(cd -- \"<M>\" && \"\$Q\" <command> …)\`: \`\"\$Q\"\` is \`~/.local/bin/agent-queue\`, the activated version, never \`bin/agent-queue\` of a worktree; in the worktree you run only the task's code and tests. The same in a task of agent-queue-kit itself, whose worktree runs only its own \`tests/\`." \
-    "An automation of a kit version before rule v10 starts you with the prompt «Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди.»: you are the one agent of this procedure all the same — follow it and start no implementer or reviewer." \
-    "\`agent-queue doctor\` names such an automation, and \`agent-queue update-automations\` in the main checkout updates it."; do
+    "Any other prompt — the automation's, an entry session's «сразу», the prompt «Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди.» of an automation of a kit version before rule v10 — makes you the starting session: Start, then step 1; you start the one task agent and no implementer or reviewer." \
+    "\`agent-queue doctor\` names an automation with that older prompt, and \`agent-queue update-automations\` in the main checkout updates it." \
+    "The task's worktree is made by Orca together with its agent (\`orca worktree create … --agent claude\`): Orca runs the project's setup of the worktree first and starts the agent only when the setup ended with exit 0" \
+    "- **The starting session** is a session in the main checkout: the run of the Orca automation «<project>: очередь агентов», or a session that takes a queued issue «сразу» (the entry rule). It claims the issue, makes sure no agent of it works or is still waiting for its setup, starts the task agent — step 1 — and ends. It never works on the task." \
+    "- **The task agent** is the session Orca starts in the task's worktree with the prompt «Ты агент задачи #<N> очереди этого проекта, тебя запустил <id>. …». It takes the task over from the session that started it — step 1b — and does it, steps 2 to 9, alone, from its worktree."; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
-mapfile -t STARTS < <(grep -nE 'orchestration (worker-start|run-create|check --wait)|--agent (codex|claude)|review-check|review-r<k>|Codex reviews|Implement #|Review #' "$SKILL" "$ADAPTER" "$KIT_ROOT/skill/agent-queue/references/autopilot.md" | grep -vF 'Never start another agent for the task' || true)
-check "the skill, the adapter and the autopilot reference start no worker, implementer or reviewer and read no review${STARTS[0]:+: ${STARTS[0]}}" [ "${#STARTS[@]}" = 0 ]
+mapfile -t STARTS < <(grep -nE 'orchestration (worker-start|run-create|check --wait)|--agent (codex|claude)|agent launch|review-check|review-r<k>|Codex reviews|Implement #|Review #' "$SKILL" "$ADAPTER" "$KIT_ROOT/skill/agent-queue/references/autopilot.md" \
+    | grep -vF -e 'Never start another agent for the task' -e '(`orca worktree create … --agent claude`)' -e '  --no-parent --agent claude --surface terminal --prompt "$P"' || true)
+check "the skill, the adapter and the autopilot reference start no worker, implementer or reviewer and read no review — the one agent they start is the task agent, with its worktree${STARTS[0]:+: ${STARTS[0]}}" [ "${#STARTS[@]}" = 0 ]
+check "the adapter starts exactly one agent, Claude, in one place: «Start the task agent»" \
+    eval '[ "$(grep -c -- "--agent claude" "$ADAPTER")" = 1 ] && [ "$(grep -c -- "--agent " "$ADAPTER")" = 1 ]'
 mapfile -t LOCAL_Q < <(grep -nE '(^|[^.])bin/agent-queue|"\$Q" [a-z-]+' "$SKILL" | grep -vE '\(cd -- "<M>" && "\$Q"|\(cd -- "\$M" && "\$Q" config\)|`"\$Q" config` prints|Q="\$HOME/.local/bin/agent-queue"|`"\$Q"` is `~/.local/bin/agent-queue`|never `bin/agent-queue`|^[0-9]+:"\$Q" [a-z-]+ |^[0-9]+:"\$Q" (claim|owner|salvage|block|release|merge-lock|test-result|self-check|merge|sync-main|after-merge-done|sync-open|enqueue|list|autopilot)|`"\$Q" self-check <N>`|`"\$Q" list`' || true)
 check "every queue command of SKILL.md runs as (cd -- \"<M>\" && \"\$Q\" …), never bin/agent-queue of a worktree${LOCAL_Q[0]:+: ${LOCAL_Q[0]}}" [ "${#LOCAL_Q[@]}" = 0 ]
-STEP2_LINE="$(grep -nF '**The points of the task.**' "$SKILL" | cut -d: -f1)" STEP3_LINE="$(grep -nx '### 3. Worktree' "$SKILL" | cut -d: -f1)"
-check "the points of the task are read in step 2, before the worktree and any work (lines $STEP2_LINE, $STEP3_LINE)" \
+STEP2_LINE="$(grep -nF '**The points of the task.**' "$SKILL" | cut -d: -f1)" STEP3_LINE="$(grep -nx '### 3. Your worktree' "$SKILL" | cut -d: -f1)"
+check "the points of the task are read in step 2, before any work in the worktree (lines $STEP2_LINE, $STEP3_LINE)" \
     eval '[ -n "$STEP2_LINE" ] && [ -n "$STEP3_LINE" ] && [ "$STEP2_LINE" -lt "$STEP3_LINE" ]'
 for want in '`(cd -- "<M>" && "$Q" self-check <N>) > <S>/points.json`' \
     "Exit 4: the task has no points — **before any other work** block (step 9) with «🤖 В задаче нет раздела «Готово, когда» (у задачи MVP — «Критерии приёмки»): без пунктов самопроверки задачу не веду." \
@@ -1073,10 +1083,11 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
         eval 'not contains "$rule" "## Reviewing a queue task" && not contains "$rule" "a reviewer follows" && not contains "$rule" "Claude implements, Codex reviews"'
 done
 for want in 'Code changes are done through a queue of GitHub issues (label `agent`). One agent — a Claude session that follows the `agent-queue` skill — does each task from the claim to the merge, alone: the PR is merged when the full tests of its commit are green and the agent'"'"'s self-check has every point of the task'"'"'s «Готово, когда» met; there is no code review.' \
-    'The agent of a queue task — the session the Orca automation starts, or an entry session that took a task «сразу» — follows the `agent-queue` skill instead and does that task.' \
+    'The sessions of a queue task — the session the Orca automation starts, the task agent it starts in the task'"'"'s worktree, or an entry session that took a task «сразу» — follow the `agent-queue` skill instead.' \
     'Reply with the issue link; the agent the Orca automation starts picks it up on its own.' \
     'the agent of the task checks its work by them point by point (its self-check), and its PR is not merged without that.' \
-    '- If the user says «сразу» (now): enqueue it once its picture is approved. Only a Claude session in an Orca terminal (`ORCA_TERMINAL_HANDLE` is set) then claims that issue itself (`agent-queue claim "orca:$ORCA_TERMINAL_HANDLE" <number>`) and does it per the `agent-queue` skill as its only agent.' \
+    '- If the user says «сразу» (now): enqueue it once its picture is approved. Only a Claude session in an Orca terminal (`ORCA_TERMINAL_HANDLE` is set) then claims that issue itself (`agent-queue claim "orca:$ORCA_TERMINAL_HANDLE" <number>`) and starts its one task agent per the `agent-queue` skill: Orca makes the task'"'"'s worktree with the agent, and that agent does the task alone, from the claim to the merge; this session does nothing of the task itself.' \
+    'Write it in the simple format the agent reads: the heading `## Готово, когда` at the start of a line; each point a list item at the start of a line (`- …`), a long point going on in the next lines with no blank line between; no code block and no HTML in the section (inline code in backticks is text).' \
     'A Codex session, and any session outside an Orca terminal, claims nothing: it says that the task is enqueued and the Orca automation takes it in queue order.'; do
     check "the rule v10 says «$want»" contains "$SALA_RULE" "$want"
 done
@@ -1209,11 +1220,11 @@ for want in "Every task an entry session enqueues — with \`agent-queue enqueue
     'A next version of the same picture: `"$O" artifacts update <dir>/index.html --json` — the same path keeps the link; an update moves the expiry, so take it from that answer.' \
     "Give the user the link and its expiry, if any, then AskUserQuestion «Картина: утверждаю?» with «Утверждаю» and «Есть правки» — on a shared page, a question for each task. Remarks: a new version, its review, a new showing." \
     "Publishing fails — \`artifact_sharing_disabled\` (publishing is off: only the user turns it on, Orca Settings → Artifacts), Orca does not answer, any other error of \`artifacts\`: tell the user the reason and enqueue nothing until the user says «без картины» or removes the cause." \
-    "After «Утверждаю»: \`agent-queue enqueue\` (\`agent-queue enqueue --kit\`) with a section \`## Утверждённая картина\` in the issue body — \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (only when there is one) and what the picture shows for this task: its section of the page, the screens and states." \
+    "After «Утверждаю»: \`agent-queue enqueue\` (\`agent-queue enqueue --kit\`) with a section \`## Утверждённая картина\` in the issue body — \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (only when there is one) and what the picture shows for this task: its section of the page, the screens and states —, as plain text and list items, without code blocks and HTML." \
     "The approved publication never changes again, no \`update\` of it: the agent of the task works by the very version the user approved and compares its result with it; another version is another picture and another «Утверждаю»." \
     "The kit never deletes the approved picture, merged or not: its link stays until the user deletes it in Orca's artifacts panel (the id is in the task) — Orca itself closes it at its expiry (\`- Срок:\`, 30 days after the last \`share\` or \`update\`)." \
     "The agent of a task that finds the approved picture gone or expired blocks the task (\`agent:blocked\`): show it again as above and post its new section \`## Утверждённая картина\` as a comment of that issue" \
-    "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`, for a task of \`agent-queue enqueue --kit\` \`--repo\` of the repository in its link — the kit's; the newest section counts), or the user answers «без картины» there; then the label comes off." \
+    "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`, for a task of \`agent-queue enqueue --kit\` \`--repo\` of the repository in its link — the kit's; the newest section counts), or the user answers «без картины» there — a comment of just these words (letter case free, at most a full stop after them; anything more is no answer); then the label comes off." \
     "With the draft as the document, \`review-doc\` itself asks Codex to compare the picture's section of this task with it, the «Готово, когда» points both ways; the draft's first line names that section as its heading reads on the page (\`Раздел картины: «<heading>»\`), so that on a shared page Codex compares the right one." \
     "For a task of \`agent-queue enqueue --kit\` from another project, run \`review-doc\` in the kit's main checkout — the path in \`~/.config/agent-queue-kit/projects\` whose \`.agent-queue/config.json\` names the project \`agent-queue-kit\` (\`cd\` there, the inputs by absolute paths): Codex checks against the code of the repository it runs in." \
     "A task enqueued before v8 may carry a section \`## Утверждённый макет\` (rule v7: the mock-up of a design task): the agent of the task treats it as an approved picture"; do
@@ -1484,13 +1495,19 @@ for want in 'orca worktree ps --agent-wait --json' 'orca reference find "https:/
     'leaving hosts out (`hostScope.omittedHostIds` not empty: their worktrees have no rows)' \
     'silent on the hosts it covers (no `hostScope`: Orca calls its coverage unverifiable)' \
     '«В `<worktree>` без координатора работает агент `<h>`: остановите его или напишите, что делать»' \
-    'You start no Orca worker and no other agent' \
-    'Then enter the worktree: the EnterWorktree tool of Claude Code with `path` `<W>` — it moves this session'"'"'s working directory into `<W>`' \
-    'Without that tool (or when it refuses), stay where you are and run every command of the task as `cd -- "<W>" && …` and edit its files by their absolute paths under `<W>`.' \
-    'Leave the worktree first: the ExitWorktree tool with `action` `keep` (Orca removes it, with its archive hook — never ExitWorktree'"'"'s `remove`)' \
-    'The session claims the next task and does it as this skill says, in a worktree Orca makes for it («Task worktree»).' \
+    'You start no Orca worker and no other agent — the starting session starts the one task agent, nothing more.' \
+    'Orca makes the task'"'"'s worktree together with its agent, runs the project'"'"'s setup first and starts the agent only when the setup ended with exit 0' \
+    '(`--surface terminal`: Orca'"'"'s wait for the setup is the terminal'"'"'s)' \
+    'A lost answer is the error `agent_session_operation_unknown` with `error.data.operationId`: the same command with `--retry-launch <operationId>`, from the same directory, gives the outcome of that very launch — the same terminal and worktree, no second agent (seen with Orca 1.4.282).' \
+    'The block never removes a worktree, and neither does the starting session: Orca may have made it and its setup may run' \
+    'A task agent that Orca has not started yet — its worktree'"'"'s setup still runs — has no row at all' \
+    'Your own worktree — the task agent'"'"'s `<W>` — goes last of all, after your last comment and label' \
+    'The session started with the prompt of a kit version before rule v10 («Ты координатор очереди агентов. …») does the same (SKILL, «Two sessions»).' \
     '`agent-queue update-automations` brings an existing one to the template without changing whether it is enabled'; do
     check "the adapter says «$want»" grep -qF -- "$want" "$ADAPTER"
+done
+for gone in EnterWorktree ExitWorktree "Setup of the worktree" "SETUP DONE" "SETUP ENDED" "SETUP RUNNING" "SETUP UNCONFIRMED" "SETUP NOT RUN" setup-runner.sh paneTitle "ps -ww"; do
+    check "the adapter no longer has «$gone» (the guess of the setup's end by its process and terminal, #54 decision of 30.11.2026)" not grep -qF -- "$gone" "$ADAPTER" "$SKILL"
 done
 check "the adapter's automation command is the template's (the prompt of one agent)" \
     eval 'grep -qF -- "$(sed -n "s/^  --prompt \"\(.*\)\"$/\1/p" "$KIT_ROOT/templates/orca-automation.txt")" "$ADAPTER"'
@@ -1503,7 +1520,7 @@ mkdir -p "$AD/bin" "$AD/s" "$AD/no-git" "$AA"
 # logs its arguments to FAKE_CALLS and answers a command with the file FAKE_<KEY> — or, when that is a directory, with its
 # files 1, 2, … in turn, the last one again — and the exit code FAKE_<KEY>_CODE (0 by default), after FAKE_<KEY>_ERR on
 # stderr. Keys: PS worktree ps, FIND reference find, ADD reference add, CREATE worktree create, TERMS terminal list, WAIT
-# terminal wait, READ terminal read, RM worktree rm.
+# terminal wait, READ terminal read, RM worktree rm, REPO repo show.
 cat >"$AD/bin/orca" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_CALLS"
@@ -1516,6 +1533,7 @@ case "$1 ${2:-}" in
     "terminal wait") key=WAIT ;;
     "terminal read") key=READ ;;
     "worktree rm") key=RM ;;
+    "repo show") key=REPO ;;
     *) printf '{"ok":false,"error":{"code":"invalid_argument","message":"not in this fake: %s"}}\n' "$1 ${2:-}"; exit 1 ;;
 esac
 answer="FAKE_$key" code="FAKE_${key}_CODE" err="FAKE_${key}_ERR"
@@ -1573,7 +1591,8 @@ ps_answer() {
     shift
     jq -n '{id: "11111111-0000-4000-8000-000000000001", ok: true, result: {hostScope: {hostIds: ["local"], omittedHostIds: []},
         totalCount: ($ARGS.positional | length), truncated: false, worktrees: [$ARGS.positional[] | split("|") as $f | {
-        path: $f[0], worktreeId: ("repo-1::" + $f[0]), repoId: "repo-1", linkedIssue: null, displayName: ($f[0] | split("/") | last),
+        path: $f[0], worktreeId: ("repo-1::" + $f[0]), worktreeInstanceId: ("inst-" + ($f[0] | split("/") | last)), repoId: "repo-1",
+        linkedIssue: null, displayName: ($f[0] | split("/") | last),
         isMainWorktree: false, agents: [$f[1:] | to_entries[] | (.value | split(":")) as $a | {
             paneKey: "structured-agent-session-1111111\(.key)-2222-3333-4444-555555555555:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
             parentPaneKey: "99999999-0000-4000-8000-000000000001:88888888-0000-4000-8000-000000000001", state: $a[1],
@@ -1621,15 +1640,16 @@ jq 'del(.result.hostScope)' "$AA/ps-unscoped.json" >"$AA/ps-unscoped.tmp" && mv 
 
 echo "# the adapter: the issue's worktrees by Orca's link and by their path, with their agents"
 ISSUE_BLOCK="$(adapter_block 'orca reference find')"
-check "«The issue's worktrees» has its block" eval 'contains "$ISSUE_BLOCK" "; T=0" && contains "$ISSUE_BLOCK" "orca worktree ps --agent-wait --json"'
+check "«The issue's worktrees» has its block" eval 'contains "$ISSUE_BLOCK" "; T=0; X=\"\"" && contains "$ISSUE_BLOCK" "orca worktree ps --agent-wait --json"'
 ISSUE_BLOCK="${ISSUE_BLOCK//<repo>/acme/shop}"
 # issue_run <N> <answer of reference find> <answer of ps> <T> [<variable>=<value>...]: the block for issue <N>, run in the
 # main checkout.
 issue_run() {
-    local number="$1" find="$2" ps="$3" wait="$4" block
+    local number="$1" find="$2" ps="$3" wait="$4" block x=""
     shift 4
+    [[ "${1:-}" != X=* ]] || { x="${1#X=}"; shift; }
     block="${ISSUE_BLOCK//<N>/$number}"
-    block="${block/; T=0/; T=$wait}"
+    block="${block/; T=0; X=\"\"/; T=$wait; X=\"$x\"}"
     adapter_run "$AM" "$block" FAKE_FIND="$find" FAKE_PS="$ps" "$@"
 }
 # printed: the paths of the worktrees the block printed, on one line.
@@ -1642,6 +1662,8 @@ check "the issue's worktrees: linked in this clone (agent-issue-955, feature-x) 
     eval '[ "$(printed)" = "$W955 $WT/agent-issue-955-2 $WT/feature-x" ]'
 check "a Codex working beside a Claude done in agent-issue-955 and a Claude working in agent-issue-955-2: «writing: 2», exit 3 — any agent working there counts (no reviewer any more), those of other worktrees do not ($CODE: $SAID)" \
     eval '[ "$CODE" = 3 ] && [ "$(tail -n 1 <<<"$OUT")" = "writing: 2" ] && [ "$(grep "^{" <<<"$OUT" | head -n 1 | jq -c "[.agents[] | .agent + \":\" + .state]")" = "[\"claude:done\",\"codex:working\"]" ]'
+check "each worktree printed with its Orca instance (worktreeInstanceId of ps)" \
+    eval '[ "$(grep "^{" <<<"$OUT" | jq -r .instance | paste -sd " ")" = "inst-agent-issue-955 inst-agent-issue-955-2 inst-feature-x" ]'
 check "one search by the issue's full URL, one read of ps" \
     eval '[ "$CALLS" = "$(printf "%s\n" "reference find https://github.com/acme/shop/issues/955 --json" "worktree ps --agent-wait --json")" ]'
 ps_answer "$AA/issue-idle.json" "$AM|claude:working" "$W955|claude:done|codex:done" "$WT/agent-issue-955-2|claude:waiting:approval" \
@@ -1649,6 +1671,9 @@ ps_answer "$AA/issue-idle.json" "$AM|claude:working" "$W955|claude:done|codex:do
 issue_run 955 "$AA/find.json" "$AA/issue-idle.json" 0
 check "no agent working there — done, waiting and blocked do not write: «writing: 0», exit 0 ($CODE: $SAID)" \
     eval '[ "$CODE" = 0 ] && [ "$(tail -n 1 <<<"$OUT")" = "writing: 0" ] && [ "$(printed)" = "$W955 $WT/agent-issue-955-2 $WT/feature-x" ]'
+issue_run 955 "$AA/find.json" "$AA/issue-idle.json" 0 X="$W955"
+check "X — the task agent's own worktree — is left out of the list and of «writing:» (#54: its takeover of the predecessors' worktrees) ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(printed)" = "$WT/agent-issue-955-2 $WT/feature-x" ]'
 mkdir -p "$AA/issue-poll"
 cp "$AA/issue-writing.json" "$AA/issue-poll/1"
 cp "$AA/issue-writing.json" "$AA/issue-poll/2"
@@ -1724,186 +1749,155 @@ for case in "down.json|1|terminal read failing" "down.json|0|terminal read answe
     check "$name: «ERROR», never a count — a failed read never says the terminal does not name the issue ($CODE: $SAID)" \
         eval 'contains "$OUT" "ERROR: orca terminal read failed" && not grep -qxE "[0-9]+" <<<"$OUT"'
 done
-echo "# the adapter: Orca makes the task's worktree (#54) — named, from origin/<base>, set up, linked to the issue"
-CREATE_BLOCK="$(adapter_block 'orca worktree create --name agent-issue-<N>')"
-check "«Task worktree» has its block" contains "$CREATE_BLOCK" 'printf '"'"'%s\n'"'"' "${w:-}" > "$S/worktree.json"'
-CREATE_BLOCK="${CREATE_BLOCK//<repo>/acme/shop}"
-CREATE_BLOCK="${CREATE_BLOCK//<N>/955}"
-CREATE_BLOCK="${CREATE_BLOCK//<base>/main}"
-CREATE_BLOCK="${CREATE_BLOCK//<S>/$AD/s}"
-# create_answer <file> <worktree id or path>...: an answer of `orca worktree create --json` naming them, in the shape of
-# Orca 1.4.282 (ids invented): no setup receipt, `warnings` an array.
-create_answer() {
-    local out="$1"
-    shift
-    jq -n '{id: "11111111-0000-4000-8000-000000000009", ok: true, result: {worktree: {id: $ARGS.positional[0],
-        name: ($ARGS.positional[0] | split("/") | last), extra: $ARGS.positional[1:], baseRef: "origin/main", linkedIssue: null},
-        lineage: null, workspaceLineage: null, warnings: [], catalogVersion: {epoch: "33333333-0000-4000-8000-000000000001", sequence: 24}}}' --args "$@" >"$out"
+echo "# the adapter: the starting session starts the task agent — Orca makes its worktree with it (#54, option «в» of 30.11.2026)"
+LAUNCH_BLOCK="$(adapter_block 'orca worktree create --name agent-issue-<N>')"
+check "«Start the task agent» has its block" eval 'contains "$LAUNCH_BLOCK" "--agent claude --surface terminal --prompt \"\$P\"" && contains "$LAUNCH_BLOCK" "S=\"<S>\"; R=\"\";"'
+LAUNCH_BLOCK="${LAUNCH_BLOCK//<repo>/acme/shop}"
+LAUNCH_BLOCK="${LAUNCH_BLOCK//<N>/955}"
+LAUNCH_BLOCK="${LAUNCH_BLOCK//<base>/main}"
+LAUNCH_BLOCK="${LAUNCH_BLOCK//<owner>/orca:term_start}"
+LAUNCH_BLOCK="${LAUNCH_BLOCK//<S>/$AD/s}"
+# launch_answer <file> <worktree path> [<jq filter>]: an answer of `orca worktree create … --agent claude --surface
+# terminal --prompt … --json` in the shape Orca 1.4.282 gave on throwaway worktrees of the kit's repository (ids and
+# handles invented): the worktree as `worktree show` shows it, and `launch` — a terminal agent, its handle, the prompt
+# handed to its terminal, the operation id. It comes before the setup ends, the same for a setup that will fail.
+launch_answer() {
+    jq -n --arg p "$2" '{id: "11111111-0000-4000-8000-000000000010", ok: true, result: {
+        worktree: {id: ("repo-1::" + $p), identity: {key: "wt2:local:inst-0001", executionHostId: "local", instanceId: "inst-0001"},
+            instanceId: "inst-0001", repoId: "repo-1", hostId: "local", path: $p, head: "0000000000000000000000000000000000000001",
+            branch: ("refs/heads/dev/" + ($p | split("/") | last)), displayName: ($p | split("/") | last), createdWithAgent: "claude",
+            cliProvenance: {kind: "created-by-cli", startupAgent: "claude"}, baseRef: "origin/main", workspaceStatus: "in-progress"},
+        lineage: null, workspaceLineage: null, crossStoreLineage: null,
+        launch: {outcome: {kind: "terminal", handle: "term_task", paneKey: "tab-9:leaf-9"}, worktreeId: ("repo-1::" + $p),
+            receipt: {mode: "terminal", preferred: "terminal", reason: "requested", detail: "Started a terminal agent, as requested."},
+            prompt: {delivery: "submit", outcome: "handed-to-terminal"}, operationId: "1796000000000-aaaa"}}, _meta: {runtimeId: "r-1"}}' \
+        | jq "${3:-.}" >"$1"
 }
-create_answer "$AA/create.json" "repo-1::$W955"
-adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create.json"
-check "the worktree of the issue from Orca's answer: «W=<its path>», exit 0 ($CODE: $SAID)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "W=$W955" ]'
-check "one create: agent-issue-955 from origin/main, the project's setup run, linked to the issue, no parent; no agent started (${CALLS//$'\n'/; })" \
-    eval '[ "$CALLS" = "worktree create --name agent-issue-955 --base-branch origin/main --setup run --reference https://github.com/acme/shop/issues/955 --no-parent --json" ]'
-check "Orca's answer kept in S" cmp -s "$AA/create.json" "$AD/s/worktree.json"
-create_answer "$AA/create-2.json" "repo-1::$WT/agent-issue-955-2"
-adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-2.json"
-check "a name Orca suffixed (agent-issue-955-2): its path from the answer ($CODE: $SAID)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "W=$WT/agent-issue-955-2" ]'
-create_answer "$AA/create-other.json" "repo-1::/srv/other-clone/agent-issue-955"
-create_answer "$AA/create-9550.json" "repo-1::$WT/agent-issue-9550"
-create_answer "$AA/create-two.json" "repo-1::$W955" "$WT/agent-issue-955-2"
-for case in "down.json|1|a create Orca refused" "down.json|0|a create answering ok:false" "|1|a create with no answer" \
-    "not-json.txt|0|a create answering no JSON" "create-other.json|0|a worktree of another clone" \
-    "create-9550.json|0|a worktree of another issue (agent-issue-9550)" "create-two.json|0|two worktrees of the issue in one answer"; do
+launch_answer "$AA/launch.json" "$W955"
+rm -rf "$AD/s" && mkdir -p "$AD/s"
+adapter_run "$AM" "$LAUNCH_BLOCK" FAKE_CREATE="$AA/launch.json"
+check "the task agent started in agent-issue-955: «AGENT=orca:<handle>» and «W=<path>», exit 0 ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "AGENT=orca:term_task" "W=$W955")" ]'
+# shellcheck disable=SC2034 # read by the check below (eval)
+PROMPT_955="Ты агент задачи #955 очереди этого проекта, тебя запустил orca:term_start. Выполни навык agent-queue как агент задачи #955: сделай её сам, один, от начала до слияния."
+check "one create with the agent: agent-issue-955 from origin/main, the setup run, linked to the issue, no parent, Claude in a terminal with the prompt naming #955 and the starting session — no retry, nothing removed (${CALLS//$'\n'/; })" \
+    eval '[ "$CALLS" = "worktree create --name agent-issue-955 --base-branch origin/main --setup run --reference https://github.com/acme/shop/issues/955 --no-parent --agent claude --surface terminal --prompt $PROMPT_955 --json" ]'
+check "Orca's answer kept in S (launch.json)" cmp -s "$AA/launch.json" "$AD/s/launch.json"
+launch_answer "$AA/launch-noshow.json" "$W955" 'del(.result.worktree) | .result.lineage = null'
+adapter_run "$AM" "$LAUNCH_BLOCK" FAKE_CREATE="$AA/launch-noshow.json"
+check "an answer without the worktree (Orca could not show it): its path from launch.worktreeId ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(tail -n 1 <<<"$OUT")" = "W=$W955" ]'
+launch_answer "$AA/launch-2.json" "$WT/agent-issue-955-2"
+adapter_run "$AM" "$LAUNCH_BLOCK" FAKE_CREATE="$AA/launch-2.json"
+check "a name Orca suffixed (agent-issue-955-2): its path from the answer ($CODE: $SAID)" eval '[ "$CODE" = 0 ] && [ "$(tail -n 1 <<<"$OUT")" = "W=$WT/agent-issue-955-2" ]'
+# A lost answer (Orca 1.4.282 CLI: agent_session_operation_unknown with the operation id): never a fresh start — the
+# same command with --retry-launch gives that launch's outcome.
+jq -n '{id: "local", ok: false, error: {code: "agent_session_operation_unknown",
+    message: "Orca could not confirm the launch outcome; the agent may already be running and the prompt may already be submitted.",
+    data: {launchOutcome: "unknown", retrySafe: true, operationId: "1796000000000-aaaa", nextSteps: ["Re-issue the exact same command …"]}}, _meta: {runtimeId: null}}' >"$AA/launch-lost.json"
+adapter_run "$AM" "$LAUNCH_BLOCK" FAKE_CREATE="$AA/launch-lost.json" FAKE_CREATE_CODE=1
+check "a lost answer: «LAUNCH UNKNOWN: <operationId>», exit 3, no «AGENT=» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 3 ] && [ "$OUT" = "LAUNCH UNKNOWN: 1796000000000-aaaa" ]'
+# shellcheck disable=SC2034 # read by the check below (eval)
+FIRST_CALL="$CALLS"
+adapter_run "$AM" "${LAUNCH_BLOCK/R=\"\";/R=\"1796000000000-aaaa\";}" FAKE_CREATE="$AA/launch.json"
+check "the retry with R=<operationId>: the very same command plus --retry-launch <operationId>, and the launch it had made ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "${FIRST_CALL% --json} --retry-launch 1796000000000-aaaa --json" ] && [ "$(head -n 1 <<<"$OUT")" = "AGENT=orca:term_task" ]'
+check "the retry's answer kept beside the first one" eval '[ -s "$AD/s/launch-retry-1796000000000-aaaa.json" ] && [ -s "$AD/s/launch.json" ]'
+jq -n '{id: "local", ok: false, error: {code: "invalid_argument", message: "--setup must be one of: run, skip, inherit"}}' >"$AA/launch-refused.json"
+for case in "launch-refused.json|1|a create Orca refused before starting anything (invalid_argument)" \
+    "down.json|1|Orca not running (runtime_unavailable)" "down.json|0|an ok:false answer with exit 0"; do
     IFS='|' read -r answer code name <<<"$case"
-    adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="${answer:+$AA/$answer}" FAKE_CREATE_CODE="$code"
-    check "$name: an error, exit 1, no «W=» ($CODE: $SAID)" \
-        eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: orca worktree create" && not contains "$OUT" "W="'
+    adapter_run "$AM" "$LAUNCH_BLOCK" FAKE_CREATE="$AA/$answer" FAKE_CREATE_CODE="$code"
+    check "$name: «LAUNCH REFUSED: <code>: …», exit 4, no «AGENT=» ($CODE: $SAID)" \
+        eval '[ "$CODE" = 4 ] && contains "$OUT" "LAUNCH REFUSED: " && not contains "$OUT" "AGENT="'
 done
-adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create.json" FAKE_CREATE_CODE=1
-check "a create that answers its worktree but exits 1: an error, exit 1, no «W=» — Orca's exit checked on its own ($CODE: $SAID)" \
-    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: orca worktree create failed (exit 1)" && not contains "$OUT" "W="'
-jq '.result.setup = {runnerScriptPath: "/tmp/setup-runner.sh", command: "bash /tmp/setup-runner.sh"}' "$AA/create.json" >"$AA/create-handed.json"
-adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-handed.json"
-check "Orca hands the setup back instead of running it: SETUP NOT RUN, exit 4, no «W=» ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && contains "$OUT" "SETUP NOT RUN: $W955 — Orca did not run the setup" && not contains "$OUT" "W="'
-jq '.result.warnings = ["Base branch is 3 commits behind its remote", "Setup hook failed to start: no shell"]' "$AA/create.json" >"$AA/create-warned.json"
-adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-warned.json"
-check "Orca creates the worktree with a warning about its setup (in its list «warnings»): SETUP NOT RUN, exit 4, no «W=» ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && [ "$OUT" = "SETUP NOT RUN: $W955 — Orca warned: Setup hook failed to start: no shell" ]'
-jq '.result.warnings = ["Base branch is 3 commits behind its remote"]' "$AA/create.json" >"$AA/create-other-warning.json"
-adapter_run "$AM" "$CREATE_BLOCK" FAKE_CREATE="$AA/create-other-warning.json"
-check "a warning of Orca that does not name the setup or a hook: printed for the report, then «W=», exit 0 ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "Orca warned: Base branch is 3 commits behind its remote" "W=$W955")" ]'
+launch_answer "$AA/launch-chat.json" "$W955" '.result.launch.outcome = {kind: "structured", sessionId: "s-1"}'
+launch_answer "$AA/launch-other.json" "/srv/other-clone/agent-issue-955"
+launch_answer "$AA/launch-9550.json" "$WT/agent-issue-9550"
+for case in "|1|a create with no answer" "not-json.txt|0|a create answering no JSON" "launch.json|1|an answer of a launch with exit 1" \
+    "launch-chat.json|0|an agent started as a chat, not in a terminal (Orca's wait for the setup is the terminal's)" \
+    "launch-other.json|0|an agent in a worktree of another clone" "launch-9550.json|0|an agent in a worktree of another issue (agent-issue-9550)"; do
+    IFS='|' read -r answer code name <<<"$case"
+    adapter_run "$AM" "$LAUNCH_BLOCK" FAKE_CREATE="${answer:+$AA/$answer}" FAKE_CREATE_CODE="$code"
+    check "$name: an error, exit 1, no «AGENT=» ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: " && not contains "$OUT" "AGENT="'
+done
+check "the block never removes a worktree, whatever Orca answered" not grep -q "^worktree rm" "$AD/calls"
+check "the skill and the adapter never ask Orca for an agent of an existing worktree (agent launch) or a worker — worker-start only in the rule that forbids it" \
+    eval 'not grep -qF "orca agent launch" "$SKILL" "$ADAPTER" && [ "$(grep -c "orchestration worker-start" "$SKILL" "$ADAPTER" | paste -sd " ")" = "$SKILL:1 $ADAPTER:0" ]'
 
-echo "# the adapter: no work before Orca's setup of the worktree ended — as Orca 1.4.282 runs it without an agent (#54, review 2)"
-SETUP_BLOCK="$(adapter_block 'W="<W>"; T=500')"
-check "«Setup of the worktree» has its block" contains "$SETUP_BLOCK" 'R="$G/orca/setup-runner.sh"'
-check "the block never waits for the Setup terminal to exit: Orca's Setup terminal is a shell that stays open" not contains "$SETUP_BLOCK" 'terminal wait'
-G955="$(git -C "$W955" rev-parse --absolute-git-dir)"
-R955="$G955/orca/setup-runner.sh"
-# The project's orca.yaml names its setup in a form a line search does not see; whether Orca runs one is Orca's choice
-# (orca.yaml of the base and the repository's settings), told by the script it writes.
-printf 'scripts: {"setup": "make bootstrap", archive: "true"}\n' >"$W955/orca.yaml"
-# setup_run <T> [<variable>=<value>...]: the block for agent-issue-955.
-setup_run() {
-    local t="$1" block
-    shift
-    block="${SETUP_BLOCK//<W>/$W955}"
-    block="${block/; T=500;/; T=$t;}"
-    adapter_run "$AM" "$block" "$@"
+echo "# the adapter: the setup policy — Orca starts the task agent only after the setup ended with exit 0 (#54)"
+POLICY_BLOCK="$(adapter_block 'setupAgentStartupPolicy:[[:blank:]]+wait-for-setup')"
+check "«Setup policy» has its block" eval 'contains "$POLICY_BLOCK" "orca repo show --repo \"path:\$M\" --json"'
+PM="$AD/policy"
+new_project "$PM" ""
+POLICY_BLOCK="${POLICY_BLOCK//<M>/$PM}"
+POLICY_BLOCK="${POLICY_BLOCK//<base>/master}"
+# repo_answer <file> <policy> [<setup script>]: an answer of `orca repo show --json` (Orca 1.4.282's keys, values
+# invented): the repository and its hook settings.
+repo_answer() {
+    jq -n --arg p "$2" --arg s "${3:-}" '{id: "1", ok: true, result: {repo: {id: "repo-1", path: "/srv/shop", displayName: "shop", kind: "git",
+        hookSettings: {mode: "auto", setupRunPolicy: "run-by-default", setupAgentStartupPolicy: $p, scripts: {setup: $s, archive: ""}}}}}' >"$1"
 }
-# What Orca 1.4.282 answers after `worktree create --setup run` without an agent (seen on throwaway worktrees of the kit's
-# repository; host, user and ids invented): an ordinary shell and, a moment later, a shell titled Setup into which it
-# typed `bash <runner>`; the Setup shell stays open after the script, `status` running, no exit code anywhere.
-P955='dev@box:~/ws/agent-issue-955$'
-terms_answer() { # terms_answer <file> <row>...: shell, setup, setup2, remote, other (Setup of another worktree)
-    local out="$1"
-    shift
-    jq -nc --arg p "$W955" --arg o "$WT/agent-issue-955-2" '{id: "11111111-0000-4000-8000-000000000020", ok: true, result: {terminals: [
-        $ARGS.positional[] as $k | {shell: {handle: "term_shell_955", title: "dev@box: ~/ws/agent-issue-955"},
-            setup: {handle: "term_setup_955", title: "dev@box: ~/ws/agent-issue-955", paneTitle: "Setup"},
-            setup2: {handle: "term_setup_955b", title: "dev@box: ~/ws/agent-issue-955", paneTitle: "Setup"},
-            remote: {handle: "term_setup_955r", title: "dev@vm: ~/ws/agent-issue-955", paneTitle: "Setup", executionHostId: "vm-1"},
-            other: {handle: "term_setup_other", title: "dev@box: ~/ws/agent-issue-955-2", paneTitle: "Setup", worktreePath: $o}}[$k]
-        | {ptyId: "repo-1::\($p)@@0000000\(.handle | length)", incarnationId: "22222222-0000-4000-8000-000000000001",
-           orphaned: false, worktreeId: "repo-1::\($p)", worktreePath: $p, branch: "refs/heads/agent/issue-955",
-           tabId: "tab-\(.handle)", leafId: "leaf-\(.handle)", connected: true, writable: true,
-           lastOutputAt: 1795986927264, preview: "", executionHostId: "local"} + .],
-        hostScope: {hostIds: ["local"], omittedHostIds: []}, totalCount: ($ARGS.positional | length), truncated: false}}' --args "$@" >"$out"
+repo_answer "$AA/repo-immediate.json" start-immediately
+repo_answer "$AA/repo-wait.json" wait-for-setup
+repo_answer "$AA/repo-own-setup.json" start-immediately "make bootstrap"
+# policy_base <orca.yaml or nothing>: origin/master of the policy project with that orca.yaml (none: no file).
+policy_base() {
+    if [ -n "$1" ]; then printf '%s' "$1" >"$PM/orca.yaml" && git -C "$PM" add orca.yaml; else git -C "$PM" rm -q --ignore-unmatch orca.yaml; fi
+    git -C "$PM" commit -q --allow-empty -m base && git -C "$PM" push -q origin master
 }
-read_answer() { # read_answer <file> <line>...: `terminal read` of the Setup shell, its stream of lines
-    local out="$1"
-    shift
-    jq -nc '{id: "11111111-0000-4000-8000-000000000021", ok: true, result: {terminal: {handle: "term_setup_955", status: "running",
-        tail: $ARGS.positional, truncated: false, limited: false, oldestCursor: "0", nextCursor: "\($ARGS.positional | length)",
-        latestCursor: "\($ARGS.positional | length)", returnedLineCount: ($ARGS.positional | length), source: "stream"}}}' --args "$@" >"$out"
-}
-terms_answer "$AA/setup-terms.json" shell setup other
-terms_answer "$AA/setup-shell.json" shell other
-terms_answer "$AA/setup-two.json" shell setup setup2
-terms_answer "$AA/setup-remote.json" shell remote
-read_answer "$AA/setup-typed.json" "$P955 bash $R955"
-read_answer "$AA/setup-running.json" "$P955 bash $R955" "Installing dependencies"
-read_answer "$AA/setup-ended.json" "$P955 bash $R955" "Installing dependencies" "Bootstrap done" "$P955"
-read_answer "$AA/setup-failed.json" "$P955" "${P955}bash $R955" "make: *** [bootstrap] Error 2" "$P955"
-read_answer "$AA/setup-gone.json" "Installing dependencies" "$P955"
-# The processes `ps -ww -A -o args=` lists: with and without the runner (the argument line of `bash <runner>`).
-printf '%s\n' "/usr/lib/orca/orca-ide --type=renderer" "-bash" "bash $R955" "make bootstrap" >"$AA/procs-runner.txt"
-printf '%s\n' "/usr/lib/orca/orca-ide --type=renderer" "-bash" "bash $AM/.git/worktrees/agent-issue-955-2/orca/setup-runner.sh" >"$AA/procs-none.txt"
-mkdir -p "$G955/orca"
-printf '#!/usr/bin/env bash\nset -e\nmake bootstrap\n' >"$R955"
-calls_of() { grep -c "^$1" <<<"$CALLS" || true; }
+policy_base "$(printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    true\nsetupAgentStartupPolicy: wait-for-setup\n')"
+adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="$AA/repo-immediate.json"
+check "orca.yaml of origin/master with «setupAgentStartupPolicy: wait-for-setup»: SETUP POLICY OK, exit 0, Orca not asked ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "SETUP POLICY OK: orca.yaml of origin/master says setupAgentStartupPolicy: wait-for-setup" ] && [ -z "$CALLS" ]'
+policy_base "$(printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    true\n')"
+adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="$AA/repo-immediate.json"
+check "orca.yaml without the line, Orca's default start-immediately: SETUP POLICY MISSING, exit 4 — the agent would start while the setup runs ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "SETUP POLICY MISSING: Orca would start the task agent before the setup of its worktree ends" && [ "$CALLS" = "repo show --repo path:$PM --json" ]'
+adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="$AA/repo-wait.json"
+check "orca.yaml without the line, the repository's setting of Orca wait-for-setup: SETUP POLICY OK ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "SETUP POLICY OK: the repository setting of Orca says wait-for-setup" ]'
+policy_base "$(printf 'scripts:\n  setup: |\n    make bootstrap\nsetupAgentStartupPolicy: "wait-for-setup"\n')"
+adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="$AA/repo-immediate.json"
+check "a quoted value is not the line: SETUP POLICY MISSING (doctor names it the same way) ($CODE: $SAID)" [ "$CODE" = 4 ]
+printf 'setupAgentStartupPolicy: wait-for-setup\n' >>"$PM/orca.yaml"
+adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="$AA/repo-immediate.json"
+check "the line only in the main checkout's file, not on origin/master: SETUP POLICY MISSING — the worktree gets origin's orca.yaml ($CODE: $SAID)" [ "$CODE" = 4 ]
+git -C "$PM" checkout -q -- orca.yaml
+policy_base ""
+adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="$AA/repo-immediate.json"
+check "no orca.yaml and no setup in the repository's setting: SETUP POLICY OK, no setup ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP POLICY OK: no setup: no orca.yaml in origin/master"'
+adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="$AA/repo-own-setup.json"
+check "no orca.yaml, a setup in the repository's setting started at once: SETUP POLICY MISSING ($CODE: $SAID)" [ "$CODE" = 4 ]
+for case in "down.json|1|repo show failing" "down.json|0|repo show answering ok:false" "not-json.txt|0|repo show answering no JSON" "|0|repo show answering nothing"; do
+    IFS='|' read -r answer code name <<<"$case"
+    adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="${answer:+$AA/$answer}" FAKE_REPO_CODE="$code"
+    check "$name: an error, exit 1 — never «OK», never «MISSING» ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: orca repo show"'
+done
+git -C "$PM" remote set-url origin "$AD/no-such-origin.git"
+adapter_run "$PM" "$POLICY_BLOCK" FAKE_REPO="$AA/repo-wait.json"
+check "origin unreachable: an error, exit 1, Orca not asked ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: git cannot read origin/master" && [ -z "$CALLS" ]'
 
-setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-none.txt"
-check "a shell beside the Setup terminal, the setup already ended (a fast exit): SETUP ENDED, exit 0, its output printed — two looks 3 s apart, the Setup terminal read, never the shell or another worktree's ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$(head -n 1 <<<"$OUT")" = "SETUP ENDED: $W955 — Orca reports no exit code; read the output of its Setup terminal after the start:" ] \
-        && [ "$(tail -n +2 <<<"$OUT")" = "$(printf "%s\n" "Installing dependencies" "Bootstrap done" "$P955")" ] \
-        && [ "$CALLS" = "$(printf "%s\n" "terminal list --worktree path:$W955 --json" "ps -ww -A -o args=" "terminal read --terminal term_setup_955 --limit 5000 --json" "sleep 3" \
-            "terminal list --worktree path:$W955 --json" "ps -ww -A -o args=" "terminal read --terminal term_setup_955 --limit 5000 --json")" ]'
-setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-failed.json" FAKE_PROCS="$AA/procs-none.txt"
-check "a setup that failed (the prompt drawn without its space, \`\$bash <runner>\`): SETUP ENDED with the error in its output — Orca gives no code, the agent reads it; nothing removed ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP ENDED: $W955" && contains "$OUT" "make: *** [bootstrap] Error 2" && not contains "$CALLS" "worktree rm"'
-mkdir -p "$AA/terms-late" "$AA/read-late" "$AA/procs-late"
-cp "$AA/setup-shell.json" "$AA/terms-late/1"; cp "$AA/setup-terms.json" "$AA/terms-late/2"
-cp "$AA/procs-none.txt" "$AA/procs-late/1"; cp "$AA/procs-runner.txt" "$AA/procs-late/2"; cp "$AA/procs-runner.txt" "$AA/procs-late/3"; cp "$AA/procs-none.txt" "$AA/procs-late/4"
-cp "$AA/setup-typed.json" "$AA/read-late/1"; cp "$AA/setup-running.json" "$AA/read-late/2"; cp "$AA/setup-ended.json" "$AA/read-late/3"
-setup_run 500 FAKE_TERMS="$AA/terms-late" FAKE_READ="$AA/read-late" FAKE_PROCS="$AA/procs-late"
-check "the Setup terminal opened after the first look, then the script ran and ended: it waits — SETUP ENDED after five looks, four reads of the Setup terminal ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP ENDED: $W955" && contains "$OUT" "Bootstrap done" && [ "$(calls_of "terminal list")" = 5 ] && [ "$(calls_of "terminal read")" = 4 ] && [ "$(calls_of "sleep 3")" = 4 ]'
-mkdir -p "$AA/read-echo" "$AA/procs-echo"
-read_answer "$AA/read-echo/1" "bash $R955" "$P955"
-cp "$AA/setup-ended.json" "$AA/read-echo/2"
-cp "$AA/procs-none.txt" "$AA/procs-echo/1"; cp "$AA/procs-runner.txt" "$AA/procs-echo/2"; cp "$AA/procs-none.txt" "$AA/procs-echo/3"
-setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/read-echo" FAKE_PROCS="$AA/procs-echo"
-check "a first look that seems ended (the command echoed before the shell ran it) is not enough: ended only after two looks in a row — four looks ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && contains "$OUT" "SETUP ENDED: $W955" && [ "$(calls_of "terminal list")" = 4 ]'
-setup_run 30 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-running.json" FAKE_PROCS="$AA/procs-runner.txt"
-check "the script still runs when the call ends: SETUP RUNNING, exit 3 — a checkpoint after T/3 looks, never ended ($CODE: $SAID)" \
-    eval '[ "$CODE" = 3 ] && [ "$OUT" = "SETUP RUNNING: $W955" ] && [ "$(calls_of "terminal list")" = 10 ]'
-setup_run 0 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-none.txt"
-check "T=0: one look, a checkpoint — never ended on a single look ($CODE: $SAID)" eval '[ "$CODE" = 3 ] && [ "$OUT" = "SETUP RUNNING: $W955" ]'
-for case in "setup-two.json|2 Setup terminals in it, not one|two Setup terminals" \
-    "setup-remote.json|its Setup terminal runs on vm-1, not on this machine|a Setup terminal on another host"; do
-    IFS='|' read -r terms said name <<<"$case"
-    setup_run 500 FAKE_TERMS="$AA/$terms" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-none.txt"
-    check "$name: SETUP UNCONFIRMED, exit 4 at once — no read, nothing removed ($CODE: $SAID)" \
-        eval '[ "$CODE" = 4 ] && [ "$OUT" = "SETUP UNCONFIRMED: $W955 — $said" ] && not contains "$CALLS" "terminal read" && not contains "$CALLS" "worktree rm"'
+echo "# the adapter: the task agent's worktree and its Orca instance (#54)"
+YOURS_BLOCK="$(adapter_block 'echo "INSTANCE=$i"')"
+check "«Your worktree» has its block" contains "$YOURS_BLOCK" 'orca worktree ps --json'
+YOURS_BLOCK="${YOURS_BLOCK//<N>/955}"
+ps_answer "$AA/ps-mine.json" "$AM" "$W955|claude:working" "$WT/agent-issue-955-2"
+adapter_run "$W955" "$YOURS_BLOCK" FAKE_PS="$AA/ps-mine.json"
+check "in agent-issue-955: its path and its Orca instance, exit 0 ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "W=$W955" "INSTANCE=inst-agent-issue-955")" ] && [ "$CALLS" = "worktree ps --json" ]'
+adapter_run "$AM" "$YOURS_BLOCK" FAKE_PS="$AA/ps-mine.json"
+check "in the main checkout: an error, exit 1, Orca not asked ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: this is no worktree agent-issue-955" && [ -z "$CALLS" ]'
+adapter_run "$WT/agent-issue-9550" "$YOURS_BLOCK" FAKE_PS="$AA/ps-mine.json"
+check "in agent-issue-9550: an error, exit 1 ($CODE: $SAID)" [ "$CODE" = 1 ]
+ps_answer "$AA/ps-none.json" "$AM"
+for case in "down.json|1|ps failing" "not-json.txt|0|ps answering no JSON" "ps-cut.json|0|a page of ps cut short" "ps-none.json|0|ps without a row of this worktree"; do
+    IFS='|' read -r answer code name <<<"$case"
+    adapter_run "$W955" "$YOURS_BLOCK" FAKE_PS="$AA/$answer" FAKE_PS_CODE="$code"
+    check "$name: an error, exit 1, no «INSTANCE=» ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && not contains "$OUT" "INSTANCE="'
 done
-for case in "setup-shell.json|setup-ended.json|no Setup terminal|no Setup terminal ever opened (only the shell)" \
-    "setup-terms.json|setup-typed.json|nothing after its start|the command typed, nothing after it, no process" \
-    "setup-terms.json|setup-gone.json|its output does not show the setup started|the Setup terminal's output without the start"; do
-    IFS='|' read -r terms answer said name <<<"$case"
-    setup_run 500 FAKE_TERMS="$AA/$terms" FAKE_READ="$AA/$answer" FAKE_PROCS="$AA/procs-none.txt"
-    check "$name: for 40 looks (2 minutes) no process runs the script — SETUP UNCONFIRMED «$said», exit 4, nothing removed ($CODE: $SAID)" \
-        eval '[ "$CODE" = 4 ] && [ "$OUT" = "SETUP UNCONFIRMED: $W955 — for 2 minutes no process runs $R955: $said" ] && [ "$(calls_of "terminal list")" = 40 ] && not contains "$CALLS" "worktree rm"'
-done
-setup_run 30 FAKE_TERMS="$AA/setup-shell.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-runner.txt"
-check "the script runs but Orca has not opened the Setup terminal yet: it keeps waiting — SETUP RUNNING at the end of the call, not UNCONFIRMED ($CODE: $SAID)" \
-    eval '[ "$CODE" = 3 ] && [ "$OUT" = "SETUP RUNNING: $W955" ]'
-for case in "down.json|1|setup-ended.json|0|procs-none.txt|0|terminal list failing" "not-json.txt|0|setup-ended.json|0|procs-none.txt|0|terminal list answering no JSON" \
-    "setup-terms.json|0|down.json|1|procs-none.txt|0|terminal read failing" "setup-terms.json|0|not-json.txt|0|procs-none.txt|0|terminal read answering no JSON" \
-    "setup-terms.json|0|setup-ended.json|1|procs-none.txt|0|a read that shows the end but exits 1" "setup-terms.json|0|setup-ended.json|0|procs-none.txt|1|ps failing"; do
-    IFS='|' read -r terms tcode answer rcode procs pcode name <<<"$case"
-    setup_run 500 FAKE_TERMS="$AA/$terms" FAKE_TERMS_CODE="$tcode" FAKE_READ="$AA/$answer" FAKE_READ_CODE="$rcode" FAKE_PROCS="$AA/$procs" FAKE_PROCS_CODE="$pcode"
-    check "$name: an error, exit 1, never SETUP ENDED ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: " && not contains "$OUT" "SETUP ENDED" && not contains "$OUT" "SETUP DONE"'
-done
-rm -f "$R955"
-setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-runner.txt"
-check "Orca wrote no setup script (the project has no setup — whatever a line of orca.yaml looks like): SETUP DONE at once, Orca not asked ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$OUT" = "SETUP DONE: $W955 — Orca wrote no setup script (no setup in the project)" ] && [ -z "$CALLS" ]'
-if [ "$(id -u)" != 0 ]; then # root reads a directory of mode 000
-    chmod 000 "$G955/orca"
-    setup_run 500 FAKE_TERMS="$AA/setup-terms.json" FAKE_READ="$AA/setup-ended.json" FAKE_PROCS="$AA/procs-none.txt"
-    chmod 755 "$G955/orca"
-    check "the orca directory of the worktree's git directory cannot be read: an error, exit 1, never SETUP DONE ($CODE: $SAID)" \
-        eval '[ "$CODE" = 1 ] && [ "$OUT" = "ERROR: cannot read $G955/orca" ] && [ -z "$CALLS" ]'
-fi
-block="${SETUP_BLOCK//<W>/$AD/no-git}"
-adapter_run "$AM" "$block" FAKE_TERMS="$AA/setup-terms.json"
-check "a path git does not know as a worktree: an error, exit 1, never SETUP DONE ($CODE: $SAID)" \
-    eval '[ "$CODE" = 1 ] && contains "$OUT" "ERROR: git cannot read the worktree $AD/no-git" && [ -z "$CALLS" ]'
-rm -rf "$G955/orca" "$W955/orca.yaml"
 
 echo "# the adapter: the clean-up removes the task's worktree with Orca's answer"
 RM_CMD="$({ grep -F 'x="$(orca worktree rm --worktree path:<W> --run-hooks --json)"' "$ADAPTER" || true; } | sed "s|<W>|$W955|")"
@@ -1920,16 +1914,27 @@ for code in 1 0; do
     check "a removal whose orca call gives no answer (exit $code): «ERROR … no answer», never silence ($CODE: $SAID)" \
         [ "$(grep -v '^jq: ' <<<"$OUT")" = "ERROR: orca worktree rm gave no answer (exit $code)" ]
 done
+# The task agent's own worktree, its last action: handed to Orca in a process of its own (setsid), which outlives the
+# session Orca stops with the worktree; Orca's answer and its exit in <S>/worktree-rm.json.
+OWN_RM="$({ grep -F 'setsid -f bash -c' "$ADAPTER" || true; } | sed "s|<M>|$AM|g; s|<W>|$W955|g; s|<S>|$AD/s|g")"
+check "the clean-up of the task agent's own worktree runs Orca's removal in a session of its own" contains "$OWN_RM" 'cd -- "'"$AM"'" && setsid -f bash -c'
+rm -f "$AD/s/worktree-rm.json"
+adapter_run "$W955" "$OWN_RM" FAKE_RM="$AA/rm.json"
+for _ in $(seq 50); do grep -q '^exit=' "$AD/s/worktree-rm.json" 2>/dev/null && break; command sleep 0.1; done
+check "own removal: the block returns at once («Orca removes <W>»), Orca removes the worktree by its path with its archive hook, its answer and exit 0 kept ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "Orca removes $W955" ] && grep -qx "worktree rm --worktree path:$W955 --run-hooks --json" "$AD/calls" && grep -qx "exit=0" "$AD/s/worktree-rm.json" && grep -qF "\"removed\":true" "$AD/s/worktree-rm.json"'
 
 echo "# the agent: the approved picture of a task (v8) and the approved mock-up of v7 — checked, built, compared in the self-check, never deleted"
 for want in '- **Approved picture.** A task whose thread has a section `## Утверждённая картина`' \
     "the entry rule (v8) writes it into the issue body after the owner's «Утверждаю» to the picture of the task: \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (when the link has one) and what the picture shows for the task (its section of the page, the screens and states)" \
     '— or a section `## Утверждённый макет`, which the entry rule v7 wrote after the owner'"'"'s «Утверждаю» to a mock-up of a design task (the same lines, with the screens and states it shows) — has a public Orca artifact the owner approved.' \
     'A newer section of either name in a comment of the issue author replaces the earlier one: the newest counts, with its name.' \
-    'A later answer «без картины» of the issue author (for a section «Утверждённый макет»: «без макета») — the owner'"'"'s own comment, never a «🤖» comment that quotes these words; a paragraph of it that says just that, maybe with «делайте» or «продолжайте», never one that says more (also on its next line: «Без картины» and then «не делайте»), a quote, a list item or a code block (fenced or indented) — cancels the section: the task goes as one without it (no check, no comparison) until a newer section is posted.' \
-    'Exit 4 with «cannot be read for sure» on stderr: HTML right above or inside a section of the task (a line that starts with a tag), so that GitHub may show it otherwise than the kit reads it — block the same way with «🤖 Разделы задачи не читаются однозначно: <причины из stderr>. Перепишите их обычным Markdown — пустая строка перед заголовком, без HTML в разделе и над ним — и снимите метку `agent:blocked`.»' \
+    'A later comment of the issue author that says just «без картины» (for a section «Утверждённый макет»: «без макета») — the whole comment, letter case free, with blanks around it and at most a full stop after it; never a «🤖» comment, and never a comment that says anything more — cancels the section: the task goes as one without it (no check, no comparison) until a newer section is posted.' \
+    'Exit 4 with «cannot be read for sure» on stderr: the sections are not in the simple format (Rules, «The sections of a task») — block the same way with «🤖 Разделы задачи не читаются однозначно: <причины из stderr>. Перепишите их простым Markdown: заголовок — строка `## <название>` с начала строки, вне блоков кода и HTML; пункты «Готово, когда» и «Критерии приёмки» — обычный список (`- пункт`, продолжение — следующей строкой без пустой между ними), без блоков кода и HTML (код в обратных кавычках можно); раздел картины — без блоков кода и HTML. Затем снимите метку `agent:blocked`.»' \
+    '- **The sections of a task** are read in one simple format, by `"$Q" self-check <N>`, and `merge` reads them the same way' \
+    'Anything else is not guessed: `self-check` refuses it with the section and the line (exit 4, step 2), and the owner rewrites it.' \
     'The section in force is the one `"$Q" self-check <N>` prints as `picture` (null: none in force) — the kit reads the thread by this rule, and `merge` by the same one.' \
-    'Only for such a task: check that the artifact is there before step 3 and again before the self-check (step 5) — adapter, «Approved picture» —, build what it shows and compare your result with it (step 5).' \
+    'Only for such a task: check that the artifact is there before any work (step 3) and again before the self-check (step 5) — adapter, «Approved picture» —, build what it shows and compare your result with it (step 5).' \
     'Never `update` that artifact: you work by the version the owner approved.' \
     "Never delete it either, merged or not: whether its link goes or stays the owner decides in Orca's artifacts panel — the final comment names its id (step 8)." \
     'A task with an approved picture (Rules): first check that it is there — the block of the adapter, «Approved picture», with the id and link of the section.' \
@@ -1942,33 +1947,52 @@ for want in '- **Approved picture.** A task whose thread has a section `## Ут�
     'an approved picture or mock-up gone, with another link or expired (step 3)'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
-STEP3_PART="$(awk 'index($0, "### 3. Worktree") == 1 { f = 1 } f && index($0, "### 4. Code and tests") == 1 { exit } f' "$SKILL")"
+STEP3_PART="$(awk 'index($0, "### 3. Your worktree") == 1 { f = 1 } f && index($0, "### 4. Code and tests") == 1 { exit } f' "$SKILL")"
 check "step 3: a gone or expired picture blocks asking to show the picture again or to answer «без картины»" \
     contains "$STEP3_PART" "for a section «Утверждённая картина», «🤖 Утверждённой картины нет в Orca: <причина из строки>. Без неё задачу не веду: покажите картину заново и добавьте комментарием новый раздел «Утверждённая картина» (правило входа) или ответьте «без картины»»"
 check "step 3: a gone or expired mock-up of an old task blocks with the message of v7, unchanged" \
     contains "$STEP3_PART" "«🤖 Утверждённого макета нет в Orca: <причина из строки>. Без него задачу не веду: покажите макет заново и добавьте комментарием новый раздел «Утверждённый макет» (правило входа) или ответьте «без макета»»"
 # skill_at <text>: the byte offset of the first place in SKILL.md that holds the text.
 skill_at() { grep -boF -- "$1" "$SKILL" | head -n 1 | cut -d: -f1; }
-CHECK3="$(skill_at 'first check that it is there — the block of the adapter')" WT3="$(skill_at 'Create the task'"'"'s worktree `agent-issue-<N>`')"
-CHECK5="$(skill_at 'check that it is there first, as in step 3')" FILE5="$(skill_at 'Fill the file in:')"
-OPEN3="$(skill_at 'before the worktree, open the picture by its link as the adapter'"'"'s «How to open the link» says: the content of the approved publication must open')"
-SETUP3="$(skill_at 'Wait until Orca'"'"'s setup of it has ended (adapter, «Setup of the worktree»)')"
-check "the picture is checked and opened before the worktree (step 3: check at $CHECK3, opened at $OPEN3, worktree at $WT3, setup at $SETUP3) and checked before the self-check is filled in (step 5: check at $CHECK5, file at $FILE5)" \
-    eval 'after "$CHECK3" "$OPEN3" "$WT3" && after "$OPEN3" "$WT3" && after "$WT3" "$SETUP3" && after "$CHECK5" "$FILE5"'
-for want in "no work in \`<W>\` before \`SETUP DONE\` or \`SETUP ENDED\`. Orca reports no exit code of the setup: read the output the block prints." \
-    "An error in it, a setup Orca did not run (\`SETUP NOT RUN\`) or one whose end cannot be confirmed (\`SETUP UNCONFIRMED\`, or still running after 60 minutes): block (step 9) with that output; a worktree whose setup has not been seen to end is never removed." \
-    "a predecessor's worktree that step 1 has not verified stays for the next takeover, and so does the task's worktree whose setup has not been seen to end (step 3)."; do
-    check "SKILL.md: «$want»" grep -qF -- "$want" "$SKILL"
-done
-check "SKILL.md no longer removes and re-creates a worktree whose setup was not confirmed" not grep -qF 'remove the worktree and create it again (at most 3 attempts)' "$SKILL"
-for want in "it never removes the worktree, and neither do you for a setup that has not been seen to end: such a worktree stays as it is for the owner." \
-    "The Setup terminal is a shell that stays open after the script ended: its \`status\` stays \`running\`, \`exitCode\` stays null, \`orca terminal wait --for exit\` only times out, and Orca's answers name no exit code of the setup."; do
-    check "the adapter: «$want»" grep -qF -- "$want" "$ADAPTER"
-done
-check "step 3: a picture whose content does not open blocks before the worktree" \
-    grep -qF "It does not open — an error of Orca, the page or its file gone — block (step 9) with Orca's answer, as for exit 4 above: nothing of the task is done without it." "$SKILL"
 # skill_part <from> <to>: SKILL.md from the line that starts with <from> up to the line that starts with <to>.
 skill_part() { awk -v a="$1" -v z="$2" 'index($0, a) == 1 { f = 1 } f && index($0, z) == 1 { exit } f' "$SKILL"; }
+CHECK3="$(skill_at 'first check that it is there — the block of the adapter')" WORK3="$(skill_at 'Your worktree `<W>` is the task'"'"'s: Orca made it from `origin/<base>` and ran its setup before it started you.')"
+CHECK5="$(skill_at 'check that it is there first, as in step 3')" FILE5="$(skill_at 'Fill the file in:')"
+OPEN3="$(skill_at 'before any work, open the picture by its link as the adapter'"'"'s «How to open the link» says: the content of the approved publication must open')"
+check "the picture is checked and opened before any work in the worktree (step 3: check at $CHECK3, opened at $OPEN3, work at $WORK3) and checked before the self-check is filled in (step 5: check at $CHECK5, file at $FILE5)" \
+    eval 'after "$CHECK3" "$OPEN3" "$WORK3" && after "$OPEN3" "$WORK3" && after "$CHECK5" "$FILE5"'
+# The starting session and the task agent (#54, option «в» of 30.11.2026): the setup's outcome is Orca's — the agent
+# starts only after a setup that ended with exit 0 —, a lost launch is retried by its operation id, a worktree whose
+# agent never started is never removed.
+STEP1_PART="$(skill_part '### 1. Claim and start the task agent' '### 1b. ')"
+STEP1B_PART="$(skill_part '### 1b. Take the task over' '### 2. ')"
+for want in '1. **The setup policy** (adapter, «Setup policy»), before claiming anything.' \
+    'Exit 4 `SETUP POLICY MISSING`: Orca would start the task agent before the setup of its worktree ends — claim nothing and end with that line' \
+    'A worktree of the issue with no agent working whose `instance` no comment of the thread names' \
+    'its task agent never started — Orca starts it only after the setup of the worktree ended with exit 0, so that setup failed or has not ended' \
+    'never remove it yourself: its setup may still run.' \
+    'Exit 3 `LAUNCH UNKNOWN: <operationId>`: Orca'"'"'s answer was lost — the agent may run already. Run the block again after 15 seconds with `R="<operationId>"` at its start: the same command with `--retry-launch`, which gives the outcome of that launch and never starts a second agent.' \
+    'Never start it anew without `R`.' \
+    'never a fresh start, never a removal: Orca may have made the worktree and run its setup.' \
+    'A block of the starting session is only `(cd -- "<M>" && "$Q" block <N> -)` with its comment' \
+    '«сразу»: tell the user that the task agent orca:<handle> does the task in that worktree, and do nothing more of the task.'; do
+    check "SKILL.md step 1 (the starting session) says «$want»" contains "$STEP1_PART" "$want"
+done
+for want in 'Orca started you in the task'"'"'s worktree after its setup ended with exit 0: work there at once — no waiting.' \
+    '`blocked` false, `pending` false and `owner` is `<starter>` → `gh issue comment <N> --repo <repo> --body "🤖 Перехват подтверждён (<owner>): агент задачи, запустил <starter>; worktree \`<name>\` (Orca <instance>), подготовка кончилась."`' \
+    'моя worktree \`<name>\` (Orca <instance>) пустая — удаляю её."`' \
+    'A predecessor'"'"'s worktree is removed (adapter, «Clean up») only when a comment of the thread names its Orca `instance`' \
+    'A worktree whose instance no comment names stays as it is — its setup may still run: the final comment names it for the owner.'; do
+    check "SKILL.md step 1b (the task agent) says «$want»" contains "$STEP1B_PART" "$want"
+done
+check "SKILL.md no longer waits for the setup itself or reads its output" not grep -qE 'SETUP (DONE|ENDED|RUNNING|UNCONFIRMED|NOT RUN)|Setup of the worktree|EnterWorktree' "$SKILL"
+check "SKILL.md no longer removes and re-creates a worktree whose setup was not confirmed" not grep -qF 'remove the worktree and create it again (at most 3 attempts)' "$SKILL"
+for want in "4. Last, when \`<W>\` holds nothing that is not on \`origin\` — \`git -C \"<W>\" status --porcelain\` and \`git -C \"<W>\" log --oneline HEAD --not --remotes=origin\` print nothing —, remove your own worktree (adapter, «Clean up»): Orca ends this session with it. Otherwise keep it: the next takeover salvages it." \
+    "Last, remove your own worktree (adapter, «Clean up») — Orca ends this session with it."; do
+    check "SKILL.md steps 8 and 9: «$want»" grep -qF -- "$want" "$SKILL"
+done
+check "step 3: a picture whose content does not open blocks before any work" \
+    grep -qF "It does not open — an error of Orca, the page or its file gone — block (step 9) with Orca's answer, as for exit 4 above: nothing of the task is done without it." "$SKILL"
 START_PART="$(skill_part '## Start' '## Rules')"
 MERGE_PART="$(skill_part '### 7. Update the main checkout' '### 8. Clean up and report')"
 STEP8_PART="$(skill_part '### 8. Clean up and report' '### 9. Block')"

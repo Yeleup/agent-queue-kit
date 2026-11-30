@@ -9,7 +9,11 @@
 # comparison with exactly the approved picture in force (another publication, another section or other screens of the
 # same one refused; a picture cancelled by «без картины» needs none), the same list in the section «Самопроверка» of
 # the PR body (a difference refused) — and `self-check` itself: the points of a task, a task without any (exit 4), the
-# check of a file and the section of the PR body in the format the owner approved.
+# check of a file and the section of the PR body in the format the owner approved. The sections are read in the simple
+# format the owner fixed on 30.11.2026: a heading «## <title>» at the start of a line outside code and HTML, points as a
+# plain list without code blocks and HTML, the picture section without them, «без картины» only as a comment of just
+# these words, the heading «## Самопроверка» of the PR body only at the top level; anything else is refused with the
+# section and the line (exit 4 of self-check, refusal self-check of merge) — the cases of reviews 1 to 3 of #54 among them.
 #
 #   bash tests/merge-check.sh                  base branch master, tests.full «make test-worktree» (satu-plus)
 #   CHECK_BASE=main bash tests/merge-check.sh  base branch main, tests.full «make test»
@@ -485,72 +489,90 @@ comment "$(printf '## Готово, когда\n\n- Пункт чужого\n')"
 comment "$(printf '🤖 Цитата:\n\n## Готово, когда\n\n- Пункт агента\n')"
 self_check "$N"
 check "a «Готово, когда» of another author or of a 🤖 comment is no point (exit $CODE)" [ "$CODE" = 4 ]
-comment "$(printf 'Добавил пункты.\n\n## Готово, когда\n\n1. Первый пункт\n2. [x] Второй пункт\n\nПримечание после списка.\n')"
+comment "$(printf 'Добавил пункты.\n\n## Готово, когда\n\n1. Первый пункт\n2. [x] Второй пункт\n')"
 self_check "$N"
-check "the owner's comment with «Готово, когда»: its numbered points, a checkbox dropped, the paragraph after the list not a point (exit $CODE)" \
+check "the owner's comment with «Готово, когда»: its numbered points, a checkbox dropped (exit $CODE)" \
     eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.points[].text]" <<<"$OUT")" = "[\"Первый пункт\",\"Второй пункт\"]" ]'
 self_check abc
 check "self-check of a bad issue number: an error (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" ]
-# Markdown as GitHub shows it (review 1 of #54): a section in a code block or an HTML comment is no section, a heading
-# and points indented by up to 3 spaces are; the texts keep their own blanks and lines.
+# The simple format (the owner's decision of 30.11.2026, #54): what it holds is read; anything else is refused with the
+# section and the line — exit 4, nothing on stdout, «cannot be read for sure» and the reason on stderr — never guessed.
+# refused <name> <reason>: the last self_check refused the thread for the reason.
+refused() {
+    # shellcheck disable=SC2034 # read by the check below (eval)
+    SAID="$2"
+    check "$1: exit 4, nothing on stdout, the reason «$2» named — never points guessed (exit $CODE: $(head -n 2 <<<"$ERR" | tr '\n' ' '))" \
+        eval '[ "$CODE" = 4 ] && [ -z "$OUT" ] && contains "$ERR" "cannot be read for sure" && contains "$ERR" "$SAID"'
+}
+# A task as the entry rule writes it, with invented content, shaped like #54 itself: numbered «Что сделать» with bold
+# and inline code, long points of «Готово, когда» with inline code, the picture section with a paragraph and its list.
+printf '%s\n' '## Запрос пользователя' '' '> Сделать отчёт по складу.' '' '## Решения пользователя' '' '- Отчёт строит одна сессия: `report build` и **проверка**.' \
+    '' '## Что сделать' '' '1. **Отчёт.** Команда `report build --day` пишет файл; раздел `## Готово, когда` задачи — пункты.' '2. Справка `report --help` — под новый порядок.' \
+    '' '## Не делаем' '' '- Отчёт по кассе.' '' '## Готово, когда' '' '- Команда `report build` пишет отчёт за день (тест `ReportTest::day`).' \
+    '- Отчёт без строк печатает «пусто»: проверено' '  тестом `ReportTest::empty` и вручную.' '- Справка `report --help` называет `--day`.' '' \
+    '## Утверждённая картина' '' 'Утверждена владельцем 01.12.2026.' '' '- Ссылка: https://share.example.invalid/a/rep0001' '- id: rep0001' \
+    '- Срок: 2027-01-01T00:00:00.000Z' '- Показывает для этой задачи: раздел «Отчёт» — экран «День» в состояниях «пусто» и «есть строки».' >"$W/gh/issue-body.md"
+echo '[]' >"$W/gh/issue-comments.json"
+self_check "$N"
+check "a task shaped like #54 (invented content): its three points, a wrapped point as its two lines, the picture in force (exit $CODE: $ERR)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq ".points | length" <<<"$OUT")" = 3 ] && [ "$(jq -r ".points[1].text" <<<"$OUT")" = "$(printf "Отчёт без строк печатает «пусто»: проверено\nтестом \`ReportTest::empty\` и вручную.")" ] && [ "$(jq -r ".picture.id" <<<"$OUT")" = rep0001 ]'
+printf '## Готово, когда\n\n- Пункт\n  продолжение без пустой строки\n    - вложенный пункт\n\n* второй\n+ [ ] третий\n1) четвёртый\n' >"$W/gh/issue-body.md"
+self_check "$N"
+same '["Пункт\nпродолжение без пустой строки\n- вложенный пункт","второй","третий","четвёртый"]' "$(jq -c '[.points[].text]' <<<"$OUT" 2>&1)" \
+    "the list forms of the format: continuation and nested lines of a point, blank lines between points, -, *, +, 1), a checkbox dropped"
+# Former findings of reviews 1-3, now refusals. Each body: <body>|<reason>|<name>.
+for case in '## Что сделать\n\nПример для другой задачи:\n\n```markdown\n## Готово, когда\n\n- Пункт из примера\n```\n\n## Готово, когда\n\n- Пункт|is inside a code block|a heading of the task inside a code block elsewhere in the body (R1-1)' \
+    'Заметка.\n<!--\n## Готово, когда\n\n- Скрытый пункт\n-->\n\n## Готово, когда\n\n- Пункт|is inside an HTML comment|a heading of the task in an HTML comment (R1-1)' \
+    '  ## Готово, когда\n\n- Пункт|is not a line «## <title>» at the start of the line|a heading indented by 2 spaces (R1-1)' \
+    '    ## Готово, когда\n\n- Пункт|is not a line «## <title>» at the start of the line|a heading indented by 4 spaces' \
+    '### Готово, когда\n\n- Пункт|is not a line «## <title>» at the start of the line|a heading of level 3' \
+    '- ## Готово, когда\n\n- Пункт|is not a line «## <title>» at the start of the line|a heading in a list item' \
+    'Готово, когда\n-------------\n\n- Пункт|is underlined on the next line|a heading underlined on the next line' \
+    '## Готово, когда\n\n   - Пункт с отступом|text that is not a point|a point indented after a blank line (R1-1)' \
+    '## Готово, когда\n\n- Пункт\n\nПримечание после списка.|text that is not a point|a paragraph after the list' \
+    '## Готово, когда\n\n- Нужен отчёт\n  ```text\n  пример\n- Нужны тесты|a code block|an unclosed fence inside a point (R3-5)' \
+    '## Готово, когда\n\n- Команда печатает ровно:\n  ```\n  state: loading\n  ```\n- Второй пункт|a code block|a fenced block under a point (R2-5, R3-7)' \
+    '## Готово, когда\n\n- Команда печатает ровно\n\n```\nпервая\n\nвторая\n```|a code block|a fenced block after the list (R3-7)' \
+    '## Готово, когда\n\n- Отчёт готов <!-- проверить вручную -->\n- Второй|HTML (a tag or a comment)|an HTML comment after the text of a point (R3-5)' \
+    '<div>\n## Готово, когда\n\n- Пункт|is inside HTML|a <div> line right above the heading «Готово, когда» (R2)' \
+    'Текст.\n\n<img src="x.png">\n## Готово, когда\n\n- Пункт|is inside HTML|a lone tag after a blank line right above the heading (R2)' \
+    'Текст.\n<b>Важно</b>: пункты ниже.\n## Готово, когда\n\n- Пункт|is inside HTML|a line starting with a tag right above the heading (R2)' \
+    '## Готово, когда\n\n<details>\n- Пункт в HTML\n</details>\n\n- Пункт|HTML (a tag or a comment)|an HTML block inside the section (R2)' \
+    '## Готово, когда\n\n> - Пункт в цитате|a quote|a point in a quote'; do
+    IFS='|' read -r body said name <<<"$case"
+    printf '%b\n' "$body" >"$W/gh/issue-body.md"
+    self_check "$N"
+    refused "$name" "$said"
+done
+printf '%b\n' '## Готово, когда\n\n- Нужен отчёт\n  ```text\n  пример\n- Нужны тесты' >"$W/gh/issue-body.md"
+self_check "$N"
+check "a refusal names the section and its line in the body (R3-5)" contains "$ERR" "the issue body, section «Готово, когда», line 4: «\`\`\`text» — a code block"
+printf '<div>Заметка</div>\n\n## Готово, когда\n\n- Пункт\n' >"$W/gh/issue-body.md"
+self_check "$N"
+check "HTML with a blank line before the heading, outside the section: read as usual (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.points[].text]" <<<"$OUT")" = "[\"Пункт\"]" ]'
+# A newer section in a form outside the format makes the whole thread refused, whatever an older one says.
 printf '%s' "$TASK_BODY" >"$W/gh/issue-body.md"
+comment "$(printf 'Уточняю:\n\n### Готово, когда\n\n- Другой пункт\n')"
+self_check "$N"
+refused "a newer «Готово, когда» of level 3 in a comment of the owner" "is not a line «## <title>» at the start of the line"
 echo '[]' >"$W/gh/issue-comments.json"
-comment "$(printf 'Пример для другой задачи:\n\n```markdown\n## Готово, когда\n\n- Пункт из примера\n```\n')"
-comment "$(printf 'Заметка.\n<!--\n## Готово, когда\n\n- Скрытый пункт\n-->\nКонец.\n')"
-self_check "$N"
-same '["Строка 15 изменена веткой задачи","В журнале изменений есть запись задачи 42 (тест)"]' "$(jq -c '[.points[].text]' <<<"$OUT" 2>&1)" \
-    "a «Готово, когда» in a code block or an HTML comment of a later comment is no section: the points stay the body's"
-comment "$(printf '  ## Готово, когда\n\n   - Пункт с отступом\n - Второй  пункт  с двумя пробелами\n   продолжение строкой ниже\n')"
-self_check "$N"
-check "a heading and points indented by up to 3 spaces are visible; blanks inside a point and its lines kept (exit $CODE)" \
-    eval '[ "$CODE" = 0 ] && [ "$(jq -r ".points[0].text" <<<"$OUT")" = "Пункт с отступом" ] && [ "$(jq -r ".points[1].text" <<<"$OUT")" = "$(printf "Второй  пункт  с двумя пробелами\nпродолжение строкой ниже")" ]'
-comment "$(printf '    ## Готово, когда\n\n    - Код с отступом в 4 пробела\n')"
-self_check "$N"
-check "a heading indented by 4 spaces is code, not a section (exit $CODE)" [ "$(jq -r '.points[0].text' <<<"$OUT")" = "Пункт с отступом" ]
-# A task of an MVP plan keeps «Критерии приёмки» when the owner adds a «Готово, когда»; any other task takes it.
-printf '<!-- agent-queue:mvp-task mvp=5 key=a stage=1 -->\nMVP: #5\n\n## Критерии приёмки\n\n- Тест: форма сохраняет имя\n' >"$W/gh/issue-body.md"
-echo '[]' >"$W/gh/issue-comments.json"
-comment "$(printf '## Готово, когда\n\n- Кнопка синяя\n')"
-self_check "$N"
-same '"Критерии приёмки" ["Тест: форма сохраняет имя"]' "$(jq -c '.section, [.points[].text]' <<<"$OUT" | paste -sd ' ')" \
-    "a task of an MVP plan (enqueue-plan's marker) with both headings: its «Критерии приёмки», never a «Готово, когда» of the thread"
-printf 'MVP: #5\n\n## Критерии приёмки\n\n- Тест: форма сохраняет имя\n' >"$W/gh/issue-body.md"
-self_check "$N"
-same '"Готово, когда" ["Кнопка синяя"]' "$(jq -c '.section, [.points[].text]' <<<"$OUT" | paste -sd ' ')" \
-    "a task without the marker of an MVP plan with both headings: «Готово, когда»"
-# Review 2 of #54: HTML is read as GitHub reads it — a comment hides lines only as a block of its own (a line that starts
-# with «<!--»), never from inside a line or inline code; a fenced block of a point is part of it; an HTML line around
-# the task's sections is refused with the reason, never guessed.
+# Bodies of enqueue-plan: the marker of the first line is outside the sections, inline code is text; a criterion that is
+# HTML is refused (R3-5).
 eval "$(sed -n "/^PLAN_JQ='/,/^'\$/p" "$KIT/lib/queue.sh")"
 # plan_body <acceptance...>: the body enqueue-plan writes for a task of MVP #5 with these criteria.
 plan_body() { jq -rn --args "$PLAN_JQ"'{key: "tpl", stage: 1, what: "Шаблон письма.", acceptance: $ARGS.positional} | task_body(5; []; null)' "$@"; }
-echo '[]' >"$W/gh/issue-comments.json"
 plan_body 'Шаблон выводит `<!-- marker` буквально' 'Тест: письмо уходит' >"$W/gh/issue-body.md"
 self_check "$N"
 same '"Критерии приёмки" ["Шаблон выводит `<!-- marker` буквально","Тест: письмо уходит"]' "$(jq -c '.section, [.points[].text]' <<<"$OUT" 2>&1 | paste -sd ' ')" \
-    "a criterion of enqueue-plan with «<!-- marker» in inline code: both criteria, the literal code kept — no comment opened, «Пакеты» not swallowed"
+    "a criterion of enqueue-plan with «<!-- marker» in inline code: both criteria, the literal code kept"
 plan_body 'Шаблон выводит `<!-- marker -->` буквально' 'Тест: письмо уходит' >"$W/gh/issue-body.md"
 self_check "$N"
 same '["Шаблон выводит `<!-- marker -->` буквально","Тест: письмо уходит"]' "$(jq -c '[.points[].text]' <<<"$OUT" 2>&1)" \
     "a closed «<!-- marker -->» in inline code stays in the criterion, character for character"
-printf '## Готово, когда\n\n- Команда печатает ровно:\n  ```\n  state: loading\n  ```\n- Второй пункт\n' >"$W/gh/issue-body.md"
+plan_body '<!-- заметка -->' 'Тест: письмо уходит' >"$W/gh/issue-body.md"
 self_check "$N"
-same "$(printf 'Команда печатает ровно:\n```\nstate: loading\n```')|Второй пункт" "$(jq -r '.points[0].text + "|" + .points[1].text' <<<"$OUT" 2>&1)" \
-    "a fenced block indented under a point is part of the point: its lines kept"
-for case in '<div>\n## Готово, когда\n\n- Пункт|is inside an HTML block|a <div> line right above the heading «Готово, когда» (GitHub: HTML until the blank line)' \
-    'Текст.\n\n<img src="x.png">\n## Готово, когда\n\n- Пункт|is inside an HTML block|a lone tag after a blank line right above the heading' \
-    'Текст.\n<b>Важно</b>: пункты ниже.\n## Готово, когда\n\n- Пункт|right under an HTML line|a line starting with a tag right above the heading' \
-    '## Готово, когда\n\n<details>\n- Пункт в HTML\n</details>\n\n- Пункт|has an HTML line «<details>»|an HTML block inside the section'; do
-    IFS='|' read -r body said name <<<"$case"
-    printf '%b\n' "$body" >"$W/gh/issue-body.md"
-    self_check "$N"
-    check "$name: exit 4, nothing on stdout, the reason «$said» named — never points guessed (exit $CODE: $(head -n 2 <<<"$ERR" | tr '\n' ' '))" \
-        eval '[ "$CODE" = 4 ] && [ -z "$OUT" ] && contains "$ERR" "cannot be read for sure" && contains "$ERR" "$said"'
-done
-printf '<div>Заметка</div>\n\n## Готово, когда\n\n- Пункт\n' >"$W/gh/issue-body.md"
-self_check "$N"
-check "HTML with a blank line before the heading: GitHub shows the heading and the list — read as usual (exit $CODE)" \
-    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.points[].text]" <<<"$OUT")" = "[\"Пункт\"]" ]'
+refused "a criterion of enqueue-plan that is an HTML comment (R3-5)" "HTML (a tag or a comment)"
 # A jq that fails on the question «has the task points?» or on the summary of the run is an error, never «no points» or
 # a passed check.
 printf '%s' "$TASK_BODY" >"$W/gh/issue-body.md"
@@ -674,7 +696,7 @@ merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a
 # other list item in it or beside it.
 ready_world; awk '/^## Самопроверка$/ { print "<!--" } { print } /^Closes/ { print "-->" }' "$W/body.md" >"$W/b.tmp"; mv "$W/b.tmp" "$W/body.md"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the section «Самопроверка» hidden in an HTML comment" self-check "$M0"
-check "merge: the refusal says no visible section ($(field .reason))" contains "$(field .reason)" "no visible section"
+check "merge: the refusal says the heading is inside an HTML comment ($(field .reason))" contains "$(field .reason)" "is inside an HTML comment"
 ready_world; { echo '## Зачем'; echo; echo '`````md'; sed -n '/^## Самопроверка$/,$p' "$W/body.md"; echo '`````'; } >"$W/b.tmp"; mv "$W/b.tmp" "$W/body.md"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the section «Самопроверка» inside another code block" self-check "$M0"
 ready_world; sed -i 's/^  тест AppTest::line_15$/&\n- лишний пункт другого вида/' "$W/body.md"
@@ -694,7 +716,17 @@ check "merge: the exact section of self-check with «<!-- … -->» in its evide
 unset FAKE_GH_AUTOCLOSE
 ready_world; sed -i 's/^## Самопроверка$/<div>\n&/' "$W/body.md"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the heading «Самопроверка» swallowed by an HTML block (<div> right above it)" self-check "$M0"
-check "merge: the refusal says the heading is in an HTML block ($(field .reason))" contains "$(field .reason)" "inside an HTML block or right under an HTML line"
+check "merge: the refusal says the heading is inside HTML ($(field .reason))" contains "$(field .reason)" "is inside HTML"
+# R3-8: a heading «Самопроверка» hidden in an HTML comment of a list item — not at the top level, refused.
+ready_world; sed -i 's/^## Самопроверка$/- <!--\n  ## Самопроверка <!-- -->/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the heading «Самопроверка» inside an HTML comment of a list item (R3-8)" self-check "$M0"
+check "merge: the refusal names the heading not at the top level ($(field .reason))" contains "$(field .reason)" "it is the line «## Самопроверка» at the start of the line"
+ready_world; sed -i 's/^## Самопроверка$/- ## Самопроверка -->/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the heading «Самопроверка» in a list item with «-->» on its line (R3-8)" self-check "$M0"
+ready_world; sed -i 's/^## Самопроверка$/  ## Самопроверка/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the heading «Самопроверка» indented" self-check "$M0"
+ready_world; sed -i 's/^## Самопроверка$/> ## Самопроверка/' "$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the heading «Самопроверка» in a quote" self-check "$M0"
 
 ready_world; rm -rf "${RESULTS:?}/$B"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "no test result" tests "$M0"
@@ -794,7 +826,7 @@ selfcheck "$W/self-check.json" "$B" '.picture.section |= sub("«изменено
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the comparison names other states than the section" self-check "$M0"
 # «без картины» of the owner cancels it: no comparison needed — and one made is no comparison of the task's picture.
 picture_world "$(picture_section pic000001 "$SHOWS")"
-comment "Делайте без картины."
+comment "без картины"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the picture cancelled by «без картины», the self-check still compares with it" self-check "$M0"
 selfcheck "$W/self-check.json" "$B"
 check "self-check of a task whose picture is cancelled: no picture" [ "$(jq -c .picture "$W/self-check.json")" = null ]
@@ -824,8 +856,8 @@ check "«без картины» does not cancel a «Утверждённый м
 comment "Без макета."
 selfcheck "$W/self-check.json" "$B"
 check "«без макета» cancels it" [ "$(jq -c .picture "$W/self-check.json")" = null ]
-# Only an answer cancels (review 1 of #54): a line that says «без картины», maybe with «делайте» and the like — never
-# a sentence that says more, a negation or a quote.
+# Only a comment of just these words cancels (the owner's decision of 30.11.2026): letter case free, blanks around them
+# and between them, at most a full stop after them — never a comment that says more, a negation, a quote or code.
 picture_world "$(picture_section pic000001 "$SHOWS")"
 comment "Без картины не делайте."
 comment "> без картины"
@@ -835,59 +867,67 @@ comment "$(printf 'Пример ответа:\n\n```\nбез картины\n```
 selfcheck "$W/self-check.json" "$B"
 check "a negation, a quote, a sentence naming «без картины» or one in a code block cancels nothing" [ "$(jq -r .picture.id "$W/self-check.json")" = pic000001 ]
 comment "«Без картины», продолжайте"
+comment "Делайте без картины."
+comment "без картины!"
 selfcheck "$W/self-check.json" "$B"
-check "«Без картины», продолжайте — an answer: cancelled" [ "$(jq -c .picture "$W/self-check.json")" = null ]
+check "«Без картины», продолжайте; «Делайте без картины.»; «без картины!» — more than the words: nothing cancelled" [ "$(jq -r .picture.id "$W/self-check.json")" = pic000001 ]
+comment "$(printf '\n  БЕЗ   КАРТИНЫ.  \n')"
+selfcheck "$W/self-check.json" "$B"
+check "«БЕЗ   КАРТИНЫ.» alone in the comment, blanks around it: cancelled" [ "$(jq -c .picture "$W/self-check.json")" = null ]
 picture_world "$(picture_section mock00002 "экраны «Строки»." "" "Утверждённый макет")"
 comment "Без макета не надо, делайте по нему."
 selfcheck "$W/self-check.json" "$B"
 check "«Без макета не надо …» cancels no mock-up" [ "$(jq -r .picture.id "$W/self-check.json")" = mock00002 ]
-# Review 2 of #54: the answer is a whole paragraph of the owner — an indented code block is no answer, and a paragraph
-# that goes on after «без картины» on the next line says more.
+# Reviews 2 and 3 of #54: an indented code block, a paragraph that goes on after the words on its next line (R3-6: also
+# with «2. …», which GitHub shows in the same paragraph), a list item — no comment of just the words: nothing cancelled.
 for w in картины макета; do
     if [ "$w" = картины ]; then picture_world "$(picture_section pic000001 "$SHOWS")"; id=pic000001
     else picture_world "$(picture_section mock00003 "экраны «Строки»." "" "Утверждённый макет")"; id=mock00003; fi
     comment "$(printf 'Пример ответа:\n\n    без %s\n' "$w")"
     comment "$(printf 'Без %s\nне начинайте.\n' "$w")"
+    comment "$(printf 'Без %s\n2. не начинайте работу\n' "$w")"
     comment "$(printf 'Делайте\n- без %s\n' "$w")"
-    selfcheck "$W/self-check.json" "$B"
-    check "«без $w» in an indented code block, or followed on the next line of its paragraph by «не начинайте», cancels nothing" \
-        [ "$(jq -r .picture.id "$W/self-check.json")" = "$id" ]
     comment "$(printf 'Хорошо.\n\nДелайте\nбез %s.\n' "$w")"
     selfcheck "$W/self-check.json" "$B"
-    check "«Делайте без $w» as a paragraph of its own (over two lines): cancelled" [ "$(jq -c .picture "$W/self-check.json")" = null ]
+    check "«без $w» in an indented code block, followed on its next line («не начинайте», «2. не начинайте работу», R3-6), in a list item or after «Делайте»: nothing cancelled" \
+        [ "$(jq -r .picture.id "$W/self-check.json")" = "$id" ]
+    comment "без $w"
+    selfcheck "$W/self-check.json" "$B"
+    check "«без $w» alone: cancelled" [ "$(jq -c .picture "$W/self-check.json")" = null ]
 done
-# A picture section in a code block or an HTML comment of a later comment is no section: the one in force stays.
+# A picture section in a code block or an HTML comment of a later comment: refused, never read as «no newer section».
 picture_world "$(picture_section pic000001 "$SHOWS")"
-comment "$(printf 'Образец:\n\n```\n%s\n```\n\n<!--\n%s\n-->\n' "$(picture_section pic000009 "другое")" "$(picture_section pic000008 "другое")")"
-selfcheck "$W/self-check.json" "$B"
-check "a picture section in a code block or an HTML comment does not replace the one in force" [ "$(jq -r .picture.id "$W/self-check.json")" = pic000001 ]
+comment "$(printf 'Образец:\n\n```\n%s\n```\n' "$(picture_section pic000009 "другое")")"
+self_check "$N"
+check "a picture section in a code block of a later comment: exit 4, «is inside a code block» (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "the heading «Утверждённая картина» is inside a code block"'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a picture section in a code block of a later comment" self-check "$M0"
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "$(printf 'Скрыто:\n\n<!--\n%s\n-->\n' "$(picture_section pic000008 "другое")")"
+self_check "$N"
+check "a picture section in an HTML comment of a later comment: exit 4, «is inside an HTML comment» (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "the heading «Утверждённая картина» is inside an HTML comment"'
 # The section of the picture compares line for line: the same words on other lines are another section.
 picture_world "$(picture_section pic000001 "$SHOWS")"
 selfcheck "$W/self-check.json" "$B" '.picture.section |= sub("\n- Ссылка"; " - Ссылка")'
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the picture section with its lines joined" self-check "$M0"
 check "self-check keeps the picture section line by line" eval '[ "$(jq -r .picture.section "$W/self-check.json.points" | wc -l)" -ge 5 ]'
-# Review 2 of #54: what the section shows in a code block is part of it — a change there is another section.
-picture_world "$(picture_section pic000001 "$SHOWS")$(printf '\nСостояние экрана:\n\n```yaml\nstate: empty\n```\n')"
-check "self-check keeps the code block of the picture section" \
-    eval 'jq -r .picture.section "$W/self-check.json.points" | grep -qx "state: empty" && jq -r .picture.section "$W/self-check.json.points" | grep -qx "\`\`\`yaml"'
-sed -i 's/^state: empty$/state: loading/' "$W/gh/issue-body.md"
-merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "the state in the code block of the picture section changed after the self-check (same link and id)" self-check "$M0"
-check "merge: the refusal says it is another section ($(field .reason))" contains "$(field .reason)" "another section, other screens or states"
-# A point with a fenced block: compared whole with what self-check prints; one without its block is not the point.
-new_world
+# Reviews 2 and 3 of #54 (R2-5, R3-7): a code block in the picture section, fenced or indented, and a fenced block under
+# a point are refused — merge refuses a self-check made before they came.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+printf '\nСостояние экрана:\n\n```yaml\nstate: empty\n```\n' >>"$W/gh/issue-body.md"
+self_check "$N"
+check "a fenced block in the picture section: exit 4, the section and the line named (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && contains "$ERR" "section «Утверждённая картина», line" && contains "$ERR" "a code block: the section of the picture is text without code blocks"'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a fenced block added to the picture section after the self-check" self-check "$M0"
+check "merge: the refusal names the code block ($(field .reason))" contains "$(field .reason)" "a code block"
+picture_world "$(picture_section pic000001 "$SHOWS")"
+printf '\nСостояние экрана:\n\n    state: empty\n' >>"$W/gh/issue-body.md"
+self_check "$N"
+check "a line indented by 4 after a blank line in the picture section (an indented code block): exit 4 (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && contains "$ERR" "indented by 4 or more right after a blank line"'
+ready_world
 printf '## Готово, когда\n\n- Команда печатает ровно:\n  ```\n  state: loading\n  ```\n- Второй пункт\n' >"$W/gh/issue-body.md"
-lock "$OWNER_ID"; record "$B" --compact 0; selfcheck "$W/self-check.json" "$B"; pr_body "$W/self-check.json"
-check "the PR list holds the point with its block" eval 'grep -qx "  state: loading" "$W/body.md"'
-export FAKE_GH_AUTOCLOSE=1
-merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
-check "merge: a point with a fenced block, checked whole → merged (exit $CODE: $(field .outcome) $(field .reason))" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
-unset FAKE_GH_AUTOCLOSE
-new_world
-printf '## Готово, когда\n\n- Команда печатает ровно:\n  ```\n  state: loading\n  ```\n- Второй пункт\n' >"$W/gh/issue-body.md"
-lock "$OWNER_ID"; record "$B" --compact 0; selfcheck "$W/self-check.json" "$B"; pr_body "$W/self-check.json"
-jq '.points[0].text = "Команда печатает ровно:"' "$W/self-check.json" >"$W/sc.tmp" && mv "$W/sc.tmp" "$W/self-check.json"
-merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a point checked without its fenced block" self-check "$M0"
-check "merge: the refusal names the point ($(field .reason))" contains "$(field .reason)" "points[0]: the text is not point 1 of the task"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a fenced block under a point (R3-7)" self-check "$M0"
+check "merge: the refusal names the code block of the point ($(field .reason))" contains "$(field .reason)" "a code block: a point is plain text"
 
 
 # Findings 4 of round 1 and 1 of round 2: a merge counts only when GitHub shows the PR MERGED into master at the tested

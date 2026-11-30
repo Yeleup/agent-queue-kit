@@ -89,12 +89,12 @@ You cannot resolve a rebase conflict (step 4's rebase onto the recorder, step 6.
 - `attempts` 0 → one new attempt of the same task:
   1. Release the merge lock if you hold it. Save the old branch: `git -C <M> fetch -q origin <branch> && git -C <M> bundle create <S>/attempt-<k>.bundle refs/remotes/origin/<branch>`.
   2. `gh issue comment <N> --repo <repo> --body "🤖 Новая попытка (<owner>): конфликт ребейза в <files> не разрешён — задача делается заново от свежего origin/<base>. Прежняя ветка: <old SHA>, сохранена в <S>/attempt-<k>.bundle."` The comment starts with «🤖 Новая попытка»: `attempts` counts these.
-  3. Leave the worktree and remove it (adapter): the work is on the branch and in the bundle.
-  4. A new worktree (SKILL step 3, from the current `origin/<base>`): implement the issue anew there, reuse what still fits of the old attempt (`git fetch <S>/attempt-<k>.bundle` and `git diff origin/<base>...FETCH_HEAD`), and push with `git push --force-with-lease=refs/heads/<branch>:<old SHA> origin HEAD:<branch>`. Then the full tests and the self-check of the new commit (SKILL steps 4 and 5), as for any commit.
+  3. Start your worktree anew from the current `origin/<base>`: `git -C "<W>" fetch -q origin && git -C "<W>" reset --hard origin/<base> && git -C "<W>" clean -fd` — the work is on the branch and in the bundle; the setup Orca ran in `<W>` stays.
+  4. Implement the issue anew there, reuse what still fits of the old attempt (`git fetch <S>/attempt-<k>.bundle` and `git diff origin/<base>...FETCH_HEAD`), and push with `git push --force-with-lease=refs/heads/<branch>:<old SHA> origin HEAD:<branch>`. Then the full tests and the self-check of the new commit (SKILL steps 4 and 5), as for any commit.
 
 ## Exhausted agent limits
 
-1. Release the merge lock if you hold it. Commit and push your last work if you still can. Leave the worktree (adapter), but do not remove it: the next agent's takeover (SKILL step 1) salvages what was not pushed.
+1. Release the merge lock if you hold it. Commit and push your last work if you still can. Keep your worktree — do not remove it: the next task agent's takeover (SKILL step 1b) salvages what was not pushed.
 2. Last, after the ownership check: `(cd -- "<M>" && "$Q" autopilot defer <N>)`. It posts «🤖 Отложено до <UTC time>» (an hour ahead) and drops `agent:in-progress`; until then `claim` and `has-work` leave the task, so the automation does not start agents for it in vain. Exit 4 (the autopilot was switched off) → block as written. End: after `defer` you act on the task no more.
 
 ## A division started before rule v10

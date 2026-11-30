@@ -832,10 +832,14 @@ doctor_project() {
     else
         bad "правило входа отличается: $(grep '^отличается' <<<"$rule_out" | sed 's/^отличается *//' | paste -sd, - | sed 's/,/, /g') — agent-queue rules"
     fi
-    if [ -f "$main/orca.yaml" ] && [ "$(orca_hooks "$main/orca.yaml")" = "archive setup" ]; then
-        ok "orca.yaml: setup и archive"
-    else
+    # The task agent starts only after the setup of its worktree ended with exit 0 when orca.yaml says so (the line the
+    # starting session checks, skill/agent-queue/references/orca.md, «Setup policy»).
+    if [ ! -f "$main/orca.yaml" ] || [ "$(orca_hooks "$main/orca.yaml")" != "archive setup" ]; then
         bad "orca.yaml: нет scripts.setup или scripts.archive (подготовка и удаление worktree)"
+    elif ! grep -qxE 'setupAgentStartupPolicy:[[:blank:]]+wait-for-setup[[:blank:]]*' "$main/orca.yaml"; then
+        bad "orca.yaml: нет строки «setupAgentStartupPolicy: wait-for-setup» — Orca запустила бы агента задачи до конца подготовки worktree, поэтому сессия запуска задач не берёт"
+    else
+        ok "orca.yaml: setup и archive, агент задачи ждёт конца подготовки (setupAgentStartupPolicy: wait-for-setup)"
     fi
     name="$(jq -r .automation.name <<<"$resolved")"
     automations=""
