@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Check of review-check, test-result, self-check and merge (satu-plus #317 and #323, carried over into the kit), on
+# Check of test-result, self-check and merge (satu-plus #317 and #323, carried over into the kit; review-check, the
+# check of a reviewer's file before rule v10, is gone with #55 — an unknown command now), on
 # throw-away repositories only: a failing git in merge (the commit check of verify_merged, the base check of an open PR)
 # is an error of the command (exit 1, nothing on stdout), not bad-merge or a refusal; a fake `git` first in PATH
 # (fail_git) fails the one targeted invocation; «origin/<base> does not contain the tested SHA» only after a complete
@@ -18,8 +19,8 @@
 #   bash tests/merge-check.sh                  base branch master, tests.full «make test-worktree» (satu-plus)
 #   CHECK_BASE=main bash tests/merge-check.sh  base branch main, tests.full «make test»
 #   AQ_COMPARE_QUEUE=<old queue.sh> bash tests/merge-check.sh
-#                                              also: the refusals and the review-check and test-result answers are the
-#                                              same as those of an old project copy of queue.sh (base master only)
+#                                              also: the refusals and the test-result answers are the same as those of
+#                                              an old project copy of queue.sh (base master only)
 #
 # Everything happens in a temporary directory: a bare `origin` with its own <base> and agent/issue-42, a clone that the
 # kit runs in (its config committed on <base>), a fake `gh` first in PATH (it records its calls and answers from state
@@ -286,12 +287,6 @@ lock() {
     if [ -n "$1" ]; then printf '%s\n' "$1" >"$C/.git/agent-merge.lock"; else rm -f "$C/.git/agent-merge.lock"; fi
 }
 
-# review <file> <verdict> <reviewed SHA> [findings JSON] [extra JSON]
-review() {
-    jq -n --argjson issue "$N" --arg verdict "$2" --arg sha "$3" --argjson findings "${4:-[]}" --argjson extra "${5:-{\}}" \
-        '{issue: $issue, round: 1, reviewed_sha: $sha, verdict: $verdict, findings: $findings, tests: "see the result file"} + $extra' >"$1"
-}
-
 # comment <body>: a comment of the issue's author in the thread `issue view` shows (after the earlier ones).
 comment() {
     jq --arg b "$1" --arg who "${2:-owner}" '. + [{author: {login: $who}, body: $b}]' "$W/gh/issue-comments.json" >"$W/gh/c.tmp" \
@@ -378,57 +373,13 @@ expect_refused() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
-echo "== review-check"
+echo "== review-check is gone (#55)"
 new_world
-OTHER="$(printf 'f%.0s' {1..40})"
-rc() {
-    CODE=0
-    OUT="$(cd "$C" && bash "$AQ" review-check "$@" 2>"$W/err")" || CODE=$?
-    ERR="$(cat "$W/err")"
-}
-expect_rc() {
-    local name="$1" code="$2" out="$3"
-    if [ "$CODE" = "$code" ] && [ "$OUT" = "$out" ]; then ok "review-check: $name (exit $code${ERR:+, stderr: $(tr '\n' ' ' <<<"$ERR")})"
-    else bad "review-check: $name — exit $CODE (want $code), out '$OUT' (want '$out'), err: $ERR"; fi
-}
-review "$W/r.json" approve "$B" '[{"severity":"minor","file":"app.txt","line":15,"summary":"wording"}]'
-rc "$W/r.json" "$B" "$N"; expect_rc "valid approve (minor finding)" 0 approve
-review "$W/r.json" changes "$B" '[{"severity":"major","file":"app.txt","line":15,"summary":"wrong value"}]'
-rc "$W/r.json" "$B" "$N"; expect_rc "changes" 0 changes
-review "$W/r.json" head-mismatch "$B" '[]' "{\"head\":\"$OTHER\"}"
-rc "$W/r.json" "$B" "$N"; expect_rc "head-mismatch" 0 "head-mismatch $OTHER"
-review "$W/r.json" approve "$OTHER"
-rc "$W/r.json" "$B" "$N"; expect_rc "foreign SHA" 4 ""
-review "$W/r.json" approve "${B:0:12}"
-rc "$W/r.json" "$B" "$N"; expect_rc "short SHA" 4 ""
-review "$W/r.json" lgtm "$B"
-rc "$W/r.json" "$B" "$N"; expect_rc "bad verdict" 4 ""
-printf '{"issue": 42, "verdict": "approve",' >"$W/r.json"
-rc "$W/r.json" "$B" "$N"; expect_rc "malformed JSON" 4 ""
-review "$W/r.json" approve "$B" '[{"severity":"major","file":"app.txt","line":15,"summary":"bug"}]'
-rc "$W/r.json" "$B" "$N"; expect_rc "approve with a major finding" 4 ""
-review "$W/r.json" changes "$B" '[]'
-rc "$W/r.json" "$B" "$N"; expect_rc "changes without findings" 4 ""
-review "$W/r.json" head-mismatch "$B"
-rc "$W/r.json" "$B" "$N"; expect_rc "head-mismatch without head" 4 ""
-review "$W/r.json" approve "$B" '[{"severity":"blocker","file":"app.txt","line":0,"summary":""}]'
-rc "$W/r.json" "$B" "$N"; expect_rc "bad finding fields" 4 ""
-review "$W/r.json" approve "$B"
-rc "$W/r.json" "$B" 43; expect_rc "another issue" 4 ""
-rc "$W/r.json" "$B"; expect_rc "issue not given: any issue" 0 approve
-printf '%s\n%s\n' "$(cat "$W/r.json")" "$(cat "$W/r.json")" >"$W/r2.json"
-rc "$W/r2.json" "$B" "$N"; expect_rc "two JSON values" 4 ""
-rc "$W/missing.json" "$B" "$N"; expect_rc "no file" 3 ""
-rc "$W/r.json" "${B:0:12}" "$N"; expect_rc "bad expected SHA argument" 1 ""
-# Finding 6 of round 1: a failing jq or an unreadable file is an error of the command (exit 1), not an invalid review.
-review "$W/r.json" approve "$B"
-fail_jq "$W/r.json"
-rc "$W/r.json" "$B" "$N"; expect_rc "a failing jq is an error, not an invalid file" 1 ""
-rm -f "$T/bin/jq"
-chmod 000 "$W/r.json"
-rc "$W/r.json" "$B" "$N"; expect_rc "an unreadable file is an error, not an invalid file" 1 ""
-chmod 644 "$W/r.json"
-rc "$W/r.json" "$B" "$N"; expect_rc "the same file readable again: approve" 0 approve
+printf '{"issue": %s, "round": 1, "reviewed_sha": "%s", "verdict": "approve", "findings": []}\n' "$N" "$B" >"$W/r.json"
+CODE=0
+OUT="$(cd "$C" && bash "$AQ" review-check "$W/r.json" "$B" "$N" 2>"$W/err")" || CODE=$?
+check "review-check (the file of a reviewer before rule v10): an unknown command — exit 1, nothing on stdout (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "unknown command '"'"'review-check'"'"'" "$W/err"'
 
 # ---------------------------------------------------------------------------------------------------------------------
 echo "== test-result"
@@ -448,23 +399,8 @@ check "test-result: a full green run survives later filtered and failed runs (3 
 check "test-result: summaries from the writer" \
     [ "$(jq -r '[.steps[].summary] | join(" | ")' <<<"$OUT")" = "tests 2, pass 2, fail 0 | Tests: 3 passed (5 assertions)" ]
 check "test-result: the writer's format is version 3" [ "$(jq -r .version <<<"$OUT")" = 3 ]
-# #52: the reviewer runs no tests; its review-r<k>.json gives the summary of the implementer's run from test-result
-# (the result file and its step summaries, not a run of its own) in `tests` — review-check takes it, and so does the
-# path of that file alone; a merge with such a review is checked in «merge: success» below (`review` writes a text).
-TR_SUMMARY="$(jq -r '"test-result \(.sha): \(.file) — " + ([.steps[].summary] | join(" | "))' <<<"$OUT")"
 TR_FILE="$(jq -r .file <<<"$OUT")"
-check "test-result: the summary names the result file of the run (#52)" [ -f "$TR_FILE" ]
-review "$W/r.json" approve "$B" '[]' "$(jq -nc --arg t "$TR_SUMMARY" '{tests: $t}')"
-rc "$W/r.json" "$B" "$N"; expect_rc "tests is the summary of test-result, not of the reviewer's run (#52)" 0 approve
-review "$W/r.json" changes "$B" "[{\"severity\":\"critical\",\"file\":null,\"line\":null,\"summary\":\"нет прогона тестов на $B\"}]" \
-    "$(jq -nc --arg t "test-result $B: exit 4 — нет прогона тестов на $B" '{tests: $t}')"
-rc "$W/r.json" "$B" "$N"; expect_rc "no full green run: a critical finding without file and line, changes (#52)" 0 changes
-# test-result failed twice for the reviewer: its «test-result error: …» is a valid file (the coordinator reads
-# test-result itself, then the reviewer replaces that summary in both files — SKILL step 4).
-review "$W/r.json" approve "$B" '[]' '{"tests": "test-result error: exit 1: [agent-queue] ERROR: cannot read the cache"}'
-rc "$W/r.json" "$B" "$N"; expect_rc "a summary «test-result error: …» is a valid file, its verdict as written (#52)" 0 approve
-review "$W/r.json" approve "$B" '[]' "$(jq -nc --arg t "$TR_FILE" '{tests: $t}')"
-rc "$W/r.json" "$B" "$N"; expect_rc "tests is the path of the result file from test-result (#52)" 0 approve
+check "test-result: the answer names the result file of the run (#52)" [ -f "$TR_FILE" ]
 # Version 1 called a run with a narrowed JS collection full: such a file does not count.
 mkdir -p "$RESULTS/$M0"
 jq -n --arg sha "$M0" '{version: 1, sha: $sha, filtered: false, clean: true, full: true, green: true, exit: 0,
@@ -580,7 +516,7 @@ echo '[]' >"$W/gh/issue-comments.json"
 # HTML is refused (R3-5).
 eval "$(sed -n "/^PLAN_JQ='/,/^'\$/p" "$KIT/lib/queue.sh")"
 # plan_body <acceptance...>: the body enqueue-plan writes for a task of MVP #5 with these criteria.
-plan_body() { jq -rn --args "$PLAN_JQ"'{key: "tpl", stage: 1, what: "Шаблон письма.", acceptance: $ARGS.positional} | task_body(5; []; null)' "$@"; }
+plan_body() { jq -rn --args "$PLAN_JQ"'{key: "tpl", stage: 1, what: "Шаблон письма.", acceptance: $ARGS.positional} | task_body(5; [])' "$@"; }
 plan_body 'Шаблон выводит `<!-- marker` буквально' 'Тест: письмо уходит' >"$W/gh/issue-body.md"
 self_check "$N"
 same '"Критерии приёмки" ["Шаблон выводит `<!-- marker` буквально","Тест: письмо уходит"]' "$(jq -c '.section, [.points[].text]' <<<"$OUT" 2>&1 | paste -sd ' ')" \
@@ -1575,12 +1511,8 @@ if [ -n "$OLDQ" ] && [ "$BASE" = master ]; then
         ready_world
         rm -rf "${RESULTS:?}"
         record_v2 "$B"
-        review "$W/review.json" approve "$B"
     }
     compare_world
-    same_answer "review-check approve" review-check "$W/review.json" "$B" "$N"
-    same_answer "review-check of another SHA" review-check "$W/review.json" "$M0" "$N"
-    same_answer "review-check without a file" review-check "$W/none.json" "$B" "$N"
     same_answer "test-result of a green run" test-result "$B"
     same_answer "test-result without runs" test-result "$M0"
     lock ""

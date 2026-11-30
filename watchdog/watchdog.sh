@@ -31,7 +31,7 @@
 #                      MVP — blocked for the owner's acceptance — notifies, and the text names accept)
 #   autopilot-driver-<E>   #E is open (blocked or not) and the driver's automation «<project>: автопилот» is missing or
 #                      disabled in `orca automations list` (read as `agent-queue doctor` reads it: the first automation
-#                      of that name, enabled only when Orca says so): nobody runs the driver — no summary, no split, no
+#                      of that name, enabled only when Orca says so): nobody runs the driver — no summary, no
 #                      acceptance; the text names `agent-queue init` or `orca automations edit <id> --enabled`. A listing
 #                      that was not read (Orca unreachable, its answer not ok or without a list) neither sets nor clears it
 # A project without an issue labelled agent:autopilot gets none of them. A marker of an #E that lost its label is cleared.
@@ -449,11 +449,11 @@ evaluate_driver() {
         enabled) signal "$key" no ;;
         missing)
             signal "$key" yes "MVP #$number: нет автоматизации драйвера" \
-                "У задачи «MVP» #$number «$title» стоит agent:autopilot, а автоматизации «$DRIVER_NAME» в orca automations list нет: драйвер автопилота никто не запускает — ни сводок, ни деления застрявших задач, ни приёмки. Создать: agent-queue init в основном чекауте $MAIN_CHECKOUT (он создаёт только недостающее); проверка — agent-queue doctor."
+                "У задачи «MVP» #$number «$title» стоит agent:autopilot, а автоматизации «$DRIVER_NAME» в orca automations list нет: драйвер автопилота никто не запускает — ни сводок, ни приёмки. Создать: agent-queue init в основном чекауте $MAIN_CHECKOUT (он создаёт только недостающее); проверка — agent-queue doctor."
             ;;
         disabled)
             signal "$key" yes "MVP #$number: автоматизация драйвера выключена" \
-                "У задачи «MVP» #$number «$title» стоит agent:autopilot, а автоматизация «$DRIVER_NAME» выключена: драйвер автопилота не запускается — ни сводок, ни деления застрявших задач, ни приёмки. Включить: orca automations edit ${DRIVER_ID:-<id>} --enabled --json (agent-queue init выключенную не включает); проверка — agent-queue doctor."
+                "У задачи «MVP» #$number «$title» стоит agent:autopilot, а автоматизация «$DRIVER_NAME» выключена: драйвер автопилота не запускается — ни сводок, ни приёмки. Включить: orca automations edit ${DRIVER_ID:-<id>} --enabled --json (agent-queue init выключенную не включает); проверка — agent-queue doctor."
             ;;
         *) signal "$key" unknown ;;
     esac
@@ -508,7 +508,7 @@ evaluate_autopilot() {
                 what="ни одной задачи в работе и ни одного мержа задачи MVP за последние сутки"
             fi
             signal "autopilot-stalled-$number" yes "MVP #$number: автопилот стоит" \
-                "У MVP #$number «$title» $what (закрытие задачи без мержа не в счёт). Проверьте: agent-queue list (held:, agent:split, agent:blocked, waits:), agent-queue autopilot limits $number, автоматизации очереди и драйвера."
+                "У MVP #$number «$title» $what (закрытие задачи без мержа не в счёт). Проверьте: agent-queue list (held:, agent:blocked, waits:), agent-queue autopilot limits $number, автоматизации очереди и драйвера."
         else
             signal "autopilot-stalled-$number" no
         fi

@@ -2,23 +2,23 @@
 # Check of the agent of a task under the autopilot (docs/autopilot.md, «Агент задачи под автопилотом») against a fake gh that
 # keeps the issues, comments and labels of the repository in files: `autopilot task` reads whether a task is under the
 # autopilot (a line «MVP: #E», #E an open MVP issue of the owner with agent:autopilot; removing the label turns it off at
-# once), its part line «Часть #N», its packages, the owner-only list of its MVP and the new attempts, and changes nothing;
+# once), its packages, the owner-only list of its MVP and the new attempts, and changes nothing — a part of a task
+# split before #55 (its line «Часть #N») like any task, with no field part_of;
 # `autopilot decide` posts the same decision «🤖 Решение по #N: …», its last line without a version of Fable, into the
 # decision log and the task, once each (one an earlier kit posted — every line the same but the last, the whole service
 # line with a numeric version of Fable — is the same; a quote of that line in the reasoning, another reasoning, kind or
-# MVP, and the reason of a split are compared exactly; an empty comment, one of blanks, one without a body and a single
-# line never stop the scan of decide or split);
-# `autopilot split` hands a task over to splitting (agent:split, created on first need, instead of agent:in-progress)
-# and refuses a part of a split task; `autopilot defer` releases a task and defers it for an hour; every one of them
-# refuses (exit 4, nothing written) a task that is not under the autopilot; claim and has-work never take a task with
-# agent:split or one whose last deferral of its author is still to come (an earlier or a stranger's does not count; the
-# last one also beyond the first 100 comments that `gh issue list` gives, read in full only for such an issue),
-# `list` shows the deferral, `owner` reports agent:split as blocked; an issue without the autopilot is claimed as
-# before; a gh failure is exit 1 (has-work 2), never «not under the autopilot», «refused» or «nothing to claim». The
+# MVP, and the reason of a block are compared exactly; an empty comment, one of blanks, one without a body and a single
+# line never stop the scan of decide or block); the kind review is gone (#55): exit 1;
+# `autopilot split`, `parts` and `divide` are gone (#55): exit 1 with the usage, nothing written, no label created;
+# `autopilot defer` releases a task and defers it for an hour; it and decide refuse (exit 4, nothing written) a task
+# that is not under the autopilot; claim and has-work never take a task whose last deferral of its author is still to
+# come (an earlier or a stranger's does not count; the last one also beyond the first 100 comments that `gh issue list`
+# gives, read in full only for such an issue), and no longer read the label agent:split; `list` shows the deferral; an
+# issue without the autopilot is claimed as before; a gh failure is exit 1 (has-work 2), never «not under the autopilot», «refused» or «nothing to claim». The
 # limits of an MVP (docs/autopilot.md, «Пределы и остановка»): a queue without a line «MVP: #E» makes the reads of
 # before and no REST read; a queued task of an MVP is held — claim does not take it (by number: exit 1 naming the
-# limit), has-work does not count it, list shows held:<limit> — while its tasks in progress reach in_progress (blocked,
-# split and closed ones do not count; a stale one is taken over all the same), its tasks claimed within 24 hours reach
+# limit), has-work does not count it, list shows held:<limit> — while its tasks in progress reach in_progress (blocked
+# and closed ones do not count; a stale one is taken over all the same), its tasks claimed within 24 hours reach
 # per_day (closed ones too, a claim after the 100th comment too; a takeover, a stranger's claim and a claim of another
 # issue do not count), or its limits block cannot be read (the rest of the queue goes on); the limits are read from #E
 # every time, #E once per command; two claims seconds apart count each other while the search index lags (REST under
@@ -26,8 +26,7 @@
 # limits <E>` prints the limits, counts, tasks, last close, last merge (of the pull request of a task into the base, page
 # by page while the pages are within the 24 hours; a close without a merge is none; read by it alone, never by has-work,
 # claim or list), reached and held, read only; `autopilot task` counts the new
-# attempts and the takeovers of the owner as returns with their history, and `autopilot split` refuses a task with two
-# returns; the lines of the autopilot in `doctor` (every open MVP issue, its label, limits and counts, a broken block,
+# attempts and the takeovers of the owner as returns with their history (the skill blocks a task with two); the lines of the autopilot in `doctor` (every open MVP issue, its label, limits and counts, a broken block,
 # a label agent, the driver's automation «shop: автопилот» — missing, disabled or with settings other than its template's
 # — only while one has the label, one «--» line without an open
 # MVP issue, «!!» for a failed read — also of the answer of `autopilot limits` or of the automations by the local jq);
@@ -206,7 +205,7 @@ MVP_BODY='<!-- agent-queue:mvp plan=0123456789abcdef -->
 <!-- agent-queue:limits -->
 - `in_progress`: 3 — задач MVP в работе одновременно
 - `per_day`: 20 — задач MVP, взятых в работу за сутки
-- `total`: 8 — всего задач MVP, с частями после деления и исправлениями после приёмки
+- `total`: 8 — всего задач MVP, с исправлениями после приёмки
 <!-- /agent-queue:limits -->'
 task_body() { # task_body <mvp> [extra line]
     printf '<!-- agent-queue:mvp-task mvp=%s key=auth stage=1 -->\nMVP: #%s\n%s\n## Что сделать\n\nВход владельца.\n\n## Пакеты\n\nЗадача ставит пакеты: `laravel/breeze`, `acme/forms.v2`. Другой пакет — только по решению Fable, записанному в журнал решений задачи «MVP» #%s (комментарий «🤖 Решение по #N»).\n\nЭтап 1 плана MVP #%s, ключ `auth`.\n' \
@@ -215,7 +214,7 @@ task_body() { # task_body <mvp> [extra line]
 
 # world: the repository of the checks, every issue the owner's unless named otherwise.
 #   #41  open MVP issue, agent:mvp + agent:autopilot          #42  its task, in progress
-#   #43  a queue issue without «MVP: #E»                       #44  a part of the split #40 of MVP #41
+#   #43  a queue issue without «MVP: #E»                       #44  a part of #40 of MVP #41, split before #55
 #   #45  task of #46, an MVP issue without agent:autopilot     #47  task of #48, a closed MVP issue with the label
 #   #49  a stranger's issue with agent:mvp + agent:autopilot   #50  task of #49
 #   #51  task whose line names #999, no issue                  #52  task with two lines «MVP: #E»
@@ -269,11 +268,12 @@ world
 run_aq autopilot task 42
 check "task of an open MVP issue with agent:autopilot: exit 0, one JSON object (exit $CODE, $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(jq -s length <<<"$OUT")" = 1 ]'
-same '{"issue":42,"mvp":41,"autopilot":true,"reason":null,"part_of":null,"attempts":0,"packages":["laravel/breeze","acme/forms.v2"],"packages_in_task":false,"owner_only":["Аккаунт платёжной системы и его ключи","Домен и почта"],"takeovers":0,"returns":0,"history":[]}' \
+same '{"issue":42,"mvp":41,"autopilot":true,"reason":null,"attempts":0,"packages":["laravel/breeze","acme/forms.v2"],"packages_in_task":false,"owner_only":["Аккаунт платёжной системы и его ключи","Домен и почта"],"takeovers":0,"returns":0,"history":[]}' \
     "$OUT" "the state: MVP #41, the packages of «Пакеты», the owner-only list of #41; packages_in_task false by default (shared); no returns"
 check "autopilot task changes nothing" [ -z "$(writes)" ]
 run_aq autopilot task 44
-same "true 40" "$(jq -r '"\(.autopilot) \(.part_of)"' <<<"$OUT")" "a part: under the autopilot, part_of the split issue"
+same '{"issue":44,"mvp":41,"autopilot":true,"reason":null,"attempts":0,"packages":["laravel/breeze","acme/forms.v2"],"packages_in_task":false,"owner_only":["Аккаунт платёжной системы и его ключи","Домен и почта"],"takeovers":0,"returns":0,"history":[]}' \
+    "$OUT" "a part of a task split before #55 (its line «Часть #40»): a task of the MVP like any other, no part_of (#55)"
 # not_under <issue> <reason part> <name>
 not_under() {
     # shellcheck disable=SC2034 # read by the eval in check
@@ -400,13 +400,13 @@ add_comment 41 owner "$(printf '🤖 Решение по #42: вопрос\n\n%s
 run_aq autopilot decide 42 question "$T/quote-current.md"
 same '0 {"issue":42,"mvp":41,"posted":[42],"present":[41]}|1' "$CODE $OUT|$(comments_of 41)" \
     "the reasoning quotes the line in the new format, the earlier kit's last line has the version: the same, not posted twice"
-# Only a decision is matched so: any other comment, a split's reason here, is compared exactly as before.
+# Only a decision is matched so: any other comment, the reason of a block here, is compared exactly as before.
 world
-printf 'Причина: ревью не сошлось.\n%s\n' "$quote" >"$T/reason-5.1.md"
-printf 'Причина: ревью не сошлось.\n%s\n' "${quote/5.1/5.2}" >"$T/reason-5.2.md"
-run_aq autopilot split 42 "$T/reason-5.1.md"
-run_aq autopilot split 42 "$T/reason-5.2.md"
-check "a split's reason that differs only in a quoted version of Fable is another reason: posted again (exit $CODE)" \
+printf 'Причина: тесты не прошли.\n%s\n' "$quote" >"$T/reason-5.1.md"
+printf 'Причина: тесты не прошли.\n%s\n' "${quote/5.1/5.2}" >"$T/reason-5.2.md"
+run_aq autopilot block 42 "$T/reason-5.1.md"
+run_aq autopilot block 42 "$T/reason-5.2.md"
+check "a block's reason that differs only in a quoted version of Fable is another reason: posted again (exit $CODE)" \
     eval '[ "$CODE" = 0 ] && [ "$(comments_of 42)" = 2 ] && contains "$(last_comment 42)" "Fable 5.2 (effort max)"'
 # Comments of the owner that are no decision and no text: an empty one, one of blanks only (CRLF), one without a body
 # (GitHub's REST schema allows it), a single line. Before a matching decision they never stop the scan: decide answers
@@ -437,18 +437,23 @@ same '0 {"issue":42,"mvp":41,"posted":[],"present":[41,42]}|5|5' "$CODE $OUT|$(c
     "… and decide again: present in both, nothing written"
 world
 odd_comments 42
-run_aq autopilot split 42 "$T/reason-5.1.md"
-run_aq autopilot split 42 "$T/reason-5.1.md"
-check "split over those comments in the task: exit 0, its reason posted once (exit $CODE)" \
-    eval '[ "$CODE" = 0 ] && [ "$(comments_of 42)" = 5 ] && [ "$(labels_of 42)" = agent,agent:split ]'
+run_aq autopilot block 42 "$T/reason-5.1.md"
+run_aq autopilot block 42 "$T/reason-5.1.md"
+check "block over those comments in the task: exit 0, its reason posted once (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(comments_of 42)" = 5 ] && [ "$(labels_of 42)" = agent,agent:blocked ]'
 world
 : >"$FAKE/calls"
 run_aq autopilot decide 43 question "$T/decision.md"
 check "decide for a task without the autopilot: exit 4, nothing written (exit $CODE)" \
     eval '[ "$CODE" = 4 ] && [ -z "$OUT" ] && [ -z "$(writes)" ] && contains "$ERR" "REFUSED"'
 set_labels 41 agent:mvp
-run_aq autopilot decide 42 review "$T/decision.md"
+run_aq autopilot decide 42 question "$T/decision.md"
 check "decide after the label was removed: exit 4, nothing written" eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ]'
+world
+: >"$FAKE/calls"
+run_aq autopilot decide 42 review "$T/decision.md"
+check "decide of the kind review (the review of a coordinator before rule v10, #55 removed it): exit 1 with the usage, nothing written (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ] && contains "$ERR" "usage: agent-queue autopilot decide <issue> <question|package> <body-file|->"'
 world
 grep -v Обоснование "$T/decision.md" >"$T/half.md"
 run_aq autopilot decide 42 package "$T/half.md"
@@ -459,34 +464,18 @@ same 1 "$CODE" "an unknown kind: exit 1"
 run_aq autopilot decide 42 package "$T/missing.md"
 same 1 "$CODE" "a missing body file: exit 1"
 
-echo "# autopilot split: agent:split instead of agent:in-progress; a part is never split again"
+echo "# autopilot split, parts and divide are gone (#55): exit 1 with the usage, nothing written, no label"
 world
-printf 'Причина: ревью не сошлось после разбора Fable и раундов 4–6.\n' >"$T/reason.md"
-: >"$FAKE/calls"
-run_aq autopilot split 42 "$T/reason.md"
-same '0 {"issue":42,"mvp":41}' "$CODE $OUT" "split: exit 0 and JSON"
-check "split: the label agent:split created on first need" grep -qx agent:split "$FAKE/labels"
-same "agent,agent:split" "$(labels_of 42)" "split: agent:split instead of agent:in-progress"
-check "split: the comment starts with «🤖 Отдано на деление» and holds the reason" \
-    eval '[[ "$(last_comment 42)" == "🤖 Отдано на деление (метка \`agent:split\`): задачу разделит драйвер автопилота MVP #41."* ]] && contains "$(last_comment 42)" "Причина: ревью не сошлось"'
-run_aq owner 42
-same "true true false" "$(jq -r '"\(.blocked) \(.split) \(.in_progress)"' <<<"$OUT")" "owner: agent:split reads as blocked, split true"
-world
-: >"$FAKE/calls"
-run_aq autopilot split 44 "$T/reason.md"
-check "split of a part (Часть #40): exit 4, nothing written, says so" \
-    eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ] && contains "$ERR" "is a part of the split issue #40"'
-run_aq autopilot split 43 "$T/reason.md"
-check "split of a task without the autopilot: exit 4, nothing written" eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ]'
-printf '^issue edit 42' >"$FAKE/fail"
-run_aq autopilot split 42 "$T/reason.md"
-check "gh fails setting the label: exit 1, not 4" eval '[ "$CODE" = 1 ] && [ -z "$OUT" ]'
-rm -f "$FAKE/fail"
-run_aq autopilot split 42 "$T/reason.md"
-same "0 1 agent,agent:split" "$CODE $(comments_of 42) $(labels_of 42)" "the same split again: the comment once, the label set"
-printf ' \n' >"$T/empty.md"
-run_aq autopilot split 42 "$T/empty.md"
-same 1 "$CODE" "an empty reason: exit 1"
+printf 'Причина: задача слишком большая.\n' >"$T/reason.md"
+for args in "split 42 $T/reason.md" "parts 42 $T/reason.md" "divide 42"; do
+    : >"$FAKE/calls"
+    # shellcheck disable=SC2086 # the arguments are split on purpose
+    run_aq autopilot $args
+    check "autopilot ${args%% *}: exit 1, the usage of autopilot names no ${args%% *}, nothing written (exit $CODE)" \
+        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ] && contains "$ERR" "usage: agent-queue autopilot task" && not contains "$ERR" "${args%% *} <issue>"'
+done
+same "agent,agent:in-progress" "$(labels_of 42)" "… the task keeps its labels"
+check "… and no label agent:split is created" not grep -qx agent:split "$FAKE/labels"
 
 echo "# autopilot defer: release and «🤖 Отложено до <time>» an hour ahead"
 world
@@ -514,7 +503,7 @@ done
 run_aq autopilot defer 43
 check "defer of a task without the autopilot: exit 4, nothing written" eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ]'
 
-echo "# claim and has-work: agent:split and a deferral still to come are not taken"
+echo "# claim and has-work: a deferral still to come is not taken; the label agent:split is read no more (#55)"
 # has_work <code> <name>
 has_work() {
     local status=0
@@ -529,13 +518,9 @@ same "0 43" "$CODE $(jq -r .number <<<"$OUT")" "an issue without the autopilot i
 world
 only_open 42
 set_labels 42 agent,agent:split
-has_work 1 "only a task with agent:split: no work"
-run_aq claim orca:term_a
-same 3 "$CODE" "claim: a task with agent:split is not taken (queue empty)"
+has_work 0 "a queued task with the label agent:split of a kit before #55: work like any (no task has it after bin/activate)"
 run_aq claim orca:term_a 42
-check "claim 42 with agent:split: exit 1, says why" eval '[ "$CODE" = 1 ] && contains "$ERR" "not handed over to splitting (agent:split)"'
-run_aq list
-check "list shows agent:split" contains "$OUT" $'#42\tagent,agent:split'
+same "0 42" "$CODE $(jq -r .number <<<"$OUT")" "claim 42 with agent:split: taken like any queued task"
 world
 only_open 42
 set_labels 42 agent
@@ -711,8 +696,6 @@ set_limits 2 20 8
 set_labels 61 agent,agent:blocked
 set_labels 62 agent
 has_work 0 "a blocked task is not in progress: one of two, work"
-set_labels 61 agent,agent:split
-has_work 0 "a task handed over to splitting is not in progress either"
 set_field 61 '.state = "CLOSED"'
 has_work 0 "nor is a closed one"
 set_labels 61 agent,agent:in-progress
@@ -926,7 +909,7 @@ check "jq fails over the pull requests: exit 1, nothing on stdout (exit $CODE)" 
 rm -f "$FAKE/pulls.json"
 
 
-echo "# looping: new attempts and takeovers are returns; a task started anew twice is not split"
+echo "# looping: new attempts and takeovers are returns, with their history (the skill blocks a task started anew twice)"
 world
 add_comment 42 owner '🤖 Новая попытка (orca:term_a): конфликт ребейза в app/Order.php исполнитель не разрешил — задача делается заново от свежего origin/master.'
 add_comment 42 owner '🤖 Отложено до 2026-01-01T00:00:00Z: кончились лимиты агентов.'
@@ -936,9 +919,6 @@ add_comment 42 stranger '🤖 Предыдущий координатор мол
 run_aq autopilot task 42
 same "1 0 1" "$(jq -r '"\(.attempts) \(.takeovers) \(.returns)"' <<<"$OUT")" \
     "a new attempt is a return; a deferral, a claim after it, a confirmation and a stranger's takeover are not"
-: >"$FAKE/calls"
-run_aq autopilot split 42 "$T/reason.md"
-same "0 agent,agent:split" "$CODE $(labels_of 42)" "one return: split as before"
 world
 add_comment 42 owner '🤖 Новая попытка (orca:term_a): конфликт ребейза в app/Order.php исполнитель не разрешил — задача делается заново от свежего origin/master.'
 add_comment 42 owner '🤖 Предыдущий координатор молчал больше 3 ч — задачу забрал orca:term_c и продолжает с ветки `agent/issue-42`.'
@@ -948,10 +928,6 @@ same '[["attempt","orca:term_a"],["takeover","orca:term_c"]]' "$(jq -c '[.histor
     "history: each return with its kind and coordinator, oldest first"
 check "history: the time and the first line of each comment" \
     eval '[ "$(jq -r ".history[1].text" <<<"$OUT")" = "🤖 Предыдущий координатор молчал больше 3 ч — задачу забрал orca:term_c и продолжает с ветки \`agent/issue-42\`." ] && [[ "$(jq -r ".history[0].at" <<<"$OUT")" =~ ^[0-9]{4}-.*Z$ ]]'
-: >"$FAKE/calls"
-run_aq autopilot split 42 "$T/reason.md"
-check "split of a task started anew twice: exit 4, nothing written, says so (exit $CODE)" \
-    eval '[ "$CODE" = 4 ] && [ -z "$OUT" ] && [ -z "$(writes)" ] && contains "$ERR" "was started anew 2 times (new attempts: 1, takeovers: 1)"'
 run_aq autopilot decide 42 question "$T/decision.md"
 same 0 "$CODE" "decide stays as it is for such a task"
 

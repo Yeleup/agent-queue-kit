@@ -1,6 +1,6 @@
 # Autopilot of an MVP (the agent of a task)
 
-A task of an MVP plan has the line `MVP: #E` in its body; #E is the project's «MVP» issue. While #E is open and has the label `agent:autopilot`, the owner has handed the MVP to the autopilot: where SKILL step 9 would block the task, you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — where the table below says so; the rest is blocked for the owner as in SKILL.md. There is no code review under the autopilot either, and no task is handed over to splitting any more. Everything else in SKILL.md stays as it is. The whole autopilot: `docs/autopilot.md` of agent-queue-kit.
+A task of an MVP plan has the line `MVP: #E` in its body; #E is the project's «MVP» issue. While #E is open and has the label `agent:autopilot`, the owner has handed the MVP to the autopilot: where SKILL step 9 would block the task, you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — where the table below says so; the rest is blocked for the owner as in SKILL.md. There is no code review under the autopilot either, and no task is handed over to splitting any more: a task with the line `Часть #N` — a part of a task a kit version before #55 split — is a task of the MVP like any other, the line only text. Everything else in SKILL.md stays as it is. The whole autopilot: `docs/autopilot.md` of agent-queue-kit.
 
 ## Is the task under the autopilot?
 
@@ -8,13 +8,12 @@ A task of an MVP plan has the line `MVP: #E` in its body; #E is the project's «
 Q="$HOME/.local/bin/agent-queue"; (cd -- "<M>" && "$Q" autopilot task <N>)
 ```
 
-It prints `{issue, mvp, autopilot, reason, part_of, attempts, packages, packages_in_task, owner_only, takeovers, returns, history}` and changes nothing:
+It prints `{issue, mvp, autopilot, reason, attempts, packages, packages_in_task, owner_only, takeovers, returns, history}` and changes nothing:
 
 | Field | Meaning |
 |---|---|
 | `autopilot` | true: the task is under the autopilot now; false: normal mode, `reason` says why |
 | `mvp` | `<E>`, the MVP issue named by the line `MVP: #E` (null without one) |
-| `part_of` | `<P>` when the task is a part of a task split before rule v10 (its line `Часть #P`), otherwise null: such a part goes as any task of the MVP |
 | `attempts` | how many new attempts the task had (comments «🤖 Новая попытка» of the owner) |
 | `packages` | the packages the task's section «Пакеты» names |
 | `packages_in_task` | a package may be installed in the task: the task is under the autopilot and the project's worktrees install their own dependencies (`worktree_dependencies: own` in the config) |
@@ -96,10 +95,6 @@ You cannot resolve a rebase conflict (step 4's rebase onto the recorder, step 6.
 
 1. Release the merge lock if you hold it. Commit and push your last work if you still can. Keep your worktree — do not remove it: the next task agent's takeover (SKILL step 1b) salvages what was not pushed.
 2. Last, after the ownership check: `(cd -- "<M>" && "$Q" autopilot defer <N>)`. It posts «🤖 Отложено до <UTC time>» (an hour ahead) and drops `agent:in-progress`; until then `claim` and `has-work` leave the task, so the automation does not start agents for it in vain. Exit 4 (the autopilot was switched off) → block as written. End: after `defer` you act on the task no more.
-
-## A division started before rule v10
-
-A task the coordinator of an earlier kit version handed over to splitting has the label `agent:split`; its division is the driver's ([autopilot-driver.md](autopilot-driver.md)), which finishes it as before: it salvages the work of the worktrees, has Fable split the task into 2–3 parts (new tasks of the MVP with the line `Часть #<N>`), makes the tasks that waited for #N wait for the parts, closes the draft PR unmerged and the task, and removes its worktrees. You never take such a task (`claim` and `has-work` leave it) and never hand a task over to splitting: there is no such step any more. The parts are tasks of the MVP like any other.
 
 ## Blocking under the autopilot
 

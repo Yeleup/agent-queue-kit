@@ -1391,11 +1391,11 @@ check "references/autopilot.md names the reason of the block" [ -n "$BLOCK_REASO
 printf '🤖 Пункт самопроверки не выполнен на %s: «Тест: пустое имя — ошибка под полем» — ошибки под полем нет: форма её не показывает. Как показывать ошибку пустого имени? %s.\n\nОтветьте в комментарии и снимите метку `agent:blocked` — задача вернётся в очередь.\n' \
     "$SHA11" "$BLOCK_REASON" | q block 11 - >/dev/null 2>&1
 own_rm "$W11" "$SA" "$KEY"
-same "agent,agent:blocked" "$(labels_of 11)" "… the task blocked for the owner: agent:blocked, not in progress, no agent:split"
+same "agent,agent:blocked" "$(labels_of 11)" "… the task blocked for the owner: agent:blocked, not in progress"
 check "… with the question to the owner and the reason of the autopilot" \
     eval 'last_comment 11 | grep -qF "Как показывать ошибку пустого имени?" && last_comment 11 | grep -qF "Автопилот: пункт самопроверки не выполнен — решает владелец"'
-check "… no decision of Fable in the task or in the MVP's log, no hand-over to splitting" \
-    eval '! { jq -r ".[] | select(.number == 10 or .number == 11) | .comments[].body" "$GH_STATE/issues.json" | grep -qE "^🤖 (Решение по|Отдано на деление)"; } && not grep -q "agent:split" "$GH_STATE/calls.log"'
+check "… no decision of Fable in the task or in the MVP's log" \
+    eval '! { jq -r ".[] | select(.number == 10 or .number == 11) | .comments[].body" "$GH_STATE/issues.json" | grep -qE "^🤖 Решение по"; }'
 printf '## Зачем\n\nФорма.\n\nCloses #11\n' >"$T/pr-11.md"
 gh pr create --repo acme/shop --draft --base master --head agent/issue-11 --title "Форма имени" --body-file "$T/pr-11.md" >/dev/null
 q merge-lock acquire "orca:$H11" 2>/dev/null

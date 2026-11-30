@@ -945,12 +945,13 @@ check "references/autopilot.md exists" [ -f "$AUTOPILOT" ]
 for want in '**Autopilot first.** When the issue body has a line `MVP: #E`, run `(cd -- "<M>" && "$Q" autopilot task <N>)` right before blocking' \
     'The one exception: under the autopilot you ask the strongest Claude model with effort `max` yourself — currently Fable, the Agent tool with `model: fable`; a name without a version means the latest Fable model' \
     '(or «Стоит метка `<label>` — …» with the label the issue has, `gh issue view <N> --repo <repo> --json labels`)' \
-    '`blocked` true (a label that holds the task for someone else: `agent:blocked`, or `agent:split` of a division an earlier kit version started)'; do
+    '`blocked` true (the label `agent:blocked`: the task waits for the owner)'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
+check "SKILL.md no longer names the label agent:split (#55)" not grep -qF 'agent:split' "$SKILL"
 for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model.' \
     'you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — where the table below says so' \
-    'There is no code review under the autopilot either, and no task is handed over to splitting any more.' \
+    'There is no code review under the autopilot either, and no task is handed over to splitting any more: a task with the line `Часть #N` — a part of a task a kit version before #55 split — is a task of the MVP like any other, the line only text.' \
     'The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models or effort configured in Orca».' \
     'Only you, the agent of the task, ask Fable.' 'Fable answers the question and changes nothing: it is a helper you ask, not a second agent of the task.' \
     '«Fable не отвечал: <причина>»' 'Run it right before every decision below, never from an earlier answer' \
@@ -964,11 +965,11 @@ for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent
     '| 3 failed attempts of the same step of the work (the tests that do not pass, the same check that keeps failing) | block |' \
     '| a rebase conflict you cannot resolve (steps 4 and 6) | `returns` ≥ 2 → block (looping); `attempts` 0 → a new attempt from a fresh `origin/<base>`; otherwise → block |' \
     '`packages_in_task` true: a package in `packages` is installed in the task; another one — Fable decides (`package`). `packages_in_task` false → block' \
-    'You never take such a task (`claim` and `has-work` leave it) and never hand a task over to splitting: there is no such step any more.' \
     'A deferral for exhausted agent limits stays as it is: it is no failure of the task.'; do
     check "references/autopilot.md says «$want»" grep -qF -- "$want" "$AUTOPILOT"
 done
-for gone in '## Review after round 3' 'autopilot split' 'rounds 4–6' 'hand over to splitting —' '| split |' 'Handing over to splitting'; do
+for gone in '## Review after round 3' 'autopilot split' 'rounds 4–6' 'hand over to splitting —' '| split |' 'Handing over to splitting' \
+    '## A division started before rule v10' 'agent:split' 'part_of'; do
     check "references/autopilot.md no longer says «$gone»: no review rounds, no new hand-over to splitting" not grep -qF -- "$gone" "$AUTOPILOT"
 done
 # The takeover comment the agent's claim writes is the one `autopilot task` counts as a return.
@@ -991,10 +992,10 @@ stale="$(grep -rnF -e '«Координатор под автопилотом»'
 check "no text sends to «Координатор под автопилотом» or calls the agent a coordinator under the autopilot${stale:+: $(head -n 1 <<<"$stale")}" [ -z "$stale" ]
 AP_HELP="$(bash "$AQ" autopilot --help)"
 for want in "Команды агента задачи под автопилотом MVP (docs/autopilot.md кита, «Агент задачи под автопилотом»)" \
-    "Агент задачи (правило v10 — один агент: task, decide question|package, defer; decide … review и split —" \
-    "  split     (прежняя версия навыка) отдать задачу на деление"; do
+    "Агент задачи (правило v10 — один агент; ревью кода и деления задач нет):"; do
     check "the help of autopilot says «$want»" contains "$AP_HELP" "$want"
 done
+check "the help of autopilot names no subcommand split any more (#55)" not contains "$AP_HELP" "  split     "
 check "SKILL.md reads no field split of owner (task #55 removes it)" not grep -qF 'when `split` is true' "$SKILL"
 
 echo "# the driver of the autopilot: its reference, its automation, the commands it names"
@@ -1002,7 +1003,6 @@ DRIVER="$KIT_ROOT/skill/agent-queue/references/autopilot-driver.md"
 check "references/autopilot-driver.md exists" [ -f "$DRIVER" ]
 check "SKILL.md sends the driver to its reference, not to the coordinator's procedure" \
     grep -qF 'does not follow this procedure: it follows [references/autopilot-driver.md](references/autopilot-driver.md)' "$SKILL"
-check "the coordinator's reference says what the driver does after the hand-over" grep -qF '[autopilot-driver.md](autopilot-driver.md)' "$AUTOPILOT"
 TEMPLATE="$KIT_ROOT/templates/orca-autopilot.txt"
 # shellcheck disable=SC2088 # the prompt names the path as text, for the session that reads it
 check "the automation template names the driver's reference in its prompt" grep -qF '~/.claude/skills/agent-queue/references/autopilot-driver.md' "$TEMPLATE"
@@ -1021,20 +1021,21 @@ for sub in "${named[@]}"; do
 done
 no_repo="$(grep -hoE '^gh (issue|pr) [a-z]+.*' "$DRIVER" | grep -v -- '--repo' || true)"
 check "every gh issue / gh pr call of the driver names the repository${no_repo:+: $(head -n 1 <<<"$no_repo")}" [ -z "$no_repo" ]
-for want in 'Only you ask the strongest Claude model with effort `max` — currently Fable.' \
-    'Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model' \
-    '"$Q" autopilot lease acquire <me> <E>' '"$Q" autopilot lease release <me> <E>' 'exit 2 means another driver holds a fresh lease — stop at once' \
-    'right before and right after every long call — Fable above all' 'Without `agent:autopilot` the driver splits and enqueues nothing' \
-    '"$Q" salvage <N>' '"$Q" autopilot divide <N>' '"$Q" autopilot parts <N>' 'Fable не отвечал: <причина>' \
-    'A malformed plan never blocks the MVP and is never retried a third time' 'orca worktree rm --worktree path:<path> --run-hooks --json' \
-    '#N is a part of the split task #P and is never split again' '"$Q" autopilot block <E> -' \
-    'You never write, commit, push or merge code' \
-    '`"$Q" autopilot divide <N>` first, never Fable' 'and never ask Fable for it' 'Exit 4 → as exit 4 of c' \
-    '`autopilot` false or `blocked` true → stop here and change nothing more'; do
+for want in '"$Q" autopilot lease acquire <me> <E>' '"$Q" autopilot lease release <me> <E>' 'exit 2 means another driver holds a fresh lease — stop at once' \
+    'right before and right after every long call — the full tests and Codex of the acceptance above all' 'Without `agent:autopilot` the driver enqueues nothing.' \
+    '"$Q" autopilot block <E> -' 'You never write, commit, push or merge code' \
+    '`autopilot` false or `blocked` true → stop here and change nothing more' \
+    'Steps are `сводка` and `приёмка <n>`' \
+    'A start mark of another step — `деление #<N>`, the split of a task a kit version before #55 ran — is no step of yours: `autopilot state` never lists it in `unfinished` or `work`, and you never end it.'; do
     check "the driver's reference says «$want»" grep -qF -- "$want" "$DRIVER"
 done
-check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks, the split and the summary" \
-    eval 'not grep -qF "Заполнит задача 6" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Аренда" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Отметки шагов" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Деление" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Сводка" "$KIT_ROOT/docs/autopilot.md"'
+# #55: the driver splits nothing any more — no split step, no Fable, no salvage or removal of the worktrees of a task.
+for gone in '## Split' '### Asking Fable' 'model: fable' '"$Q" autopilot divide' '"$Q" autopilot parts' '"$Q" salvage' 'agent:split' \
+    'Часть #' '`деление #<N>`, `сводка`'; do
+    check "the driver's reference no longer says «$gone» (#55)" not grep -qF -- "$gone" "$DRIVER"
+done
+check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks and the summary — no section of the split (#55)" \
+    eval 'not grep -qF "Заполнит задача 6" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Аренда" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Отметки шагов" "$KIT_ROOT/docs/autopilot.md" && not grep -qx "### Деление" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Сводка" "$KIT_ROOT/docs/autopilot.md"'
 check "README: the seven tasks of the autopilot are ready, the sixth is the driver, the seventh the acceptance" \
     eval 'grep -qF "готовы все семь" "$KIT_ROOT/README.md" && grep -qF "Шестая — драйвер" "$KIT_ROOT/README.md" && grep -qF "Седьмая — приёмка" "$KIT_ROOT/README.md"'
 echo "# the acceptance in the driver's reference and in docs/autopilot.md"

@@ -10,18 +10,15 @@
 #                                     put an MVP plan (a JSON file, docs/autopilot.md) into the queue: the «MVP» issue
 #                                     (label agent:mvp, with --autopilot also agent:autopilot, never `agent`; with --mvp
 #                                     the open MVP issue #E instead), the plan's tasks in dependency order (queue issues
-#                                     with «MVP: #E»; with the plan's part_of <N>, --mvp only, also «Часть #<N>»: the
-#                                     parts of the split task #N of #E), every task in the MVP's checklist; print JSON
+#                                     with «MVP: #E»), every task in the MVP's checklist; print JSON
 #                                     {mvp, mvp_created, autopilot, tasks, created, existing}; exit 4 when the plan or #E
 #                                     is refused (nothing created, reasons on stderr) — also when #E has agent:autopilot
 #                                     and the plan's keys new to #E would take it over the limit total of #E; with
-#                                     --driver (the driver of the autopilot: `autopilot divide`, `autopilot acceptance …
-#                                     fixes`) exit 5 when — read under
-#                                     its lock before anything is created, and again right before each of its writes —
-#                                     #E is not under the autopilot or has agent:blocked, or the part_of #N is not open
-#                                     with agent:split and without agent:blocked: nothing more is created or changed,
-#                                     the parts created before stay; after exit 5 or any other failure (exit 1) the same
-#                                     command creates only what is missing
+#                                     --driver (the driver of the autopilot: `autopilot acceptance … fixes`) exit 5 when
+#                                     — read under its lock before anything is created, and again right before each of
+#                                     its writes — #E is not under the autopilot or has agent:blocked: nothing more is
+#                                     created or changed, the tasks created before stay; after exit 5 or any other
+#                                     failure (exit 1) the same command creates only what is missing
 #   list                              show open queue issues with their state and open dependencies (waits:#N), a
 #                                     deferral (deferred:<time>) and a hold by the limits of an MVP (held:<limit>)
 #   has-work                          exit 0 if an issue can be claimed or an update of the main checkout was left
@@ -31,13 +28,13 @@
 #                                     exit 3 when the queue is empty; a task held by the limits of its MVP is not taken,
 #                                     nor one whose task agent is being launched (an open attempt of starter, below)
 #   owner <issue> [wait-seconds]      who leads the issue according to its thread, print JSON
-#                                     {owner,pending,previous,blocked,split,in_progress,events}; while `pending`
+#                                     {owner,pending,previous,blocked,in_progress,events}; while `pending`
 #                                     (a newer claim not yet confirmed or cancelled) wait up to wait-seconds; `blocked`
-#                                     is true for agent:blocked and for agent:split (`split`: only agent:split)
+#                                     is true for agent:blocked
 #   confirm <owner> <issue> <starter> <worktree name> <instance>
 #                                     the task agent <owner> takes the task over from the starting session <starter>
 #                                     (SKILL.md step 1b): under the lock of claim, only while <starter> leads it (newest
-#                                     ownership event, not pending, agent:in-progress, no agent:blocked or agent:split)
+#                                     ownership event, not pending, agent:in-progress, no agent:blocked)
 #                                     and only for the launch <starter> recorded for an attempt of its present claim
 #                                     (starter … attempt and launched: this agent, worktree and Orca instance; waited for
 #                                     up to AGENT_QUEUE_CONFIRM_WAIT_SECONDS, 300), the comment «🤖 Перехват подтверждён
@@ -78,12 +75,7 @@
 #   merge-lock acquire <owner> [wait-seconds]   take (or refresh) the repository-wide merge lock;
 #                                               exit 2 if someone else holds it after waiting (default 540 s)
 #   merge-lock release <owner>                  release it
-#   review-check <file> <expected SHA> [issue]  check a reviewer's review.json (the format of the skill before rule v10,
-#                                     unused since; task #55 removes it; rules: REVIEW_JQ)
-#                                     and print its verdict: `approve`, `changes` or `head-mismatch <HEAD SHA>`;
-#                                     exit 3 when the file does not exist, 4 when it fails a check (reason on stderr);
-#                                     a file that cannot be read, or a failing jq, is an error (exit 1)
-#   test-result <SHA>                 print the latest full green run of the full test command for the commit as JSON
+#   test-result <SHA>                print the latest full green run of the full test command for the commit as JSON
 #                                     (the result file plus `file`); exit 4 when there is none (the runs found on stderr)
 #   self-check <issue> [<file>]       without a file: the points of the task now as the skeleton of a self-check file
 #                                     (JSON {issue, sha, section, points, picture}, SELF_CHECK_JQ); exit 4 when the task
@@ -98,17 +90,12 @@
 #                                     print JSON (see cmd_merge); exit 4 when a check refuses (nothing merged), 5 when
 #                                     the PR is MERGED but not as the tested SHA into <base> (branch and issue kept)
 #   autopilot task <issue>            whether the issue is under the autopilot (docs/autopilot.md, «Агент задачи под
-#                                     автопилотом»): JSON {issue, mvp, autopilot, reason, part_of, attempts, packages,
+#                                     автопилотом»): JSON {issue, mvp, autopilot, reason, attempts, packages,
 #                                     packages_in_task, owner_only, takeovers, returns, history}; changes nothing
-#   autopilot decide <issue> <question|package|review> <body-file|->
+#   autopilot decide <issue> <question|package> <body-file|->
 #                                     a decision of Fable: the comment «🤖 Решение по #<issue>: <kind>» with the body
 #                                     in the decision log (the MVP issue) and in the issue, each once; JSON {issue, mvp,
 #                                     posted, present}; exit 4 when the issue is not under the autopilot (nothing posted)
-#   autopilot split <issue> <reason-file|->
-#                                     hand the issue over to splitting: comment «🤖 Отдано на деление …» with the
-#                                     reason + label agent:split instead of agent:in-progress; JSON {issue, mvp}; exit 4
-#                                     when the issue is not under the autopilot, is a part of a split one or was started
-#                                     anew twice (returns ≥ 2) — unchanged
 #   autopilot defer <issue> [minutes]
 #                                     defer the issue: comment «🤖 Отложено до <UTC time>» (in 60 minutes by default)
 #                                     and drop agent:in-progress; JSON {issue, mvp, until}; exit 4 when the issue is
@@ -118,9 +105,9 @@
 #                                     counts, tasks_in_progress, tasks_taken, last_closed, last_merged, reached, held}
 #                                     (docs/autopilot.md, «Пределы и остановка»); changes nothing
 #
-# The commands of the driver of the autopilot — autopilot has-work, state, lease, step, parts, divide, summary, block and
-# automation — and of the acceptance of an MVP — autopilot worktree, acceptance, accept and resume — are in
-# lib/autopilot.sh, which this script sources; its header describes them.
+# The commands of the driver of the autopilot — autopilot has-work, state, lease, step, summary, block and automation —
+# and of the acceptance of an MVP — autopilot worktree, acceptance, accept and resume — are in lib/autopilot.sh, which
+# this script sources; its header describes them.
 #
 # `agent-queue <command> -h|--help` (an argument equal to -h or --help, in any position) never reaches this script:
 # bin/agent-queue prints the command's help from lib/help.sh, which starts with the synopsis above word for word
@@ -138,11 +125,10 @@
 # An issue whose body has a line "Зависит от #N" (or "Depends on #N"; several numbers allowed, Markdown
 # list, checkbox, quote and emphasis marks are ignored) is not claimable while any of those issues is open.
 #
-# Only the autopilot of an MVP writes these two, but claim and has-work read them for every issue: an issue with the
-# label agent:split (handed over to splitting, `autopilot split`) is never claimable, like one with agent:blocked; an
-# issue is deferred — not claimable — while the LAST comment of its author that starts with «🤖 Отложено до <time>»
-# (`autopilot defer`; <time> in UTC as YYYY-MM-DDTHH:MM:SSZ) names a time still to come — the last of the whole thread,
-# also beyond the first 100 comments that `gh issue list` gives (with_full_deferrals).
+# Only the autopilot of an MVP writes it, but claim and has-work read it for every issue: an issue is deferred — not
+# claimable — while the LAST comment of its author that starts with «🤖 Отложено до <time>» (`autopilot defer`; <time>
+# in UTC as YYYY-MM-DDTHH:MM:SSZ) names a time still to come — the last of the whole thread, also beyond the first 100
+# comments that `gh issue list` gives (with_full_deferrals).
 #
 # A queued task under the autopilot of an MVP (one line «MVP: #E», #E with agent:mvp and agent:autopilot) is held —
 # not claimable — while #E holds its new tasks: its limit in_progress or per_day is reached, or its limits block cannot
@@ -160,8 +146,6 @@ shopt -s inherit_errexit
 LABEL_QUEUED=agent
 LABEL_ACTIVE=agent:in-progress
 LABEL_BLOCKED=agent:blocked
-# Set by the autopilot only (autopilot split), created on first need.
-LABEL_SPLIT=agent:split
 STALE_HOURS="${AGENT_QUEUE_STALE_HOURS:-3}"
 MERGE_LOCK_STALE_MINUTES="${AGENT_QUEUE_MERGE_LOCK_STALE_MINUTES:-60}"
 # How long merge waits for `Closes #N` to close the issue before it closes it itself.
@@ -188,7 +172,7 @@ has_work_failed() {
     log "ERROR: has-work could not read the queue (exit $status)." || :
     exit 2
 }
-# Exit codes of review-check, test-result, self-check, merge and enqueue-plan are answers. answer exits with one; the EXIT trap turns
+# Exit codes of test-result, self-check, merge and enqueue-plan are answers. answer exits with one; the EXIT trap turns
 # any other failure (gh, git or jq failed, whatever its code) into 1, so that an error never reads as «no file» or
 # «refused».
 ANSWER_CODE=""
@@ -263,22 +247,20 @@ require_issue_number() {
 #   mvp_refs   the numbers of the lines «MVP: #<E>» (a task of the MVP issue #E, enqueue-plan writes it)
 #   mvp_ref    the one MVP of a body (.body of an issue): its number when the body has exactly one such line, else null —
 #              the task is under the autopilot of #E only then (`autopilot task`), and only then do its MVP's limits hold
-#   part_refs  the numbers of the lines «Часть #<N>» (a part of the split issue #N, the driver of the autopilot writes it)
 MVP_LINES_JQ='
 def ap_lines: (. // "") | split("\n") | map(sub("\r$"; "") | gsub("[*_`]"; "") | sub("^[\\s>#]*"; "")
     | sub("^([-+]|[0-9]+[.)])\\s+"; "") | sub("^\\[[ xX]\\]\\s*"; ""));
 def mvp_refs: [ap_lines[] | capture("^MVP:\\s*#(?<n>[0-9]+)\\s*$") | .n | tonumber] | unique;
 def mvp_ref: (.body | mvp_refs) as $r | if ($r | length) == 1 then $r[0] else null end;
-def part_refs: [ap_lines[] | capture("^Часть\\s+#(?<n>[0-9]+)\\s*$") | .n | tonumber] | unique;
 '
 
 # jq definitions for one issue object (number, createdAt, author, comments, labels, body), run by the system
-# jq so that tests and production use one regex engine. Arguments: $blocked, $split, $active, $stale_seconds, $states.
+# jq so that tests and production use one regex engine. Arguments: $blocked, $active, $stale_seconds, $states.
 #   deferred_until  the time of the last comment of the author that starts with «🤖 Отложено до <time>» (autopilot
 #             defer), null when there is none; read from .full_deferrals when the issue has it (with_full_deferrals:
 #             the deferrals of the whole thread of an issue whose list answer may be cut), from .comments otherwise
-#   qstate    queued | stale (in progress, no author comment for STALE_HOURS) | active | blocked | split (handed over
-#             to splitting) | deferred (not in progress, deferred_until still to come)
+#   qstate    queued | stale (in progress, no author comment for STALE_HOURS) | active | blocked | deferred (not in
+#             progress, deferred_until still to come)
 #   deps      numbers from dependency lines; Markdown decoration is ignored, so "- [ ] **Зависит от:** #17",
 #             "1. Depends on #17" and ".../issues/17" count, "Не зависит от #17" and "Связано с #17" do not
 #   waits     "#N" for every dependency that is open, "#N?" for one that is not an issue of this repository
@@ -296,7 +278,6 @@ def qstate:
     | (.author.login) as $author
     | ([.comments[]? | select(.author.login == $author) | .createdAt] + [.createdAt] | max | fromdateiso8601) as $active_at
     | if ($names | index($blocked)) then "blocked"
-      elif ($names | index($split)) then "split"
       elif ($names | index($active)) then (if $active_at < (now - $stale_seconds) then "stale" else "active" end)
       elif deferred then "deferred"
       else "queued" end;
@@ -357,7 +338,7 @@ dependency_state() {
 # issue_states output.
 queue_jq() {
     local states="$1" program="$2"
-    jq -r "${@:3}" --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" \
+    jq -r "${@:3}" --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" \
         --argjson stale_seconds "$((STALE_HOURS * 3600))" --argjson states "$states" "$JQ_DEFS $program"
 }
 
@@ -460,8 +441,7 @@ cmd_enqueue() {
 LABEL_MVP=agent:mvp
 LABEL_AUTOPILOT=agent:autopilot
 # The limits of the autopilot when the plan names none: MVP tasks in progress at once and claimed per day. The total
-# (parts of split tasks and fixes after acceptance included) defaults to the number of the plan's tasks × 1.5, rounded
-# up.
+# (fixes after acceptance included) defaults to the number of the plan's tasks × 1.5, rounded up.
 MVP_IN_PROGRESS=3
 MVP_PER_DAY=20
 # Every body stays below GitHub's limit of 65536 characters.
@@ -477,9 +457,9 @@ BODY_MAX=60000
 #                it is; a task not created yet: «- [ ] <title> — ещё не в очереди <!-- agent-queue:item key=<key> -->»);
 #                the limits between <!-- agent-queue:limits --> and <!-- /agent-queue:limits -->: lines
 #                «- `in_progress`: <n> …», «- `per_day`: <n> …», «- `total`: <n> …»
-#   plan task    first line <!-- agent-queue:mvp-task mvp=<E> key=<key> stage=<S> -->, then «MVP: #<E>», for a part
-#                of a split task (the plan's part_of, --mvp only) «Часть #<N>» and, with dependencies, «Зависит от #<N>,
-#                #<M>» (real numbers, never #<E>: the MVP issue stays open until the acceptance and would hold every task)
+#   plan task    first line <!-- agent-queue:mvp-task mvp=<E> key=<key> stage=<S> -->, then «MVP: #<E>» and, with
+#                dependencies, «Зависит от #<N>, #<M>» (real numbers, never #<E>: the MVP issue stays open until the
+#                acceptance and would hold every task)
 PLAN_JQ='
 def plan_lines: split("\n") | map(sub("\r$"; ""));
 def ctrl_free($multi): explode | all(.[]; (. >= 32 and . != 127) or . == 9 or ($multi and (. == 10 or . == 13)));
@@ -489,15 +469,13 @@ def key_ok: type == "string" and test("\\A[a-z0-9]+(-[a-z0-9]+)*\\z") and length
 def count_ok: type == "number" and . == floor and . >= 1 and . <= 100000;
 def title_ok: line_ok and length <= 251 and (contains("<!--") | not);
 # What the parsers would misread in a text of the plan: a marker anywhere; in the text of a task (a queue issue) also a
-# dependency line, a line «MVP: #N» and a line «Часть #N».
+# dependency line and a line «MVP: #N».
 def marker_problem: select(test("<!--\\s*/?agent-queue:")) | "holds a marker of agent-queue («<!-- agent-queue:…»)";
 def text_problem:
     if test("<!--\\s*/?agent-queue:") then marker_problem
     elif ({body: .} | deps | length) > 0 then "has a dependency line («Зависит от #N»): dependencies go into depends_on only"
     elif any(plan_lines[] | gsub("[*_`]"; "") | sub("^[\\s>#]*"; "") | sub("^([-+]|[0-9]+[.)])\\s+"; "")
             | sub("^\\[[ xX]\\]\\s*"; ""); test("^MVP:\\s*#")) then "has a line «MVP: #…»: enqueue-plan writes it itself"
-    elif any(plan_lines[] | gsub("[*_`]"; "") | sub("^[\\s>#]*"; "") | sub("^([-+]|[0-9]+[.)])\\s+"; "")
-            | sub("^\\[[ xX]\\]\\s*"; ""); test("^Часть\\s+#")) then "has a line «Часть #…»: enqueue-plan writes it itself from part_of"
     else empty end;
 # One cycle among tasks that wait for each other ($left: [{key, deps}], each with a dependency among them), as
 # «a → b → a» (a waits for b, b for a): follow the first such dependency until a key comes again.
@@ -541,11 +519,8 @@ def limits_errors:
 def plan_errors($with_mvp; $mvp; $known):
     if type != "object" then ["the plan is not a JSON object"]
     else
-        (if $with_mvp then ["tasks", "part_of"] else ["title", "acceptance", "owner_only", "limits", "tasks"] end) as $fields
-        | [(keys_unsorted - $fields - (if $with_mvp then [] else ["part_of"] end))[] | "unknown field \(tojson) of the plan\(if $with_mvp then " (with --mvp the plan holds tasks only, and part_of for the parts of a split task: #\($mvp) keeps its own title, criteria, list and limits)" else "" end)"]
-        + (if has("part_of") and ($with_mvp | not) then ["part_of: the parts of a split task go into an existing MVP issue only (--mvp <E>)"]
-           elif has("part_of") and (.part_of | count_ok | not) then ["part_of: the number of the split task (a positive integer) expected"]
-           else [] end)
+        (if $with_mvp then ["tasks"] else ["title", "acceptance", "owner_only", "limits", "tasks"] end) as $fields
+        | [(keys_unsorted - $fields)[] | "unknown field \(tojson) of the plan\(if $with_mvp then " (with --mvp the plan holds tasks only: #\($mvp) keeps its own title, criteria, list and limits)" else "" end)"]
         + (if $with_mvp then [] else
             (if .title | title_ok then [] else ["title: one non-empty line of at most 251 characters without «<!--» expected"] end)
             + (if .acceptance | text_ok then [] else ["acceptance: the acceptance criteria of the MVP as a non-empty text expected"] end)
@@ -567,10 +542,9 @@ def plan_errors($with_mvp; $mvp; $known):
                     | "task «\($k)»: dependency «\(.)» is not a task of the plan\(if $with_mvp then " nor of MVP #\($mvp)" else "" end)"])
            end)
     end;
-def task_body($mvp; $deps; $part):
+def task_body($mvp; $deps):
     "<!-- agent-queue:mvp-task mvp=\($mvp) key=\(.key) stage=\(.stage) -->\n"
     + "MVP: #\($mvp)\n"
-    + (if $part == null then "" else "Часть #\($part)\n" end)
     + (if ($deps | length) > 0 then "Зависит от \($deps | map("#\(.)") | join(", "))\n" else "" end)
     + "\n## Что сделать\n\n\(.what | sub("\\s+$"; ""))\n"
     + "\n## Критерии приёмки\n\n\(.acceptance | map("- \(.)") | join("\n"))\n"
@@ -602,10 +576,10 @@ def mvp_body($id; $docs; $limits; $entries):
        "<!-- agent-queue:limits -->",
        "- `in_progress`: \($limits.in_progress) — задач MVP в работе одновременно",
        "- `per_day`: \($limits.per_day) — задач MVP, взятых в работу за сутки",
-       "- `total`: \($limits.total) — всего задач MVP, с частями после деления и исправлениями после приёмки",
+       "- `total`: \($limits.total) — всего задач MVP, с исправлениями после приёмки",
        "<!-- /agent-queue:limits -->",
        "", "## Журнал решений", "",
-       "Решения автопилота — комментарии «🤖 Решение по #N» в этой задаче: их пишут координаторы и драйвер автопилота."]
+       "Решения автопилота — комментарии «🤖 Решение по #N» в этой задаче: их пишут агенты задач MVP."]
     | join("\n") + "\n";
 # The problems of a plan, one per line: its fields, then (only when they are right) a cycle and the sizes of the bodies
 # (a new MVP issue is checked as it is created, every task «not queued yet», and with the longest numbers; an existing
@@ -615,7 +589,7 @@ def plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day; $docs):
     | if $errors != [] then $errors[]
       else
         (try (.tasks | topo | empty) catch .),
-        (.part_of as $part | .tasks[] | select((task_body(999999999; [(.depends_on // [])[] | 999999999]; if $part == null then null else 999999999 end) | length) > $max)
+        (.tasks[] | select((task_body(999999999; [(.depends_on // [])[] | 999999999]) | length) > $max)
             | "task «\(.key)»: its issue body would be longer than \($max) characters"),
         (if $with_mvp then empty
          else . as $plan
@@ -663,17 +637,6 @@ def mvp_update($numbers):
     .[0] as $plan | .[1] as $others | (.[2].body // "") as $b
     | ($b | checklist_update($plan | plan_entries($numbers; $others))) as $new
     | {changed: ($new != $b), body: $new, length: ($new | length)};
-# Over part_of #$n of a plan ($t: that issue as `gh api` JSON), the plan and the tasks of MVP #$mvp ($others): why
-# part_of is refused — #$n is no task of #$mvp, or a part itself (a part is never split again), or a key of the plan names
-# a task of #$mvp that is no part of #$n (it would read as created, and the part would be left out) — nothing when it is
-# not.
-def part_problem($t; $plan; $others; $n; $mvp; $owner):
-    if ($t | has("pull_request")) then "part_of: #\($n) is a pull request, not a task of MVP #\($mvp)"
-    elif $t.user.login != $owner then "part_of: #\($n) was not opened by \($owner): not a task of MVP #\($mvp)"
-    elif ($t | mvp_ref) != $mvp then "part_of: #\($n) is not a task of MVP #\($mvp): its body has no one line «MVP: #\($mvp)»"
-    elif ($t.body | part_refs) != [] then "part_of: #\($n) is itself a part of the split task #\($t.body | part_refs | first): a part is never split again"
-    else ($plan.tasks[].key as $k | $others[] | select(.key == $k and .part_of != $n)
-        | "task «\(.key)»: the key names #\(.number) of MVP #\($mvp), which is not a part of #\($n)") end;
 # Over an issue of `gh api repos/<repo>/issues/<n>`: why it is not an open MVP issue of enqueue-plan, nothing when it is.
 def mvp_problem($n; $owner; $label):
     if has("pull_request") then "#\($n) is a pull request, not an MVP issue"
@@ -690,8 +653,7 @@ def mvp_tasks($mvp; $owner):
     [.[] | select(.author.login == $owner) | . as $issue
         | ([(.body // "") | capture("<!-- agent-queue:mvp-task mvp=(?<mvp>[0-9]+) key=(?<key>[a-z0-9]+(?:-[a-z0-9]+)*) stage=(?<stage>[0-9]+) -->")] | first) as $m
         | select($m != null) | select(($m.mvp | tonumber) == $mvp)
-        | {key: $m.key, stage: ($m.stage | tonumber), number: $issue.number, state: $issue.state, title: $issue.title,
-           part_of: ($issue.body | part_refs | first)}]
+        | {key: $m.key, stage: ($m.stage | tonumber), number: $issue.number, state: $issue.state, title: $issue.title}]
     | sort_by(.number);
 '
 
@@ -699,7 +661,7 @@ def mvp_tasks($mvp; $owner):
 # below); the arguments of JQ_DEFS get neutral values.
 plan_jq() {
     local program="${*: -1}"
-    jq "${@:1:$#-1}" --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" \
+    jq "${@:1:$#-1}" --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" \
         --argjson stale_seconds 0 --argjson states '{}' "$JQ_DEFS $PLAN_JQ $LIMITS_JQ $program"
 }
 
@@ -712,45 +674,19 @@ refuse() {
     answer 4
 }
 
-# check_part <plan> <E> <tasks of #E>: refuses (exit 4) a plan whose part_of is refused (part_problem). One read more,
-# only for a plan with part_of (the driver of the autopilot enqueues the parts of a split task with it); PART_NUMBER and
-# PART_TASK := its number and that issue as `gh api` JSON (check_driver reads them), nothing without part_of. In the
-# shell of the command.
-PART_NUMBER="" PART_TASK=""
-check_part() {
-    local part task problem
-    PART_NUMBER="" PART_TASK=""
-    part="$(jq -r '.part_of // empty' <<<"$1")"
-    [ -n "$part" ] || return 0
-    task="$(issue_rest "$part")"
-    [ -n "$task" ] || refuse "part_of: #$part is not an issue of $REPO."
-    PART_NUMBER="$part" PART_TASK="$task"
-    problem="$(printf '%s\n' "$task" "$1" "$3" | plan_jq -r -s --argjson n "$part" --argjson mvp "$2" --arg owner "$OWNER" \
-        '.[0] as $t | .[1] as $plan | .[2] as $others | part_problem($t; $plan; $others; $n; $mvp; $owner)')"
-    [ -z "$problem" ] || refuse "$problem"
-}
-
 # check_driver <E> <MVP issue JSON> [<created so far>]: enqueue-plan --driver — the driver of the autopilot enqueues the
-# parts of a split task only while it may: #E open, under the autopilot (agent:autopilot) and without agent:blocked, the
-# part_of #N (PART_TASK, once check_part has read it) open with agent:split and without agent:blocked. Under the lock of
-# enqueue-plan, before anything is created (the owner may have switched the autopilot off while the driver waited for
-# the lock) and again right before each of its writes (recheck_driver). Exit 5, the reason on stderr: nothing more is
-# created or changed; what was created before stays (<created so far> names it), and the same command later creates
-# only what is missing. In the shell of the command.
+# tasks of a failed acceptance (`autopilot acceptance … fixes`) only while it may: #E open, under the autopilot
+# (agent:autopilot) and without agent:blocked. Under the lock of enqueue-plan, before anything is created (the owner may
+# have switched the autopilot off while the driver waited for the lock) and again right before each of its writes
+# (recheck_driver). Exit 5, the reason on stderr: nothing more is created or changed; what was created before stays
+# (<created so far> names it), and the same command later creates only what is missing. In the shell of the command.
 check_driver() {
     local problem
-    problem="$(printf '%s\n' "$2" "${PART_TASK:-null}" | jq -r -s --argjson n "$1" --arg autopilot "$LABEL_AUTOPILOT" \
-        --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" '.[0] as $m | .[1] as $t | [$m.labels[]?.name] as $ml
-        | if $m.state != "open" then "the MVP issue #\($n) is closed"
+    problem="$(jq -r --argjson n "$1" --arg autopilot "$LABEL_AUTOPILOT" --arg blocked "$LABEL_BLOCKED" '[.labels[]?.name] as $ml
+        | if .state != "open" then "the MVP issue #\($n) is closed"
           elif ($ml | index($autopilot)) == null then "the MVP issue #\($n) has no label \($autopilot): the autopilot is off"
           elif ($ml | index($blocked)) != null then "the MVP issue #\($n) has \($blocked): the driver waits for the owner"
-          elif $t == null then empty
-          else [$t.labels[]?.name] as $tl
-            | if $t.state != "open" then "the split task #\($t.number) is closed"
-              elif ($tl | index($split)) == null then "the split task #\($t.number) has no label \($split) any more: it was taken back"
-              elif ($tl | index($blocked)) != null then "the split task #\($t.number) has \($blocked): the owner decides about it"
-              else empty end
-          end')"
+          else empty end' <<<"$2")"
     [ -n "$problem" ] || return 0
     if [ -n "${3:-}" ]; then
         log "STOPPED: $problem. The driver of the autopilot enqueues nothing more now (--driver): created before the stop and kept — $3; the checklist of #$1 is not changed. The same enqueue-plan later creates only what is missing."
@@ -760,16 +696,12 @@ check_driver() {
     answer 5
 }
 
-# recheck_driver <E> <created so far>: enqueue-plan --driver right before each of its writes (a label, a part, the
-# checklist) — #E and the part_of #N read again, check_driver. In the shell of the command.
+# recheck_driver <E> <created so far>: enqueue-plan --driver right before each of its writes (a label, a task, the
+# checklist) — #E read again, check_driver. In the shell of the command.
 recheck_driver() {
     local json
     json="$(issue_rest "$1")"
     [ -n "$json" ] || die "#$1 is not an issue of $REPO (any more): nothing more is created${2:+; created before — $2}."
-    if [ -n "$PART_NUMBER" ]; then
-        PART_TASK="$(issue_rest "$PART_NUMBER")"
-        [ -n "$PART_TASK" ] || die "#$PART_NUMBER is not an issue of $REPO (any more): nothing more is created${2:+; created before — $2}."
-    fi
     check_driver "$1" "$json" "$2"
 }
 
@@ -787,8 +719,8 @@ check_plan() {
         --argjson in_progress "$MVP_IN_PROGRESS" --argjson per_day "$MVP_PER_DAY" --arg docs "$(mvp_docs_url)" \
         'plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day; $docs)' <<<"$1")"
     [ -z "$problems" ] || refuse "$problems"
-    bodies="$(plan_jq -c '.part_of as $part | .tasks[]
-        | {key, acceptance, body: task_body(999999999; [(.depends_on // [])[] | 999999999]; if $part == null then null else 999999999 end)}' <<<"$1")"
+    bodies="$(plan_jq -c '.tasks[]
+        | {key, acceptance, body: task_body(999999999; [(.depends_on // [])[] | 999999999])}' <<<"$1")"
     while IFS= read -r row; do
         [ -n "$row" ] || continue
         problems+="$(jq -r --argjson row "$row" "$SELF_CHECK_JQ"'
@@ -862,7 +794,7 @@ cmd_enqueue_plan() {
     local usage="usage: agent-queue enqueue-plan [--mvp <E> [--driver]] [--autopilot] <plan-file>"
     local mvp="" with_mvp=false autopilot=no driver=no file="" raw plan listing mvp_json problem id="" found others dups numbers
     local order key title body url number current updated has_autopilot mvp_created=false created='[]'
-    local existing='[]' to_create present known changed longest size part_of made=""
+    local existing='[]' to_create present known changed longest size made=""
     local -a labels
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -892,7 +824,7 @@ cmd_enqueue_plan() {
     [ -z "$mvp" ] || [ "$autopilot" = no ] \
         || die "--autopilot labels a new MVP issue and does not go with --mvp: $LABEL_AUTOPILOT on #$mvp is set by the owner or the session."
     [ "$driver" = no ] || [ -n "$mvp" ] \
-        || die "--driver goes with --mvp <E> only: the driver of the autopilot adds the parts of a split task to an MVP issue; $usage"
+        || die "--driver goes with --mvp <E> only: the driver of the autopilot adds the tasks of a failed acceptance to an MVP issue; $usage"
     [ -f "$file" ] && [ -r "$file" ] || die "Cannot read the plan file $file."
 
     # Parsed inside a try: invalid JSON is a refused plan, a failing jq an error.
@@ -942,12 +874,10 @@ cmd_enqueue_plan() {
         others="$(jq -c 'group_by(.key) | map(.[0]) | sort_by(.number)' <<<"$others")"
         if [ "$with_mvp" = true ]; then
             check_plan "$plan" true "$mvp" "$(jq -c 'map(.key)' <<<"$others")"
-            check_part "$plan" "$mvp" "$others"
             [ "$driver" = no ] || check_driver "$mvp" "$mvp_json"
         fi
     fi
     numbers="$(jq -c 'map({key, value: .number}) | from_entries' <<<"$others")"
-    part_of="$(jq -c '.part_of // null' <<<"$plan")"
     order="$(plan_jq -r '.tasks | topo[]' <<<"$plan")"
     to_create="$(jq -r --argjson n "$numbers" '[.tasks[] | select($n[.key] == null)] | length' <<<"$plan")"
     # An existing MVP issue with the new items of its checklist, each with the longest number: an edit that GitHub would
@@ -967,7 +897,7 @@ cmd_enqueue_plan() {
     if [ "$to_create" -gt 0 ]; then
         present="$(label_present "$LABEL_QUEUED")"
         if [ -z "$present" ]; then
-            # With --driver every write of the command comes right after #E and #N are read again (recheck_driver).
+            # With --driver every write of the command comes right after #E is read again (recheck_driver).
             [ "$driver" = no ] || recheck_driver "$mvp" ""
             cmd_setup_labels
         fi
@@ -1001,8 +931,8 @@ cmd_enqueue_plan() {
             continue
         fi
         title="$(jq -r --arg k "$key" '.tasks[] | select(.key == $k) | .title' <<<"$plan")"
-        body="$(plan_jq -r --arg k "$key" --argjson mvp "$mvp" --argjson numbers "$numbers" --argjson part "$part_of" '.tasks[] | select(.key == $k)
-            | task_body($mvp; [(.depends_on // [])[] | $numbers[.] // error("no issue for the dependency «\(.)»")] | unique; $part)' <<<"$plan")"
+        body="$(plan_jq -r --arg k "$key" --argjson mvp "$mvp" --argjson numbers "$numbers" '.tasks[] | select(.key == $k)
+            | task_body($mvp; [(.depends_on // [])[] | $numbers[.] // error("no issue for the dependency «\(.)»")] | unique)' <<<"$plan")"
         [ "$driver" = no ] || recheck_driver "$mvp" "$made"
         url="$(printf '%s\n' "$body" | gh issue create -R "$REPO" --title "$title" --body-file - --label "$LABEL_QUEUED")"
         number="$(issue_number_of "$url")"
@@ -1019,14 +949,8 @@ cmd_enqueue_plan() {
         || die "Could not update the checklist of #$mvp (its markers are broken?): the tasks are created."
     changed="$(jq -r .changed <<<"$updated")"
     if [ "$changed" = true ]; then
-        if [ "$driver" = yes ]; then
-            # #E was read right above; #N is read again too.
-            if [ -n "$PART_NUMBER" ]; then
-                PART_TASK="$(issue_rest "$PART_NUMBER")"
-                [ -n "$PART_TASK" ] || die "#$PART_NUMBER is not an issue of $REPO (any more): the checklist of #$mvp is not updated${made:+; created before — $made}."
-            fi
-            check_driver "$mvp" "$current" "$made"
-        fi
+        # #E was read right above.
+        [ "$driver" = no ] || check_driver "$mvp" "$current" "$made"
         body="$(jq -r .body <<<"$updated")"
         printf '%s\n' "$body" | gh issue edit "$mvp" -R "$REPO" --body-file - >/dev/null
     fi
@@ -1148,7 +1072,7 @@ cmd_claim() {
     line=""
     if [ -n "$wanted" ]; then
         line="$(verify_claimable "$wanted" "$states")"
-        [ -n "$line" ] || die "Issue #$wanted is not claimable (needs to be open, yours, labelled $LABEL_QUEUED, not blocked, not handed over to splitting ($LABEL_SPLIT), not in progress, not deferred («🤖 Отложено до …» still to come), not waiting for an open issue it depends on, not held by a limit of its MVP under the autopilot)."
+        [ -n "$line" ] || die "Issue #$wanted is not claimable (needs to be open, yours, labelled $LABEL_QUEUED, not blocked, not in progress, not deferred («🤖 Отложено до …» still to come), not waiting for an open issue it depends on, not held by a limit of its MVP under the autopilot)."
         task_hold "$line"
         [ -z "$HOLD" ] || die "Issue #$wanted is not claimable: $HOLD_TEXT."
         open="$(open_attempt "$wanted")"
@@ -1203,14 +1127,14 @@ cmd_claim() {
         "$number" "$REPO" "$number" "$branch" "$resumed" "$([ "$state" = stale ] && echo true || echo false)"
 }
 
-# jq definitions over one issue object (author, labels, comments). Arguments: $blocked, $split, $active.
+# jq definitions over one issue object (author, labels, comments). Arguments: $blocked, $active.
 #   events     the ownership comments of the issue author, oldest first, as {kind, who, to, at}; `to` is the
 #              owner after the comment. claim: «Взял в работу (X)» and «… задачу забрал X и продолжает» (cmd_claim);
 #              confirm: «Перехват подтверждён (X)»; cancel: «Повторный захват ошибочный (X): задачу ведёт Y»
 #              (SKILL.md step 1). Every other comment leaves the owner as it is.
 #   ownership  the newest event names the owner; a claim is `pending` while it took the issue from another
-#              owner and its claimant has not confirmed or cancelled it yet; `blocked` — the issue waits for someone
-#              else than a coordinator: agent:blocked (a human) or agent:split (the driver of the autopilot, `split`)
+#              owner and its claimant has not confirmed or cancelled it yet; `blocked` — the issue waits for a human:
+#              agent:blocked
 OWNERSHIP_JQ='
 def events:
     (.author.login) as $author
@@ -1230,8 +1154,7 @@ def ownership:
     | {owner: ($last.to // null),
         pending: ($last.kind == "claim" and $previous != null and $previous != $last.to),
         previous: $previous,
-        blocked: (($names | index($blocked)) != null or ($names | index($split)) != null),
-        split: (($names | index($split)) != null),
+        blocked: (($names | index($blocked)) != null),
         in_progress: ($names | index($active) != null),
         events: ($e | .[-10:])};
 '
@@ -1243,7 +1166,7 @@ cmd_owner() {
     while true; do
         # Read directly, not through the search index: a confirmation posted seconds ago must count.
         state="$(gh issue view "$number" -R "$REPO" --json author,labels,comments \
-            | jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership")"
+            | jq -c --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership")"
         if [ "$(jq -r .pending <<<"$state")" != true ] || [ "$waited" -ge "$wait" ]; then
             printf '%s\n' "$state"
             return 0
@@ -1856,7 +1779,7 @@ def linked($prev; $it): $prev != null and any(own_comments[]; .b | contains("(" 
 # ownership_now <issue>: the ownership of the issue as `owner` prints it (OWNERSHIP_JQ), read now, not from the index.
 ownership_now() {
     gh issue view "$1" -R "$REPO" --json author,labels,comments \
-        | jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership"
+        | jq -c --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership"
 }
 
 # require_word <what> <value>...: each value a word without blanks, backticks, parentheses or semicolons (ids, worktree
@@ -1881,7 +1804,7 @@ LAUNCH_ATTEMPT_SECONDS=$((10#$LAUNCH_ATTEMPT_MINUTES * 60))
 # confirm <owner> <issue> <starter> <worktree name> <instance>: the task agent <owner> takes the task over from the
 # starting session <starter> that started it (SKILL.md step 1b). Under the lock of claim it reads the thread now and
 # confirms only while <starter> leads the task — the newest ownership event names it, not pending, agent:in-progress, no
-# agent:blocked or agent:split — and only for the launch <starter> recorded for an attempt of its present claim
+# agent:blocked — and only for the launch <starter> recorded for an attempt of its present claim
 # («🤖 Запустил агента задачи <owner> (<starter>): worktree `<name>` (Orca <instance>) …, попытка <id>.», starter …
 # attempt and launched). While <starter> leads and that record is not there yet (the starting session writes it once
 # Orca answered) it waits for it, at most AGENT_QUEUE_CONFIRM_WAIT_SECONDS (300). Then it posts «🤖 Перехват
@@ -1898,7 +1821,7 @@ cmd_confirm() {
     while :; do
         queue_lock
         thread="$(gh issue view "$number" -R "$REPO" --json author,labels,comments)"
-        state="$(jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership" <<<"$thread")"
+        state="$(jq -c --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership" <<<"$thread")"
         verdict="$(jq -r --arg s "$starter" --arg o "$owner" --arg n "$name" --arg i "$instance" --argjson st "$state" "$HANDOVER_JQ"'
             ($st.pending == false and $st.blocked == false and $st.in_progress == true) as $active
             | if $active and $st.owner == $o
@@ -2012,7 +1935,7 @@ cmd_starter() {
     [ -z "$att" ] || [[ "$att" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]] || die "The attempt must be the id «starter … attempt» printed, got «$att»."
     queue_lock
     thread="$(gh issue view "$number" -R "$REPO" --json author,labels,comments)"
-    state="$(jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership" <<<"$thread")"
+    state="$(jq -c --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership" <<<"$thread")"
     verdict="$(jq -c --arg me "$owner" --arg what "$what" --arg it "$it" --arg i "$instance" --arg att "$att" --arg agent "$agent" \
         --arg n "$name" --argjson st "$state" --argjson now "$(date +%s)" --argjson max "$LAUNCH_ATTEMPT_SECONDS" "$HANDOVER_JQ"'
         ($st.owner == $me and $st.pending == true) as $mine_pending
@@ -2284,7 +2207,7 @@ cmd_finish() {
             log "#$number has no merged pull request of $(branch_for "$number"): finish ends a merged task — nothing removed."
             answer 4
         }
-        ok="$(jq -r --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" --arg o "$owner" \
+        ok="$(jq -r --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" --arg o "$owner" \
             "$OWNERSHIP_JQ"' ownership | .owner == $o and .pending == false' <<<"$thread")" || die "Cannot read the ownership of #$number (jq failed)."
         [ "$ok" = true ] || {
             log "#$number is not led by $owner now: its worktree is not $owner's to remove — nothing removed."
@@ -2562,8 +2485,8 @@ finish_failed() {
 DEFER_MINUTES=60
 DEFER_MAX_MINUTES=1440
 
-# jq definitions over issues as `gh api repos/<repo>/issues/<n>` prints them, run after MVP_LINES_JQ (the lines «MVP:
-# #<E>» and «Часть #<N>»). The other parts the coordinator reads (formats: docs/autopilot.md):
+# jq definitions over issues as `gh api repos/<repo>/issues/<n>` prints them, run after MVP_LINES_JQ (the line «MVP:
+# #<E>»). The other parts the agent of a task reads (formats: docs/autopilot.md):
 #   section «## Пакеты»    of a plan task: «Задача ставит пакеты: `a`, `b`. …» (enqueue-plan)
 #   section «## Только владелец»  of the MVP issue: one «- <item>» line per item, «Ничего.» for none (enqueue-plan)
 #   returns                the times the task was started anew: the comments of the owner «🤖 Новая попытка (<coordinator>):
@@ -2613,7 +2536,7 @@ def ap_state($owner; $mvp_label; $autopilot_label):
        elif ([$m.labels[]?.name] | index($autopilot_label)) == null then "the MVP issue #\($refs[0]) has no label \($autopilot_label): the autopilot is off"
        else null end) as $reason
     | {issue: $t.number, mvp: (if ($refs | length) == 1 then $refs[0] else null end), autopilot: ($reason == null),
-       reason: $reason, part_of: ($t.body | part_refs | first), attempts: $attempts,
+       reason: $reason, attempts: $attempts,
        packages: ($t.body | package_names), packages_in_task: ($reason == null and $own),
        owner_only: (if $is_mvp then ($m.body | owner_only_items) else [] end),
        takeovers: $takeovers, returns: ($attempts + $takeovers), history: $history};
@@ -2674,7 +2597,7 @@ ap_text() {
 # (the text is a decision_text, its last line «Решил Claude Fable (effort max). Журнал решений — задача «MVP» #<E>.»)
 # the same decision as an earlier kit posted it counts too: every line but the last exactly the same, and the last one
 # the whole service line with a numeric version of Fable — «Решил Claude Fable <digits and dots> (effort max). Журнал
-# решений — задача «MVP» #<E>.», the same #<E>. So a decide or a split resumed after an upgrade of the kit posts
+# решений — задача «MVP» #<E>.», the same #<E>. So a decide resumed after an upgrade of the kit posts
 # nothing twice; any other text, and a decision whose reasoning or kind differs, is compared exactly, as before.
 comment_once() {
     local number="$1" file="$2" decision="${3:-}" found
@@ -2716,17 +2639,15 @@ cmd_autopilot_task() {
 
 # autopilot decide: Fable's decision, logged in the MVP issue (the decision log) and in the task with the same text. The
 # body has the parts «**Вопрос:**», «**Решение:**» and «**Обоснование:**», each at the start of a line; the command adds
-# the first line «🤖 Решение по #<issue>: <вопрос|пакет|ревью>» (the daily summary of the driver counts these) and the
-# last.
+# the first line «🤖 Решение по #<issue>: <вопрос|пакет>» (the daily summary of the driver counts these) and the last.
 cmd_autopilot_decide() {
-    local usage="usage: agent-queue autopilot decide <issue> <question|package|review> <body-file|->"
+    local usage="usage: agent-queue autopilot decide <issue> <question|package> <body-file|->"
     local number="${1:-}" kind="${2:-}" source="${3:-}" heading body missing state mvp
     [ "$#" -le 3 ] || die "$usage"
     require_issue_number "$number"
     case "$kind" in
         question) heading=вопрос ;;
         package) heading=пакет ;;
-        review) heading=ревью ;;
         *) die "$usage" ;;
     esac
     [ -n "$source" ] || die "$usage"
@@ -2754,8 +2675,7 @@ decision_json() {
 }
 
 # decision_post <issue> <E> <kind> <body>: decision_text in the decision log (#E) and in the issue, each once
-# (comment_once … decision); prints decision_json. The driver of the autopilot logs Fable's split with the same text (lib/
-# autopilot.sh, kind «деление»), each comment after its own check of the autopilot.
+# (comment_once … decision); prints decision_json.
 decision_post() {
     local number="$1" mvp="$2" heading="$3" body="$4" tmp in_log in_task
     tmp="$(mktemp)"
@@ -2765,46 +2685,6 @@ decision_post() {
     in_log="$(comment_once "$mvp" "$tmp" decision)"
     in_task="$(comment_once "$number" "$tmp" decision)"
     decision_json "$number" "$mvp" "$in_log" "$in_task"
-}
-
-# autopilot split: hand the issue over to the driver of the autopilot, which splits it — like block, with the label
-# agent:split instead of agent:blocked. A part of a split issue is never split again, nor a task started anew twice
-# (returns ≥ 2, «Зацикливание» of docs/autopilot.md): refused, the coordinator blocks it with the history of attempts.
-cmd_autopilot_split() {
-    local usage="usage: agent-queue autopilot split <issue> <reason-file|->"
-    local number="${1:-}" source="${2:-}" reason state part returns attempts takeovers mvp present tmp
-    [ "$#" -le 2 ] || die "$usage"
-    require_issue_number "$number"
-    [ -n "$source" ] || die "$usage"
-    ap_text reason "$source"
-    state="$(ap_task "$number")"
-    ap_require "$state"
-    part="$(jq -r '.part_of // empty' <<<"$state")"
-    if [ -n "$part" ]; then
-        log "REFUSED: #$number is a part of the split issue #$part (the line «Часть #$part»): a part is never split again — block it with the history of its attempts, the owner decides. Nothing was changed."
-        answer 4
-    fi
-    returns="$(jq -r '"\(.returns) \(.attempts) \(.takeovers)"' <<<"$state")"
-    read -r returns attempts takeovers <<<"$returns"
-    [[ "$returns $attempts $takeovers" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] \
-        || die "Could not read the returns of #$number (got '$returns $attempts $takeovers')."
-    if [ "$returns" -ge 2 ]; then
-        log "REFUSED: #$number was started anew $returns times (new attempts: $attempts, takeovers: $takeovers): a task that came back twice is not taken apart again — block it with the history of its attempts, the owner decides. Nothing was changed."
-        answer 4
-    fi
-    mvp="$(jq -r .mvp <<<"$state")"
-    present="$(label_present "$LABEL_SPLIT")"
-    [ -n "$present" ] || gh label create "$LABEL_SPLIT" -R "$REPO" --color c5def5 \
-        --description 'Автопилот MVP: задача отдана на деление, её делит драйвер автопилота' --force >/dev/null
-    tmp="$(mktemp)"
-    # Once: a RETURN trap stays set, and would run again when cmd_autopilot returns.
-    trap 'rm -f "$tmp"; trap - RETURN' RETURN
-    printf '🤖 Отдано на деление (метка `%s`): задачу разделит драйвер автопилота MVP #%s. Worktree задачи остаются — их работу сохранит драйвер.\n\n%s\n' \
-        "$LABEL_SPLIT" "$mvp" "$reason" >"$tmp"
-    comment_once "$number" "$tmp" >/dev/null
-    gh issue edit "$number" -R "$REPO" --add-label "$LABEL_SPLIT" --remove-label "$LABEL_ACTIVE" >/dev/null
-    log "Issue #$number handed over to splitting ($LABEL_SPLIT)."
-    jq -c -n --argjson issue "$number" --argjson mvp "$mvp" '{issue: $issue, mvp: $mvp}'
 }
 
 # autopilot defer: the agents' limits are spent — the issue leaves the queue until the time named in the comment, so
@@ -2838,7 +2718,7 @@ cmd_autopilot_defer() {
 # A task under the autopilot (its one line «MVP: #E», #E an open MVP issue of the owner with agent:mvp and
 # agent:autopilot, as `autopilot task` decides) is a new take only while it is queued: claim does not take it, and
 # has-work does not count it, while its MVP holds it — the limit in_progress (tasks of #E in progress now: open, labelled
-# agent and agent:in-progress, neither agent:blocked nor agent:split) or per_day (tasks of #E with a claim comment of the
+# agent and agent:in-progress, without agent:blocked) or per_day (tasks of #E with a claim comment of the
 # owner, «🤖 Взял в работу (…», created within the last 24 hours; closed tasks too, a takeover is no new take) is
 # reached, or the limits block of #E cannot be read (never «no limits»). A stale task — a takeover — is never held. The
 # limits are read from #E every time (the owner may change them there). Every other queue issue is claimed as before,
@@ -2891,7 +2771,7 @@ def mvp_state($n; $owner; $since; $labels):
     | (if $active == null then null
        else [$active[] | select(task_of($n; $owner) and .state == "open") | [.labels[]?.name] as $l
             | select(($l | index($labels.queued)) != null and ($l | index($labels.active)) != null
-                and ($l | index($labels.blocked)) == null and ($l | index($labels.split)) == null) | .number] | unique end) as $in_progress
+                and ($l | index($labels.blocked)) == null) | .number] | unique end) as $in_progress
     | (if $recent == null or $claims == null then null
        else [$recent[], ($active // [])[] | select(task_of($n; $owner)) | .number] as $tasks
          | [$claims[] | select((.created_at | fromdateiso8601) >= $since) | .issue | select(. as $i | $tasks | index($i) != null)]
@@ -2943,8 +2823,8 @@ def hold_text:
 # The labels mvp_state reads, as one JSON object.
 limit_labels() {
     jq -cn --arg mvp "$LABEL_MVP" --arg autopilot "$LABEL_AUTOPILOT" --arg queued "$LABEL_QUEUED" --arg active "$LABEL_ACTIVE" \
-        --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" \
-        '{mvp: $mvp, autopilot: $autopilot, queued: $queued, active: $active, blocked: $blocked, split: $split}'
+        --arg blocked "$LABEL_BLOCKED" \
+        '{mvp: $mvp, autopilot: $autopilot, queued: $queued, active: $active, blocked: $blocked}'
 }
 
 # limits_listings: the three REST listings every count of every MVP comes from, read once per command — never the search
@@ -3075,15 +2955,12 @@ cmd_autopilot() {
     case "${1:-}" in
         task) cmd_autopilot_task "${@:2}" ;;
         decide) cmd_autopilot_decide "${@:2}" ;;
-        split) cmd_autopilot_split "${@:2}" ;;
         defer) cmd_autopilot_defer "${@:2}" ;;
         limits) cmd_autopilot_limits "${@:2}" ;;
         has-work) cmd_autopilot_has_work "${@:2}" ;;
         state) cmd_autopilot_state "${@:2}" ;;
         lease) cmd_autopilot_lease "${@:2}" ;;
         step) cmd_autopilot_step "${@:2}" ;;
-        parts) cmd_autopilot_parts "${@:2}" ;;
-        divide) cmd_autopilot_divide "${@:2}" ;;
         summary) cmd_autopilot_summary "${@:2}" ;;
         block) cmd_autopilot_block "${@:2}" ;;
         automation) cmd_autopilot_automation "${@:2}" ;;
@@ -3092,7 +2969,7 @@ cmd_autopilot() {
         acceptance) cmd_autopilot_acceptance "${@:2}" ;;
         accept) cmd_autopilot_accept "${@:2}" ;;
         resume) cmd_autopilot_resume "${@:2}" ;;
-        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package|review> <body-file|-> | split <issue> <reason-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | parts <issue> <answer-file|-> | divide <issue> | summary <mvp-issue> | block <issue> <reason-file|-> | automation [--check]; the acceptance: autopilot worktree <mvp-issue> [--remove] | stand check <app-file> [--wait <seconds>] | stand save <app-file> | acceptance <mvp-issue> [fixes|ready|stop <text-file|->] | accept <mvp-issue> | resume <mvp-issue>" ;;
+        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package> <body-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | summary <mvp-issue> | block <issue> <reason-file|-> | automation [--check]; the acceptance: autopilot worktree <mvp-issue> [--remove] | stand check <app-file> [--wait <seconds>] | stand save <app-file> | acceptance <mvp-issue> [fixes|ready|stop <text-file|->] | accept <mvp-issue> | resume <mvp-issue>" ;;
     esac
 }
 
@@ -3168,71 +3045,6 @@ cmd_merge_lock() {
 }
 
 is_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]]; }
-
-
-# jq definitions that check a review.json (step 4 of the skill before rule v10; merge takes the self-check since). Arguments: $sha (the expected reviewed SHA, empty: any)
-# and $issue (empty: any). `problems` yields one text per problem, nothing for a valid file. Beyond the types:
-# reviewed_sha is the expected SHA whatever the verdict; head-mismatch names the actual HEAD, another SHA, in `head`;
-# approve has no critical or major finding; changes has at least one finding.
-REVIEW_JQ='
-def sha40: type == "string" and test("^[0-9a-f]{40}$");
-def positive: type == "number" and . == floor and . >= 1;
-def finding_problems($at):
-    if type != "object" then "\($at): an object expected"
-    else
-        (if .severity | IN("critical", "major", "minor", "nit") then empty
-            else "\($at).severity: critical, major, minor or nit expected" end),
-        (if .file == null or (.file | type == "string" and length > 0) then empty else "\($at).file: a path or null expected" end),
-        (if .line == null or (.line | positive) then empty else "\($at).line: a line number or null expected" end),
-        (if .summary | type == "string" and length > 0 then empty else "\($at).summary: a text expected" end)
-    end;
-def problems:
-    if type != "object" then "not a JSON object"
-    else
-        (if .issue | positive then empty else "issue: a number expected" end),
-        (if $issue == "" or (.issue | tostring) == $issue then empty else "issue: \(.issue | tojson), expected \($issue)" end),
-        (if .round | positive then empty else "round: a number from 1 expected" end),
-        (if .reviewed_sha | sha40 then empty else "reviewed_sha: a full 40-hex SHA expected" end),
-        (if $sha == "" or .reviewed_sha == $sha then empty else "reviewed_sha: \(.reviewed_sha | tojson), expected \($sha)" end),
-        (if .verdict | IN("approve", "changes", "head-mismatch") then empty else "verdict: approve, changes or head-mismatch expected" end),
-        (if (.findings | type) != "array" then "findings: an array expected"
-            else .findings | to_entries[] | .key as $i | .value | finding_problems("findings[\($i)]") end),
-        (if .tests == null or (.tests | type) == "string" then empty else "tests: a path or a summary expected" end),
-        (if .verdict != "head-mismatch" or ((.head | sha40) and .head != .reviewed_sha) then empty
-            else "head: the actual HEAD (40 hex, not reviewed_sha) expected with head-mismatch" end),
-        (if .verdict == "approve" and ([.findings[]? | objects | select(.severity == "critical" or .severity == "major")] | length) > 0
-            then "verdict approve with a critical or major finding" else empty end),
-        (if .verdict == "changes" and (.findings | type) == "array" and (.findings | length) == 0
-            then "verdict changes without findings" else empty end)
-    end;
-'
-
-# The problems of review file $1 for expected SHA $2 and issue $3 (either empty: any), one per line; nothing when the
-# file is valid. jq reads the file as text and parses it itself: a file that is not exactly one JSON value is a problem,
-# while a failing jq or an unreadable file fails the call (an error, never «invalid»).
-review_problems() {
-    jq -Rrs --arg sha "$2" --arg issue "$3" "$REVIEW_JQ"'
-        (try {value: fromjson} catch null) as $doc
-        | if $doc == null then "not valid JSON (exactly one JSON value expected)" else $doc.value | problems end' "$1"
-}
-
-cmd_review_check() {
-    local file="${1:-}" sha="${2:-}" issue="${3:-}" problems line
-    [ -n "$file" ] || die "usage: agent-queue review-check <file> <expected SHA> [issue]"
-    is_sha "$sha" || die "The expected SHA must be 40 hex digits, got '$sha'."
-    [ -z "$issue" ] || require_issue_number "$issue"
-    if [ ! -e "$file" ]; then
-        log "No review file $file."
-        answer 3
-    fi
-    problems="$(review_problems "$file" "$sha" "$issue")"
-    if [ -n "$problems" ]; then
-        log "Review file $file fails the check:"
-        while IFS= read -r line; do log "  $line"; done <<<"$problems"
-        answer 4
-    fi
-    jq -r 'if .verdict == "head-mismatch" then "head-mismatch \(.head)" else .verdict end' "$file"
-}
 
 # The steps of a run of format 3 that are objects; anything else in a file never fails the reading.
 TEST_RUN_JQ='def steps: if (.steps | type) == "array" then [.steps[] | select(type == "object")] else [] end; '
@@ -3939,7 +3751,7 @@ merge_cleanup() {
     merge_json "$outcome"
 }
 
-# The driver of the autopilot (autopilot has-work, lease, step, parts, divide, …).
+# The driver of the autopilot (autopilot has-work, lease, step, summary, …).
 # shellcheck source=lib/autopilot.sh
 . "$(dirname "${BASH_SOURCE[0]}")/autopilot.sh"
 
@@ -3952,7 +3764,7 @@ esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;
     autopilot) if [ "$subcommand" = has-work ]; then trap driver_has_work_failed EXIT; else trap answer_or_error EXIT; fi ;;
-    review-check | test-result | self-check | merge | enqueue-plan | confirm | starter | worktree-setup | finish) trap answer_or_error EXIT ;;
+    test-result | self-check | merge | enqueue-plan | confirm | starter | worktree-setup | finish) trap answer_or_error EXIT ;;
     *) trap - EXIT ;;
 esac
 case "$command" in
@@ -3974,10 +3786,9 @@ case "$command" in
     sync-main) cmd_sync_main "${2:-}" ;;
     after-merge-done) cmd_after_merge_done "${@:2}" ;;
     sync-open) cmd_sync_open ;;
-    review-check) cmd_review_check "${2:-}" "${3:-}" "${4:-}" ;;
     test-result) cmd_test_result "${2:-}" ;;
     self-check) cmd_self_check "${2:-}" "${3:-}" ;;
     merge) cmd_merge "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" ;;
     autopilot) cmd_autopilot "${@:2}" ;;
-    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|confirm|starter|worktree-setup|finish|salvage|block|release|merge-lock|sync-main|review-check|test-result|self-check|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
+    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|confirm|starter|worktree-setup|finish|salvage|block|release|merge-lock|sync-main|test-result|self-check|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
 esac
