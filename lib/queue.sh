@@ -1963,7 +1963,7 @@ new_attempt_id() {
 #              (<owner>): worktree `<name>` (Orca <instance>) от origin/<base>, попытка <attempt>. …» — the record the
 #              task agent's confirm waits for —, only while <owner> leads the task and the attempt is its own, without an
 #              outcome, recorded after its present claim; the same record already written is success (nothing written
-#              twice). Otherwise, for its own attempt still open, «🤖 Запуск агента задачи не записан (<owner>), попытка
+#              twice), also once the agent took the task over. Otherwise, for its own attempt still open, «🤖 Запуск агента задачи не записан (<owner>), попытка
 #              <attempt>: …; агент <agent> (worktree `<name>`, Orca <instance>) её не возьмёт.» and exit 4
 #   failed     the outcome of the attempt <attempt> that started no agent the session knows of: «🤖 Запуск агента задачи
 #              не удался (<owner>), попытка <attempt>.», then, while <owner> leads the task, its block (the comment
@@ -2029,7 +2029,7 @@ cmd_starter() {
           elif $what == "launched" then
             (any(launches[]; .attempt == $att and .starter == $me and .agent == $agent and .name == $n and .instance == $i)) as $written
             | if $mine == null then {ok: false, outcome: false}
-              elif $written then {ok: $leads, already: true, outcome: false}
+              elif $written then {ok: true, already: true, outcome: false}
               elif resolved($att; $mine.k) then {ok: false, outcome: false}
               else {ok: ($leads and $mine.k > (since($me) // -1)), outcome: true} end
           elif $what == "failed" then {ok: $holds, outcome: ($mine != null and (resolved($att; $mine.k) | not))}
@@ -2202,6 +2202,7 @@ FINISH_POST_ATTEMPTS="${AGENT_QUEUE_FINISH_POST_ATTEMPTS:-3}"
 FINISH_POST_PAUSE_SECONDS="${AGENT_QUEUE_FINISH_POST_PAUSE_SECONDS:-10}"
 # The record of one finish (JSON) and where it lives; the parts finish_failed needs without jq.
 FINISH="" FINISH_STATE="" FINISH_ID="" FINISH_NAME="" FINISH_KEY="" FINISH_STAGE="" FINISH_BODY="" FINISH_TEXT_POSTED=false
+FINISH_RESUMED=false
 
 # finish <owner> <issue> <worktree> <comment-file>: the end of a merged task (SKILL.md step 8), run by the task agent
 # as its last action in a process of its own that outlives its session: Orca removes the task's worktree — the agent's
@@ -2232,8 +2233,10 @@ FINISH="" FINISH_STATE="" FINISH_ID="" FINISH_NAME="" FINISH_KEY="" FINISH_STAGE
 # Prints {issue, worktree, instance, removed, orca, cleanup: {ran, exit, reported, report_error}, diagnostics,
 # commented, stage}. Exit 0 once the comment is posted, also when the removal or the clean-up failed (they are in the
 # comment); 4 when it may not finish (the reason on stderr); 1 on an error — the record keeps the stage, and a run with
-# the same arguments goes on from it; after the removal was asked, an error is named in the comment too (finish_failed),
-# and a jq that could not apply report_if makes exit 1 after the comment.
+# the same arguments goes on from it; after the removal was asked, an error is named in the comment too (finish_failed:
+# the agent's text with the line «(finish <id>, ошибка)», which a run that goes on finds — the text is never posted
+# twice, also when GitHub's answer to that comment was lost), and a jq that could not apply report_if makes exit 1
+# after the comment.
 cmd_finish() {
     local owner="${1:-}" number="${2:-}" given="${3:-}" comment="${4:-}" real sdir path ok worktree name thread issue_state prs
     local instance ps row row_instance key diag
@@ -2262,6 +2265,7 @@ cmd_finish() {
             answer 4
         fi
         finish_names || die "Cannot read the record of finish $FINISH_STATE."
+        FINISH_RESUMED=true
         [ ! -e "$FINISH_STATE.posted" ] || FINISH_TEXT_POSTED=true
         log "Going on with the finish recorded in $FINISH_STATE, from its stage $FINISH_STAGE."
     else
@@ -2489,9 +2493,10 @@ finish_post() {
     if ! diag="$(jq -r .diagnostics <<<"$FINISH")" || ! outcome="$(finish_outcome)"; then
         finish_failed "jq failed on the outcome of finish"
     fi
+    finish_error_posted
     if [ "$FINISH_TEXT_POSTED" = true ]; then
-        # The agent's text went out with an error of an earlier run (finish_failed, its marker «(finish <id>)»): the
-        # outcome alone now, with a marker of its own.
+        # The agent's text went out with an error of an earlier run (finish_failed, its marker «(finish <id>, ошибка)»):
+        # the outcome alone now, with a marker of its own.
         marker="(finish $FINISH_ID, итог)"
         text="🤖 Итог finish: $outcome"
     else
@@ -2522,13 +2527,25 @@ finish_post() {
     finish_set '.stage = "commented"'
 }
 
+# finish_error_posted: on a run that goes on from a record, whether an error of an earlier run posted the agent's text
+# (finish_failed, the line «(finish <id>, ошибка)») although GitHub's answer was lost: then FINISH_TEXT_POSTED — the
+# text is never posted twice. A thread that cannot be read leaves it as it is.
+finish_error_posted() {
+    [ "$FINISH_RESUMED" = true ] && [ "$FINISH_TEXT_POSTED" != true ] || return 0
+    finish_posted "(finish $FINISH_ID, ошибка)" || return 0
+    FINISH_TEXT_POSTED=true
+    (umask 077 && : >"$FINISH_STATE.posted") 2>/dev/null || true
+}
+
 # finish_failed <what>: an error of finish after it confirmed its right to remove the worktree: the record keeps the
-# stage reached (a run with the same arguments goes on from it), the final comment — the agent's text once — is
-# posted with the error named in safe words, and finish exits 1. Needs no jq.
+# stage reached (a run with the same arguments goes on from it), the final comment — the agent's text once, with the
+# line «(finish <id>, ошибка)» — is posted with the error named in safe words, and finish exits 1. Without jq it
+# still posts (it then cannot check whether an earlier run's error comment reached GitHub).
 finish_failed() {
     log "ERROR: $1."
+    finish_error_posted
     if [ "$FINISH_TEXT_POSTED" != true ]; then
-        local text="$FINISH_BODY"$'\n\n'"⚠ finish не довёл конец задачи на этапе ${FINISH_STAGE:-—}: $1 — worktree \`$FINISH_NAME\` (\`orca worktree rm --worktree identity:$FINISH_KEY --run-hooks\`). Повторите \`agent-queue finish\` с теми же аргументами в основном чекауте: он продолжит с этого этапа и допишет итог отдельным комментарием."$'\n\n'"(finish $FINISH_ID)"
+        local text="$FINISH_BODY"$'\n\n'"⚠ finish не довёл конец задачи на этапе ${FINISH_STAGE:-—}: $1 — worktree \`$FINISH_NAME\` (\`orca worktree rm --worktree identity:$FINISH_KEY --run-hooks\`). Повторите \`agent-queue finish\` с теми же аргументами в основном чекауте: он продолжит с этого этапа и допишет итог отдельным комментарием."$'\n\n'"(finish $FINISH_ID, ошибка)"
         if gh issue comment "$number" -R "$REPO" --body-file - <<<"$text" >/dev/null 2>&1; then
             FINISH_TEXT_POSTED=true
             (umask 077 && : >"$FINISH_STATE.posted") 2>/dev/null || log "ERROR: $FINISH_STATE.posted cannot be written: a run with the same arguments would post the agent's text again."

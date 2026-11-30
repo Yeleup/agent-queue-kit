@@ -1169,12 +1169,20 @@ check "a launch recorded for an earlier claim of the same session does not count
 ATT22B="$(q starter orca:term_s22 22 attempt 2>/dev/null | jq -r .attempt)"
 q starter orca:term_s22 22 launched "$ATT22B" orca:term_a22 agent-issue-22 inst-2202 >/dev/null 2>&1
 CODE=0
+OUT="$(q starter orca:term_s22 22 launched "$ATT22B" orca:term_a22 agent-issue-22 inst-2202 2>/dev/null)" || CODE=$?
+check "the record of a launch repeated (an answer the starting session thought lost): exit 0, done, no second record ($CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -r .done <<<"$OUT")" = true ] && [ "$(comments_of 22 | grep -c "Запустил агента задачи.*попытка $ATT22B\\.")" = 1 ]'
+CODE=0
 q confirm orca:term_a22 22 orca:term_s22 agent-issue-22 inst-2202 >/dev/null 2>&1 || CODE=$?
 check "… the launch recorded for an attempt of the newer claim does ($CODE)" eval '[ "$CODE" = 0 ] && has_comment 22 "Перехват подтверждён (orca:term_a22): агент задачи, запустил orca:term_s22; worktree \`agent-issue-22\` (Orca inst-2202)."'
 CODE=0
 q starter orca:term_s22 22 launched "$ATT22B" orca:term_a22 agent-issue-22 inst-2202 >/dev/null 2>&1 || CODE=$?
-check "… its record repeated (an answer it thought lost): no second record ($CODE)" \
-    eval '[ "$CODE" = 4 ] && [ "$(comments_of 22 | grep -c "Запустил агента задачи.*попытка $ATT22B\\.")" = 1 ]'
+check "… its record repeated once more after the agent took the task over: still exit 0 — it is written —, no second record, the agent leads ($CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(comments_of 22 | grep -c "Запустил агента задачи.*попытка $ATT22B\\.")" = 1 ] && [ "$(q owner 22 | jq -r .owner)" = orca:term_a22 ]'
+CODE=0
+q starter orca:term_s22 22 launched "$ATT22B" orca:term_a22 agent-issue-22 inst-2209 >/dev/null 2>&1 || CODE=$?
+check "… a record of the same attempt naming another instance: refused, nothing written ($CODE)" \
+    eval '[ "$CODE" = 4 ] && not has_comment 22 "Orca inst-2209" && [ "$(q owner 22 | jq -r .owner)" = orca:term_a22 ]'
 
 echo "# the task agent's own removal names its instance, never the path: a worktree that took its path stays (#54; review round 1 of ba46118, finding 6)"
 issue 28 "Строка 28" "$(printf '## Готово, когда\n\n- Строка 28 изменена\n')"
@@ -1292,6 +1300,19 @@ COUNT27="$(comment_count 27)"
 finish_task "$WM" "$SM" "orca:$HM" 27
 check "the final comment posted but GitHub's answer lost: finish finds it by its line «(finish <id>)» and never posts it twice (exit $(tail -n 1 "$SM/finish.json"))" \
     eval 'grep -qx "exit=0" "$SM/finish.json" && [ "$(comment_count 27)" = "$((COUNT27 + 1))" ] && [ "$(comments_of 27 | grep -c "Влито: PR #527")" = 1 ]'
+# An error after the removal posts the agent's text with the error; GitHub took that comment, but its answer was lost.
+merged_task 36
+printf '%s' '"refused " + (.error.code' >"$ORCA_STATE/jq-fails"
+printf '%s' "finish не довёл конец задачи" >"$GH_STATE/comment-answer-lost"
+finish_task "$WM" "$SM" "orca:$HM" 36
+: >"$ORCA_STATE/jq-fails"
+# shellcheck disable=SC2034 # read by the checks below (eval)
+COUNT36="$(comment_count 36)"
+check "an error after the removal: finish exit 1, its comment with the agent's text and «(finish <id>, ошибка)» reached GitHub though its answer was lost ($(tail -n 1 "$SM/finish.json"))" \
+    eval 'grep -qx "exit=1" "$SM/finish.json" && last_comment 36 | grep -qF "🤖 Влито: PR #536." && last_comment 36 | grep -qE "^\(finish [0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}, ошибка\)$" && [ ! -e "$SM/finish-state.json.posted" ]'
+finish_task "$WM" "$SM" "orca:$HM" 36
+check "… the same finish again finds that comment by its line: the outcome alone in one more comment — the agent's text never twice (exit $(tail -n 1 "$SM/finish.json"))" \
+    eval 'grep -qx "exit=0" "$SM/finish.json" && [ "$(comment_count 36)" = "$((COUNT36 + 1))" ] && last_comment 36 | grep -qF "🤖 Итог finish: worktree \`agent-issue-36\` удалена." && [ "$(comments_of 36 | grep -c "Влито: PR #536")" = 1 ]'
 unset AGENT_QUEUE_FINISH_POST_PAUSE_SECONDS
 merged_task 29
 printf '%s' 'select(test($re))' >"$ORCA_STATE/jq-fails"
