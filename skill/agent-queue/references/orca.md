@@ -49,14 +49,16 @@ end=$((SECONDS + T)); while :; do
     and .result.hostScope.omittedHostIds == [] and (.result.worktrees | type) == "array"
     then [.result.worktrees[] | select(.path | IN($i[]))] as $w | ($i[] as $p | {path: $p,
       instance: ([$w[] | select(.path == $p) | .worktreeInstanceId | strings] | first // null),
-      agents: [$w[] | select(.path == $p) | .agents[]? | {agent: .agentType, state, wait: .agentWait, title: (.displayName // .taskTitle), pane: .paneKey}]} | tojson),
+      key: ([$w[] | select(.path == $p) | .identity.key | strings] | first // null),
+      agents: [$w[] | select(.path == $p) | .agents[]? | {agent: .agentType, state, wait: .agentWait, title: (.displayName // .taskTitle), pane: .paneKey,
+        handle: (.address // null)}]} | tojson),
       "writing: \([$w[] | .agents[]? | select(.state == "working")] | length)" else error("not ok or incomplete") end' <<<"${r:-null}")" \
     || { echo "ERROR: orca worktree ps failed or incomplete: ${r:0:400}"; exit 1; }
   [ "${o##*$'\n'}" != "writing: 0" ] && [ $((SECONDS + 15)) -le "$end" ] || break; sleep 15; done
 printf '%s\n' "$o"; [ "${o##*$'\n'}" = "writing: 0" ] || exit 3
 ```
 
-`instance` is null for a worktree Orca shows no instance of: no comment can name it, so it stays for the owner after its work is salvaged (SKILL step 1b, item 4.3).
+`instance` is null for a worktree Orca shows no instance of: no comment can name it, so it stays for the owner after its work is salvaged (SKILL step 1b, item 4.3). `key` is the identity key of that very instance (`wt2:<host>:<instance>`), the selector a removal of it takes (`--worktree identity:<key>`, «Clean up»): never the path, which another worktree may hold by then. An agent's `handle` is the handle of its terminal (`address` of Orca's row — for an agent in a terminal, that terminal's handle): `orca:<handle>` is its id, the id its claim, launch record or confirmation names.
 
 ## The setup of the task's worktree (SKILL steps 1 and 1b)
 
@@ -88,19 +90,20 @@ I="$(jq -r .i <<<"$o")"; if [ -z "$I" ]; then r="$(orca worktree ps --json)" && 
 echo "AGENT=orca:$(jq -r .h <<<"$o")"; echo "W=$W"; echo "INSTANCE=$I"
 ```
 
-Exit 0: `AGENT=orca:<handle>` — the task agent's id —, `W=<path>`, the task's worktree, and `INSTANCE=<instance>`, its Orca instance (empty when Orca shows none) — the starting session records them (`"$Q" starter … launched`), and the agent takes the task over only for that record. Exit 3 `LAUNCH UNKNOWN: <operationId>`, exit 4 `LAUNCH REFUSED: <code>: <message>`, exit 1 `ERROR` — as SKILL step 1, item 5 says. The block never removes a worktree, and neither does the starting session: Orca may have made it and started the agent (`<S>/launch*.json` keeps every answer).
+Exit 0: `AGENT=orca:<handle>` — the task agent's id —, `W=<path>`, the task's worktree, and `INSTANCE=<instance>`, its Orca instance (empty when Orca shows none) — the starting session records them for its attempt (`"$Q" starter … launched <attempt> …`, SKILL step 1, items 4 and 5), and the agent takes the task over only for that record. Exit 3 `LAUNCH UNKNOWN: <operationId>`, exit 4 `LAUNCH REFUSED: <code>: <message>`, exit 1 `ERROR` — as SKILL step 1, item 5 says. The block never removes a worktree, and neither does the starting session: Orca may have made it and started the agent (`<S>/launch*.json` keeps every answer).
 
 ## Your worktree (SKILL step 1b)
 
-The task agent runs in the task's worktree. Its path and its Orca instance — the instance names this very worktree, not an earlier one of the same name:
+The task agent runs in the task's worktree. Its path, its Orca instance — the instance names this very worktree, not an earlier one of the same name — and the identity key of that instance, which its removal names («Clean up»):
 
 ```bash
 W="$(git rev-parse --show-toplevel)" && M="$(git rev-parse --path-format=absolute --git-common-dir)" && M="$(dirname -- "$M")" \
   && [ "$W" != "$M" ] && [[ "${W##*/}" =~ ^agent-issue-<N>(-[0-9]+)?$ ]] || { echo "ERROR: this is no worktree agent-issue-<N>: ${W:-git failed}"; exit 1; }
 r="$(orca worktree ps --json)" && i="$(jq -er --arg w "$W" 'if .ok == true and (.result.worktrees | type) == "array" and .result.truncated != true
-    then [.result.worktrees[] | select(.path == $w) | .worktreeInstanceId | strings] | if length == 1 then .[0] else error("not one") end
+    then [.result.worktrees[] | select(.path == $w)] | if length == 1 and (.[0].worktreeInstanceId | type) == "string" and (.[0].identity.key | type) == "string"
+      then "\(.[0].worktreeInstanceId)\t\(.[0].identity.key)" else error("not one") end
     else error("not ok") end' <<<"${r:-null}")" || { echo "ERROR: Orca shows no instance of $W: ${r:0:400}"; exit 1; }
-echo "W=$W"; echo "INSTANCE=$i"
+echo "W=$W"; echo "INSTANCE=${i%%$'\t'*}"; echo "KEY=${i#*$'\t'}"
 ```
 
 ## Approved mock-up (SKILL steps 3 and 5)
@@ -142,6 +145,35 @@ esac
 
 Exit 0 `PRESENT` — the artifact of the id has the task's link and its link has not expired (`expiresAt` a real date, later than now to the fraction of a second, or none): go on. Exit 4 `NOT AVAILABLE` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3). Exit 1 `ERROR` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error.
 
+### The picture opens (SKILL steps 1b and 3)
+
+Right after the block above (exit 0), still before the setup of the worktree: the content of the approved publication must open — Orca's built-in browser opens the link, finds the picture's own file in Orca's frame page and loads it. `<link>` the link of the section; it runs as written with and without `set -euo pipefail` and closes its own tab, whatever happens:
+
+```bash
+O="${ORCA_CLI_COMMAND:-orca-ide}"; L="<link>"; P=""
+done_tab() { [ -z "$P" ] || "$O" tab close --page "$P" --json >/dev/null 2>&1 || true; }
+r="$("$O" tab create --url "$L" --json)" && P="$(jq -er 'if .ok == true then .result.browserPageId | strings else error("no page") end' <<<"${r:-null}")" \
+  || { echo "ERROR: Orca's browser opened no tab: ${r:0:400}"; exit 1; }
+r="$("$O" wait --page "$P" --load load --json)" && jq -e '.ok == true' <<<"${r:-null}" >/dev/null || { done_tab; echo "ERROR: the page of the link did not load: ${r:0:400}"; exit 1; }
+r="$("$O" eval --page "$P" --expression "(document.querySelector('iframe') || {}).src || ''" --json)" \
+  && F="$(jq -er 'if .ok == true then .result.result | strings else error("no answer") end' <<<"${r:-null}")" || { done_tab; echo "ERROR: Orca did not read the page: ${r:0:400}"; exit 1; }
+[[ "$F" =~ ^https?:// ]] || { done_tab; echo "NOT OPENED: $L — the page of the link holds no picture (the publication is gone or closed)"; exit 4; }
+if ! { r="$("$O" goto --page "$P" --url "$F" --json)" && jq -e '.ok == true' <<<"${r:-null}" >/dev/null \
+  && r="$("$O" wait --page "$P" --load load --json)" && jq -e '.ok == true' <<<"${r:-null}" >/dev/null; }; then
+  done_tab; echo "NOT OPENED: $L — the picture's own file did not load: ${r:0:200}"; exit 4; fi
+r="$("$O" eval --page "$P" --expression 'JSON.stringify({status: (performance.getEntriesByType("navigation")[0] || {}).responseStatus || 0, text: document.body ? document.body.innerText.trim().length : 0})' --json)" \
+  && v="$(jq -er 'if .ok == true then .result.result | fromjson | "\(.status) \(.text)" else error("no answer") end' <<<"${r:-null}")" \
+  || { done_tab; echo "ERROR: Orca did not read the picture's file: ${r:0:400}"; exit 1; }
+done_tab
+case "$v" in
+  "200 0") echo "NOT OPENED: $L — the picture's own file is empty"; exit 4 ;;
+  "200 "*) echo "OPENS: $L — its own file loads (HTTP 200, ${v#200 } characters of text)"; exit 0 ;;
+  *) echo "NOT OPENED: $L — the picture's own file answers HTTP ${v%% *}"; exit 4 ;;
+esac
+```
+
+Exit 0 `OPENS` — the frame page holds the picture's file, and the file loads with HTTP 200 and text: go on. Exit 4 `NOT OPENED` — no picture in the frame page (a publication gone or closed), its file does not load, answers another status or is empty: block (SKILL step 3) with its line. Exit 1 `ERROR` — Orca's browser failed or did not answer: run it again; failing again, block (SKILL step 9) with the error. Seen with Orca 1.4.282 on a real publication: its file loads with status 200; a file the publication does not have answers 404, and the page of a link that has no publication holds no frame.
+
 ### How to open the link
 
 The owner saw the mock-up (or the picture) at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the mock-up in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up. Open it this way (SKILL steps 3 and 5), `<link>` the link of the section, and for a section «Утверждённая картина» every «mock-up» read as «picture», and «your report» as the comment that blocks the task (SKILL step 9) — the way checked on a real publication with Orca 1.4.261, by a Claude agent and by Codex:
@@ -157,17 +189,17 @@ If it does not open (an error of Orca, the page gone), say so in your report wit
 
 ## Clean up (SKILL steps 1b, 8 and 9)
 
-A predecessor's worktree that SKILL step 1b allows to go, in the main checkout:
+Every removal names the very Orca instance it means — its identity key (`--worktree identity:<key>`: `key` of «The issue's worktrees», `KEY=` of «Your worktree») —, never the path: a path another worktree took meanwhile is never removed, and when the instance is gone Orca removes nothing (it answers that no worktree matches the selector). A predecessor's worktree that SKILL step 1b allows to go, in the main checkout:
 
 ```bash
-x="$(orca worktree rm --worktree path:<W> --run-hooks --json)"; e=$?; jq -ce --argjson e "$e" 'if (.ok | type) == "boolean" then {ok, exit: $e, err: .error} else error("no answer") end' <<<"${x:-null}" || echo "ERROR: orca worktree rm gave no answer (exit $e)"
+x="$(orca worktree rm --worktree identity:<key> --run-hooks --json)"; e=$?; jq -ce --argjson e "$e" 'if (.ok | type) == "boolean" then {ok, exit: $e, err: .error} else error("no answer") end' <<<"${x:-null}" || echo "ERROR: orca worktree rm gave no answer (exit $e)"
 ```
 
-It prints Orca's answer, or `ERROR` with what Orca said: the worktree is removed only on `ok` true with exit 0; run it again otherwise, then read `orca skills get orca-cli` on worktrees. `--force` only when it has uncommitted files — they are in the salvage. `--run-hooks` runs the `orca.yaml` archive hook of the project; `orca worktree rm` without it skips the hook.
+It prints Orca's answer, or `ERROR` with what Orca said: the worktree is removed only on `ok` true with exit 0; run it again otherwise (a selector that matches nothing: the instance is gone — check «The issue's worktrees» again), then read `orca skills get orca-cli` on worktrees. `--force` only when it has uncommitted files — they are in the salvage. `--run-hooks` runs the `orca.yaml` archive hook of the project; `orca worktree rm` without it skips the hook.
 
 Your own worktree — the task agent's `<W>` — goes last of all: Orca stops the terminals of a worktree it removes, this session among them, and finishes the removal on its own after its caller is gone (Orca 1.4.282: «The host keeps deleting after this client stops waiting»). So hand it over in a process of its own, which outlives this session, and do nothing after it.
 
-At the end of a merged task (SKILL step 8) the kit's `finish` does the rest — for the agent that leads the merged task only, and only for the Orca instance its confirmation names, which Orca must still show at that path: Orca's removal of that instance (`--worktree identity:<its identity key>`) with the archive hook, the check that the worktree is gone, then the config's `worktree_cleanup`, then the final comment `<S>/final.md` with their outcome in safe words (Orca's error code, exit codes, how many lines `report_if` found); Orca's answer — its message carries the archive hook's output — and the clean-up's output stay in `<S>/finish-diagnostics.log`, never on GitHub:
+At the end of a merged task (SKILL step 8) the kit's `finish` does the rest — for the agent that leads the merged task only, and only for the Orca instance its confirmation names, which Orca must still show at that path: Orca's removal of that instance (`--worktree identity:<its identity key>`) with the archive hook, the check that the worktree is gone (a lost answer of Orca is waited out: the host may finish the removal), then the config's `worktree_cleanup`, then the final comment `<S>/final.md` with their outcome in safe words (Orca's error code, exit codes, how many lines `report_if` found); Orca's answer — its message carries the archive hook's output — and the clean-up's output stay in a private `<S>/finish-diagnostics-<random>.log`, never on GitHub. Each stage it reached goes to `<S>/finish-state.json`; the same command run again goes on from there:
 
 ```bash
 cd -- "<M>" && setsid -f bash -c '"$HOME/.local/bin/agent-queue" finish "$1" "$2" "$3" "$4" >"$5" 2>&1; echo "exit=$?" >>"$5"' _ "<owner>" "<N>" "<W>" "<S>/final.md" "<S>/finish.json" && echo "the kit finishes <W>"
@@ -176,10 +208,10 @@ cd -- "<M>" && setsid -f bash -c '"$HOME/.local/bin/agent-queue" finish "$1" "$2
 When you leave the task otherwise — not taken over (SKILL step 1b), blocked (SKILL step 9) — Orca only removes it:
 
 ```bash
-cd -- "<M>" && setsid -f bash -c 'orca worktree rm --worktree "path:$1" --run-hooks --json >"$2" 2>&1; echo "exit=$?" >>"$2"' _ "<W>" "<S>/worktree-rm.json" && echo "Orca removes <W>"
+cd -- "<M>" && setsid -f bash -c 'orca worktree rm --worktree "identity:$1" --run-hooks --json >"$2" 2>&1; echo "exit=$?" >>"$2"' _ "<KEY>" "<S>/worktree-rm.json" && echo "Orca removes <W>"
 ```
 
-The answers land in `<S>/finish.json` (and `<S>/finish-diagnostics.log`) and `<S>/worktree-rm.json`. A removal that failed leaves the worktree with your instance named in the thread: the next takeover removes it (SKILL step 1b); after a merge, `finish` names the failure in the final comment. `finish` that may not finish (exit 4: the task not merged, another owner, another instance at the path) removes and posts nothing — its reason is in `<S>/finish.json`.
+`<KEY>` is `KEY=` of «Your worktree»: Orca removes your very instance, or — when it is gone and another worktree holds the path — nothing. The answers land in `<S>/finish.json` (with `<S>/finish-state.json` and `<S>/finish-diagnostics-*.log`) and `<S>/worktree-rm.json`. A removal that failed leaves the worktree with your instance named in the thread: the next takeover removes it (SKILL step 1b); after a merge, `finish` names the failure in the final comment, with the command that removes that instance. `finish` that may not finish (exit 4: the task not merged, another owner, another instance at the path, a comment file that is one of its own files) removes and posts nothing — its reason is in `<S>/finish.json`. `finish` that stopped on an error (exit 1: GitHub did not take the final comment, a tool failed) keeps its stage: the same command, in the main checkout, goes on from it.
 
 ## Scheduler
 

@@ -338,16 +338,19 @@ for want in "команда worktree_setup.run из .agent-queue/config.json" "�
 настройки Orca" "ключа нет — отказ (код 4)" "сначала открывает <log> (не записать — ошибка, ничего не запущено)"; do
     check "the help of worktree-setup names «$want»" contains "${HELP[worktree-setup]}" "$want"
 done
-for want in "только для запуска, который <starter> записал для своего захвата" "AGENT_QUEUE_CONFIRM_WAIT_SECONDS (300)"; do
+for want in "только для запуска, который <starter> записал для попытки своего нынешнего захвата" "AGENT_QUEUE_CONFIRM_WAIT_SECONDS (300)" \
+    "Подтверждение этого же запуска, уже записанное (повтор после потерянного ответа), — успех"; do
     check "the help of confirm names «$want»" contains "${HELP[confirm]}" "$want"
 done
-for want in "takeover  «🤖 Перехват подтверждён (<owner>): предыдущий координатор не работает»" "<it> — владелец
-            до этого захвата (previous), и подтверждение <it> называет этот экземпляр Orca" "запись, которой ждёт confirm агента задачи" \
+for want in "takeover  «🤖 Перехват подтверждён (<owner>): предыдущий координатор не работает»" "<it> — previous или связан с ним комментарием" \
+    "attempt   «🤖 Запускаю агента задачи (<owner>): попытка <id>.» — право на один запуск агента задачи" "пока она открыта, claim задачу" \
+    "запись, которой ждёт confirm" "failed    исход попытки <attempt> без известного запущенного агента" \
     "никогда — задачу, которую взяли другая сессия или агент задачи"; do
     check "the help of starter names «$want»" contains "${HELP[starter]}" "$want"
 done
 for want in "Право закончить (иначе код 4, ничего не удалено и не написано)" "orca worktree rm --worktree identity:<ключ этого экземпляра> --run-hooks" \
-    "проверяется на report_if тем же jq" "в закрытом файле finish-diagnostics.log рядом с <comment-file> (data_rule)"; do
+    "проверяется на report_if" "finish-diagnostics-<случайное>.log рядом с <comment-file>" "закрытой записи finish-state.json" \
+    "Повтор с теми же аргументами продолжает с записанного этапа" "jq, не применивший report_if, — тоже код 1"; do
     check "the help of finish names «$want»" contains "${HELP[finish]}" "$want"
 done
 for want in "без --enabled и --disabled" "включена ли автоматизация, остаётся как было" "промпт" "создаёт agent-queue init, а не эта команда"; do
@@ -450,6 +453,8 @@ for synopsis in "${DRIVER_SYNOPSES[@]}"; do
     check "the driver's synopsis «$synopsis» is a subcommand of autopilot" [ "${synopsis%% *}" = autopilot ]
 done
 SYNOPSES+=("${DRIVER_SYNOPSES[@]}")
+check "the help of claim names the open launch attempt (#54, review round 1 of ba46118, finding 1)" \
+    contains "${HELP[claim]}" "Задачу, у которой идёт запуск агента задачи"
 for synopsis in "${SYNOPSES[@]}"; do
     cmd="${synopsis%% *}"
     check "the help of $cmd has the line «agent-queue $synopsis»" grep -qxF -- "agent-queue $synopsis" <<<"${HELP[$cmd]:-}"

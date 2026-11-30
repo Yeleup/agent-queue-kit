@@ -634,8 +634,10 @@ check "a point whose text differs in its blanks only: exit 4 — texts compare c
     eval '[ "$CODE" = 4 ] && contains "$ERR" "points[0]: the text is not point 1 of the task, character for character"'
 self_check "$N" "$W/missing.json"
 check "a self-check file that does not exist: an error (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" ]
-fail_jq "$W/sc.json"
-self_check "$N" "$W/sc.json"
+# self-check reads the file once, into its snapshot in TMPDIR (review round 1 of ba46118, finding 11): jq fails on that.
+mkdir -p "$W/sc-tmp"
+fail_jq "$W/sc-tmp/" '*'
+TMPDIR="$W/sc-tmp" self_check "$N" "$W/sc.json"
 rm -f "$T/bin/jq"
 check "a failing jq on the file: an error (exit $CODE), not «invalid»" [ "$CODE" = 1 -a -z "$OUT" ]
 export FAKE_GH_FAIL="issue view"
@@ -1039,6 +1041,21 @@ check "the self-check file replaced after merge read it: merge checks and states
     eval '[ "$CODE" = 0 ] && [ "$(field .outcome)" = merged ] && cmp -s "$W/body-a.md" "$W/gh/pr-body.md" && grep -qF "тест AppTest::line_15" "$W/gh/pr-body.md" && not grep -qF "заменён после чтения" "$W/gh/pr-body.md"'
 check "… the replaced file was never read: the file now says «not met», the merged PR does not" grep -qF "заменён после чтения" "$W/self-check.json"
 check "… merge left no snapshot behind in its temporary directory" eval '[ -d "$W/tmp" ] && [ -z "$(ls -A "$W/tmp")" ]'
+# Review round 1 of ba46118, finding 11: self-check <file> checks, reads the SHA of and prints one snapshot of the file —
+# a file replaced between its check and the read of the run prints nothing of the replaced one.
+ready_world
+selfcheck "$W/self-check-b.json" "$B" '.points[0].met = false | .points[0].evidence = "не выполнен: заменён после проверки"'
+printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in *"sort_by(.finished_at) | last // empty"*) cp %q %q ;; esac; done\nexec %q "$@"\n' \
+    "$W/self-check-b.json" "$W/self-check.json" "$REAL_JQ" >"$T/bin/jq"
+chmod +x "$T/bin/jq"
+mkdir -p "$W/tmp"
+CODE=0
+OUT="$(cd "$C" && TMPDIR="$W/tmp" bash "$AQ" self-check "$N" "$W/self-check.json" 2>"$W/err")" || CODE=$?
+rm -f "$T/bin/jq"
+check "self-check <file>, the file replaced while it read the run of the tests: it prints the section of the file it checked — every point met, nothing of the replaced file (exit $CODE: $(head -c 200 "$W/err"))" \
+    eval '[ "$CODE" = 0 ] && grep -qF "тест AppTest::line_15" <<<"$OUT" && not grep -qF "заменён после проверки" <<<"$OUT"'
+check "… the file is the replaced one now (the command never read it again), and no snapshot is left behind" \
+    eval 'grep -qF "заменён после проверки" "$W/self-check.json" && [ -z "$(ls -A "$W/tmp")" ]'
 
 # Finding 8: the section self-check printed passes merge as it is, also with an evidence of several lines that holds a
 # line «## Самопроверка» and a code fence — they are inside its own block; a heading-like line outside it is refused.

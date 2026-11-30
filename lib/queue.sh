@@ -28,7 +28,8 @@
 #                                     unfinished (sync-open; scheduler precheck), 1 if neither, 2 if the queue could not
 #                                     be read (gh or jq failed); a task held by the limits of its MVP is no work
 #   claim <owner> [issue]             claim the oldest claimable issue (or the given one), print JSON;
-#                                     exit 3 when the queue is empty; a task held by the limits of its MVP is not taken
+#                                     exit 3 when the queue is empty; a task held by the limits of its MVP is not taken,
+#                                     nor one whose task agent is being launched (an open attempt of starter, below)
 #   owner <issue> [wait-seconds]      who leads the issue according to its thread, print JSON
 #                                     {owner,pending,previous,blocked,split,in_progress,events}; while `pending`
 #                                     (a newer claim not yet confirmed or cancelled) wait up to wait-seconds; `blocked`
@@ -37,15 +38,17 @@
 #                                     the task agent <owner> takes the task over from the starting session <starter>
 #                                     (SKILL.md step 1b): under the lock of claim, only while <starter> leads it (newest
 #                                     ownership event, not pending, agent:in-progress, no agent:blocked or agent:split)
-#                                     and only for the launch <starter> recorded for its claim (starter … launched: this
-#                                     agent, worktree and Orca instance; waited for up to AGENT_QUEUE_CONFIRM_WAIT_SECONDS,
-#                                     300), the comment «🤖 Перехват подтверждён (<owner>): агент задачи, …»; prints the
-#                                     ownership with `confirmed`; exit 4 when not confirmed (nothing posted)
-#   starter <owner> <issue> takeover | cancel <it> [<instance>] | launched <agent> <worktree name> <instance> | block <file|->
-#                                     the writes of the starting session <owner> that decide who leads the task (SKILL.md
-#                                     step 1), each under the lock of claim against the thread read now (see
-#                                     cmd_starter); prints the ownership with `done`; exit 4 when the thread says
-#                                     otherwise (nothing written)
+#                                     and only for the launch <starter> recorded for an attempt of its present claim
+#                                     (starter … attempt and launched: this agent, worktree and Orca instance; waited for
+#                                     up to AGENT_QUEUE_CONFIRM_WAIT_SECONDS, 300), the comment «🤖 Перехват подтверждён
+#                                     (<owner>): агент задачи, …»; the same confirmation written already is success,
+#                                     nothing written twice; prints the ownership with `confirmed`; exit 4 when not
+#                                     confirmed (nothing posted)
+#   starter <owner> <issue> takeover | cancel <it> [<instance>] | attempt | launched <attempt> <agent> <worktree name> <instance> | failed <attempt> <file|-> | block <file|->
+#                                     the writes of the starting session <owner> that decide who leads the task and who
+#                                     may be started (SKILL.md step 1), each under the lock of claim against the thread
+#                                     read now (see cmd_starter); prints the ownership with `done`; exit 4 when the
+#                                     thread says otherwise (nothing written but the outcome of an attempt)
 #   worktree-setup --check | <worktree> <log>
 #                                     the setup of a task's worktree: the command worktree_setup.run of the config, run by
 #                                     the kit as it is (cmd_worktree_setup). --check: whether the config names one; with a
@@ -56,8 +59,9 @@
 #                                     the end of a merged task (SKILL.md step 8), the agent's last action in a process of
 #                                     its own: only for the agent that leads the merged task and its confirmed Orca
 #                                     instance, Orca removes the worktree (archive hook), then worktree_cleanup, then the
-#                                     final comment with their outcome in safe words (raw output stays local); print JSON
-#                                     (see cmd_finish); exit 4 when it may not finish (nothing removed)
+#                                     final comment with their outcome in safe words (raw output stays local); each stage
+#                                     recorded, so that the same command goes on from it; print JSON (see cmd_finish);
+#                                     exit 4 when it may not finish (nothing removed)
 #   salvage <issue>                   save the work of the issue's worktrees before a takeover removes them,
 #                                     print JSON (see cmd_salvage); needs only git, jq and tar
 #   sync-main [<owner>]               fast-forward the main checkout's <base> to origin/<base> when safe, print JSON
@@ -192,11 +196,12 @@ answer() {
     ANSWER_CODE="$1"
     exit "$1"
 }
-# The snapshot of the self-check file merge checks (cmd_merge), removed when the command ends, whatever its end.
-MERGE_SNAPSHOT=""
+# The snapshot of the self-check file self-check and merge check (cmd_self_check, cmd_merge), removed when the command
+# ends, whatever its end.
+CHECK_SNAPSHOT=""
 answer_or_error() {
     local status=$?
-    [ -z "$MERGE_SNAPSHOT" ] || rm -f -- "$MERGE_SNAPSHOT" "$MERGE_SNAPSHOT.pr" || :
+    [ -z "$CHECK_SNAPSHOT" ] || rm -f -- "$CHECK_SNAPSHOT" "$CHECK_SNAPSHOT.pr" || :
     { [ "$status" -ne 0 ] && [ "$status" -ne 1 ] && [ "$status" != "$ANSWER_CODE" ]; } || return 0
     log "ERROR: $command failed (exit $status)." || :
     exit 1
@@ -1119,8 +1124,16 @@ cmd_sync_open() {
     jq -nc --argjson record "$record" --argjson abandoned "$abandoned" '{record: $record, abandoned: $abandoned}'
 }
 
+# open_attempt <issue>: the open attempt to launch the issue's task agent as {id, starter, at} — recorded by starter …
+# attempt, without its outcome, younger than AGENT_QUEUE_LAUNCH_ATTEMPT_MINUTES (HANDOVER_JQ) —, nothing when there is
+# none; read now. While one is open, claim takes no task: no second launch before the first one's outcome.
+open_attempt() {
+    gh issue view "$1" -R "$REPO" --json author,comments \
+        | jq -c --argjson now "$(date +%s)" --argjson max "$LAUNCH_ATTEMPT_SECONDS" "$HANDOVER_JQ"'open_attempts($now; $max) | first // empty | {id, starter, at}'
+}
+
 cmd_claim() {
-    local owner="${1:-}" wanted="${2:-}" states candidates line candidate number state branch resumed status
+    local owner="${1:-}" wanted="${2:-}" states candidates line candidate number state branch resumed status open
     local -a lines
     [ -n "$owner" ] || die "usage: agent-queue claim <owner> [issue]"
     [ -z "$wanted" ] || require_issue_number "$wanted"
@@ -1138,6 +1151,8 @@ cmd_claim() {
         [ -n "$line" ] || die "Issue #$wanted is not claimable (needs to be open, yours, labelled $LABEL_QUEUED, not blocked, not handed over to splitting ($LABEL_SPLIT), not in progress, not deferred («🤖 Отложено до …» still to come), not waiting for an open issue it depends on, not held by a limit of its MVP under the autopilot)."
         task_hold "$line"
         [ -z "$HOLD" ] || die "Issue #$wanted is not claimable: $HOLD_TEXT."
+        open="$(open_attempt "$wanted")"
+        [ -z "$open" ] || die "Issue #$wanted is not claimable: the launch of its task agent $(jq -r '"\(.id) of \(.starter)"' <<<"$open") has no outcome yet (starter … attempt); no claim before it."
     else
         candidates="$(claimable "$states")"
         mapfile -t lines <<<"$candidates"
@@ -1146,8 +1161,13 @@ cmd_claim() {
             line="$(verify_claimable "${candidate%%$'\t'*}" "$states")"
             [ -n "$line" ] || continue
             task_hold "$line"
-            [ -n "$HOLD" ] || break
-            log "Issue #${line%%$'\t'*} is not taken: $HOLD_TEXT."
+            if [ -z "$HOLD" ]; then
+                open="$(open_attempt "${line%%$'\t'*}")"
+                [ -n "$open" ] || break
+                log "Issue #${line%%$'\t'*} is not taken: the launch of its task agent $(jq -r '"\(.id) of \(.starter)"' <<<"$open") has no outcome yet."
+            else
+                log "Issue #${line%%$'\t'*} is not taken: $HOLD_TEXT."
+            fi
             line=""
         done
         [ -n "$line" ] || {
@@ -1785,22 +1805,41 @@ cmd_release() {
 
 # --- one agent per task: the starting session, the hand-over, the setup of the worktree and the end (rule v10, #54) ---
 
-# The comments of the hand-over, beside the ownership events of OWNERSHIP_JQ (jq definitions, after it):
-#   launches       «🤖 Запустил агента задачи <agent> (<starter>): worktree `<name>` (Orca <instance>) …» — the starting
-#                  session's record of the task agent it started (starter … launched), as {k, agent, starter, name,
-#                  instance}; k is the index of the comment in the thread
+# The comments of the hand-over, beside the ownership events of OWNERSHIP_JQ (jq definitions, after it; k is the index of
+# a comment in the thread, only the issue author's comments count):
+#   attempts       «🤖 Запускаю агента задачи (<starter>): попытка <id>.» — the starting session's right to one launch
+#                  of the task agent (starter … attempt), as {k, at, starter, id}
+#   resolved($id; $k)  a later comment names the attempt («попытка <id>»): its outcome — the launch recorded, not
+#                  recorded, or failed (starter … launched | failed)
+#   open_attempts($now; $max)  the attempts without an outcome, younger than $max seconds: while one is open no claim
+#                  takes the task (cmd_claim) and no second attempt is recorded
+#   launches       «🤖 Запустил агента задачи <agent> (<starter>): worktree `<name>` (Orca <instance>) от origin/<base>,
+#                  попытка <id>. …» — the starting session's record of the task agent it started for that attempt, as
+#                  {k, agent, starter, name, instance, attempt}
 #   confirmations  «🤖 Перехват подтверждён (<agent>): агент задачи, запустил <starter>; worktree `<name>` (Orca
 #                  <instance>).» — the task agent's (confirm), as {k, agent, starter, name, instance}
 #   since($s)      the index of the newest claim or confirmation written by $s (its claim, or its takeover of a silent
 #                  predecessor); null without one
 #   launched_for($s; $agent; $name; $instance)
-#                  a launch of the agent $agent in the worktree $name of the Orca instance $instance, recorded by $s after
-#                  since($s): the task agent was started for the claim $s leads by now
+#                  a launch of the agent $agent in the worktree $name of the Orca instance $instance, recorded by $s for an
+#                  attempt $s recorded after since($s): the task agent was started for the claim $s leads by now — never
+#                  for an earlier claim of the same session
+#   linked($prev; $it)  a comment links the session $it to $prev: «(<it>, прежде <prev>)», the form a session resumed under
+#                  a new handle writes (SKILL.md, «Ownership check»)
 HANDOVER_JQ='
 def escape: gsub("(?<c>[.*+?()\\[\\]{}|^$\\\\])"; "\\\\\(.c)");
-def own_comments: (.author.login) as $a | [.comments // [] | to_entries[] | select(.value.author.login == $a) | {k: .key, b: .value.body}];
+def own_comments: (.author.login) as $a
+    | [.comments // [] | to_entries[] | select(.value.author.login == $a) | {k: .key, b: (.value.body // ""), at: .value.createdAt}];
+def attempt_id: "[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}";
+def attempts: [own_comments[] | .k as $k | .at as $at | .b
+    | capture("^🤖 Запускаю агента задачи \\((?<starter>[^)\\s]+)\\): попытка (?<id>" + attempt_id + ")\\.")
+    | . + {k: $k, at: $at}];
+def resolved($id; $k): any(own_comments[]; .k > $k and (.b | contains("попытка " + $id)));
+def epoch: if type == "string" then (sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) else 0 end;
+def open_attempts($now; $max): own_comments as $c
+    | [attempts[] | . as $a | select(any($c[]; .k > $a.k and (.b | contains("попытка " + $a.id))) | not) | select((.at | epoch) > $now - $max)];
 def launches: [own_comments[] | .k as $k | .b
-    | capture("^🤖 Запустил агента задачи (?<agent>\\S+) \\((?<starter>[^)\\s]+)\\): worktree `(?<name>[^`]+)` \\(Orca (?<instance>[^)\\s]+)\\)")
+    | capture("^🤖 Запустил агента задачи (?<agent>\\S+) \\((?<starter>[^)\\s]+)\\): worktree `(?<name>[^`]+)` \\(Orca (?<instance>[^)\\s]+)\\) от \\S+, попытка (?<attempt>" + attempt_id + ")\\.")
     | . + {k: $k}];
 def confirmations: [own_comments[] | .k as $k | .b
     | capture("^🤖 Перехват подтверждён \\((?<agent>[^)\\s]+)\\): агент задачи, запустил (?<starter>[^;\\s]+); worktree `(?<name>[^`]+)` \\(Orca (?<instance>[^)\\s]+)\\)")
@@ -1808,8 +1847,10 @@ def confirmations: [own_comments[] | .k as $k | .b
 def since($s): [own_comments[] | select(.b | test("^🤖 Взял в работу \\(" + ($s | escape) + "\\)")
         or test("^🤖 Предыдущий координатор молчал[^\\n]*? задачу забрал " + ($s | escape) + " и продолжает")
         or test("^🤖 Перехват подтверждён \\(" + ($s | escape) + "\\)")) | .k] | last;
-def launched_for($s; $agent; $name; $instance): since($s) as $from
-    | $from != null and any(launches[]; .k > $from and .starter == $s and .agent == $agent and .name == $name and .instance == $instance);
+def launched_for($s; $agent; $name; $instance): since($s) as $from | attempts as $atts
+    | $from != null and ([launches[] | select(.starter == $s and .agent == $agent and .name == $name and .instance == $instance)
+        | . as $l | $atts[] | select(.id == $l.attempt and .starter == $s and .k > $from and .k < $l.k)] | length > 0);
+def linked($prev; $it): $prev != null and any(own_comments[]; .b | contains("(" + $it + ", прежде " + $prev + ")"));
 '
 
 # ownership_now <issue>: the ownership of the issue as `owner` prints it (OWNERSHIP_JQ), read now, not from the index.
@@ -1831,16 +1872,23 @@ require_word() {
 # The longest confirm waits for the starting session's record of the launch (starter … launched), and its step.
 CONFIRM_WAIT_SECONDS="${AGENT_QUEUE_CONFIRM_WAIT_SECONDS:-300}"
 CONFIRM_STEP_SECONDS="${AGENT_QUEUE_CONFIRM_STEP_SECONDS:-15}"
+# How long a launch attempt without its outcome holds the task (starter … attempt): longer than any launch with its
+# retries takes, and than a task agent of an unrecorded launch waits for its record before it gives up (confirm).
+LAUNCH_ATTEMPT_MINUTES="${AGENT_QUEUE_LAUNCH_ATTEMPT_MINUTES:-15}"
+[[ "$LAUNCH_ATTEMPT_MINUTES" =~ ^[0-9]{1,4}$ ]] || LAUNCH_ATTEMPT_MINUTES=15
+LAUNCH_ATTEMPT_SECONDS=$((10#$LAUNCH_ATTEMPT_MINUTES * 60))
 
 # confirm <owner> <issue> <starter> <worktree name> <instance>: the task agent <owner> takes the task over from the
 # starting session <starter> that started it (SKILL.md step 1b). Under the lock of claim it reads the thread now and
 # confirms only while <starter> leads the task — the newest ownership event names it, not pending, agent:in-progress, no
-# agent:blocked or agent:split — and only for the launch <starter> recorded for its own claim: «🤖 Запустил агента задачи
-# <owner> (<starter>): worktree `<name>` (Orca <instance>)» after the newest claim or confirmation of <starter>
-# (starter … launched). While <starter> leads and that record is not there yet (the starting session writes it once
-# Orca answered) it waits for it, at most AGENT_QUEUE_CONFIRM_WAIT_SECONDS (300). Then it posts «🤖 Перехват подтверждён
-# (<owner>): агент задачи, запустил <starter>; worktree `<name>` (Orca <instance>).» and prints the ownership (owner's
-# JSON) with confirmed true; otherwise it posts nothing, prints the ownership with confirmed false and exits 4.
+# agent:blocked or agent:split — and only for the launch <starter> recorded for an attempt of its present claim
+# («🤖 Запустил агента задачи <owner> (<starter>): worktree `<name>` (Orca <instance>) …, попытка <id>.», starter …
+# attempt and launched). While <starter> leads and that record is not there yet (the starting session writes it once
+# Orca answered) it waits for it, at most AGENT_QUEUE_CONFIRM_WAIT_SECONDS (300). Then it posts «🤖 Перехват
+# подтверждён (<owner>): агент задачи, запустил <starter>; worktree `<name>` (Orca <instance>).» and prints the ownership
+# (owner's JSON) with confirmed true. A confirmation of that very launch already in the thread (an earlier confirm whose
+# answer was lost) counts the same while <owner> leads the active task: confirmed true, nothing written again.
+# Otherwise it posts nothing, prints the ownership with confirmed false and exits 4.
 cmd_confirm() {
     local owner="${1:-}" number="${2:-}" starter="${3:-}" name="${4:-}" instance="${5:-}" thread state verdict waited=0
     [ -n "$owner" ] && [ -n "$starter" ] && [ -n "$name" ] && [ -n "$instance" ] \
@@ -1852,12 +1900,17 @@ cmd_confirm() {
         thread="$(gh issue view "$number" -R "$REPO" --json author,labels,comments)"
         state="$(jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership" <<<"$thread")"
         verdict="$(jq -r --arg s "$starter" --arg o "$owner" --arg n "$name" --arg i "$instance" --argjson st "$state" "$HANDOVER_JQ"'
-            if ($st.owner == $s and $st.pending == false and $st.blocked == false and $st.in_progress == true) | not then "no"
-            elif launched_for($s; $o; $n; $i) then "yes" else "wait" end' <<<"$thread")"
+            ($st.pending == false and $st.blocked == false and $st.in_progress == true) as $active
+            | if $active and $st.owner == $o
+                and any(confirmations[]; .agent == $o and .starter == $s and .name == $n and .instance == $i) then "already"
+              elif ($active and $st.owner == $s) | not then "no"
+              elif launched_for($s; $o; $n; $i) then "yes" else "wait" end' <<<"$thread")"
         case "$verdict" in
-            yes)
-                gh issue comment "$number" -R "$REPO" --body "🤖 Перехват подтверждён ($owner): агент задачи, запустил $starter; worktree \`$name\` (Orca $instance)." >/dev/null
+            yes | already)
+                [ "$verdict" = already ] \
+                    || gh issue comment "$number" -R "$REPO" --body "🤖 Перехват подтверждён ($owner): агент задачи, запустил $starter; worktree \`$name\` (Orca $instance)." >/dev/null
                 queue_unlock
+                [ "$verdict" = yes ] || log "#$number: $owner confirmed the task already (the same launch) and leads it — nothing written again."
                 jq -c --arg o "$owner" '. + {confirmed: true, owner: $o, pending: false}' <<<"$state"
                 return 0
                 ;;
@@ -1871,7 +1924,7 @@ cmd_confirm() {
                 queue_unlock
                 if [ "$waited" -ge "$CONFIRM_WAIT_SECONDS" ]; then
                     jq -c '. + {confirmed: false}' <<<"$state"
-                    log "#$number is not confirmed for $owner: $starter recorded no launch of $owner in worktree $name (Orca $instance) for its claim within ${CONFIRM_WAIT_SECONDS}s."
+                    log "#$number is not confirmed for $owner: $starter recorded no launch of $owner in worktree $name (Orca $instance) for an attempt of its claim within ${CONFIRM_WAIT_SECONDS}s."
                     answer 4
                 fi
                 [ "$waited" -gt 0 ] || log "Waiting up to ${CONFIRM_WAIT_SECONDS}s for $starter to record the launch of $owner in #$number."
@@ -1883,29 +1936,49 @@ cmd_confirm() {
     done
 }
 
-# starter <owner> <issue> takeover | cancel <it> [<instance>] | launched <agent> <worktree name> <instance> | block <file|->
-# The writes of the starting session <owner> that decide who leads the task (SKILL.md step 1), each under the lock of
-# claim, against the thread read now — never against an answer of `owner` read earlier:
+# new_attempt_id: the id of a launch attempt — its UTC time and 8 random hex digits.
+new_attempt_id() {
+    local random
+    random="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" && [[ "$random" =~ ^[0-9a-f]{8}$ ]] || die "Cannot read /dev/urandom."
+    printf '%s-%s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$random"
+}
+
+# starter <owner> <issue> takeover | cancel <it> [<instance>] | attempt | launched <attempt> <agent> <worktree name>
+#   <instance> | failed <attempt> <file|-> | block <file|->
+# The writes of the starting session <owner> that decide who leads the task or may be started (SKILL.md step 1), each
+# under the lock of claim, against the thread read now — never against an answer of `owner` read earlier:
 #   takeover   «🤖 Перехват подтверждён (<owner>): предыдущий координатор не работает» — only while the claim of <owner>
 #              is the newest ownership event and still pending (it took the task from another owner), the issue has
 #              agent:in-progress and no label that holds it
 #   cancel     «🤖 Повторный захват ошибочный (<owner>): задачу ведёт <it>» — only while the claim of <owner> is the
-#              newest and pending; with <instance>, only for the agent that leads the task by the thread: <it> is the
-#              owner before that claim (`previous`) and a confirmation of <it> names that Orca instance
-#   launched   «🤖 Запустил агента задачи <agent> (<owner>): worktree `<name>` (Orca <instance>) от origin/<base>. …» —
-#              only while <owner> leads the task (not pending, agent:in-progress, no label that holds it): the record
-#              the task agent's confirm waits for
+#              newest and pending, and only for the owner before it: <it> is `previous`, or a comment links <it> to it
+#              («(<it>, прежде <previous>)»: a session resumed under a new handle); with <instance>, <it> is `previous`
+#              itself and its confirmation names that Orca instance
+#   attempt    «🤖 Запускаю агента задачи (<owner>): попытка <id>.» — the right to one launch of the task agent, only
+#              while <owner> leads the task (not pending, agent:in-progress, no label that holds it) and no other
+#              attempt is open (without its outcome, younger than AGENT_QUEUE_LAUNCH_ATTEMPT_MINUTES, 15): while it is
+#              open, no claim takes the task. Prints the ownership with `attempt` (the id) — or, refused, with `open`
+#              (the open attempt, null when the refusal is the ownership)
+#   launched   the outcome of the attempt <attempt> of <owner> with a launched agent: «🤖 Запустил агента задачи <agent>
+#              (<owner>): worktree `<name>` (Orca <instance>) от origin/<base>, попытка <attempt>. …» — the record the
+#              task agent's confirm waits for —, only while <owner> leads the task and the attempt is its own, without an
+#              outcome, recorded after its present claim; the same record already written is success (nothing written
+#              twice). Otherwise, for its own attempt still open, «🤖 Запуск агента задачи не записан (<owner>), попытка
+#              <attempt>: …; агент <agent> (worktree `<name>`, Orca <instance>) её не возьмёт.» and exit 4
+#   failed     the outcome of the attempt <attempt> that started no agent the session knows of: «🤖 Запуск агента задачи
+#              не удался (<owner>), попытка <attempt>.», then, while <owner> leads the task, its block (the comment
+#              from the file + agent:blocked); exit 4 when it leads no more (the outcome written, nothing blocked)
 #   block      a block (comment from the file + agent:blocked) — only while <owner> leads the task (pending or not),
 #              the issue in progress and not blocked: never one another session or the task agent took over
-# Prints the ownership read (owner's JSON) with `done`; exit 4 when the condition does not hold (nothing written).
+# Prints the ownership read (owner's JSON) with `done`; exit 4 when the condition does not hold.
 cmd_starter() {
-    local usage="usage: agent-queue starter <owner> <issue> takeover | cancel <it> [<instance>] | launched <agent> <worktree name> <instance> | block <file|->"
-    local owner="${1:-}" number="${2:-}" what="${3:-}" thread state ok body="" it="" instance="" agent="" name="" reason=""
+    local usage="usage: agent-queue starter <owner> <issue> takeover | cancel <it> [<instance>] | attempt | launched <attempt> <agent> <worktree name> <instance> | failed <attempt> <file|-> | block <file|->"
+    local owner="${1:-}" number="${2:-}" what="${3:-}" thread state verdict body="" it="" instance="" agent="" name="" att="" reason=""
     [ -n "$owner" ] && [ -n "$what" ] || die "$usage"
     require_issue_number "$number"
     require_word "The id of the starting session" "$owner"
     case "$what" in
-        takeover) [ "$#" -eq 3 ] || die "$usage" ;;
+        takeover | attempt) [ "$#" -eq 3 ] || die "$usage" ;;
         cancel)
             [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || die "$usage"
             it="$4" instance="${5:-}"
@@ -1913,56 +1986,117 @@ cmd_starter() {
             [ -z "$instance" ] || require_word "The Orca instance" "$instance"
             ;;
         launched)
-            [ "$#" -eq 6 ] || die "$usage"
-            agent="$4" name="$5" instance="$6"
+            [ "$#" -eq 7 ] || die "$usage"
+            att="$4" agent="$5" name="$6" instance="$7"
             require_word "The task agent, its worktree and its Orca instance" "$agent" "$name" "$instance"
             ;;
-        block)
-            [ "$#" -eq 4 ] || die "$usage"
-            reason="$4"
+        failed | block)
+            if [ "$what" = failed ]; then
+                [ "$#" -eq 5 ] || die "$usage"
+                att="$4" reason="$5"
+            else
+                [ "$#" -eq 4 ] || die "$usage"
+                reason="$4"
+            fi
             if [ "$reason" = - ]; then
                 # The comment is read before the thread: nothing else of the command reads stdin.
                 body="$(cat)" || die "Cannot read the comment from stdin."
-                [ -n "$body" ] || die "The comment of the block is empty."
             else
                 [ -f "$reason" ] || die "Reason file $reason not found."
                 body="$(cat -- "$reason")" || die "Cannot read $reason."
             fi
+            [ -n "$body" ] || die "The comment of the block is empty."
             ;;
         *) die "$usage" ;;
     esac
+    [ -z "$att" ] || [[ "$att" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]] || die "The attempt must be the id «starter … attempt» printed, got «$att»."
     queue_lock
     thread="$(gh issue view "$number" -R "$REPO" --json author,labels,comments)"
     state="$(jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership" <<<"$thread")"
-    ok="$(jq -r --arg me "$owner" --arg what "$what" --arg it "$it" --arg i "$instance" --argjson st "$state" "$HANDOVER_JQ"'
+    verdict="$(jq -c --arg me "$owner" --arg what "$what" --arg it "$it" --arg i "$instance" --arg att "$att" --arg agent "$agent" \
+        --arg n "$name" --argjson st "$state" --argjson now "$(date +%s)" --argjson max "$LAUNCH_ATTEMPT_SECONDS" "$HANDOVER_JQ"'
         ($st.owner == $me and $st.pending == true) as $mine_pending
-        | if $what == "takeover" then $mine_pending and $st.blocked == false and $st.in_progress == true
-          elif $what == "cancel" then $mine_pending
-              and ($i == "" or ($st.previous == $it and any(confirmations[]; .agent == $it and .instance == $i)))
-          elif $what == "launched" then $st.owner == $me and $st.pending == false and $st.blocked == false and $st.in_progress == true
-          else $st.owner == $me and $st.blocked == false and $st.in_progress == true end' <<<"$thread")"
-    case "$ok" in
-        true)
-            case "$what" in
-                takeover) body="🤖 Перехват подтверждён ($owner): предыдущий координатор не работает" ;;
-                cancel) body="🤖 Повторный захват ошибочный ($owner): задачу ведёт $it${instance:+, его worktree — Orca $instance}" ;;
-                launched) body="🤖 Запустил агента задачи $agent ($owner): worktree \`$name\` (Orca $instance) от origin/$BASE. Подготовку worktree он запускает сам, задачу дальше ведёт он." ;;
-            esac
-            if [ "$what" = block ]; then
-                block_now "$number" - <<<"$body"
+        | ($st.owner == $me and $st.pending == false and $st.blocked == false and $st.in_progress == true) as $leads
+        | ($st.owner == $me and $st.blocked == false and $st.in_progress == true) as $holds
+        | ([attempts[] | select(.id == $att and .starter == $me)] | first) as $mine
+        | if $what == "takeover" then {ok: ($mine_pending and $st.blocked == false and $st.in_progress == true)}
+          elif $what == "cancel" then
+            {ok: ($mine_pending and $st.previous != null
+                and (if $i == "" then $st.previous == $it or linked($st.previous; $it)
+                     else $st.previous == $it and any(confirmations[]; .agent == $it and .instance == $i) end))}
+          elif $what == "attempt" then (open_attempts($now; $max) | first) as $open
+            | {ok: ($leads and $open == null), open: $open}
+          elif $what == "launched" then
+            (any(launches[]; .attempt == $att and .starter == $me and .agent == $agent and .name == $n and .instance == $i)) as $written
+            | if $mine == null then {ok: false, outcome: false}
+              elif $written then {ok: $leads, already: true, outcome: false}
+              elif resolved($att; $mine.k) then {ok: false, outcome: false}
+              else {ok: ($leads and $mine.k > (since($me) // -1)), outcome: true} end
+          elif $what == "failed" then {ok: $holds, outcome: ($mine != null and (resolved($att; $mine.k) | not))}
+          else {ok: $holds} end' <<<"$thread")"
+    jq -e 'type == "object" and (.ok | type) == "boolean"' <<<"$verdict" >/dev/null || die "Could not read the ownership of #$number (jq gave «$verdict»)."
+    case "$what:$(jq -r '"\(.ok):\(.already // false):\(.outcome // false)"' <<<"$verdict")" in
+        attempt:true:*:*)
+            att="$(new_attempt_id)"
+            gh issue comment "$number" -R "$REPO" --body "🤖 Запускаю агента задачи ($owner): попытка $att." >/dev/null
+            queue_unlock
+            jq -c --arg a "$att" '. + {done: true, attempt: $a}' <<<"$state"
+            return 0
+            ;;
+        attempt:false:*:*)
+            queue_unlock
+            jq -c --argjson v "$verdict" '. + {done: false, attempt: null, open: $v.open}' <<<"$state"
+            if [ "$(jq -r '.open != null' <<<"$verdict")" = true ]; then
+                log "#$number: no attempt recorded for $owner — the launch $(jq -r '.open | "\(.id) of \(.starter)"' <<<"$verdict") has no outcome yet; no second launch before it."
             else
-                gh issue comment "$number" -R "$REPO" --body "$body" >/dev/null
+                log "#$number: no attempt recorded for $owner — it does not lead the task now ($(jq -r '"owner \(.owner), pending \(.pending), blocked \(.blocked), in progress \(.in_progress)"' <<<"$state"))."
             fi
+            answer 4
+            ;;
+        launched:true:true:*)
+            queue_unlock
+            log "#$number: the launch of $agent for the attempt $att is recorded already — nothing written again."
+            jq -c '. + {done: true}' <<<"$state"
+            return 0
+            ;;
+        launched:false:*:true)
+            gh issue comment "$number" -R "$REPO" --body "🤖 Запуск агента задачи не записан ($owner), попытка $att: задачу ведёт $(jq -r '.owner // "никто"' <<<"$state")$(jq -r 'if .blocked then ", стоит метка, которая её держит" elif .in_progress | not then ", задача не в работе" else "" end' <<<"$state"); агент $agent (worktree \`$name\`, Orca $instance) её не возьмёт." >/dev/null
+            queue_unlock
+            jq -c '. + {done: false}' <<<"$state"
+            log "#$number: the launch of $agent is not recorded for $owner — it does not lead the task for that attempt now; the outcome of the attempt is written."
+            answer 4
+            ;;
+        failed:*:*:*)
+            if [ "$(jq -r .outcome <<<"$verdict")" = true ]; then
+                gh issue comment "$number" -R "$REPO" --body "🤖 Запуск агента задачи не удался ($owner), попытка $att." >/dev/null
+            fi
+            if [ "$(jq -r .ok <<<"$verdict")" = true ]; then
+                block_now "$number" - <<<"$body"
+                queue_unlock
+                jq -c '. + {done: true}' <<<"$state"
+                return 0
+            fi
+            queue_unlock
+            jq -c '. + {done: false}' <<<"$state"
+            log "#$number: not blocked for $owner — it does not lead the task now ($(jq -r '"owner \(.owner), blocked \(.blocked), in progress \(.in_progress)"' <<<"$state"))."
+            answer 4
+            ;;
+        takeover:true:*:* | cancel:true:*:* | launched:true:false:* | block:true:*:*)
+            case "$what" in
+                takeover) gh issue comment "$number" -R "$REPO" --body "🤖 Перехват подтверждён ($owner): предыдущий координатор не работает" >/dev/null ;;
+                cancel) gh issue comment "$number" -R "$REPO" --body "🤖 Повторный захват ошибочный ($owner): задачу ведёт $it${instance:+, его worktree — Orca $instance}" >/dev/null ;;
+                launched) gh issue comment "$number" -R "$REPO" --body "🤖 Запустил агента задачи $agent ($owner): worktree \`$name\` (Orca $instance) от origin/$BASE, попытка $att. Подготовку worktree он запускает сам, задачу дальше ведёт он." >/dev/null ;;
+                block) block_now "$number" - <<<"$body" ;;
+            esac
             queue_unlock
             jq -c '. + {done: true}' <<<"$state"
             ;;
-        false)
+        *)
             queue_unlock
             jq -c '. + {done: false}' <<<"$state"
             log "#$number: $what not written for $owner — the thread says otherwise now ($(jq -r '"owner \(.owner), pending \(.pending), previous \(.previous), blocked \(.blocked), in progress \(.in_progress)"' <<<"$state"))."
             answer 4
             ;;
-        *) die "Could not read the ownership of #$number (jq gave «$ok»)." ;;
     esac
 }
 
@@ -1994,7 +2128,12 @@ setup_of_config() {
             answer 4
             ;;
         none) SETUP_RUN="" ;;
-        run) SETUP_RUN="$(jq -j '.worktree_setup.run' <<<"$AQ_RESOLVED")" || die "Cannot read worktree_setup of the config (jq failed)." ;;
+        run)
+            # A sentinel after the command keeps its trailing line breaks, which a command substitution would drop:
+            # the command runs as it is, a final «\» + line break too.
+            SETUP_RUN="$(jq -j '.worktree_setup.run + "."' <<<"$AQ_RESOLVED")" || die "Cannot read worktree_setup of the config (jq failed)."
+            SETUP_RUN="${SETUP_RUN%.}"
+            ;;
         *) die "Cannot read worktree_setup of the config (jq gave «$state»)." ;;
     esac
 }
@@ -2054,155 +2193,348 @@ cmd_worktree_setup() {
     }
 }
 
+# The waits of finish (cmd_finish): for the worktree to be gone once Orca answered «removed», and once Orca's answer was
+# lost or unclear (Orca's host keeps deleting after its client stopped waiting: up to 2 minutes of the archive hook
+# and 3 of the removal); the attempts to post the final comment and the pause between them.
+FINISH_REMOVED_WAIT_SECONDS=60
+FINISH_REMOVAL_WAIT_SECONDS="${AGENT_QUEUE_FINISH_REMOVAL_WAIT_SECONDS:-300}"
+FINISH_POST_ATTEMPTS="${AGENT_QUEUE_FINISH_POST_ATTEMPTS:-3}"
+FINISH_POST_PAUSE_SECONDS="${AGENT_QUEUE_FINISH_POST_PAUSE_SECONDS:-10}"
+# The record of one finish (JSON) and where it lives; the parts finish_failed needs without jq.
+FINISH="" FINISH_STATE="" FINISH_ID="" FINISH_NAME="" FINISH_KEY="" FINISH_STAGE="" FINISH_BODY="" FINISH_TEXT_POSTED=false
+
 # finish <owner> <issue> <worktree> <comment-file>: the end of a merged task (SKILL.md step 8), run by the task agent
 # as its last action in a process of its own that outlives its session: Orca removes the task's worktree — the agent's
 # own — and stops its terminals.
+#   0. The comment file is read once, before anything is written; it is never a file finish writes itself (its
+#      diagnostics, its record): exit 4, nothing removed or posted.
 #   1. The right to finish, before anything is removed (exit 4, nothing removed or posted): the issue is closed and a PR
 #      of its branch merged; <owner> leads the task by the thread (owner, not pending); the confirmation of <owner>
 #      names the worktree (its last part) and its Orca instance, and Orca shows that very instance at the path now
-#      (`orca worktree ps`: worktreeInstanceId) — never a worktree that replaced it at the same path.
+#      (`orca worktree ps`: worktreeInstanceId) — never a worktree that replaced it at the same path. The instance, its
+#      identity key and every stage reached go to the private record finish-state.json beside the comment file.
 #   2. `orca worktree rm --worktree identity:<identity key of that instance> --run-hooks` (the project's archive hook
-#      runs), then the check that the worktree is gone (git no longer lists it, its directory is gone; up to 60 s).
+#      runs), then the check that the worktree is gone (git no longer lists it, its directory is gone): up to 60 s after
+#      «removed», up to AGENT_QUEUE_FINISH_REMOVAL_WAIT_SECONDS (300) when Orca's answer was lost or unclear — the host
+#      may finish the removal after its client stopped waiting.
 #   3. Only once it is gone, the config's worktree_cleanup — its `run` in the main checkout, its output searched for
 #      `report_if` with jq (the engine the config check uses: a pattern error is told from «no match»).
-#   4. The final comment: <comment-file> with the outcome added. GitHub gets only safe words: removed, or Orca's error
-#      code (a word, e.g. worktree_archive_hook_failed) and its exit code; a clean-up that failed — its exit code; lines
-#      report_if found — how many, with the configured `hint`. Raw output — Orca's answer and message (an archive hook's
-#      output rides in it), the clean-up's output, the lines found — goes only to the private local file
-#      finish-diagnostics.log beside <comment-file> (data_rule).
+#   4. The final comment: the comment file with the outcome added, and the line «(finish <id>)» that tells it from any
+#      other. GitHub gets only safe words: removed, or Orca's error code (a word, e.g. worktree_archive_hook_failed) and
+#      its exit code; a clean-up that failed — its exit code; lines report_if found — how many, with the configured
+#      `hint`. Raw output — Orca's answer and message (an archive hook's output rides in it), the clean-up's output, the
+#      lines found — goes only to a private file finish-diagnostics-<random>.log of its own beside the comment file
+#      (data_rule). Up to AGENT_QUEUE_FINISH_POST_ATTEMPTS (3) sends, AGENT_QUEUE_FINISH_POST_PAUSE_SECONDS (10) apart;
+#      before each send after a failed one, the thread is read for the line «(finish <id>)»: a send whose answer was
+#      lost is never repeated.
+# Run again with the same arguments, it goes on from the stage its record names — after the worktree is gone too: it
+# never asks Orca again for a removal it saw done, never runs the clean-up again, never posts the final comment twice.
 # Prints {issue, worktree, instance, removed, orca, cleanup: {ran, exit, reported, report_error}, diagnostics,
-# commented}. Exit 0 once the comment is posted, also when the removal or the clean-up failed (they are in the comment);
-# 4 when it may not finish (the reason on stderr); 1 on an error — after the removal, the comment is still posted with
-# the error named.
+# commented, stage}. Exit 0 once the comment is posted, also when the removal or the clean-up failed (they are in the
+# comment); 4 when it may not finish (the reason on stderr); 1 on an error — the record keeps the stage, and a run with
+# the same arguments goes on from it; after the removal was asked, an error is named in the comment too (finish_failed),
+# and a jq that could not apply report_if makes exit 1 after the comment.
 cmd_finish() {
-    local owner="${1:-}" number="${2:-}" given="${3:-}" comment="${4:-}" worktree name thread state issue_state prs ok instance
-    local ps row row_instance key out status removed=false said code orca_exit run report hint cleanup_out cleanup_status=null
-    local reported=0 report_error=false ran=false outcome="" lines diag list
+    local owner="${1:-}" number="${2:-}" given="${3:-}" comment="${4:-}" real sdir path ok worktree name thread issue_state prs
+    local instance ps row row_instance key diag
     [ -n "$owner" ] && [ -n "$given" ] && [ -n "$comment" ] || die "usage: agent-queue finish <owner> <issue> <worktree> <comment-file>"
     require_issue_number "$number"
     require_word "The id of the task agent" "$owner"
-    [ -f "$comment" ] || die "Comment file $comment not found."
-    worktree="$(worktree_of "$given")"
-    name="${worktree##*/}"
-    diag="$(dirname -- "$comment")/finish-diagnostics.log"
+    real="$(realpath -e -- "$comment" 2>/dev/null)" && [ -f "$real" ] || die "Comment file $comment not found."
+    case "${real##*/}" in
+        finish-diagnostics* | finish-state*)
+            log "The comment file $comment is $real, a file finish writes itself — its diagnostics or its record never go to GitHub: nothing removed or posted."
+            answer 4
+            ;;
+    esac
+    # The agent's text, read once, before anything is written: whatever happens to the file later, this is what is posted.
+    FINISH_BODY="$(cat -- "$real")" || die "Cannot read $comment."
+    sdir="$(dirname -- "$real")"
+    FINISH_STATE="$sdir/finish-state.json"
+    path="$(realpath -m -- "$given")" || die "Cannot resolve $given."
+    if [ -e "$FINISH_STATE" ]; then
+        FINISH="$(jq -c 'if type == "object" and (.stage | type) == "string" then . else error("no record") end' "$FINISH_STATE")" \
+            || die "Cannot read the record of finish $FINISH_STATE."
+        ok="$(jq -r --argjson n "$number" --arg w "$path" --arg o "$owner" '.issue == $n and .worktree == $w and .owner == $o' <<<"$FINISH")" \
+            || die "Cannot read the record of finish $FINISH_STATE."
+        if [ "$ok" != true ]; then
+            log "$FINISH_STATE records the finish of $(jq -r '"#\(.issue), \(.worktree), \(.owner)"' <<<"$FINISH"): not this one — nothing removed or posted."
+            answer 4
+        fi
+        finish_names || die "Cannot read the record of finish $FINISH_STATE."
+        [ ! -e "$FINISH_STATE.posted" ] || FINISH_TEXT_POSTED=true
+        log "Going on with the finish recorded in $FINISH_STATE, from its stage $FINISH_STAGE."
+    else
+        worktree="$(worktree_of "$given")"
+        name="${worktree##*/}"
+        # 1. The right to finish.
+        thread="$(gh issue view "$number" -R "$REPO" --json author,state,labels,comments)"
+        issue_state="$(jq -r '.state' <<<"$thread")" || die "Cannot read the state of #$number (jq failed)."
+        [ "$issue_state" = CLOSED ] || {
+            log "#$number is $issue_state: finish ends a merged task — nothing removed."
+            answer 4
+        }
+        prs="$(gh pr list -R "$REPO" --head "$(branch_for "$number")" --state merged --limit 20 --json number,state)"
+        ok="$(jq -r 'any(.[]; .state == "MERGED")' <<<"$prs")" || die "Cannot read the pull requests of #$number (jq failed)."
+        [ "$ok" = true ] || {
+            log "#$number has no merged pull request of $(branch_for "$number"): finish ends a merged task — nothing removed."
+            answer 4
+        }
+        ok="$(jq -r --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" --arg o "$owner" \
+            "$OWNERSHIP_JQ"' ownership | .owner == $o and .pending == false' <<<"$thread")" || die "Cannot read the ownership of #$number (jq failed)."
+        [ "$ok" = true ] || {
+            log "#$number is not led by $owner now: its worktree is not $owner's to remove — nothing removed."
+            answer 4
+        }
+        instance="$(jq -r --arg o "$owner" --arg n "$name" "$HANDOVER_JQ"'[confirmations[] | select(.agent == $o and .name == $n) | .instance] | last // ""' <<<"$thread")" \
+            || die "Cannot read the confirmations of #$number (jq failed)."
+        [ -n "$instance" ] || {
+            log "No confirmation of $owner in #$number names the worktree $name: it is not $owner's to remove — nothing removed."
+            answer 4
+        }
+        row="$(finish_instance_at "$worktree")" || die "orca worktree ps gave no complete list of worktrees: nothing removed."
+        if ! row_instance="$(jq -r .instance <<<"$row")" || ! key="$(jq -r .key <<<"$row")"; then
+            die "Cannot read Orca's row of $worktree (jq failed)."
+        fi
+        [ "$row_instance" = "$instance" ] || {
+            log "Orca shows $worktree as instance «$row_instance», not $instance that $owner confirmed: another worktree took its place — nothing removed."
+            answer 4
+        }
+        [ -n "$key" ] || die "Orca shows no identity of the instance $instance of $worktree: nothing removed."
+        diag="$(umask 077 && mktemp "$sdir/finish-diagnostics-XXXXXXXX.log")" || die "Cannot create a diagnostics file in $sdir."
+        FINISH="$(jq -nc --argjson n "$number" --arg w "$worktree" --arg name "$name" --arg o "$owner" --arg i "$instance" --arg k "$key" \
+            --arg d "$diag" --arg id "$(new_attempt_id)" '{issue: $n, worktree: $w, name: $name, owner: $o, instance: $i, key: $k,
+                diagnostics: $d, id: $id, stage: "checked", orca: null, orca_exit: null, removed: null,
+                cleanup: {ran: false, exit: null, reported: 0, report_error: false, unknown: false}}')" || die "Cannot make the record of finish (jq failed)."
+        finish_names || die "Cannot read the record of finish (jq failed)."
+        finish_save
+    fi
+    while :; do
+        case "$FINISH_STAGE" in
+            checked | removing) finish_remove ;;
+            removed) finish_cleanup ;;
+            # A clean-up that started and whose end was never recorded: it is not run again; the comment says so.
+            cleaning) finish_set '.stage = "cleaned" | .cleanup.ran = true | .cleanup.unknown = true' ;;
+            cleaned | not-removed | posting) finish_post ;;
+            commented) break ;;
+            *) die "The record $FINISH_STATE names no stage of finish («$FINISH_STAGE»)." ;;
+        esac
+    done
+    jq -c '{issue, worktree, instance, removed, orca, cleanup: (.cleanup | {ran, exit, reported, report_error}), diagnostics,
+        commented: (.stage == "commented"), stage}' <<<"$FINISH" || die "Cannot print the record of finish (jq failed)."
+    if [ "$(jq -r '.cleanup.report_error' <<<"$FINISH")" != false ]; then
+        log "ERROR: jq could not apply worktree_cleanup.report_if to the clean-up's output (the final comment says so)."
+        exit 1
+    fi
+}
 
-    # 1. The right to finish.
-    thread="$(gh issue view "$number" -R "$REPO" --json author,state,labels,comments)"
-    issue_state="$(jq -r '.state' <<<"$thread")" || die "Cannot read the state of #$number (jq failed)."
-    [ "$issue_state" = CLOSED ] || {
-        log "#$number is $issue_state: finish ends a merged task — nothing removed."
-        answer 4
-    }
-    prs="$(gh pr list -R "$REPO" --head "$(branch_for "$number")" --state merged --limit 20 --json number,state)"
-    ok="$(jq -r 'any(.[]; .state == "MERGED")' <<<"$prs")" || die "Cannot read the pull requests of #$number (jq failed)."
-    [ "$ok" = true ] || {
-        log "#$number has no merged pull request of $(branch_for "$number"): finish ends a merged task — nothing removed."
-        answer 4
-    }
-    state="$(jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership" <<<"$thread")" \
-        || die "Cannot read the ownership of #$number (jq failed)."
-    ok="$(jq -r --arg o "$owner" '.owner == $o and .pending == false' <<<"$state")" || die "Cannot read the ownership of #$number (jq failed)."
-    [ "$ok" = true ] || {
-        log "#$number is led by $(jq -r .owner <<<"$state"), not $owner: its worktree is not $owner's to remove — nothing removed."
-        answer 4
-    }
-    instance="$(jq -r --arg o "$owner" --arg n "$name" "$HANDOVER_JQ"'[confirmations[] | select(.agent == $o and .name == $n) | .instance] | last // ""' <<<"$thread")" \
-        || die "Cannot read the confirmations of #$number (jq failed)."
-    [ -n "$instance" ] || {
-        log "No confirmation of $owner in #$number names the worktree $name: it is not $owner's to remove — nothing removed."
-        answer 4
-    }
-    status=0
+# finish_names: the parts of the record finish_failed needs without jq (FINISH_ID, FINISH_NAME, FINISH_KEY, FINISH_STAGE).
+finish_names() {
+    FINISH_ID="$(jq -r .id <<<"$FINISH")" && FINISH_NAME="$(jq -r .name <<<"$FINISH")" && FINISH_KEY="$(jq -r .key <<<"$FINISH")" \
+        && FINISH_STAGE="$(jq -r .stage <<<"$FINISH")"
+}
+
+# finish_save: the record written whole, private, atomically (a run that is cut off leaves the last stage it reached).
+finish_save() {
+    { (umask 077 && printf '%s\n' "$FINISH" >"$FINISH_STATE.tmp") && mv -f -- "$FINISH_STATE.tmp" "$FINISH_STATE"; } 2>/dev/null \
+        || finish_failed "the record $FINISH_STATE cannot be written"
+}
+
+# finish_set <jq filter> [jq arguments...]: the record changed by the filter and saved.
+finish_set() {
+    local filter="$1" next
+    shift
+    next="$(jq -c "$@" "$filter" <<<"$FINISH")" || finish_failed "jq failed on the record of finish"
+    FINISH="$next"
+    FINISH_STAGE="$(jq -r .stage <<<"$FINISH")" || finish_failed "jq failed on the record of finish"
+    finish_save
+}
+
+# finish_instance_at <path>: {instance, key} of the worktree Orca shows at the path now (both empty when none); fails when
+# Orca does not answer with a complete list.
+finish_instance_at() {
+    local ps status=0
     ps="$(orca worktree ps --json 2>&1)" || status=$?
-    [ "$status" = 0 ] || die "orca worktree ps failed (exit $status): nothing removed."
-    row="$(jq -c --arg w "$worktree" 'if .ok == true and (.result.worktrees | type) == "array" and .result.truncated != true
+    [ "$status" = 0 ] || return 1
+    jq -c --arg w "$1" 'if .ok == true and (.result.worktrees | type) == "array" and .result.truncated != true
         then [.result.worktrees[] | select(.path == $w)] | if length == 1 then .[0] | {instance: (.worktreeInstanceId // ""), key: (.identity.key // "")}
             elif length == 0 then {instance: "", key: ""} else error("several rows") end
-        else error("not ok") end' <<<"$ps" 2>/dev/null)" || die "orca worktree ps gave no complete list of worktrees: nothing removed."
-    if ! row_instance="$(jq -r .instance <<<"$row")" || ! key="$(jq -r .key <<<"$row")"; then
-        die "Cannot read Orca's row of $worktree (jq failed)."
-    fi
-    [ "$row_instance" = "$instance" ] || {
-        log "Orca shows $worktree as instance «$row_instance», not $instance that $owner confirmed: another worktree took its place — nothing removed."
-        answer 4
-    }
-    [ -n "$key" ] || die "Orca shows no identity of the instance $instance of $worktree: nothing removed."
+        else error("not ok") end' <<<"$ps" 2>/dev/null
+}
 
-    # 2. The removal of that very instance, by Orca.
-    status=0
-    out="$(orca worktree rm --worktree "identity:$key" --run-hooks --json 2>&1)" || status=$?
-    orca_exit="$status"
-    { umask 077 && printf '== orca worktree rm --worktree identity:%s --run-hooks (exit %s)\n%s\n' "$key" "$status" "$out" >"$diag"; } \
-        || finish_failed "the diagnostics file $diag cannot be written"
+# finish_gone <worktree> <seconds>: whether the worktree is gone — git lists it no more and its directory is gone —
+# waiting up to the seconds for it.
+finish_gone() {
+    local end=$((SECONDS + $2)) list
+    while :; do
+        list="$(git worktree list --porcelain)" || finish_failed "git worktree list failed while finish checked the removal"
+        if ! grep -qxF "worktree $1" <<<"$list" && [ ! -e "$1" ]; then return 0; fi
+        [ "$SECONDS" -lt "$end" ] || return 1
+        sleep 1
+    done
+}
+
+# finish_remove: stage 2 — Orca removes the recorded instance, by its identity key; the outcome recorded.
+finish_remove() {
+    local worktree instance diag out status=0 said wait row
+    if ! worktree="$(jq -r .worktree <<<"$FINISH")" || ! instance="$(jq -r .instance <<<"$FINISH")" || ! diag="$(jq -r .diagnostics <<<"$FINISH")"; then
+        finish_failed "jq failed on the record of finish"
+    fi
+    if [ "$FINISH_STAGE" = removing ]; then
+        # Asked before, its end never recorded: Orca may have finished it meanwhile — never asked again when it did.
+        if finish_gone "$worktree" 0; then
+            finish_set '.stage = "removed" | .removed = true | .orca = "removed-after-no-answer"'
+            return 0
+        fi
+        row="$(finish_instance_at "$worktree")" || finish_failed "orca worktree ps gave no complete list of worktrees"
+        row="$(jq -r .instance <<<"$row")" || finish_failed "jq failed on Orca's list of worktrees"
+        if [ "$row" != "$instance" ]; then
+            # The recorded instance is gone; another one stands at the path now — never this finish's to remove.
+            finish_set '.stage = "removed" | .removed = true | .orca = "removed-after-no-answer"'
+            return 0
+        fi
+    fi
+    finish_set '.stage = "removing"'
+    out="$(orca worktree rm --worktree "identity:$FINISH_KEY" --run-hooks --json 2>&1)" || status=$?
+    printf '== orca worktree rm --worktree identity:%s --run-hooks (exit %s)\n%s\n' "$FINISH_KEY" "$status" "$out" >>"$diag" \
+        || finish_failed "the diagnostics file cannot be written"
     # Orca's answer read as text and parsed by jq itself: an answer that is no JSON is «no answer», a failing jq an error.
     said="$(jq -Rrs '(try fromjson catch null) | if type == "object" and .ok == true then "removed"
         elif type == "object" and .ok == false then "refused " + (.error.code // "" | if type == "string" and test("^[a-z][a-z0-9_.-]{0,63}$") then . else "error" end)
         else "no-answer" end' <<<"$out")" || finish_failed "jq failed on Orca's answer to the removal"
-    code="${said#refused }"
-    if [ "$status" = 0 ] && [ "$said" = removed ]; then
-        for _ in $(seq 60); do
-            list="$(git worktree list --porcelain)" || finish_failed "git worktree list failed after the removal"
-            if ! grep -qxF "worktree $worktree" <<<"$list" && [ ! -e "$worktree" ]; then removed=true; break; fi
-            sleep 1
-        done
-        [ "$removed" = true ] || said="still-there"
-    elif [ "$said" = removed ]; then
-        said="exit-$status"
-    fi
-
-    # 3. The clean-up, only once the worktree is gone; 4. the outcome in safe words.
-    if [ "$removed" = true ]; then
-        outcome="worktree \`$name\` удалена."
-        run="$(jq -r '.worktree_cleanup.run // ""' <<<"$AQ_RESOLVED")" || finish_failed "jq failed on worktree_cleanup of the config"
-        if [ -n "$run" ]; then
-            ran=true
-            report="$(jq -r '.worktree_cleanup.report_if // ""' <<<"$AQ_RESOLVED")" || finish_failed "jq failed on worktree_cleanup of the config"
-            hint="$(jq -r '.worktree_cleanup.hint // ""' <<<"$AQ_RESOLVED")" || finish_failed "jq failed on worktree_cleanup of the config"
-            cleanup_status=0
-            cleanup_out="$(cd -- "$AQ_MAIN" && bash -c "$run" </dev/null 2>&1)" || cleanup_status=$?
-            printf '== worktree_cleanup.run (exit %s)\n%s\n' "$cleanup_status" "$cleanup_out" >>"$diag" || finish_failed "the diagnostics file $diag cannot be written"
-            [ "$cleanup_status" = 0 ] \
-                || outcome+=$'\n'"⚠ очистка после удаления worktree (\`worktree_cleanup.run\` конфига) завершилась с кодом $cleanup_status; её вывод — в finish-diagnostics.log рядом с итоговым комментарием в кэше задачи на машине очереди."
-            if [ -n "$report" ]; then
-                # report_if by jq's test, as the config check validates it; a pattern jq cannot apply is an error, never «no match».
-                if lines="$(jq -Rr --arg re "$report" 'select(test($re))' <<<"$cleanup_out" 2>/dev/null)"; then
-                    if [ -n "$lines" ]; then
-                        reported="$(grep -c '' <<<"$lines")"
-                        printf '== lines report_if found\n%s\n' "$lines" >>"$diag" || finish_failed "the diagnostics file $diag cannot be written"
-                        outcome+=$'\n'"⚠ очистка сообщила то, что ищет \`worktree_cleanup.report_if\` конфига (строк: $reported; они — в finish-diagnostics.log на машине очереди).${hint:+$'\n'$hint}"
-                    fi
-                else
-                    report_error=true
-                    outcome+=$'\n'"⚠ вывод очистки не проверен на \`worktree_cleanup.report_if\`: jq не применил шаблон."
-                fi
-            fi
-        fi
+    case "$said:$status" in
+        refused*)
+            finish_set '.stage = "not-removed" | .removed = false | .orca = $o | .orca_exit = $e' --arg o "$said" --argjson e "$status"
+            return 0
+            ;;
+        removed:0) wait="$FINISH_REMOVED_WAIT_SECONDS" ;;
+        *) wait="$FINISH_REMOVAL_WAIT_SECONDS" ;;
+    esac
+    if finish_gone "$worktree" "$wait"; then
+        finish_set '.stage = "removed" | .removed = true | .orca = $o | .orca_exit = $e' \
+            --arg o "$([ "$said:$status" = removed:0 ] && echo removed || echo removed-after-no-answer)" --argjson e "$status"
     else
-        case "$said" in
-            refused*) outcome="⚠ worktree \`$name\` не удалена: Orca отказала (\`$code\`, код выхода $orca_exit)" ;;
-            still-there) outcome="⚠ worktree \`$name\` не удалена: Orca ответила, что удалила её, но через 60 с она ещё на месте" ;;
-            exit-*) outcome="⚠ worktree \`$name\` не удалена: Orca ответила «удалена», но завершилась с кодом $orca_exit" ;;
-            *) outcome="⚠ worktree \`$name\` не удалена: Orca не дала ответа (код выхода $orca_exit)" ;;
-        esac
-        outcome+=" — удалите её в Orca (\`orca worktree rm --worktree path:$worktree --run-hooks\`); ответ Orca — в finish-diagnostics.log рядом с итоговым комментарием в кэше задачи на машине очереди"
-        [ -z "$(jq -r '.worktree_cleanup.run // ""' <<<"$AQ_RESOLVED")" ] || outcome+="; очистка после удаления worktree не запускалась"
-        outcome+="."
+        finish_set '.stage = "not-removed" | .removed = false | .orca = $o | .orca_exit = $e' \
+            --arg o "$([ "$said" = removed ] && [ "$status" = 0 ] && echo still-there || echo no-answer)" --argjson e "$status"
     fi
-    { cat -- "$comment"; printf '\n\n%s\n' "$outcome"; } >"$comment.final" || die "Cannot write $comment.final."
-    gh issue comment "$number" -R "$REPO" --body-file "$comment.final" >/dev/null
-    jq -nc --argjson n "$number" --arg w "$worktree" --arg i "$instance" --argjson r "$removed" --arg o "$said" --argjson ran "$ran" \
-        --argjson e "$cleanup_status" --argjson rep "$reported" --argjson re "$report_error" --arg d "$diag" \
-        '{issue: $n, worktree: $w, instance: $i, removed: $r, orca: $o,
-          cleanup: {ran: $ran, exit: $e, reported: $rep, report_error: $re}, diagnostics: $d, commented: true}'
 }
 
-# finish_failed <what>: an error of finish after Orca was asked to remove the worktree (the locals of cmd_finish): the
-# final comment is still posted, with the error named in safe words, and finish exits 1.
+# finish_cleanup: stage 3 — the config's worktree_cleanup, once, after the worktree is gone; its outcome recorded.
+finish_cleanup() {
+    local run report hint diag out status=0 lines reported=0 report_error=false
+    if ! run="$(jq -r '.worktree_cleanup.run // ""' <<<"$AQ_RESOLVED")" || ! report="$(jq -r '.worktree_cleanup.report_if // ""' <<<"$AQ_RESOLVED")" \
+        || ! diag="$(jq -r .diagnostics <<<"$FINISH")"; then
+        finish_failed "jq failed on worktree_cleanup of the config"
+    fi
+    if [ -z "$run" ]; then
+        finish_set '.stage = "cleaned"'
+        return 0
+    fi
+    finish_set '.stage = "cleaning"'
+    out="$(cd -- "$AQ_MAIN" && bash -c "$run" </dev/null 2>&1)" || status=$?
+    printf '== worktree_cleanup.run (exit %s)\n%s\n' "$status" "$out" >>"$diag" || finish_failed "the diagnostics file cannot be written"
+    if [ -n "$report" ]; then
+        # report_if by jq's test, as the config check validates it; a pattern jq cannot apply is an error, never «no match».
+        if lines="$(jq -Rr --arg re "$report" 'select(test($re))' <<<"$out" 2>/dev/null)"; then
+            if [ -n "$lines" ]; then
+                reported="$(grep -c '' <<<"$lines")"
+                printf '== lines report_if found\n%s\n' "$lines" >>"$diag" || finish_failed "the diagnostics file cannot be written"
+            fi
+        else
+            report_error=true
+        fi
+    fi
+    finish_set '.stage = "cleaned" | .cleanup = {ran: true, exit: $e, reported: $r, report_error: $re, unknown: false}' \
+        --argjson e "$status" --argjson r "$reported" --argjson re "$report_error"
+}
+
+# finish_outcome: the outcome of the record in safe words (no output of Orca, of the hook or of the clean-up).
+finish_outcome() {
+    local hint
+    hint="$(jq -r '.worktree_cleanup.hint // ""' <<<"$AQ_RESOLVED")" || return 1
+    jq -r --arg hint "$hint" --arg run "$(jq -r '.worktree_cleanup.run // ""' <<<"$AQ_RESOLVED")" '
+        (.diagnostics | split("/") | last) as $d
+        | " — в \($d) рядом с итоговым комментарием в кэше задачи на машине очереди" as $where
+        | if .removed == true then
+            (["worktree `\(.name)` удалена."]
+             + (if .cleanup.unknown then ["⚠ очистка после удаления worktree (`worktree_cleanup.run` конфига) запускалась, но её итог не записан (finish прервался) — её вывод\($where)."]
+                elif .cleanup.ran and .cleanup.exit != 0 then ["⚠ очистка после удаления worktree (`worktree_cleanup.run` конфига) завершилась с кодом \(.cleanup.exit); её вывод\($where)."]
+                else [] end)
+             + (if .cleanup.reported > 0 then ["⚠ очистка сообщила то, что ищет `worktree_cleanup.report_if` конфига (строк: \(.cleanup.reported); они\($where))."]
+                    + (if $hint == "" then [] else [$hint] end) else [] end)
+             + (if .cleanup.report_error then ["⚠ вывод очистки не проверен на `worktree_cleanup.report_if`: jq не применил шаблон."] else [] end))
+            | join("\n")
+          else
+            (if (.orca // "") | startswith("refused ") then "⚠ worktree `\(.name)` не удалена: Orca отказала (`\(.orca | ltrimstr("refused "))`, код выхода \(.orca_exit))"
+             elif .orca == "still-there" then "⚠ worktree `\(.name)` не удалена: Orca ответила, что удалила её, но через 60 с она ещё на месте"
+             else "⚠ worktree `\(.name)` не удалена: Orca не дала ответа (код выхода \(.orca_exit // "—")), и worktree не исчезла" end)
+            + " — удалите её в Orca (`orca worktree rm --worktree identity:\(.key) --run-hooks`); ответ Orca\($where)"
+            + (if $run == "" then "" else "; очистка после удаления worktree не запускалась" end) + "."
+          end' <<<"$FINISH"
+}
+
+# finish_posted <marker>: whether a comment of the issue author holds the marker (0 yes, 1 no, 2 the thread not read).
+finish_posted() {
+    local thread status=0
+    thread="$(gh issue view "$number" -R "$REPO" --json author,comments 2>/dev/null)" || return 2
+    jq -e --arg m "$1" '(.author.login) as $a | any(.comments[]?; .author.login == $a and ((.body // "") | contains($m)))' <<<"$thread" >/dev/null 2>&1 || status=$?
+    case "$status" in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+
+# finish_post: stage 4 — the final comment, once: the agent's text with the outcome (or, when an error of an earlier run
+# posted that text already, a comment with the outcome alone), and the line «(finish <id>)».
+finish_post() {
+    local outcome text marker n check diag was_posting
+    marker="(finish $FINISH_ID)"
+    if ! diag="$(jq -r .diagnostics <<<"$FINISH")" || ! outcome="$(finish_outcome)"; then
+        finish_failed "jq failed on the outcome of finish"
+    fi
+    if [ "$FINISH_TEXT_POSTED" = true ]; then
+        # The agent's text went out with an error of an earlier run (finish_failed, its marker «(finish <id>)»): the
+        # outcome alone now, with a marker of its own.
+        marker="(finish $FINISH_ID, итог)"
+        text="🤖 Итог finish: $outcome"
+    else
+        text="$FINISH_BODY"$'\n\n'"$outcome"
+    fi
+    text+=$'\n\n'"$marker"
+    was_posting=false
+    [ "$FINISH_STAGE" != posting ] || was_posting=true
+    finish_set '.stage = "posting"'
+    for ((n = 1; ; n++)); do
+        if [ "$was_posting" = true ] || [ "$n" -gt 1 ]; then
+            # An earlier send may have reached GitHub although its answer did not: never the same comment twice.
+            check=0
+            finish_posted "$marker" || check=$?
+            [ "$check" != 0 ] || break
+        else
+            check=1
+        fi
+        if [ "$check" = 1 ] && gh issue comment "$number" -R "$REPO" --body-file - <<<"$text" >/dev/null 2>>"$diag"; then
+            break
+        fi
+        if [ "$n" -ge "$FINISH_POST_ATTEMPTS" ]; then
+            log "ERROR: the final comment of #$number is not confirmed after $n attempts: run the same finish again — it goes on from its record $FINISH_STATE."
+            exit 1
+        fi
+        sleep "$FINISH_POST_PAUSE_SECONDS"
+    done
+    finish_set '.stage = "commented"'
+}
+
+# finish_failed <what>: an error of finish after it confirmed its right to remove the worktree: the record keeps the
+# stage reached (a run with the same arguments goes on from it), the final comment — the agent's text once — is
+# posted with the error named in safe words, and finish exits 1. Needs no jq.
 finish_failed() {
     log "ERROR: $1."
-    if ! { cat -- "$comment"; printf '\n\n%s\n' "⚠ finish не довёл конец задачи: $1 — проверьте worktree \`$name\` в Orca (её удаление уже запрошено) и очистку после удаления worktree."; } \
-        >"$comment.final" 2>/dev/null || ! gh issue comment "$number" -R "$REPO" --body-file "$comment.final" >/dev/null 2>&1; then
-        log "ERROR: the final comment of #$number could not be posted either."
+    if [ "$FINISH_TEXT_POSTED" != true ]; then
+        local text="$FINISH_BODY"$'\n\n'"⚠ finish не довёл конец задачи на этапе ${FINISH_STAGE:-—}: $1 — worktree \`$FINISH_NAME\` (\`orca worktree rm --worktree identity:$FINISH_KEY --run-hooks\`). Повторите \`agent-queue finish\` с теми же аргументами в основном чекауте: он продолжит с этого этапа и допишет итог отдельным комментарием."$'\n\n'"(finish $FINISH_ID)"
+        if gh issue comment "$number" -R "$REPO" --body-file - <<<"$text" >/dev/null 2>&1; then
+            FINISH_TEXT_POSTED=true
+            (umask 077 && : >"$FINISH_STATE.posted") 2>/dev/null || log "ERROR: $FINISH_STATE.posted cannot be written: a run with the same arguments would post the agent's text again."
+        else
+            log "ERROR: the final comment of #$number could not be posted either."
+        fi
     fi
     exit 1
 }
@@ -3264,9 +3596,12 @@ cmd_self_check() {
         return 0
     fi
     [ -f "$file" ] || die "Self-check file $file not found."
-    problems="$(self_check_problems "$file" "$number" "" "$expected")"
+    # One snapshot of the file for its check, its SHA and the section printed: a file replaced meanwhile changes nothing.
+    CHECK_SNAPSHOT="$(mktemp)" || die "Cannot make a temporary file for the snapshot of $file."
+    cp -- "$file" "$CHECK_SNAPSHOT" || die "Cannot read $file."
+    problems="$(self_check_problems "$CHECK_SNAPSHOT" "$number" "" "$expected")"
     if [ -z "$problems" ]; then
-        sha="$(jq -r .sha "$file")"
+        sha="$(jq -r .sha "$CHECK_SNAPSHOT")"
         run="$(green_test_run "$sha")"
         [ -n "$run" ] || problems="no full green $TESTS_FULL run of $sha is recorded (agent-queue test-result $sha): the self-check comes after the full tests of the same commit"
     fi
@@ -3276,7 +3611,7 @@ cmd_self_check() {
         answer 4
     fi
     summary="$(run_summary "$run")"
-    section="$(self_check_section "$file" "$summary")"
+    section="$(self_check_section "$CHECK_SNAPSHOT" "$summary")"
     printf '%s\n' "$section"
 }
 
@@ -3478,14 +3813,14 @@ cmd_merge() {
         # and the same list in the PR body. The file is read once, into a snapshot: every check below and the section
         # compared with the PR body are of that snapshot, whatever happens to the file meanwhile.
         [ -f "$selfcheck" ] || merge_refuse self-check "no self-check file $selfcheck"
-        MERGE_SNAPSHOT="$(mktemp)" || die "Cannot make a temporary file for the snapshot of $selfcheck."
-        cp -- "$selfcheck" "$MERGE_SNAPSHOT" || die "Cannot read $selfcheck."
+        CHECK_SNAPSHOT="$(mktemp)" || die "Cannot make a temporary file for the snapshot of $selfcheck."
+        cp -- "$selfcheck" "$CHECK_SNAPSHOT" || die "Cannot read $selfcheck."
         thread="$(issue_thread "$number")"
         expected="$(self_check_expected "$thread")"
-        problems="$(self_check_problems "$MERGE_SNAPSHOT" "$number" "$tested" "$expected")"
+        problems="$(self_check_problems "$CHECK_SNAPSHOT" "$number" "$tested" "$expected")"
         [ -z "$problems" ] || merge_refuse self-check "$selfcheck: ${problems//$'\n'/; }"
         # The list only: the line of the full run is not compared (a later run of the same commit may word it otherwise).
-        section="$(self_check_section "$MERGE_SNAPSHOT" "")"
+        section="$(self_check_section "$CHECK_SNAPSHOT" "")"
         problems="$(pr_list_problem "$body" "$section")"
         [ -z "$problems" ] || merge_refuse self-check "the section «Самопроверка» of $body is not the list of $selfcheck: $problems (agent-queue self-check $number $selfcheck prints it)"
         reviewed="$tested"
@@ -3515,14 +3850,14 @@ cmd_merge() {
             # merge ran, are not merged. Both are checked against the same snapshot of the self-check, and its section.
             thread="$(issue_thread "$number")"
             expected="$(self_check_expected "$thread")"
-            problems="$(self_check_problems "$MERGE_SNAPSHOT" "$number" "$tested" "$expected")"
+            problems="$(self_check_problems "$CHECK_SNAPSHOT" "$number" "$tested" "$expected")"
             [ -z "$problems" ] || merge_refuse self-check "the task changed while merge ran: $selfcheck: ${problems//$'\n'/; }"
             # The base may have changed since the list above; verify_merged checks the result whatever happens in between.
             view="$(gh pr view "$pr" -R "$REPO" --json baseRefName,body)"
             base="$(jq -r .baseRefName <<<"$view")"
             [ "$base" = "$BASE" ] || merge_refuse pr "PR #$pr now targets $base, not $BASE"
-            jq -j '.body // ""' <<<"$view" >"$MERGE_SNAPSHOT.pr" || die "Cannot write $MERGE_SNAPSHOT.pr."
-            problems="$(pr_list_problem "$MERGE_SNAPSHOT.pr" "$section")"
+            jq -j '.body // ""' <<<"$view" >"$CHECK_SNAPSHOT.pr" || die "Cannot write $CHECK_SNAPSHOT.pr."
+            problems="$(pr_list_problem "$CHECK_SNAPSHOT.pr" "$section")"
             [ -z "$problems" ] || merge_refuse self-check "the section «Самопроверка» of PR #$pr changed while merge ran: $problems (agent-queue self-check $number $selfcheck prints it)"
             # Merges only while the PR's head is still the tested commit.
             gh pr merge "$pr" -R "$REPO" --merge --match-head-commit "$tested" >/dev/null

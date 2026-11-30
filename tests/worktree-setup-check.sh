@@ -125,6 +125,22 @@ setup_run slow.log AGENT_QUEUE_SETUP_TIMEOUT_SECONDS=1
 check "a command longer than its time: stopped, exit 3, code 124, timed_out ($CODE: $OUT)" \
     eval '[ "$CODE" = 3 ] && [ "$(fields "$OUT" exit timed_out)" = "124 true" ] && [ ! -e "$W/slept" ]'
 
+echo "# the command as it is, to its last byte: its trailing line breaks too (#54; review round 1 of ba46118, finding 10)"
+# A final «\» before the last line break continues the line in bash; without that line break it is a «\» of its own.
+setup_key '{"run": "printf \"%s|\" a b \\\n"}'
+check_run
+check "--check prints the command byte for byte, its trailing line break included ($CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -j .setup <<<"$OUT" | od -An -c | tr -s " ")" = "$(jq -j .worktree_setup.run "$M/.agent-queue/config.json" | od -An -c | tr -s " ")" ]'
+fresh agent-issue-21
+setup_run trailing.log
+check "run: the final «\\» + line break continues the line, as in the command written — «a|b|», not «a|b|\\|» ($CODE: $(cat "$L/trailing.log"))" \
+    eval '[ "$CODE" = 0 ] && [ "$(cat "$L/trailing.log")" = "a|b|" ]'
+setup_key '{"run": "echo one >>ran\n\n\n"}'
+fresh agent-issue-22
+setup_run newlines.log
+check "a command ending in several line breaks runs, its text intact in the answer ($CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(cat "$W/ran")" = one ] && [ "$(jq -j .setup <<<"$OUT" | od -An -c | tr -d " \n")" = "echoone>>ran\\n\\n\\n" ]'
+
 echo "# worktree_setup null: the project needs no setup — nothing runs, exit 0"
 setup_key null
 check_run
