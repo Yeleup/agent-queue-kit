@@ -142,6 +142,13 @@ fi
 if [ -n "${FAKE_GH_RETARGET:-}" ] && [ "$sub" = "$FAKE_GH_RETARGET" ]; then
     jq -c '.baseRefName = "develop"' "$S/pr.json" >"$S/pr.tmp" && mv "$S/pr.tmp" "$S/pr.json"
 fi
+# FAKE_GH_COMMENT_AT=<subcommand>: just before it acts, the issue author posts the comment of $FAKE_GH_COMMENT_FILE
+# (a new picture section, a cancellation — while merge runs); FAKE_GH_PRBODY_AT=<subcommand>: the PR body becomes
+# $FAKE_GH_PRBODY_FILE (someone edits the PR after merge set it).
+if [ -n "${FAKE_GH_COMMENT_AT:-}" ] && [ "$sub" = "$FAKE_GH_COMMENT_AT" ]; then
+    jq -c --rawfile b "$FAKE_GH_COMMENT_FILE" '. + [{author: {login: "owner"}, body: $b}]' "$S/issue-comments.json" >"$S/c.tmp" \
+        && mv "$S/c.tmp" "$S/issue-comments.json"
+fi
 out() { if [ -n "$jq_expr" ]; then jq -r "$jq_expr"; else cat; fi; }
 opt() { local i; for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[$i]}" != "$1" ] || { echo "${args[$((i + 1))]}"; return 0; }; done; return 1; }
 # FAKE_GH_FAIL_STATE=1: `issue view --json state` (merge's wait for `Closes #N`) fails with exit 4, the thread reads on.
@@ -161,9 +168,12 @@ case "$sub" in
     "api user") echo '{"login":"owner"}' | out ;;
     "pr list")
         [ "$(opt --head)" = "$(jq -r .headRefName "$S/pr.json")" ] && pr | jq -c '[.]' | out || echo '[]' | out ;;
-    "pr view") pr | out ;;
+    "pr view")
+        if [ -f "$S/pr-body.md" ]; then pr | jq -c --rawfile body "$S/pr-body.md" '.body = $body' | out; else pr | out; fi ;;
     "pr edit") cp "$(opt --body-file)" "$S/pr-body.md" ;;
-    "pr ready") jq -c '.isDraft = false' "$S/pr.json" >"$S/pr.tmp" && mv "$S/pr.tmp" "$S/pr.json" ;;
+    "pr ready")
+        jq -c '.isDraft = false' "$S/pr.json" >"$S/pr.tmp" && mv "$S/pr.tmp" "$S/pr.json"
+        [ "${FAKE_GH_PRBODY_AT:-}" != "pr ready" ] || cp "$FAKE_GH_PRBODY_FILE" "$S/pr-body.md" ;;
     "pr merge")
         head="$(pr | jq -r .headRefOid)"
         want="$(opt --match-head-commit)"
@@ -928,6 +938,90 @@ ready_world
 printf '## Готово, когда\n\n- Команда печатает ровно:\n  ```\n  state: loading\n  ```\n- Второй пункт\n' >"$W/gh/issue-body.md"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a fenced block under a point (R3-7)" self-check "$M0"
 check "merge: the refusal names the code block of the point ($(field .reason))" contains "$(field .reason)" "a code block: a point is plain text"
+
+# Review round 1 of #54, finding 5: the picture section names its publication unambiguously — one link, one id, at
+# most one expiry, and what it shows for the task. Otherwise self-check refuses it (the owner rewrites it) and merge
+# refuses every self-check of it.
+# bare_picture <lines...>: a section «Утверждённая картина» with these lines (printf %b each).
+bare_picture() { printf '## Утверждённая картина\n\n'; printf '%b\n' "$@"; }
+for case in "no id|no line «id: …»|Утверждена владельцем.|- Ссылка: https://share.example.invalid/a/pic000001|- Показывает для этой задачи: $SHOWS" \
+    "no link|no line «Ссылка: …»|- id: pic000001|- Показывает для этой задачи: $SHOWS" \
+    "an empty id|the line «id:» is empty|- Ссылка: https://share.example.invalid/a/pic000001|- id:|- Показывает для этой задачи: $SHOWS" \
+    "two links|2 lines «Ссылка: …», one expected|- Ссылка: https://share.example.invalid/a/pic000001|- Ссылка: https://share.example.invalid/a/pic000002|- id: pic000001|- Показывает для этой задачи: $SHOWS" \
+    "no description|no text of what the picture shows for this task|- Ссылка: https://share.example.invalid/a/pic000001|- id: pic000001|- Срок: 2027-01-01T00:00:00.000Z" \
+    "an empty section|no line «Ссылка: …»|"; do
+    IFS='|' read -r name want rest <<<"$case"
+    IFS='|' read -r -a lines <<<"$rest"
+    # The world's self-check was made by a complete section; the task now has the incomplete one.
+    picture_world "$(picture_section pic000001 "$SHOWS")"
+    printf '%s\n%s' "$TASK_BODY" "$(bare_picture "${lines[@]+"${lines[@]}"}")" >"$W/gh/issue-body.md"
+    self_check "$N"
+    check "self-check of a picture section with $name: exit 4, «$want» (exit $CODE: $(grep -m 1 "section «Утверждённая картина»" <<<"$ERR" | cut -c1-160))" \
+        eval '[ "$CODE" = 4 ] && contains "$ERR" "section «Утверждённая картина»: $want"'
+    # The skeleton an agent would have filled in anyway: its picture as the section in force, met, with evidence.
+    jq --arg sha "$B" --rawfile body "$W/gh/issue-body.md" '.sha = $sha
+        | .picture = {heading: "Утверждённая картина", section: ($body | split("## Утверждённая картина\n") | last | sub("^\\n+"; "") | sub("\\n+$"; "")),
+            link: null, id: null, expiry: null, met: true, evidence: "просмотр"}' "$W/self-check.json" >"$W/sc-bare.json"
+    merge "$OWNER_ID" "$N" "$B" "$W/sc-bare.json" "$W/body.md"; expect_refused "a picture section with $name, a self-check that compares with it" self-check "$M0"
+done
+
+# Finding 6: the picture section is compared with its lines as they are — two blanks at the end of a line (a line break
+# in Markdown) make another section.
+picture_world "$(picture_section pic000001 "$SHOWS")"
+sed -i "s/^- Показывает для этой задачи: .*/&  /" "$W/gh/issue-body.md"
+self_check "$N"
+check "self-check keeps the blanks at the end of a line of the picture section" \
+    eval '[ "$CODE" = 0 ] && jq -r .picture.section <<<"$OUT" | grep -qF "$SHOWS  "'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a picture section whose line gained two blanks at its end" self-check "$M0"
+check "merge: the refusal says it is another section ($(field .reason))" contains "$(field .reason)" "another section, other screens or states"
+
+# Finding 7: merge reads the task and the PR body again under the merge mutex, right before gh pr merge — a change
+# posted while it ran (after its first check, at the same SHA) is refused, nothing merged.
+# expect_late_refused <name>: refused by self-check after the PR body was set — nothing merged, master as it was.
+expect_late_refused() {
+    if [ "$CODE" = 4 ] && [ "$(field .outcome)" = refused ] && [ "$(field .check)" = self-check ] && [ "$(merge_calls)" = 0 ] \
+        && [ "$(origin_master)" = "$M0" ] && [ "$(jq -r .state "$W/gh/pr.json")" = OPEN ] && grep -q '^pr ready' "$W/gh/calls.log"; then
+        ok "merge refuses at the merge itself: $1 ($(field .reason))"
+    else
+        bad "merge refuses at the merge itself: $1 — exit $CODE, out: $OUT, err: $ERR, pr merge calls: $(merge_calls)"
+    fi
+}
+picture_world "$(picture_section pic000001 "$SHOWS")"
+picture_section pic000002 "$SHOWS" >"$W/late-comment.md"
+export FAKE_GH_COMMENT_AT="pr ready" FAKE_GH_COMMENT_FILE="$W/late-comment.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_late_refused "a new picture section posted while merge ran"
+check "merge: the refusal says the task changed meanwhile, with the new publication ($(field .reason))" \
+    eval 'contains "$(field .reason)" "the task changed while merge ran" && contains "$(field .reason)" "pic000002"'
+picture_world "$(picture_section pic000001 "$SHOWS")"
+printf 'без картины\n' >"$W/late-comment.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_late_refused "the picture cancelled («без картины») while merge ran"
+ready_world
+printf '## Готово, когда\n\n- Новый пункт владельца\n' >"$W/late-comment.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_late_refused "the points of the task replaced while merge ran"
+unset FAKE_GH_COMMENT_AT FAKE_GH_COMMENT_FILE
+ready_world
+printf '## Зачем\n\nПроверка.\n\nCloses #%s\n' "$N" >"$W/edited-body.md"
+export FAKE_GH_PRBODY_AT="pr ready" FAKE_GH_PRBODY_FILE="$W/edited-body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_late_refused "the section «Самопроверка» edited out of the PR after merge set it"
+check "merge: the refusal names the PR section ($(field .reason))" contains "$(field .reason)" "the section «Самопроверка» of PR #7 changed while merge ran"
+unset FAKE_GH_PRBODY_AT FAKE_GH_PRBODY_FILE
+
+# Finding 8: the section self-check printed passes merge as it is, also with an evidence of several lines that holds a
+# line «## Самопроверка» and a code fence — they are inside its own block; a heading-like line outside it is refused.
+ready_world
+selfcheck "$W/self-check.json" "$B" '.points[0].evidence = "просмотр: заголовок PR\n## Самопроверка\n```\nвывод команды\n```"'
+pr_body "$W/self-check.json"
+check "the section self-check printed holds the evidence of several lines inside its block" \
+    eval '[ "$(grep -c "Самопроверка" "$W/body.md")" = 2 ] && grep -qxF "## Самопроверка" "$W/body.md"'
+export FAKE_GH_AUTOCLOSE=1
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
+check "merge: the self-check's own section with that evidence → merged (exit $CODE: $(field .outcome) $(field .reason))" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
+unset FAKE_GH_AUTOCLOSE
+ready_world
+selfcheck "$W/self-check.json" "$B" '.points[0].evidence = "просмотр: заголовок PR\n## Самопроверка"'
+pr_body "$W/self-check.json"
+printf '\n- ## Самопроверка\n' >>"$W/body.md"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a heading-like «Самопроверка» in a list item outside the section's block" self-check "$M0"
 
 
 # Findings 4 of round 1 and 1 of round 2: a merge counts only when GitHub shows the PR MERGED into master at the tested

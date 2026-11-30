@@ -33,7 +33,8 @@
 #                                         the arguments of `orca automations edit <id> …` that give an existing automation
 #                                         these settings — schedule, agent, working directory and mode, fresh session,
 #                                         precheck and prompt — and never --enabled or --disabled: whether it runs stays
-#                                         the owner's (agent-queue update-automations)
+#                                         the owner's (agent-queue update-automations); status 1, the array empty, when
+#                                         a value is missing or a jq fails
 
 # shellcheck disable=SC2034 # read by the scripts that source this file
 AQ_DRIVER_TRIGGER='*/30 * * * *'
@@ -234,18 +235,31 @@ aq_automation_problems() {
         ] | join("; ")' <<<"$1"
 }
 
+# Every value is read by an assignment of its own and checked before the array is filled: the caller runs this under
+# `||` (errexit does not hold there), so a jq that fails must return 1 here, never leave an empty value or an option
+# out (a missing --fresh-session would edit the automation without it).
 aq_automation_edit_args() {
     local -n _aq_edit="$1"
-    local _aq_s="$2" _aq_v
+    local _aq_s="$2" _aq_v _aq_trigger _aq_provider _aq_path _aq_mode _aq_fresh _aq_precheck _aq_prompt
     _aq_edit=()
     for _aq_v in trigger provider path workspace_mode precheck prompt; do
         jq -e --arg k "$_aq_v" '.[$k] | type == "string" and length > 0' >/dev/null <<<"$_aq_s" || return 1
     done
-    _aq_edit=(--trigger "$(jq -r .trigger <<<"$_aq_s")" --provider "$(jq -r .provider <<<"$_aq_s")"
-        --workspace "path:$(jq -r .path <<<"$_aq_s")" --workspace-mode "$(jq -r .workspace_mode <<<"$_aq_s")")
-    case "$(jq -r .fresh <<<"$_aq_s")" in
+    _aq_trigger="$(jq -r .trigger <<<"$_aq_s")" || return 1
+    _aq_provider="$(jq -r .provider <<<"$_aq_s")" || return 1
+    _aq_path="$(jq -r .path <<<"$_aq_s")" || return 1
+    _aq_mode="$(jq -r .workspace_mode <<<"$_aq_s")" || return 1
+    _aq_fresh="$(jq -r .fresh <<<"$_aq_s")" || return 1
+    _aq_precheck="$(jq -r .precheck <<<"$_aq_s")" || return 1
+    _aq_prompt="$(jq -r .prompt <<<"$_aq_s")" || return 1
+    for _aq_v in "$_aq_trigger" "$_aq_provider" "$_aq_path" "$_aq_mode" "$_aq_precheck" "$_aq_prompt"; do
+        [ -n "$_aq_v" ] || return 1
+    done
+    _aq_edit=(--trigger "$_aq_trigger" --provider "$_aq_provider" --workspace "path:$_aq_path" --workspace-mode "$_aq_mode")
+    case "$_aq_fresh" in
         true) _aq_edit+=(--fresh-session) ;;
         false) _aq_edit+=(--reuse-session) ;;
+        *) _aq_edit=(); return 1 ;;
     esac
-    _aq_edit+=(--precheck "$(jq -r .precheck <<<"$_aq_s")" --prompt "$(jq -r .prompt <<<"$_aq_s")")
+    _aq_edit+=(--precheck "$_aq_precheck" --prompt "$_aq_prompt")
 }

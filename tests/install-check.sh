@@ -87,7 +87,8 @@ cat >"$SHIM" <<'EOF'
 # what it names, only that (without --enabled or --disabled it stays on or off), and, as Orca does on every change, sets
 # its updatedAt to the time of the edit; with $FAKE/orca-edit-fail it answers Orca's error with the
 # message in that file and exit 1, changing nothing; after an edit with $FAKE/orca-list-fail-after-edit the listing
-# fails. The time is a clock of the fake: one millisecond more for every create and edit.
+# fails. The time is a clock of the fake: one millisecond more for every create and edit. repo show --repo path:<p>
+# --json: $FAKE/repo.json, by default the repository's setting without a setup of its own (Orca 1.4.282's keys).
 set -euo pipefail
 { printf '%q ' "$@"; printf '\n'; } >>"$FAKE/orca.calls"
 store="$FAKE/automations.json"
@@ -106,6 +107,9 @@ case "${1:-} ${2:-}" in
         else
             echo '{"ok":true,"result":{"runtime":{"state":"ready","reachable":true}}}'
         fi ;;
+    "repo show")
+        if [ -f "$FAKE/repo.json" ]; then cat "$FAKE/repo.json"
+        else echo '{"ok":true,"result":{"repo":{"id":"repo-1","hookSettings":{"mode":"auto","setupRunPolicy":"run-by-default","setupAgentStartupPolicy":"start-immediately","scripts":{"setup":"","archive":""}}}}}'; fi ;;
     "automations list")
         [ "$*" = "automations list --json" ] || { echo "fake orca: unexpected $*" >&2; exit 99; }
         [ ! -f "$FAKE/orca-list-fail" ] || error runtime_unavailable "Orca is not running"
@@ -891,7 +895,16 @@ done
 echo "# doctor"
 cd "$N"
 "$AQI" rules >/dev/null
-printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\nsetupAgentStartupPolicy: wait-for-setup\n' >orca.yaml
+printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\n' >orca.yaml
+# local_origin <command...>: the command with origin of new-shop at its local bare repository (it names GitHub otherwise).
+local_origin() {
+    local status=0
+    git -C "$N" remote set-url origin "$N.origin.git"
+    "$@" || status=$?
+    git -C "$N" remote set-url origin "git@github.com:acme/new-shop.git"
+    return "$status"
+}
+git add orca.yaml && git commit -qm "orca.yaml" && local_origin git push -q origin master
 jq -n --arg main "$N" --arg pre '"$HOME/.local/bin/agent-queue" has-work' --arg prompt "$PROMPT_COORD" '{ok: true, result: {automations: [{name: "new-shop: очередь агентов",
     enabled: true, rrule: "*/5 * * * *", precheck: {command: $pre}, workspaceMode: "existing", reuseSession: false,
     runContext: {path: $main}, agentId: "claude", prompt: $prompt}]}}' >"$FAKE/automations.json"
@@ -911,7 +924,10 @@ touch -d '+30 seconds' "$HOME/.cache/agent-queue-kit/new-shop/test-results/$(git
 CODE=0
 OUT="$("$AQI" doctor 2>&1)" || CODE=$?
 check "doctor takes a last result file of format 3 (exit $CODE)" eval '[ "$CODE" = 0 ] && contains "$OUT" "— версия 3"'
-same 10 "$(grep -c '^  ок' <<<"$OUT")" "doctor: ten checks ok (kit, machine, gh, config, rule, orca.yaml, automation, watchdog, test results, recorder)"
+same 11 "$(grep -c '^  ок' <<<"$OUT")" "doctor: eleven checks ok (kit, machine, gh, config, rule, orca.yaml, the setup of a task's worktree, automation, watchdog, test results, recorder)"
+check "doctor: the setup of a task's worktree as the kit runs it — orca.yaml's, run by the task agent, not by Orca (#54)" \
+    grep -qxF "  ок   подготовка worktree задачи: scripts.setup из orca.yaml — её запускает агент задачи (agent-queue worktree-setup), Orca — нет" <<<"$OUT"
+check "doctor no longer asks for the line setupAgentStartupPolicy (the fallback «б» of 30.11.2026)" not grep -q "setupAgentStartupPolicy" <<<"$OUT"
 check "doctor: the machine line — nothing missing" \
     grep -qxF "  ок   машина: инструменты команд, вход gh, codex, claude и Orca на месте" <<<"$OUT"
 same "  --   автопилот: нет открытой задачи «MVP»" "$(grep -E 'автопилот|автоматизация драйвера' <<<"$OUT")" \
@@ -988,6 +1004,19 @@ check "update-automations with Orca down: exit 1, nothing edited (exit $CODE)" e
 CODE=0
 (cd "$U" && "$AQI" update-automations extra) >/dev/null 2>&1 || CODE=$?
 same 1 "$CODE" "update-automations with an argument: the usage, exit 1"
+# Review round 1 of #54, finding 11: a jq that fails while the arguments of the edit are read (here the one of the
+# fresh session) is an error — exit 1 and no edit, never an edit without --fresh-session.
+jq --arg id "$COORD_U" --arg old "$PROMPT_OLD" '.result.automations |= map(if .id == $id then .prompt = $old else . end)' \
+    "$FAKE/automations.json" >"$FAKE/a.tmp"
+mv "$FAKE/a.tmp" "$FAKE/automations.json"
+printf '%s' '-r .fresh' >"$FAKE/jq-fail"
+: >"$FAKE/orca.calls"
+CODE=0
+OUT="$(cd "$U" && PATH="$T/jqfail:$PATH" "$AQI" update-automations 2>&1)" || CODE=$?
+rm -f "$FAKE/jq-fail"
+check "update-automations with jq failing on the template's fresh session: exit 1, no edit, the automation unchanged (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ "$(orca_calls edit)" = 0 ] && [ "$(auto "shop-u: очередь агентов" ".[0].prompt")" = "$PROMPT_OLD" ] && contains "$OUT" "Cannot read the template"'
+update_in "$U"
 # Another agent, or an agent or a prompt Orca does not show: never «like the template» (review 1 of #54).
 jq --arg main "$U" --arg prompt "$PROMPT_COORD" '.result.automations += [{id: "auto-driver-u", name: "shop-u: автопилот", rrule: "*/30 * * * *",
     precheck: {command: "\"$HOME/.local/bin/agent-queue\" autopilot has-work", timeoutSeconds: 60}, agentId: "claude",
@@ -1063,14 +1092,32 @@ check "doctor on a broken project: exit 4" [ "$CODE" = 4 ]
 for what in "выключена" "проверка «bash .ai/skills/implement-review/queue.sh has-work»" "сторож: таймер" "не версии 2" "прослойка" "правило входа отличается: CLAUDE.md"; do
     check "doctor names «$what»" contains "$OUT" "$what"
 done
+# The setup of a task's worktree (#54, review round 1, finding 1): doctor reads it by the same functions as the starting
+# session's `agent-queue worktree-setup --check` — orca.yaml of origin/master and the repository's setting in Orca.
+printf 'scripts:\n  setup: "make bootstrap"\n  archive: |\n    make drop\n' >orca.yaml
+git commit -qam "setup в кавычках" && local_origin git push -q origin master
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: an orca.yaml of origin/master the kit cannot read — «!!» with the line and the reason (#54)" \
+    contains "$OUT" "!!   подготовка worktree задачи не читается однозначно: orca.yaml, line 2: a quoted or special value of setup"
+SAID="$(local_origin "$AQI" worktree-setup --check 2>&1)" || true
+check "… the same verdict as the starting session's worktree-setup --check" contains "$SAID" "orca.yaml, line 2: a quoted or special value of setup"
+jq -n '{ok: true, result: {repo: {id: "repo-1", hookSettings: {mode: "auto", setupAgentStartupPolicy: "start-immediately", scripts: {setup: "make local-setup", archive: ""}}}}}' >"$FAKE/repo.json"
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: the same orca.yaml beside a setup of the repository's own setting — Orca's rule takes that one alone (local-only): «ок»" \
+    contains "$OUT" "ок   подготовка worktree задачи: подготовка из настройки репозитория в Orca — её запускает агент задачи"
+SAID="$(local_origin "$AQI" worktree-setup --check 2>&1)" || true
+check "… and so does the starting session" eval '[ "$(jq -r .source <<<"$SAID" 2>/dev/null)" = orca ]'
+printf '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running."}}\n' >"$FAKE/repo.json"
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: Orca failing on repo show — «не прочитана», never «ок» or «подготовки нет»" contains "$OUT" "!!   подготовка worktree задачи не прочитана: orca repo show — Orca is not running."
+rm -f "$FAKE/repo.json"
 printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\n' >orca.yaml
+git commit -qam "setup блоком" && local_origin git push -q origin master
+printf 'scripts:\n  setup: "unpushed"\n  archive: x\n' >orca.yaml
 OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor: orca.yaml without «setupAgentStartupPolicy: wait-for-setup» — the task agent would start before the setup ended (#54)" \
-    contains "$OUT" "!!   orca.yaml: нет строки «setupAgentStartupPolicy: wait-for-setup» — Orca запустила бы агента задачи до конца подготовки worktree, поэтому сессия запуска задач не берёт"
-printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\nsetupAgentStartupPolicy: "wait-for-setup"\n' >orca.yaml
-OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor: the policy only as the plain line at the start of a line (a quoted value is refused, as the starting session refuses it)" \
-    contains "$OUT" "!!   orca.yaml: нет строки «setupAgentStartupPolicy: wait-for-setup»"
+check "doctor reads orca.yaml of origin/master, as the worktree gets it: an unpushed edit of the main checkout does not count" \
+    grep -qF "ок   подготовка worktree задачи: scripts.setup из orca.yaml" <<<"$OUT"
+git checkout -q -- orca.yaml
 printf 'scripts:\n  nested:\n    setup: x\n    archive: y\nother:\n  setup: z\n' >orca.yaml
 OUT="$("$AQI" doctor 2>&1)" || true
 check "doctor: setup and archive outside scripts do not count" contains "$OUT" "!!   orca.yaml"

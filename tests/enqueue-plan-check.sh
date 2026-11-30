@@ -507,7 +507,34 @@ plan low-total '.limits = {total: 4}'
 refused "limits.total below the plan" "limits.total 4 is below the 5 tasks of the plan" "$T/plans/low-total.json"
 plan bad-limit '.limits = {per_day: "20"}'
 refused "a limit that is not a number" "limits.per_day: a positive integer expected" "$T/plans/bad-limit.json"
+# Review round 1 of #54 (finding 9): a task the agent could not read in the simple format of 30.11.2026 is refused
+# before anything is written — a criterion with HTML, a what whose unclosed code block hides «Критерии приёмки».
+plan html-criterion '.tasks[2].acceptance = ["На странице виден элемент <details> со списком букетов"]'
+refused "a criterion with HTML (<details>)" "task «catalog»: its issue would not be read by self-check — the issue body, section «Критерии приёмки», line" "$T/plans/html-criterion.json"
+check "… the refusal names the line of the criterion and the reason: HTML" contains "$ERR" "HTML (a tag or a comment): a point is plain text, without HTML"
+plan open-fence '.tasks[2].what += "\n\nПример:\n\n```\nphp artisan catalog:import"'
+refused "a what with an unclosed code block that hides the section of the criteria" "task «catalog»: its issue would not be read by self-check" "$T/plans/open-fence.json"
+check "… the refusal says the heading «Критерии приёмки» is inside a code block" contains "$ERR" "the heading «Критерии приёмки» is inside a code block"
+plan comment-criterion '.tasks[0].acceptance += ["<!-- заметка для себя -->"]'
+refused "a criterion that is an HTML comment" "task «orders-list»: its issue would not be read by self-check" "$T/plans/comment-criterion.json"
+plan box-criterion '.tasks[2].acceptance = ["[x] Тест: каталог показывает букеты"]'
+refused "a criterion that self-check would read otherwise (a checkbox mark)" "self-check would not read its «Критерии приёмки» as the acceptance of the plan" "$T/plans/box-criterion.json"
 same 3 "$(count_issues)" "nothing was created by any refused plan"
+
+echo "# a task of a plan, from enqueue-plan to the agent's self-check: its criteria are its points (#54, review round 1)"
+plan code-criterion '.tasks[2].acceptance = ["Тест: `catalog:list --json` печатает `<details>` и `<!-- x -->` как текст", "Тест: каталог показывает букеты"]'
+world
+run_aq enqueue-plan "$T/plans/code-criterion.json"
+check "inline code with tags in a criterion is text: the plan is accepted (exit $CODE${ERR:+: $(grep -m 1 REFUSED <<<"$ERR")})" [ "$CODE" = 0 ]
+CREATED="$OUT"
+CAT="$(jq -r .tasks.catalog <<<"$CREATED")"
+for key in orders-list auth catalog orders status; do
+    n="$(jq -r --arg k "$key" '.tasks[$k]' <<<"$CREATED")"
+    run_aq self-check "$n"
+    check "the created task «$key» (#$n) reads in self-check: its section «Критерии приёмки», its points the plan's criteria, by text (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" \
+        eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.section, [.points[].text]]" <<<"$OUT")" = "$(jq -c --arg k "$key" "[\"Критерии приёмки\", (.tasks[] | select(.key == \$k) | .acceptance)]" "$T/plans/code-criterion.json")" ]'
+done
+check "… the criterion with inline code kept as text (#$CAT)" eval 'run_aq self-check "$CAT"; [ "$(jq -r ".points[0].text" <<<"$OUT")" = "Тест: \`catalog:list --json\` печатает \`<details>\` и \`<!-- x -->\` как текст" ]'
 
 echo "# usage errors: exit 1, nothing created"
 world

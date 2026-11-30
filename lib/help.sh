@@ -186,6 +186,57 @@ agent:split.
 Ничего не меняет.
 EOF
             ;;
+        confirm)
+            cat <<'EOF'
+agent-queue confirm <owner> <issue> <starter> <worktree name> <instance>
+
+Агент задачи <owner> берёт задачу у сессии запуска <starter>, которая его запустила (шаг 1b навыка agent-queue). Под
+той же блокировкой, что и claim (между чтением и комментарием новый захват не встанет), читает задачу заново и
+подтверждает, только пока её ведёт <starter>: самый новый захват или подтверждение называет его, захват не ждёт
+подтверждения (pending), у задачи метка agent:in-progress и нет agent:blocked и agent:split. Тогда пишет «🤖 Перехват
+подтверждён (<owner>): агент задачи, запустил <starter>; worktree `<worktree name>` (Orca <instance>).». Печатает JSON
+владения, как owner, с полем confirmed.
+
+Код 0 — подтверждено; 4 — нет (задачу ведёт другой, она заблокирована или не в работе; ничего не написано); 1 — ошибка.
+Меняет: комментарий задачи на GitHub (только при коде 0).
+EOF
+            ;;
+        worktree-setup)
+            cat <<'EOF'
+agent-queue worktree-setup --check | <worktree> <log>
+
+Подготовка worktree задачи. Orca создаёт worktree с --setup skip и подготовку не запускает: её запускает сам кит,
+синхронно и с кодом выхода (решение владельца от 30.11.2026, вариант «б»). Какая подготовка — по правилу Orca: из
+настройки репозитория в Orca (orca repo show: hookSettings.scripts.setup, commandSourcePolicy) и из scripts.setup
+файла orca.yaml. orca.yaml кит читает только в простом виде: ключи верхнего уровня «ключ:» с начала строки, у
+scripts — ключи на одном отступе ниже, setup — блок «setup: |» (или |-, |+) либо одна строка простого текста; всё
+другое — отказ со строкой и причиной.
+  --check     подготовка, которую получит новая worktree задачи (orca.yaml ветки origin/<base>): JSON {check, base,
+              source, policy, setup}; source — orca.yaml, orca, orca.yaml+orca или none
+  <worktree>  запускает её в этой worktree (её коммит — коммит origin/<base>: свежая worktree задачи) как Orca:
+              bash с set -e, в worktree, ORCA_ROOT_PATH и ORCA_WORKTREE_PATH; вывод — в <log>; не дольше
+              AGENT_QUEUE_SETUP_TIMEOUT_SECONDS (7200) секунд; JSON {worktree, source, policy, exit, timed_out, log}
+
+Код 0 — подготовка кончилась с кодом 0 (или её нет); 3 — не прошла (exit — её код, 124 — дольше срока); 4 — её не
+прочитать однозначно или worktree не на коммите origin/<base> (ничего не запущено, причина в stderr); 1 — ошибка.
+Меняет: файлы worktree (подготовка), <log>, ссылку origin/<base> (git fetch).
+EOF
+            ;;
+        finish)
+            cat <<'EOF'
+agent-queue finish <owner> <issue> <worktree> <comment-file>
+
+Конец влитой задачи (шаг 8 навыка agent-queue) — последнее действие агента задачи, в отдельном процессе: Orca
+удаляет worktree задачи вместе с терминалами агента. По порядку: orca worktree rm --run-hooks (хук archive проекта)
+и проверка, что worktree больше нет; только после этого — worktree_cleanup конфига в основном чекауте; затем
+итоговый комментарий из <comment-file> с итогом: worktree удалена, или «⚠» с ответом Orca (отказ хука archive и
+другие), и очистка, которая упала или о чём-то сообщила (report_if). Печатает JSON {issue, worktree, removed, orca,
+cleanup, commented}.
+
+Код 0 — комментарий написан (и когда удаление или очистка не прошли: они в комментарии); 1 — ошибка.
+Меняет: worktree (её удаляет Orca), то, что убирает worktree_cleanup, комментарий задачи на GitHub.
+EOF
+            ;;
         salvage)
             cat <<'EOF'
 agent-queue salvage <issue>

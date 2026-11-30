@@ -1,6 +1,6 @@
 # Orca adapter
 
-You are a session of the queue in an Orca terminal (SKILL.md, «Two sessions»): the starting session in the main checkout, or the task agent Orca started in the task's worktree; your id is `orca:$ORCA_TERMINAL_HANDLE`. Orca makes the task's worktree together with its agent, runs the project's setup first and starts the agent only when the setup ended with exit 0; it finds the issue's worktrees and the agents in them, shows the approved picture and runs the automation that starts the starting session. You start no Orca worker and no other agent — the starting session starts the one task agent, nothing more. Every command below takes `--json`; read ids and paths from Orca's answers, never guess them. When an `orca` command fails in a way this adapter does not name, load Orca's own rules: `orca skills get orca-cli` (read all of it; never pipe it through `head`). Keep your files — the points and the self-check, PR and comment bodies, Orca's answers — in your own directory `S`:
+You are a session of the queue in an Orca terminal (SKILL.md, «Two sessions»): the starting session in the main checkout, or the task agent Orca started in the task's worktree; your id is `orca:$ORCA_TERMINAL_HANDLE`. Orca makes the task's worktree together with its agent, without a setup (`--setup skip`), and starts the agent at once — the agent runs the setup itself with `agent-queue worktree-setup`; Orca finds the issue's worktrees and the agents in them, shows the approved picture and runs the automation that starts the starting session. You start no Orca worker and no other agent — the starting session starts the one task agent, nothing more. Every command below takes `--json`; read ids and paths from Orca's answers, never guess them. When an `orca` command fails in a way this adapter does not name, load Orca's own rules: `orca skills get orca-cli` (read all of it; never pipe it through `head`). Keep your files — the points and the self-check, PR and comment bodies, Orca's answers — in your own directory `S`:
 
 ```bash
 S="$("$HOME/.local/bin/agent-queue" config cache_dir)/issue-<N>/<start or agent>-<UTC time of your claim or start, e.g. 20261021T141900Z>" && mkdir -p -m 700 "$S" && echo "$S"
@@ -12,7 +12,7 @@ Run it in the main checkout `<M>`: `start-<time>` for the starting session, `age
 
 ## Agents' state
 
-Whether an agent works comes from Orca's agent status, never from a screen: `orca worktree ps --agent-wait --json` has a row for every worktree Orca knows (`.result.worktrees[]`, `path`, its Orca instance `worktreeInstanceId`) with its agents (`agents[]`, empty when none: `agentType`, `state`, `agentWait` — for a terminal, the verdict of `orca terminal show` —, `paneKey`, `displayName`). `state` is `working` while a turn runs, also while a command the agent put in the background runs; `blocked` or `waiting` while it is parked on a prompt only a human can answer; `done` a few seconds after the turn ends. Only `working` works: `blocked`, `waiting`, `done` and no row do not. A task agent that Orca has not started yet — its worktree's setup still runs — has no row at all (seen with Orca 1.4.282: the agent appears in `agents[]` and in `orca agent list` only once Orca starts it). A command that fails — a non-zero exit, `ok` not true, an answer that is not JSON, or an incomplete one: cut short (`truncated`: more rows than its page), leaving hosts out (`hostScope.omittedHostIds` not empty: their worktrees have no rows) or silent on the hosts it covers (no `hostScope`: Orca calls its coverage unverifiable) — is an error: never «not working», never «no agents». A block below that exits 1: run it again; failing again, Orca is broken — block (SKILL step 9) with its error.
+Whether an agent works comes from Orca's agent status, never from a screen: `orca worktree ps --agent-wait --json` has a row for every worktree Orca knows (`.result.worktrees[]`, `path`, its Orca instance `worktreeInstanceId`) with its agents (`agents[]`, empty when none: `agentType`, `state`, `agentWait` — for a terminal, the verdict of `orca terminal show` —, `paneKey`, `displayName`). `state` is `working` while a turn runs, also while a command the agent put in the background runs — the setup of its worktree too; `blocked` or `waiting` while it is parked on a prompt only a human can answer; `done` a few seconds after the turn ends. Only `working` works: `blocked`, `waiting`, `done` and no row do not. A command that fails — a non-zero exit, `ok` not true, an answer that is not JSON, or an incomplete one: cut short (`truncated`: more rows than its page), leaving hosts out (`hostScope.omittedHostIds` not empty: their worktrees have no rows) or silent on the hosts it covers (no `hostScope`: Orca calls its coverage unverifiable) — is an error: never «not working», never «no agents». A block below that exits 1: run it again; failing again, Orca is broken — block (SKILL step 9) with its error.
 
 ## Live predecessor (SKILL step 1)
 
@@ -29,7 +29,7 @@ jq -c --arg m "$M" --arg me "$ORCA_TERMINAL_HANDLE" '.result.terminals[] | selec
 - A terminal there is an agent of this issue when its handle is in `events` of `"$Q" owner`, or when its output names the issue — this prints how many of its lines do: `t="$(orca terminal read --terminal <h> --limit 2000 --json)" && jq -er 'if .ok == true and (.result.terminal.tail | type) == "array" then [.result.terminal.tail[] | strings | select(test("agent[-/]issue-<N>([^0-9]|$)|Issue (<repo>)?#<N>:"))] | length else error("not ok") end' <<<"${t:-null}" || echo "ERROR: orca terminal read failed: ${t:0:400}"` (`ERROR` never means it does not: run it again). After an Orca restart a resumed agent has a new handle: the one in its claim may be gone while it lives on under another — its output still names the issue. Titles are generic; they do not name the issue.
 - Working or idle of a Claude terminal in the main checkout: `orca terminal wait --terminal <h> --for tui-idle --timeout-ms 5000 --json` gives `ok:true` when idle, error `timeout` while it works, `terminal_handle_stale` when it is gone.
 - The predecessor is alive only while an agent of this issue works. An idle one — finished, or resumed after a restart and never woken — is not: should it wake up, its ownership check stops it.
-- The agents of the issue's worktrees: «The issue's worktrees» below. Before `salvage` (SKILL step 1b, item 3) no agent may work in them: the task agent runs that block with `X="<W>"` and `T=500` until it exits 0 (exit 3: one still works when the call ends — a checkpoint; keep the 2-hour comment rule). One still working after 60 minutes: block (SKILL step 9) with «В `<worktree>` без координатора работает агент `<h>`: остановите его или напишите, что делать» (`<worktree>`: the last part of its `path`; `<h>`: its `agent` and `title`).
+- The agents of the issue's worktrees: «The issue's worktrees» below. Before `salvage` (SKILL step 1b, item 4) no agent may work in them: the task agent runs that block with `X="<W>"` and `T=500` until it exits 0 (exit 3: one still works when the call ends — a checkpoint; keep the 2-hour comment rule). One still working after 60 minutes: block (SKILL step 9) with «В `<worktree>` без координатора работает агент `<h>`: остановите его или напишите, что делать» (`<worktree>`: the last part of its `path`; `<h>`: its `agent` and `title`).
 
 ### The issue's worktrees
 
@@ -56,39 +56,29 @@ end=$((SECONDS + T)); while :; do
 printf '%s\n' "$o"; [ "${o##*$'\n'}" = "writing: 0" ] || exit 3
 ```
 
-`instance` is null for a worktree Orca shows no instance of: no comment can name it, so it counts as one whose agent never started (SKILL step 1, item 3.4).
+`instance` is null for a worktree Orca shows no instance of: no comment can name it, so it stays for the owner after its work is salvaged (SKILL step 1b, item 4.3).
 
-## Setup policy (SKILL step 1)
+## The setup of the task's worktree (SKILL steps 1 and 1b)
 
-Orca starts the task agent only after the setup of its worktree ended with exit 0 when the project's `orca.yaml` (the one of `origin/<base>`, which the worktree gets) has the line `setupAgentStartupPolicy: wait-for-setup`, or the repository's setting in Orca says so — on Orca 1.4.282 the agent's terminal then prints «Waiting for setup to finish before starting agent...» and, on a failed setup, «Setup failed (exit <code>); skipping agent startup» without starting it. Without either, Orca starts the agent at once, while the setup still runs (`start-immediately`, Orca's default). The block, run in the main checkout before the claim, says which holds:
+Orca makes the task's worktree with `--setup skip`: it runs no setup there, and starts the agent at once. The kit runs the setup itself, synchronously and with its exit code (the owner's decision of 30.11.2026, option «б»: whether Orca would wait for a setup of its own before the agent starts depends on its effective configuration — `orca.yaml` as Orca's own reader parses it, the repository's setting, the trust of the setup's content and the runner Orca writes —, and no public answer of Orca shows it; a runner Orca cannot write, a setup that differs from the approved content, or an `orca.yaml` Orca cannot parse beside a setup of the repository's setting only go to Orca's log, and the agent then starts at once).
 
-```bash
-M="<M>"; B="<base>"
-git -C "$M" fetch -q origin "$B" && t="$(git -C "$M" ls-tree --name-only "origin/$B" -- orca.yaml)" || { echo "ERROR: git cannot read origin/$B"; exit 1; }
-if [ "$t" = orca.yaml ]; then y="$(git -C "$M" show "origin/$B:orca.yaml")" || { echo "ERROR: git cannot read orca.yaml of origin/$B"; exit 1; }
-  if grep -qxE 'setupAgentStartupPolicy:[[:blank:]]+wait-for-setup[[:blank:]]*' <<<"$y"; then echo "SETUP POLICY OK: orca.yaml of origin/$B says setupAgentStartupPolicy: wait-for-setup"; exit 0; fi; fi
-r="$(orca repo show --repo "path:$M" --json)" || { echo "ERROR: orca repo show failed: ${r:0:400}"; exit 1; }
-s="$(jq -er --arg t "$t" --arg b "$B" 'if .ok == true and (.result.repo | type) == "object" then (.result.repo.hookSettings // {}) as $k
-    | if $k.setupAgentStartupPolicy == "wait-for-setup" then "the repository setting of Orca says wait-for-setup"
-      elif $t == "" and (($k.scripts.setup // "") | test("\\S") | not) then "no setup: no orca.yaml in origin/\($b), none in the repository setting"
-      else "missing" end else error("not ok") end' <<<"${r:-null}")" || { echo "ERROR: orca repo show gave no repository: ${r:0:400}"; exit 1; }
-[ "$s" = missing ] || { echo "SETUP POLICY OK: $s"; exit 0; }
-echo "SETUP POLICY MISSING: Orca would start the task agent before the setup of its worktree ends: add the line «setupAgentStartupPolicy: wait-for-setup» (at the start of the line) to orca.yaml of $B"; exit 4
-```
+Which setup: the one Orca's own rule would pick — the repository's setting in Orca (`orca repo show`: `result.repo.hookSettings`, its `scripts.setup` and `commandSourcePolicy`) and `scripts.setup` of the project's `orca.yaml`: with `commandSourcePolicy` `local-only` the setting's setup, `shared-only` the one of `orca.yaml`, `run-both` both (`orca.yaml`'s first); without one, the setting's when it has a setup of its own, otherwise `orca.yaml`'s. The kit reads `orca.yaml` only in a simple form — top-level keys `key:` at the start of a line, the keys of `scripts:` on the lines below it at one indentation, `setup:` a literal block (`setup: |`, `|-`, `|+`) or one line of plain text —, refuses anything else with the line and the reason (never guessed), and runs the setup as Orca's runner would: `bash` with `set -e`, in the worktree, with `ORCA_ROOT_PATH` and `ORCA_WORKTREE_PATH` (`lib/worktree-setup.sh` of the kit).
 
-Exit 0 `SETUP POLICY OK` — claim (SKILL step 1); exit 4 `SETUP POLICY MISSING` — claim nothing and end with the line (`agent-queue doctor` names it too); exit 1 — an error of git or Orca: run it again; failing again, end with the error. The kit reads only that one line of `orca.yaml`, never its setup: an `orca.yaml` Orca cannot read at all (no valid YAML) runs no setup and no policy in Orca either.
+- The starting session, before its claim: `(cd -- "<M>" && "$Q" worktree-setup --check)` — the setup a new worktree of a task gets (`orca.yaml` of `origin/<base>`), JSON `{check, base, source, policy, setup}` (`source`: `orca.yaml`, `orca`, `orca.yaml+orca` or `none`). Exit 0: claim (SKILL step 1); exit 4: it cannot be read for sure — claim nothing and end with the reason (`agent-queue doctor` reads it by the same functions and names it too); exit 1: an error of git or Orca — run it again; failing again, end with the error.
+- The task agent, before any work (SKILL step 1b): `(cd -- "<M>" && "$Q" worktree-setup "<W>" "<S>/setup.log")` — the worktree must be at a commit of `origin/<base>` (fresh: before the task's own commits). JSON `{worktree, source, policy, exit, timed_out, log}`; exit 0: it ended with 0 (or there is none), 3: it failed (`exit` its code; 124 after 2 hours), 4: it cannot be read for sure or the worktree is not at a commit of `origin/<base>` (nothing ran), 1: an error.
 
 ## Start the task agent (SKILL step 1)
 
-Orca makes the worktree from `origin/<base>`, named `agent-issue-<N>` (or `agent-issue-<N>-<k>` when the name is taken), linked to the issue (`--reference`, so that a successor finds it by the issue), with no parent (it is the task's, not this session's), runs the project's setup there and starts Claude in a terminal of it (`--surface terminal`: Orca's wait for the setup is the terminal's) with the prompt that names the issue and you. Its answer comes back in seconds, before the setup ends: `result.launch` — `outcome` (`kind` `terminal`, `handle` of the agent's terminal), `receipt`, `prompt` (`outcome` `handed-to-terminal`: the prompt rides the agent's start), `operationId` — and `result.worktree` (`path`, `instanceId`; missing when Orca could not show it: then `result.launch.worktreeId`, `<repoId>::<path>`). A lost answer is the error `agent_session_operation_unknown` with `error.data.operationId`: the same command with `--retry-launch <operationId>`, from the same directory, gives the outcome of that very launch — the same terminal and worktree, no second agent (seen with Orca 1.4.282). Run it in the main checkout, with `R=""` — or `R="<operationId>"` for a retry:
+Orca makes the worktree from `origin/<base>`, named `agent-issue-<N>` (or `agent-issue-<N>-<k>` when the name is taken), linked to the issue (`--reference`, so that a successor finds it by the issue), with no parent (it is the task's, not this session's), runs no setup there (`--setup skip`: the agent runs it itself) and starts Claude at once in a terminal of it (`--surface terminal`) with the prompt that names the issue and you. Its answer comes back in seconds: `result.launch` — `outcome` (`kind` `terminal`, `handle` of the agent's terminal), `receipt`, `prompt` (`outcome` `handed-to-terminal`: the prompt rides the agent's start), `operationId` — and `result.worktree` (`path`, `instanceId`; missing when Orca could not show it: then `result.launch.worktreeId`, `<repoId>::<path>`). A lost answer is the error `agent_session_operation_unknown` with `error.data.operationId`: the same command with `--retry-launch <operationId>`, from the same directory, gives the outcome of that very launch — the same terminal and worktree, no second agent (seen with Orca 1.4.282). Run it in the main checkout, with `R=""` — or `R="<operationId>"` for a retry:
 
 ```bash
 S="<S>"; R=""; P="Ты агент задачи #<N> очереди этого проекта, тебя запустил <owner>. Выполни навык agent-queue как агент задачи #<N>: сделай её сам, один, от начала до слияния."
-e=0; w="$(orca worktree create --name agent-issue-<N> --base-branch origin/<base> --setup run --reference "https://github.com/<repo>/issues/<N>" \
+e=0; w="$(orca worktree create --name agent-issue-<N> --base-branch origin/<base> --setup skip --reference "https://github.com/<repo>/issues/<N>" \
   --no-parent --agent claude --surface terminal --prompt "$P" ${R:+--retry-launch "$R"} --json)" || e=$?; printf '%s\n' "${w:-}" >"$S/launch${R:+-retry-$R}.json"
 o="$(jq -sc --argjson e "$e" 'if length != 1 or (.[0] | type) != "object" then error("no answer") else .[0] end
   | if .ok == true and $e == 0 and .result.launch.outcome.kind == "terminal" and (.result.launch.outcome.handle | type) == "string"
-      then {w: (.result.worktree.path // (.result.launch.worktreeId // "" | split("::") | .[1:] | join("::"))), h: .result.launch.outcome.handle}
+      then {w: (.result.worktree.path // (.result.launch.worktreeId // "" | split("::") | .[1:] | join("::"))), h: .result.launch.outcome.handle,
+        i: (.result.worktree.instanceId // .result.worktree.identity.instanceId // "")}
     elif .ok == false and .error.code == "agent_session_operation_unknown" and (.error.data.operationId | type) == "string" then {u: .error.data.operationId}
     elif .ok == false and (.error.code | type) == "string" and .error.code != "agent_session_operation_unknown" then {r: "\(.error.code): \(.error.message // "")"}
     else error("unexpected") end' <<<"${w:-}")" || { echo "ERROR: Orca's answer (exit $e) is no launch, no refusal and no lost answer: ${w:0:400}"; exit 1; }
@@ -96,10 +86,11 @@ if jq -e 'has("u")' <<<"$o" >/dev/null; then echo "LAUNCH UNKNOWN: $(jq -r .u <<
 if jq -e 'has("r")' <<<"$o" >/dev/null; then echo "LAUNCH REFUSED: $(jq -r .r <<<"$o")"; exit 4; fi
 W="$(jq -r .w <<<"$o")" && L="$(git worktree list --porcelain)" || { echo "ERROR: git worktree list failed"; exit 1; }
 grep -qxF "worktree $W" <<<"$L" && [[ "$W" =~ /agent-issue-<N>(-[0-9]+)?$ ]] || { echo "ERROR: Orca started the agent in «$W», not in a worktree agent-issue-<N> of this clone: ${w:0:400}"; exit 1; }
-echo "AGENT=orca:$(jq -r .h <<<"$o")"; echo "W=$W"
+I="$(jq -r .i <<<"$o")"; if [ -z "$I" ]; then r="$(orca worktree ps --json)" && I="$(jq -r --arg w "$W" '[.result.worktrees[]? | select(.path == $w) | .worktreeInstanceId | strings] | if length == 1 then .[0] else "" end' <<<"${r:-null}")" || I=""; fi
+echo "AGENT=orca:$(jq -r .h <<<"$o")"; echo "W=$W"; echo "INSTANCE=$I"
 ```
 
-Exit 0: `AGENT=orca:<handle>` — the task agent's id — and `W=<path>`, the task's worktree. Exit 3 `LAUNCH UNKNOWN: <operationId>`, exit 4 `LAUNCH REFUSED: <code>: <message>`, exit 1 `ERROR` — as SKILL step 1, item 4 says. The block never removes a worktree, and neither does the starting session: Orca may have made it and its setup may run (`<S>/launch*.json` keeps every answer).
+Exit 0: `AGENT=orca:<handle>` — the task agent's id —, `W=<path>`, the task's worktree, and `INSTANCE=<instance>`, its Orca instance (empty when Orca shows none). Exit 3 `LAUNCH UNKNOWN: <operationId>`, exit 4 `LAUNCH REFUSED: <code>: <message>`, exit 1 `ERROR` — as SKILL step 1, item 5 says. The block never removes a worktree, and neither does the starting session: Orca may have made it and started the agent (`<S>/launch*.json` keeps every answer).
 
 ## Your worktree (SKILL step 1b)
 
@@ -176,13 +167,21 @@ x="$(orca worktree rm --worktree path:<W> --run-hooks --json)"; e=$?; jq -ce --a
 
 It prints Orca's answer, or `ERROR` with what Orca said: the worktree is removed only on `ok` true with exit 0; run it again otherwise, then read `orca skills get orca-cli` on worktrees. `--force` only when it has uncommitted files — they are in the salvage. `--run-hooks` runs the `orca.yaml` archive hook of the project; `orca worktree rm` without it skips the hook.
 
-Your own worktree — the task agent's `<W>` — goes last of all, after your last comment and label: Orca stops the terminals of a worktree it removes, this session among them, and finishes the removal on its own after its caller is gone (Orca 1.4.282: «The host keeps deleting after this client stops waiting»). So hand it to Orca in a process of its own, which outlives this session, and do nothing after it:
+Your own worktree — the task agent's `<W>` — goes last of all: Orca stops the terminals of a worktree it removes, this session among them, and finishes the removal on its own after its caller is gone (Orca 1.4.282: «The host keeps deleting after this client stops waiting»). So hand it over in a process of its own, which outlives this session, and do nothing after it.
+
+At the end of a merged task (SKILL step 8) the kit's `finish` does the rest — Orca's removal with the archive hook, the check that the worktree is gone, then the config's `worktree_cleanup`, then the final comment `<S>/final.md` with their outcome:
+
+```bash
+cd -- "<M>" && setsid -f bash -c '"$HOME/.local/bin/agent-queue" finish "$1" "$2" "$3" "$4" >"$5" 2>&1; echo "exit=$?" >>"$5"' _ "<owner>" "<N>" "<W>" "<S>/final.md" "<S>/finish.json" && echo "the kit finishes <W>"
+```
+
+When you leave the task otherwise — not taken over (SKILL step 1b), blocked (SKILL step 9) — Orca only removes it:
 
 ```bash
 cd -- "<M>" && setsid -f bash -c 'orca worktree rm --worktree "path:$1" --run-hooks --json >"$2" 2>&1; echo "exit=$?" >>"$2"' _ "<W>" "<S>/worktree-rm.json" && echo "Orca removes <W>"
 ```
 
-Orca's answer lands in `<S>/worktree-rm.json`. A removal that failed leaves the worktree with your instance named in the thread: the next takeover removes it (SKILL step 1b).
+The answers land in `<S>/finish.json` and `<S>/worktree-rm.json`. A removal that failed leaves the worktree with your instance named in the thread: the next takeover removes it (SKILL step 1b); after a merge, `finish` names the failure in the final comment.
 
 ## Scheduler
 

@@ -49,7 +49,9 @@
 #   doctor [--all] changes nothing; one line per check: «ок», «!!» (to fix) or «--» (not applicable). --all: every project
 #                  of the projects file, one line «ещё на своей копии» for a project without a config; the kit and the
 #                  machine (what install names under «Не хватает:», a «!!» line each) once. The automations are
-#                  compared with their templates as init creates them. The autopilot of an MVP (doctor_autopilot): every
+#                  compared with their templates as init creates them. The setup of a task's worktree (doctor_setup) is
+#                  read as `agent-queue worktree-setup --check` reads it: orca.yaml of origin/<base> as last fetched
+#                  and the repository's setting in Orca (lib/worktree-setup.sh). The autopilot of an MVP (doctor_autopilot): every
 #                  open MVP issue, its label agent:autopilot, its limits and counts (`agent-queue autopilot limits`) and,
 #                  while one has the label, the stand of the acceptance (autopilot.app of the config; jq failing on it is
 #                  an error) and the driver's automation; a project without an open MVP issue gets one «--» line. Exit
@@ -65,6 +67,8 @@ KIT="${AQ_KIT:?run through agent-queue}"
 . "$KIT/lib/config.sh"
 # shellcheck source=lib/automation.sh
 . "$KIT/lib/automation.sh"
+# shellcheck source=lib/worktree-setup.sh
+. "$KIT/lib/worktree-setup.sh"
 KIT_HOME="${AGENT_QUEUE_KIT_HOME:-$HOME/.local/share/agent-queue-kit}"
 PROJECTS="${AGENT_QUEUE_PROJECTS:-$HOME/.config/agent-queue-kit/projects}"
 BIN_LINK="$HOME/.local/bin/agent-queue"
@@ -724,6 +728,35 @@ cmd_update_automations() {
 
 # --- doctor ----------------------------------------------------------------------------------------------------------
 
+# doctor_setup <main> <base>: the setup of a task's worktree as the kit runs it (lib/worktree-setup.sh: Orca makes the
+# worktree with --setup skip, the task agent runs the setup with agent-queue worktree-setup) — read by the same
+# functions as `agent-queue worktree-setup --check` of the starting session, from orca.yaml of origin/<base> as last
+# fetched (doctor fetches nothing) and the repository's setting in Orca (orca repo show).
+doctor_setup() {
+    local main="$1" base="$2" tree present=no yaml="" status=0
+    if ! tree="$(git -C "$main" ls-tree --name-only "refs/remotes/origin/$base" -- orca.yaml 2>/dev/null)"; then
+        bad "подготовка worktree задачи не прочитана: нет origin/$base (git fetch origin $base)"
+        return 0
+    fi
+    if [ "$tree" = orca.yaml ]; then
+        present=yes
+        if ! yaml="$(git -C "$main" show "refs/remotes/origin/$base:orca.yaml" 2>/dev/null)"; then
+            bad "подготовка worktree задачи не прочитана: git не читает orca.yaml ветки origin/$base"
+            return 0
+        fi
+    fi
+    if ! orca_call 20 repo show --repo "path:$main" --json; then
+        bad "подготовка worktree задачи не прочитана: orca repo show — $ORCA_ERR"
+        return 0
+    fi
+    aq_effective_setup "$present" "$yaml" "$ORCA_OUT" || status=$?
+    case "$status" in
+        0) ok "подготовка worktree задачи: $(aq_setup_source_text "$AQ_SETUP_SOURCE") — её запускает агент задачи (agent-queue worktree-setup), Orca — нет" ;;
+        4) bad "подготовка worktree задачи не читается однозначно: $AQ_SETUP_REASON — сессия запуска задач не берёт (agent-queue worktree-setup --check)" ;;
+        *) bad "подготовка worktree задачи не прочитана: orca repo show ответила без репозитория" ;;
+    esac
+}
+
 PROBLEMS=0
 ok() { printf '  ок   %s\n' "$*"; }
 bad() {
@@ -832,15 +865,12 @@ doctor_project() {
     else
         bad "правило входа отличается: $(grep '^отличается' <<<"$rule_out" | sed 's/^отличается *//' | paste -sd, - | sed 's/,/, /g') — agent-queue rules"
     fi
-    # The task agent starts only after the setup of its worktree ended with exit 0 when orca.yaml says so (the line the
-    # starting session checks, skill/agent-queue/references/orca.md, «Setup policy»).
-    if [ ! -f "$main/orca.yaml" ] || [ "$(orca_hooks "$main/orca.yaml")" != "archive setup" ]; then
-        bad "orca.yaml: нет scripts.setup или scripts.archive (подготовка и удаление worktree)"
-    elif ! grep -qxE 'setupAgentStartupPolicy:[[:blank:]]+wait-for-setup[[:blank:]]*' "$main/orca.yaml"; then
-        bad "orca.yaml: нет строки «setupAgentStartupPolicy: wait-for-setup» — Orca запустила бы агента задачи до конца подготовки worktree, поэтому сессия запуска задач не берёт"
+    if [ -f "$main/orca.yaml" ] && [ "$(orca_hooks "$main/orca.yaml")" = "archive setup" ]; then
+        ok "orca.yaml: setup и archive"
     else
-        ok "orca.yaml: setup и archive, агент задачи ждёт конца подготовки (setupAgentStartupPolicy: wait-for-setup)"
+        bad "orca.yaml: нет scripts.setup или scripts.archive (подготовка и удаление worktree)"
     fi
+    doctor_setup "$main" "$(jq -r .base_branch <<<"$resolved")"
     name="$(jq -r .automation.name <<<"$resolved")"
     automations=""
     if orca_list && automations="$ORCA_OUT" && auto="$(automation_named "$automations" "$name")"; then

@@ -33,6 +33,21 @@
 #                                     {owner,pending,previous,blocked,split,in_progress,events}; while `pending`
 #                                     (a newer claim not yet confirmed or cancelled) wait up to wait-seconds; `blocked`
 #                                     is true for agent:blocked and for agent:split (`split`: only agent:split)
+#   confirm <owner> <issue> <starter> <worktree name> <instance>
+#                                     the task agent <owner> takes the task over from the starting session <starter>
+#                                     (SKILL.md step 1b): under the lock of claim, only while <starter> leads it (newest
+#                                     claim or confirmation, not pending, agent:in-progress, no agent:blocked or
+#                                     agent:split), the comment «🤖 Перехват подтверждён (<owner>): агент задачи, …»;
+#                                     prints the ownership with `confirmed`; exit 4 when not confirmed (nothing posted)
+#   worktree-setup --check | <worktree> <log>
+#                                     the setup of a task's worktree, which the kit runs itself (lib/worktree-setup.sh,
+#                                     cmd_worktree_setup): --check names the setup a new worktree gets; with a worktree
+#                                     runs it there synchronously, output into <log>; exit 3 when it failed, 4 when it
+#                                     cannot be read for sure or the worktree is not at a commit of origin/<base>
+#   finish <owner> <issue> <worktree> <comment-file>
+#                                     the end of a merged task (SKILL.md step 8), the agent's last action in a process of
+#                                     its own: Orca removes the worktree (archive hook), then worktree_cleanup, then the
+#                                     final comment with their outcome; print JSON (see cmd_finish)
 #   salvage <issue>                   save the work of the issue's worktrees before a takeover removes them,
 #                                     print JSON (see cmd_salvage); needs only git, jq and tar
 #   sync-main [<owner>]               fast-forward the main checkout's <base> to origin/<base> when safe, print JSON
@@ -121,7 +136,8 @@
 # Claims and the merge lock are serialised with flock in the git common dir: every coordinator must run
 # on this machine against a checkout of this clone (the main checkout or one of its worktrees).
 #
-# Requires bash, git, gh (authenticated), jq, flock, tar.
+# Requires bash, git, gh (authenticated), jq, flock, tar; worktree-setup and finish also the Orca CLI (`orca`) and
+# timeout.
 set -euo pipefail
 # Command substitutions abort on errors too: a failed gh call must never read as an empty queue.
 shopt -s inherit_errexit
@@ -741,12 +757,29 @@ recheck_driver() {
 # The docs/mvp/ folder of the project on its base branch, linked from the MVP issue.
 mvp_docs_url() { printf 'https://github.com/%s/tree/%s/docs/mvp\n' "$REPO" "$BASE"; }
 
-# check_plan <plan> <with_mvp> <mvp> <known keys JSON>: refuses a plan that has a problem (plan_problems).
+# check_plan <plan> <with_mvp> <mvp> <known keys JSON>: refuses a plan that has a problem (plan_problems) — and one
+# whose task, as enqueue-plan would write it, the agent of the task could not read: every body is read as `self-check`
+# reads a task (SELF_CHECK_JQ, the simple format of 30.11.2026) before anything is written to GitHub, and it must have
+# no doubt and give the plan's acceptance, in order and by text, as its points of «Критерии приёмки» (a criterion with
+# HTML, or a `what` whose unclosed code block hides the section, is refused with the task's key).
 check_plan() {
-    local problems
+    local problems bodies row
     problems="$(plan_jq -r --argjson with_mvp "$2" --argjson mvp "$3" --argjson known "$4" --argjson max "$BODY_MAX" \
         --argjson in_progress "$MVP_IN_PROGRESS" --argjson per_day "$MVP_PER_DAY" --arg docs "$(mvp_docs_url)" \
         'plan_problems($with_mvp; $mvp; $known; $max; $in_progress; $per_day; $docs)' <<<"$1")"
+    [ -z "$problems" ] || refuse "$problems"
+    bodies="$(plan_jq -c '.part_of as $part | .tasks[]
+        | {key, acceptance, body: task_body(999999999; [(.depends_on // [])[] | 999999999]; if $part == null then null else 999999999 end)}' <<<"$1")"
+    while IFS= read -r row; do
+        [ -n "$row" ] || continue
+        problems+="$(jq -r --argjson row "$row" "$SELF_CHECK_JQ"'
+            {author: {login: "owner"}, body: $row.body, comments: []} | expected as $e
+            | if ($e.doubts | length) > 0 then $e.doubts[] | "task «\($row.key)»: its issue would not be read by self-check — \(.) (fix that criterion or what of the task)"
+              elif $e.section != "Критерии приёмки" or $e.points != ($row.acceptance | map(trim)) then
+                "task «\($row.key)»: self-check would not read its «Критерии приёмки» as the acceptance of the plan (what hides the section — an unclosed code block, a heading — or a criterion reads otherwise): fix what or the criteria"
+              else empty end' <<<'null')"$'\n'
+    done <<<"$bodies"
+    problems="$(sed '/^$/d' <<<"$problems")"
     [ -z "$problems" ] || refuse "$problems"
 }
 
@@ -1716,6 +1749,205 @@ cmd_release() {
     gh issue edit "$number" -R "$REPO" --remove-label "$LABEL_ACTIVE" >/dev/null
 }
 
+# --- one agent per task: its confirmation, the setup of its worktree and its end (rule v10, #54) ----------------------
+
+# ownership_now <issue>: the ownership of the issue as `owner` prints it (OWNERSHIP_JQ), read now, not from the index.
+ownership_now() {
+    gh issue view "$1" -R "$REPO" --json author,labels,comments \
+        | jq -c --arg blocked "$LABEL_BLOCKED" --arg split "$LABEL_SPLIT" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership"
+}
+
+# confirm <owner> <issue> <starter> <worktree name> <instance>: the task agent <owner> takes the task over from the
+# starting session <starter> that started it (SKILL.md step 1b). Under the lock of claim — so that no claim falls
+# between the read and the comment — it reads the thread now and confirms only while <starter> leads the task: the
+# newest claim or confirmation names it, it is not pending, the issue has agent:in-progress and no label that holds it
+# (agent:blocked, agent:split). Then it posts «🤖 Перехват подтверждён (<owner>): агент задачи, запустил <starter>;
+# worktree `<name>` (Orca <instance>).» and prints the ownership (owner's JSON) with confirmed true; otherwise it posts
+# nothing, prints the ownership with confirmed false and exits 4.
+cmd_confirm() {
+    local owner="${1:-}" number="${2:-}" starter="${3:-}" name="${4:-}" instance="${5:-}" state ok
+    [ -n "$owner" ] && [ -n "$starter" ] && [ -n "$name" ] && [ -n "$instance" ] \
+        || die "usage: agent-queue confirm <owner> <issue> <starter> <worktree name> <instance>"
+    require_issue_number "$number"
+    [[ "$owner$starter$name$instance" != *[[:space:]\`]* ]] || die "Ids, the worktree name and the instance are words without blanks or backticks."
+    exec 8>"$(common_dir)/agent-queue.lock"
+    flock -w 60 8 || die "Another session holds $(common_dir)/agent-queue.lock."
+    state="$(ownership_now "$number")"
+    ok="$(jq -r --arg s "$starter" '.owner == $s and .pending == false and .blocked == false and .in_progress == true' <<<"$state")"
+    case "$ok" in
+        true)
+            gh issue comment "$number" -R "$REPO" --body "🤖 Перехват подтверждён ($owner): агент задачи, запустил $starter; worktree \`$name\` (Orca $instance)." >/dev/null
+            exec 8>&-
+            jq -c --arg o "$owner" '. + {confirmed: true, owner: $o, pending: false}' <<<"$state"
+            ;;
+        false)
+            exec 8>&-
+            jq -c '. + {confirmed: false}' <<<"$state"
+            log "#$number is not confirmed for $owner: $starter does not lead it now ($(jq -r '"owner \(.owner), pending \(.pending), blocked \(.blocked), in progress \(.in_progress)"' <<<"$state"))."
+            answer 4
+            ;;
+        *) die "Could not read the ownership of #$number (jq gave «$ok»)." ;;
+    esac
+}
+
+# worktree_of <path>: the path as git lists it among the worktrees of this clone, never the main checkout; dies otherwise.
+worktree_of() {
+    local path list
+    path="$(realpath -m -- "$1")" || die "Cannot resolve $1."
+    list="$(git worktree list --porcelain)" || die "git worktree list failed."
+    [ "$path" != "$AQ_MAIN" ] || die "$path is the main checkout, not a worktree of a task."
+    grep -qxF "worktree $path" <<<"$list" || die "$path is no worktree of this clone (git worktree list)."
+    printf '%s\n' "$path"
+}
+
+# The longest a setup may run (Orca's own wait for one is 2 hours too).
+SETUP_TIMEOUT_SECONDS="${AGENT_QUEUE_SETUP_TIMEOUT_SECONDS:-7200}"
+
+# setup_decide <present> <orca.yaml text>: the effective setup by Orca's rule (lib/worktree-setup.sh) with the
+# repository's setting read from Orca now; refuses (exit 4) when it cannot be read, dies when Orca does not answer.
+setup_decide() {
+    local answer status=0
+    answer="$(orca repo show --repo "path:$AQ_MAIN" --json 2>&1)" || status=$?
+    [ "$status" = 0 ] || die "orca repo show failed (exit $status): ${answer:0:400}"
+    status=0
+    aq_effective_setup "$1" "$2" "$answer" || status=$?
+    case "$status" in
+        0) ;;
+        4)
+            log "The setup of the task's worktree cannot be read for sure: $AQ_SETUP_REASON. The owner rewrites it; no task worktree is prepared before that."
+            answer 4
+            ;;
+        *) die "orca repo show gave no repository, or reading it failed: ${answer:0:400}" ;;
+    esac
+}
+
+# worktree-setup --check | <worktree> <log>: the setup of a task's worktree (lib/worktree-setup.sh). --check: the
+# setup a new worktree of a task would get — orca.yaml of origin/<base> (fetched) and the repository's setting in
+# Orca —, as JSON {source, policy, setup}; exit 4 when it cannot be read for sure (the reason on stderr). With a
+# worktree: runs that setup — from orca.yaml of the worktree's commit, which must be one of origin/<base> (a fresh
+# worktree, before the task's own commits) — synchronously in the worktree, as Orca's runner would (bash, set -e,
+# ORCA_ROOT_PATH and ORCA_WORKTREE_PATH), stdout and stderr into <log>, at most AGENT_QUEUE_SETUP_TIMEOUT_SECONDS
+# (7200); prints {worktree, source, policy, exit, timed_out, log}. Exit 0: the setup ended with 0, or there is none;
+# 3: it failed (`exit` its code, 124 when it timed out); 4: it cannot be read for sure, or the worktree is not at a
+# commit of origin/<base> — nothing ran; 1: an error (git, Orca, a file that cannot be written).
+cmd_worktree_setup() {
+    local first="${1:-}" log="${2:-}" worktree tree yaml="" present=no head runner status timed_out=false
+    if [ "$first" = --check ]; then
+        [ -z "$log" ] || die "usage: agent-queue worktree-setup --check | <worktree> <log>"
+        git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" || die "git fetch origin $BASE failed."
+        tree="$(git ls-tree --name-only "refs/remotes/origin/$BASE" -- orca.yaml)" || die "git cannot read origin/$BASE."
+        if [ "$tree" = orca.yaml ]; then
+            present=yes
+            yaml="$(git show "refs/remotes/origin/$BASE:orca.yaml")" || die "git cannot read orca.yaml of origin/$BASE."
+        fi
+        setup_decide "$present" "$yaml"
+        jq -nc --arg s "$AQ_SETUP_SOURCE" --arg p "$AQ_SETUP_POLICY" --arg x "$AQ_SETUP_SCRIPT" --arg b "$BASE" \
+            '{check: true, base: ("origin/" + $b), source: $s, policy: $p, setup: (if $x == "" then null else $x end)}'
+        return 0
+    fi
+    [ -n "$first" ] && [ -n "$log" ] || die "usage: agent-queue worktree-setup --check | <worktree> <log>"
+    worktree="$(worktree_of "$first")"
+    [ -d "$(dirname -- "$log")" ] || die "The directory of the log $log does not exist."
+    git fetch -q origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" || die "git fetch origin $BASE failed."
+    head="$(git -C "$worktree" rev-parse --verify -q 'HEAD^{commit}')" || die "$worktree has no commit checked out."
+    status=0
+    git merge-base --is-ancestor "$head" "refs/remotes/origin/$BASE" || status=$?
+    case "$status" in
+        0) ;;
+        1)
+            log "$worktree is at $head, not at a commit of origin/$BASE: the setup runs only in a fresh worktree of the task, before its own commits (a worktree Orca made from origin/$BASE)."
+            answer 4
+            ;;
+        *) die "git merge-base failed (exit $status)." ;;
+    esac
+    tree="$(git ls-tree --name-only "$head" -- orca.yaml)" || die "git cannot read $head."
+    if [ "$tree" = orca.yaml ]; then
+        present=yes
+        yaml="$(git show "$head:orca.yaml")" || die "git cannot read orca.yaml of $head."
+    fi
+    setup_decide "$present" "$yaml"
+    if [ -z "$AQ_SETUP_SCRIPT" ]; then
+        printf 'agent-queue worktree-setup: no setup (%s)\n' "$(aq_setup_source_text none)" >"$log" || die "Cannot write $log."
+        jq -nc --arg w "$worktree" --arg p "$AQ_SETUP_POLICY" --arg l "$log" '{worktree: $w, source: "none", policy: $p, exit: 0, timed_out: false, log: $l}'
+        return 0
+    fi
+    runner="$log.runner.sh"
+    printf '#!/usr/bin/env bash\nset -e\n%s\n' "$AQ_SETUP_SCRIPT" >"$runner" || die "Cannot write the setup runner $runner."
+    log "Running the setup of $worktree ($AQ_SETUP_SOURCE) — its output goes to $log."
+    status=0
+    (cd -- "$worktree" && ORCA_ROOT_PATH="$AQ_MAIN" ORCA_WORKTREE_PATH="$worktree" \
+        timeout --kill-after=30 "$SETUP_TIMEOUT_SECONDS" bash "$runner") </dev/null >"$log" 2>&1 || status=$?
+    [ "$status" != 124 ] && [ "$status" != 137 ] || timed_out=true
+    jq -nc --arg w "$worktree" --arg s "$AQ_SETUP_SOURCE" --arg p "$AQ_SETUP_POLICY" --argjson e "$status" \
+        --argjson t "$timed_out" --arg l "$log" '{worktree: $w, source: $s, policy: $p, exit: $e, timed_out: $t, log: $l}'
+    [ "$status" = 0 ] || {
+        log "The setup of $worktree failed (exit $status$([ "$timed_out" = false ] || echo ", it ran longer than ${SETUP_TIMEOUT_SECONDS}s")): see $log."
+        answer 3
+    }
+}
+
+# finish <owner> <issue> <worktree> <comment-file>: the end of a merged task (SKILL.md step 8), run by the task agent
+# as its last action in a process of its own that outlives its session: Orca removes the task's worktree — the
+# agent's own — and stops its terminals. In this order: `orca worktree rm --worktree path:<worktree> --run-hooks`
+# (the project's archive hook runs) and the check that the worktree is gone (git no longer lists it, its directory is
+# gone; up to 60 s); then, only once it is gone, the config's worktree_cleanup — its `run` in the main checkout, its
+# output read for `report_if` —; then the final comment: <comment-file> with the outcome added — the worktree removed,
+# or «⚠» with Orca's refusal (an archive hook that failed, for one), and a clean-up that failed or reported. Prints
+# {issue, worktree, removed, orca, cleanup: {ran, exit, reported}, commented} and exits 0 once the comment is posted,
+# also when the removal or the clean-up failed (they are in the comment); 1 when the comment could not be posted.
+cmd_finish() {
+    local owner="${1:-}" number="${2:-}" given="${3:-}" comment="${4:-}" worktree name out status removed=false orca_said
+    local run report hint cleanup_out cleanup_status=null reported="" ran=false outcome_text="" left list tail_text
+    [ -n "$owner" ] && [ -n "$given" ] && [ -n "$comment" ] || die "usage: agent-queue finish <owner> <issue> <worktree> <comment-file>"
+    require_issue_number "$number"
+    [ -f "$comment" ] || die "Comment file $comment not found."
+    worktree="$(worktree_of "$given")"
+    name="${worktree##*/}"
+    status=0
+    out="$(orca worktree rm --worktree "path:$worktree" --run-hooks --json 2>&1)" || status=$?
+    orca_said="$(jq -rs 'if length == 1 and (.[0] | type) == "object" then .[0]
+        | if .ok == true then "removed" else "\(.error.code // "error"): \(.error.message // "" | split("\n") | first // "")" end
+        else "no answer" end' <<<"${out:-}" 2>/dev/null)" || orca_said="no answer"
+    if [ "$status" = 0 ] && [ "$orca_said" = removed ]; then
+        for _ in $(seq 60); do
+            list="$(git worktree list --porcelain)" || die "git worktree list failed."
+            if ! grep -qxF "worktree $worktree" <<<"$list" && [ ! -e "$worktree" ]; then removed=true; break; fi
+            sleep 1
+        done
+        [ "$removed" = true ] || orca_said="Orca answered removed, but the worktree is still there after 60 s"
+    elif [ "$orca_said" = removed ]; then
+        orca_said="exit $status"
+    fi
+    if [ "$removed" = true ]; then
+        outcome_text+="worktree \`$name\` удалена."
+        run="$(jq -r '.worktree_cleanup.run // ""' <<<"$AQ_RESOLVED")" || die "Cannot read worktree_cleanup of the config."
+        if [ -n "$run" ]; then
+            ran=true
+            report="$(jq -r '.worktree_cleanup.report_if // ""' <<<"$AQ_RESOLVED")" || die "Cannot read worktree_cleanup of the config."
+            hint="$(jq -r '.worktree_cleanup.hint // ""' <<<"$AQ_RESOLVED")" || die "Cannot read worktree_cleanup of the config."
+            cleanup_status=0
+            cleanup_out="$(cd -- "$AQ_MAIN" && bash -c "$run" </dev/null 2>&1)" || cleanup_status=$?
+            if [ "$cleanup_status" != 0 ]; then
+                tail_text="$(tail -n 5 <<<"$cleanup_out")"
+                outcome_text+=$'\n'"⚠ очистка после удаления worktree (\`$run\`) завершилась с кодом $cleanup_status; последние строки:"$'\n\n```text\n'"$tail_text"$'\n```'
+            fi
+            if [ -n "$report" ]; then
+                reported="$(grep -E -- "$report" <<<"$cleanup_out" || true)"
+                [ -z "$reported" ] || outcome_text+=$'\n'"⚠ очистка сообщила:"$'\n\n```text\n'"$reported"$'\n```'"${hint:+$'\n'$hint}"
+            fi
+        fi
+    else
+        left="⚠ worktree \`$name\` не удалена: Orca ответила «${orca_said:0:300}» — удалите её в Orca (\`orca worktree rm --worktree path:$worktree --run-hooks\`)"
+        [ -z "$(jq -r '.worktree_cleanup.run // ""' <<<"$AQ_RESOLVED")" ] || left+="; очистка после удаления worktree не запускалась"
+        outcome_text+="$left."
+    fi
+    { cat -- "$comment"; printf '\n\n%s\n' "$outcome_text"; } >"$comment.final" || die "Cannot write $comment.final."
+    gh issue comment "$number" -R "$REPO" --body-file "$comment.final" >/dev/null
+    jq -nc --argjson n "$number" --arg w "$worktree" --argjson r "$removed" --arg o "$orca_said" --argjson ran "$ran" \
+        --argjson e "$cleanup_status" --arg rep "$reported" \
+        '{issue: $n, worktree: $w, removed: $r, orca: $o, cleanup: {ran: $ran, exit: $e, reported: ($rep | if . == "" then [] else split("\n") end)}, commented: true}'
+}
+
 # --- autopilot: the coordinator's commands for a task under the autopilot of an MVP (docs/autopilot.md) --------------
 
 # How long `autopilot defer` defers an issue by default (the agents' limits are reset within the hour), and at most.
@@ -2592,8 +2824,22 @@ def picture_problems: . as $p | reduce ($p.lines | to_entries[]) as $e ({after_b
                 elif .after_blank and ($l | cols) >= 4 then .problems += [bad($p; $n; $l; "indented by 4 or more right after a blank line, as a code block: start the line at the margin")]
                 else . end) | .after_blank = false end
       end) | .problems;
+def field_line($name): test("^ {0,3}([-*+][ \t]+)?" + $name + ":");
+def field_value($name): sub("^ {0,3}([-*+][ \t]+)?" + $name + ":[ \t]*"; "") | trim;
+def picture_fields_problems: . as $p | [$p.lines[] | .raw] as $r
+    | ("\($p.where), section «\($p.heading)»") as $at
+    | " — the section names the approved publication by its link («- Ссылка: <link>»), its id («- id: <id>») and what the picture shows for this task, each once" as $why
+    | (["Ссылка", "id"][] as $f | [$r[] | select(field_line($f))] as $l
+        | if ($l | length) == 0 then "\($at): no line «\($f): …»\($why)"
+          elif ($l | length) > 1 then "\($at): \($l | length) lines «\($f): …», one expected\($why)"
+          elif ($l[0] | field_value($f)) == "" then "\($at): the line «\($f):» is empty\($why)"
+          else empty end),
+      (if ([$r[] | select(field_line("Срок"))] | length) > 1 then "\($at): several lines «Срок: …», at most one expected\($why)" else empty end),
+      (if any($r[]; (blank | not) and (field_line("Ссылка") or field_line("id") or field_line("Срок") | not)) then empty
+       else "\($at): no text of what the picture shows for this task (its section of the page, the screens and states)\($why)" end);
 def cancels($w): gsub("\r"; "") | test("^\\s*без[ \t]+" + $w + "\\.?\\s*$"; "i");
-def section_text: map(.raw | trim_end) | join("\n") | sub("^\\n+"; "") | sub("\\n+$"; "");
+def section_text: map(.raw) | (map(blank | not) | index(true)) as $a | (map(blank | not) | rindex(true)) as $b
+    | if $a == null then "" else .[$a:$b + 1] | join("\n") end;
 def field_of($lines; $name): first($lines[] | .raw | select(test("^ {0,3}([-*+][ \t]+)?" + $name + ":[ \t]*\\S"))
     | sub("^ {0,3}([-*+][ \t]+)?" + $name + ":[ \t]*"; "") | trim) // null;
 def mvp_task: (.body // "") | test("^\\s*<!-- agent-queue:mvp-task ");
@@ -2611,7 +2857,7 @@ def expected:
        picture: (if $pic == null then null else {heading: $pic.heading, section: ($pic.lines | section_text),
            link: field_of($pic.lines; "Ссылка"), id: field_of($pic.lines; "id"), expiry: field_of($pic.lines; "Срок")} end),
        doubts: ([sources[] | where as $w | .text | zoned | heading_problems(titles; $w)] + $scan.problems
-           + (if $pic == null then [] else $pic | picture_problems end))};
+           + (if $pic == null then [] else ($pic | picture_problems) + [$pic | picture_fields_problems] end))};
 def has_points: .section != null and (.points | length) > 0;
 def skeleton($issue; $e): {issue: $issue, sha: null, section: $e.section,
     points: [$e.points[] | {text: ., met: null, evidence: null}],
@@ -2668,23 +2914,27 @@ def run_line: if test("^Полный прогон: .* на [0-9a-f]+$") then sub
 def pr_problem($want): zoned as $z | ($want | text_lines) as $w
     | [range(0; $z | length) | select(($z[.].raw | heading_text) == "Самопроверка")] as $like
     | [$like[] | select(($z[.] | top_heading) == "Самопроверка")] as $at
-    | ($like - $at) as $odd
-    | if ($odd | length) > 0 then $z[$odd[0]] as $l
-        | "line \($odd[0] + 1) of the PR body: «\($l.raw | excerpt)» — the heading «Самопроверка» \(place($l.zone)): it is the line «## Самопроверка» at the start of the line, outside lists, quotes, code blocks and HTML"
-      elif ($at | length) == 0 then "the PR body has no section «## Самопроверка»"
-      elif ($at | length) > 1 then "the PR body has \($at | length) sections «## Самопроверка»"
-      else $at[0] as $i | ($z[$i:$i + ($w | length)] | map(.raw)) as $h
-        | if ($h | map(run_line)) != ($w | map(run_line)) then
-            ([range(0; $w | length)] | map(select(. >= ($h | length) or ($h[.] | run_line) != ($w[.] | run_line))) | first) as $k
-            | "line \($i + $k + 1) of the PR body: «\($h[$k] // "nothing")», the section self-check printed has «\($w[$k])» there: paste that section unchanged"
-          else ($z[$i + ($w | length):] | (map(.raw | test("^#{1,2}([ \t]|$)")) | index(true)) as $end
-                | if $end == null then . else .[0:$end] end) as $after
-            | (first($after[] | select((.raw | fence_like) or (.raw | html) or (.raw | test("^[ \t]*([-*+]|[0-9]+[.)]|✓|✗)([ \t]|$)")))) // null) as $x
-            | if $x == null then empty
-              else "the section «Самопроверка» of the PR body has «\($x.raw | excerpt)» after the list self-check printed: nothing of the section goes outside it (no other code block, HTML, point or mark)" end
-          end
-      end;
-'
+    | def odd($k): $z[$k] as $l
+        | "line \($k + 1) of the PR body: «\($l.raw | excerpt)» — the heading «Самопроверка» \(place($l.zone)): it is the line «## Самопроверка» at the start of the line, outside lists, quotes, code blocks and HTML";
+    if ($at | length) == 0 then (if ($like | length) > 0 then odd($like[0]) else "the PR body has no section «## Самопроверка»" end)
+    elif ($at | length) > 1 then "the PR body has \($at | length) sections «## Самопроверка»"
+    else $at[0] as $i | ($z[$i:$i + ($w | length)] | map(.raw)) as $h
+      | if ($h | map(run_line)) != ($w | map(run_line)) then
+          ([range(0; $w | length)] | map(select(. >= ($h | length) or ($h[.] | run_line) != ($w[.] | run_line))) | first) as $k
+          | "line \($i + $k + 1) of the PR body: «\($h[$k] // "nothing")», the section self-check printed has «\($w[$k])» there: paste that section unchanged"
+        else
+          # The section self-check printed is compared whole: a line of its own block that looks like the heading (an
+          # evidence of several lines) is part of it, never a second heading; one anywhere else is refused.
+          ([$like[] | select(. < $i or . >= $i + ($w | length))] | first) as $o
+          | if $o != null then odd($o)
+            else ($z[$i + ($w | length):] | (map(.raw | test("^#{1,2}([ \t]|$)")) | index(true)) as $end
+                  | if $end == null then . else .[0:$end] end) as $after
+              | (first($after[] | select((.raw | fence_like) or (.raw | html) or (.raw | test("^[ \t]*([-*+]|[0-9]+[.)]|✓|✗)([ \t]|$)")))) // null) as $x
+              | if $x == null then empty
+                else "the section «Самопроверка» of the PR body has «\($x.raw | excerpt)» after the list self-check printed: nothing of the section goes outside it (no other code block, HTML, point or mark)" end
+            end
+        end
+    end;'
 
 # issue_thread <issue>: the thread of the issue as `gh issue view --json author,body,comments` gives it (every comment).
 issue_thread() { gh issue view "$1" -R "$REPO" --json author,body,comments; }
@@ -2865,7 +3115,10 @@ verify_merged() {
 #               the SHA, the section and every point of the task by text, each met and with evidence, the comparison
 #               with the approved picture in force — exactly its section — or none when the task has none), and the
 #               section «Самопроверка» of <pr-body-file> holds the same list (pr_list_problem). An old SHA — a self-check
-#               made before a new commit or a rebase — is refused: the agent runs the full tests and the self-check again
+#               made before a new commit or a rebase — is refused: the agent runs the full tests and the self-check again.
+#               Checked again under the merge mutex right before gh pr merge, from the task and the PR as GitHub shows
+#               them then: a change posted meanwhile — a new picture section, a cancellation, a changed point, an
+#               edited section «Самопроверка» of the PR — refuses (`self-check`), nothing merged
 #   tests       a full green run of the full test command at <tested SHA> is recorded (test-result)
 # Then: PR body from <pr-body-file>, gh pr ready, gh pr merge --merge --match-head-commit <tested SHA>, and
 # verify_merged: the PR is MERGED into <base> at <tested SHA> and origin/<base> contains it — otherwise outcome
@@ -2885,7 +3138,7 @@ verify_merged() {
 # error (stderr only) at any point, maybe after the merge: run merge again.
 cmd_merge() {
     local owner="${1:-}" number="${2:-}" tested="${3:-}" selfcheck="${4:-}" body="${5:-}" branch status holder prs pick
-    local pr="" state draft base origin_branch touched problems reviewed="" run merge_commit="" outcome expected section thread
+    local pr="" state draft base origin_branch touched problems reviewed="" run merge_commit="" outcome expected section thread view
     local branch_deleted=false branch_moved="" remote_head issue_closed=false issue_state waited=0 record
     [ -n "$owner" ] && [ -n "$selfcheck" ] && [ -n "$body" ] \
         || die "usage: agent-queue merge <owner> <issue> <tested SHA> <self-check file> <pr-body-file>"
@@ -2994,8 +3247,19 @@ cmd_merge() {
             gh pr edit "$pr" -R "$REPO" --body-file "$body" >/dev/null
             [ "$draft" != true ] || gh pr ready "$pr" -R "$REPO" >/dev/null
             # The base may have changed since the list above; verify_merged checks the result whatever happens in between.
-            base="$(gh pr view "$pr" -R "$REPO" --json baseRefName --jq .baseRefName)"
+            view="$(gh pr view "$pr" -R "$REPO" --json baseRefName,body)"
+            base="$(jq -r .baseRefName <<<"$view")"
             [ "$base" = "$BASE" ] || merge_refuse pr "PR #$pr now targets $base, not $BASE"
+            # The task and the PR body read again, as close to the merge as can be: a new picture section, a
+            # cancellation, a changed point or an edited section «Самопроверка» posted while merge ran is not merged.
+            thread="$(issue_thread "$number")"
+            expected="$(self_check_expected "$thread")"
+            problems="$(self_check_problems "$selfcheck" "$number" "$tested" "$expected")"
+            [ -z "$problems" ] || merge_refuse self-check "the task changed while merge ran: $selfcheck: ${problems//$'\n'/; }"
+            jq -j '.body // ""' <<<"$view" >"$body.merging" || die "Cannot write $body.merging."
+            problems="$(pr_list_problem "$body.merging" "$section")"
+            rm -f -- "$body.merging"
+            [ -z "$problems" ] || merge_refuse self-check "the section «Самопроверка» of PR #$pr changed while merge ran: $problems (agent-queue self-check $number $selfcheck prints it)"
             # Merges only while the PR's head is still the tested commit.
             gh pr merge "$pr" -R "$REPO" --merge --match-head-commit "$tested" >/dev/null
         ) 7>"$(common_dir)/agent-merge.mutex"
@@ -3062,17 +3326,20 @@ merge_cleanup() {
 # The driver of the autopilot (autopilot has-work, lease, step, parts, divide, …).
 # shellcheck source=lib/autopilot.sh
 . "$(dirname "${BASH_SOURCE[0]}")/autopilot.sh"
+# The setup of a task's worktree that the kit runs itself (worktree-setup; doctor reads it the same way).
+# shellcheck source=lib/worktree-setup.sh
+. "$(dirname "${BASH_SOURCE[0]}")/worktree-setup.sh"
 
 # The config and the GitHub user are read (under the startup trap): from here on each command's own trap.
 case "$command" in
-    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | block | release | self-check | merge) init_github ;;
+    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | confirm | block | release | self-check | merge | finish) init_github ;;
     # The lease, the automation's command and its check, the worktree of the acceptance and the stand check need no GitHub.
     autopilot) case "$subcommand" in lease | automation | worktree | stand) ;; *) init_github ;; esac ;;
 esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;
     autopilot) if [ "$subcommand" = has-work ]; then trap driver_has_work_failed EXIT; else trap answer_or_error EXIT; fi ;;
-    review-check | test-result | self-check | merge | enqueue-plan) trap answer_or_error EXIT ;;
+    review-check | test-result | self-check | merge | enqueue-plan | confirm | worktree-setup) trap answer_or_error EXIT ;;
     *) trap - EXIT ;;
 esac
 case "$command" in
@@ -3083,6 +3350,9 @@ case "$command" in
     has-work) cmd_has_work ;;
     claim) cmd_claim "${2:-}" "${3:-}" ;;
     owner) cmd_owner "${2:-}" "${3:-}" ;;
+    confirm) cmd_confirm "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" ;;
+    worktree-setup) cmd_worktree_setup "${2:-}" "${3:-}" ;;
+    finish) cmd_finish "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
     salvage) cmd_salvage "${2:-}" ;;
     block) cmd_block "${2:-}" "${3:-}" ;;
     release) cmd_release "${2:-}" ;;
@@ -3095,5 +3365,5 @@ case "$command" in
     self-check) cmd_self_check "${2:-}" "${3:-}" ;;
     merge) cmd_merge "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" ;;
     autopilot) cmd_autopilot "${@:2}" ;;
-    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|salvage|block|release|merge-lock|sync-main|review-check|test-result|self-check|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
+    *) die "usage: agent-queue setup-labels|enqueue|enqueue-plan|list|has-work|claim|owner|confirm|worktree-setup|finish|salvage|block|release|merge-lock|sync-main|review-check|test-result|self-check|merge|after-merge-done|sync-open|autopilot (see the header)" ;;
 esac
