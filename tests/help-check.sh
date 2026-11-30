@@ -330,7 +330,26 @@ for want in "<self-check file>" "agent-queue self-check" "check self-check" "с�
 done
 check "the help of merge no longer names a review file" not contains "${HELP[merge]}" "review"
 check "the help of doctor names the command that updates an automation" contains "${HELP[doctor]}" "agent-queue update-automations"
-check "the help of doctor names the setup policy of orca.yaml (#54)" contains "${HELP[doctor]}" "строка «setupAgentStartupPolicy: wait-for-setup» — без неё Orca запустила бы агента задачи до конца подготовки"
+check "the help of doctor names the key worktree_setup of the setup of a task's worktree (#54, the owner's answer of 30.11.2026)" \
+    contains "${HELP[doctor]}" "Подготовка worktree задачи: ключ worktree_setup конфига — его команда
+или null (не нужна); ключа нет — «!!», и сессия запуска задач не берёт."
+check "the help of doctor no longer asks for the setup policy of orca.yaml" not contains "${HELP[doctor]}" "setupAgentStartupPolicy"
+for want in "команда worktree_setup.run из .agent-queue/config.json" "не читает для этого ни orca.yaml, ни
+настройки Orca" "ключа нет — отказ (код 4)" "сначала открывает <log> (не записать — ошибка, ничего не запущено)"; do
+    check "the help of worktree-setup names «$want»" contains "${HELP[worktree-setup]}" "$want"
+done
+for want in "только для запуска, который <starter> записал для своего захвата" "AGENT_QUEUE_CONFIRM_WAIT_SECONDS (300)"; do
+    check "the help of confirm names «$want»" contains "${HELP[confirm]}" "$want"
+done
+for want in "takeover  «🤖 Перехват подтверждён (<owner>): предыдущий координатор не работает»" "<it> — владелец
+            до этого захвата (previous), и подтверждение <it> называет этот экземпляр Orca" "запись, которой ждёт confirm агента задачи" \
+    "никогда — задачу, которую взяли другая сессия или агент задачи"; do
+    check "the help of starter names «$want»" contains "${HELP[starter]}" "$want"
+done
+for want in "Право закончить (иначе код 4, ничего не удалено и не написано)" "orca worktree rm --worktree identity:<ключ этого экземпляра> --run-hooks" \
+    "проверяется на report_if тем же jq" "в закрытом файле finish-diagnostics.log рядом с <comment-file> (data_rule)"; do
+    check "the help of finish names «$want»" contains "${HELP[finish]}" "$want"
+done
 for want in "без --enabled и --disabled" "включена ли автоматизация, остаётся как было" "промпт" "создаёт agent-queue init, а не эта команда"; do
     check "the help of update-automations names «$want»" contains "${HELP[update-automations]}" "$want"
 done

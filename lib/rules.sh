@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # agent-queue rules [--check]: the entry rule of the project — what an entry session does with a request for a change
-# (enqueue it) and how a reviewer of a queue task works — built from templates/agent-queue.md and the project's config
-# ({{tests.full}}, {{base_branch}}, {{data_rule}}, {{repo}}). Run through bin/agent-queue, which passes the config in AQ_*.
+# (enqueue it, or take it «сразу» and start its one task agent) — built from templates/agent-queue.md and the
+# project's config ({{tests.full}}, {{base_branch}}, {{data_rule}}, {{repo}}). Run through bin/agent-queue, which passes
+# the config in AQ_*.
 #
 # entry_rule boost (a project with Laravel Boost): the rule is the file .ai/guidelines/agent-queue.md, which Boost
 #   renders into CLAUDE.md and AGENTS.md («=== .ai/agent-queue rules ===»). `rules` prints it (the owner writes it into

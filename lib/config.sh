@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Reading and checking a project's .agent-queue/config.json. Sourced by bin/agent-queue and the kit's other scripts.
 # The config is data: it is read with jq only, never sourced or evaluated, and nothing in it is executed here — the
-# commands of `after_merge` and `worktree_cleanup` are run by the coordinator, one by one.
+# commands of `after_merge`, `worktree_setup` and `worktree_cleanup` are run by the agent of a task, one by one.
 #
 #   aq_clear_git_env             unset git's repository-location and pathspec variables (GIT_DIR, …) and GH_REPO: the
 #                                directory decides, the kit's pathspecs mean what they say
@@ -15,7 +15,9 @@
 #   aq_config_resolve <main>     the config of main checkout <main> with defaults filled in, `~` expanded and `<main>`
 #                                in commands replaced by the quoted path of <main>, as one JSON line; AGENT_QUEUE_CACHE_DIR
 #                                overrides cache_dir. Unknown keys are warnings on stderr. Fails (message on stderr) when
-#                                the file is missing or invalid
+#                                the file is missing or invalid. worktree_setup is in the line only when the file has it
+#                                (null included): a missing key is no error of the config — the kit refuses the setup of
+#                                a task's worktree without it (agent-queue worktree-setup), and doctor names it
 #
 # Keys, types and defaults: README.md, «Настройки проекта».
 
@@ -95,8 +97,9 @@ def unknown_paths:
     if type != "object" then empty
     else
         (extra(["version", "project", "repo", "base_branch", "cache_dir", "history_dirs", "tests", "data_rule",
-            "worktree_cleanup", "rebase_ignore", "automation", "after_merge", "entry_rule", "worktree_dependencies", "autopilot"])[] | [.]),
+            "worktree_setup", "worktree_cleanup", "rebase_ignore", "automation", "after_merge", "entry_rule", "worktree_dependencies", "autopilot"])[] | [.]),
         (.tests | objects | extra(["full", "filtered", "recorder"])[] | ["tests", .]),
+        (.worktree_setup | objects | extra(["run"])[] | ["worktree_setup", .]),
         (.worktree_cleanup | objects | extra(["run", "report_if", "hint"])[] | ["worktree_cleanup", .]),
         (.automation | objects | extra(["name", "trigger"])[] | ["automation", .]),
         (.autopilot | objects | extra(["app"])[] | ["autopilot", .]),
@@ -110,7 +113,7 @@ def unknown_paths:
 # characters, as it goes into paths and pathspecs.
 def control_problems:
     def multiline($p): ($p[-1] | IN("note", "hint")) or $p == ["data_rule"] or ($p[0:1] == ["tests"] and ($p[1] | IN("full", "filtered")))
-        or $p == ["worktree_cleanup", "run"] or ($p[0] == "after_merge" and ($p | length) == 4 and $p[2] == "run")
+        or $p == ["worktree_cleanup", "run"] or $p == ["worktree_setup", "run"] or ($p[0] == "after_merge" and ($p | length) == 4 and $p[2] == "run")
         or ($p[0:2] == ["autopilot", "app"] and ($p[2] | IN("setup", "up", "down")));
     def nul: any(explode[]; . == 0);
     if type != "object" then empty
@@ -160,6 +163,11 @@ def problems:
                 else "tests.recorder: a path in the repository expected" end)
          end),
         req("data_rule"; text; "the rule on data that never goes to GitHub expected"),
+        (if has("worktree_setup") | not then empty
+         elif .worktree_setup == null then empty
+         elif (.worktree_setup | type) != "object" then "worktree_setup: an object {\"run\": <the setup command of a task worktree>} or null (no setup) expected"
+         elif .worktree_setup.run | text then empty
+         else "worktree_setup.run: the setup command of a task worktree expected (null for the whole key: no setup)" end),
         (if has("worktree_cleanup") | not then empty
          elif (.worktree_cleanup | type) != "object" then "worktree_cleanup: an object with run expected"
          else .worktree_cleanup
@@ -295,8 +303,9 @@ aq_config_resolve() {
          history_dirs: [(.history_dirs // [])[] | home],
          tests: {full: (.tests.full | cmd), filtered: (.tests.filtered | if . == null then null else cmd end),
             recorder: (.tests.recorder // "docker/test-result.sh")},
-         data_rule,
-         worktree_cleanup: (.worktree_cleanup | if . == null then null
+         data_rule}
+        + (if has("worktree_setup") then {worktree_setup: (.worktree_setup | if . == null then null else {run: (.run | cmd)} end)} else {} end)
+        + {worktree_cleanup: (.worktree_cleanup | if . == null then null
             else {run: (.run | cmd), report_if: (.report_if // null), hint: (.hint // null)} end),
          rebase_ignore: (.rebase_ignore // ["docs/changelog.md"]),
          automation: {name: .automation.name, trigger: .automation.trigger},

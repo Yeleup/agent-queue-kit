@@ -50,8 +50,8 @@
 #                  of the projects file, one line «ещё на своей копии» for a project without a config; the kit and the
 #                  machine (what install names under «Не хватает:», a «!!» line each) once. The automations are
 #                  compared with their templates as init creates them. The setup of a task's worktree (doctor_setup) is
-#                  read as `agent-queue worktree-setup --check` reads it: orca.yaml of origin/<base> as last fetched
-#                  and the repository's setting in Orca (lib/worktree-setup.sh). The autopilot of an MVP (doctor_autopilot): every
+#                  the key worktree_setup of the config, as `agent-queue worktree-setup --check` reads it: its command,
+#                  null (no setup), or «!!» when it is missing. The autopilot of an MVP (doctor_autopilot): every
 #                  open MVP issue, its label agent:autopilot, its limits and counts (`agent-queue autopilot limits`) and,
 #                  while one has the label, the stand of the acceptance (autopilot.app of the config; jq failing on it is
 #                  an error) and the driver's automation; a project without an open MVP issue gets one «--» line. Exit
@@ -67,8 +67,6 @@ KIT="${AQ_KIT:?run through agent-queue}"
 . "$KIT/lib/config.sh"
 # shellcheck source=lib/automation.sh
 . "$KIT/lib/automation.sh"
-# shellcheck source=lib/worktree-setup.sh
-. "$KIT/lib/worktree-setup.sh"
 KIT_HOME="${AGENT_QUEUE_KIT_HOME:-$HOME/.local/share/agent-queue-kit}"
 PROJECTS="${AGENT_QUEUE_PROJECTS:-$HOME/.config/agent-queue-kit/projects}"
 BIN_LINK="$HOME/.local/bin/agent-queue"
@@ -586,7 +584,7 @@ cmd_init() {
             | (.. | strings) |= (gsub("\\{\\{project\\}\\}"; $project) | gsub("\\{\\{repo\\}\\}"; $repo) | gsub("\\{\\{base_branch\\}\\}"; $base))' \
             "$KIT/templates/config.json" >"$tmp"
         if publish "$tmp" "$config"; then
-            printf 'создано    .agent-queue/config.json   (repo %s, base %s — проверьте tests, data_rule, automation)\n' "$repo" "$base"
+            printf 'создано    .agent-queue/config.json   (repo %s, base %s — проверьте tests, data_rule, automation; добавьте worktree_setup — команду подготовки worktree задачи или null, init её не угадывает)\n' "$repo" "$base"
         else
             printf 'уже было   .agent-queue/config.json (появился, пока init спрашивал GitHub)\n'
         fi
@@ -631,15 +629,17 @@ cmd_init() {
     else
         printf '  2. правило входа:  agent-queue rules  (пишет блок в CLAUDE.md и AGENTS.md)\n'
     fi
-    printf '  3. закоммитить запись итога, .agent-queue/ и правило; проверить запись: полный прогон tests.full на закоммиченном\n'
+    printf '  3. в .agent-queue/config.json — ключ worktree_setup: команда подготовки worktree задачи, {"run": "<команда>"}, или\n'
+    printf '     null, если подготовка не нужна (init его не угадывает; без него задачи не берутся)\n'
+    printf '  4. закоммитить запись итога, .agent-queue/ и правило; проверить запись: полный прогон tests.full на закоммиченном\n'
     printf '     дереве, затем agent-queue test-result <SHA> — должен найти зелёный прогон\n'
-    step=4
+    step=5
     if [ -n "$INIT_WAITS" ]; then
-        printf '  4. после записи итога — agent-queue init ещё раз: он включит автоматизацию «%s», созданную выключенной\n' "$INIT_WAITS"
-        step=5
+        printf '  5. после записи итога — agent-queue init ещё раз: он включит автоматизацию «%s», созданную выключенной\n' "$INIT_WAITS"
+        step=6
     elif [ -n "$INIT_BY_HAND" ]; then
-        printf '  4. после записи итога — %s\n' "$INIT_BY_HAND"
-        step=5
+        printf '  5. после записи итога — %s\n' "$INIT_BY_HAND"
+        step=6
     fi
     printf '  %s. agent-queue doctor\n' "$step"
     [ "$labels_ok" = 1 ] && [ "$INIT_FAILED" = 0 ] || exit 1
@@ -728,32 +728,25 @@ cmd_update_automations() {
 
 # --- doctor ----------------------------------------------------------------------------------------------------------
 
-# doctor_setup <main> <base>: the setup of a task's worktree as the kit runs it (lib/worktree-setup.sh: Orca makes the
-# worktree with --setup skip, the task agent runs the setup with agent-queue worktree-setup) — read by the same
-# functions as `agent-queue worktree-setup --check` of the starting session, from orca.yaml of origin/<base> as last
-# fetched (doctor fetches nothing) and the repository's setting in Orca (orca repo show).
+# doctor_setup <resolved config>: the setup of a task's worktree — the key worktree_setup of the config (the owner's
+# decision of 30.11.2026: the kit's own command, run by agent-queue worktree-setup; orca.yaml and Orca's settings are
+# not read for it). Required: without it the starting session takes no task (worktree-setup --check). The command is
+# shown as it is, its first line (the owner wrote it into the config).
 doctor_setup() {
-    local main="$1" base="$2" tree present=no yaml="" status=0
-    if ! tree="$(git -C "$main" ls-tree --name-only "refs/remotes/origin/$base" -- orca.yaml 2>/dev/null)"; then
-        bad "подготовка worktree задачи не прочитана: нет origin/$base (git fetch origin $base)"
-        return 0
+    local state run first
+    if ! state="$(jq -r 'if has("worktree_setup") | not then "missing" elif .worktree_setup == null then "none" else "run" end' <<<"$1")" \
+        || ! run="$(jq -r '.worktree_setup.run // ""' <<<"$1")"; then
+        die "doctor could not read worktree_setup of the config (jq failed)."
     fi
-    if [ "$tree" = orca.yaml ]; then
-        present=yes
-        if ! yaml="$(git -C "$main" show "refs/remotes/origin/$base:orca.yaml" 2>/dev/null)"; then
-            bad "подготовка worktree задачи не прочитана: git не читает orca.yaml ветки origin/$base"
-            return 0
-        fi
-    fi
-    if ! orca_call 20 repo show --repo "path:$main" --json; then
-        bad "подготовка worktree задачи не прочитана: orca repo show — $ORCA_ERR"
-        return 0
-    fi
-    aq_effective_setup "$present" "$yaml" "$ORCA_OUT" || status=$?
-    case "$status" in
-        0) ok "подготовка worktree задачи: $(aq_setup_source_text "$AQ_SETUP_SOURCE") — её запускает агент задачи (agent-queue worktree-setup), Orca — нет" ;;
-        4) bad "подготовка worktree задачи не читается однозначно: $AQ_SETUP_REASON — сессия запуска задач не берёт (agent-queue worktree-setup --check)" ;;
-        *) bad "подготовка worktree задачи не прочитана: orca repo show ответила без репозитория" ;;
+    case "$state" in
+        missing) bad "подготовка worktree задачи: в .agent-queue/config.json нет ключа worktree_setup — добавьте {\"run\": \"<команда подготовки>\"} или null (подготовка не нужна), закоммитьте и запушьте; без него сессия запуска задач не берёт" ;;
+        none) ok "подготовка worktree задачи: worktree_setup null — не нужна" ;;
+        run)
+            first="${run%%$'\n'*}"
+            [ "$first" = "$run" ] || first+=" …"
+            ok "подготовка worktree задачи: worktree_setup.run — $first (её запускает агент задачи: agent-queue worktree-setup)"
+            ;;
+        *) die "doctor could not read worktree_setup of the config (jq gave «$state»)." ;;
     esac
 }
 
@@ -800,29 +793,29 @@ doctor_machine() {
     while IFS=$'\t' read -r what why; do bad "машина: $what — $why"; done <<<"$missing"
 }
 
-# orca_hooks <orca.yaml>: «archive setup» when the top-level mapping scripts has both keys with a value (inline, or a
-# block scalar with at least one more-indented line); otherwise the keys it has, space-separated. A small reader of
-# this shape, not of YAML: an empty, null or ~ value, a key nested deeper or outside scripts does not count.
-orca_hooks() {
+# orca_archive_hook <orca.yaml>: «archive» when the top-level mapping scripts has the key archive with a value (inline,
+# or a block scalar with at least one more-indented line); nothing otherwise. A small reader of this shape, not of YAML:
+# an empty, null or ~ value, a key nested deeper or outside scripts does not count. Only the archive hook: the setup of a
+# task's worktree is the config's worktree_setup, never orca.yaml's (the owner's decision of 30.11.2026).
+orca_archive_hook() {
     awk '
         function indent(s) { match(s, /^ */); return RLENGTH }
         /^[[:space:]]*(#|$)/ { next }
-        /^[^[:space:]]/ { in_scripts = ($0 ~ /^scripts:[[:space:]]*(#.*)?$/); child = -1; pending = ""; next }
+        /^[^[:space:]]/ { in_scripts = ($0 ~ /^scripts:[[:space:]]*(#.*)?$/); child = -1; pending = 0; next }
         !in_scripts { next }
         {
             n = indent($0)
-            if (pending != "" && n > pending_indent) { have[pending] = 1; pending = ""; next }
-            pending = ""
+            if (pending && n > pending_indent) { have = 1; pending = 0; next }
+            pending = 0
             if (child < 0) child = n
             if (n != child) next
-            if (match($0, /^ *(setup|archive):/)) {
-                key = $0; sub(/^ */, "", key); sub(/:.*/, "", key)
+            if (match($0, /^ *archive:/)) {
                 value = $0; sub(/^[^:]*:[[:space:]]*/, "", value); sub(/[[:space:]]+#.*$/, "", value); sub(/^#.*$/, "", value); sub(/[[:space:]]+$/, "", value)
-                if (value ~ /^[|>][-+0-9]*$/) { pending = key; pending_indent = n }
-                else if (value != "" && value != "~" && value != "null" && value != "\"\"" && value != "'"''"'") have[key] = 1
+                if (value ~ /^[|>][-+0-9]*$/) { pending = 1; pending_indent = n }
+                else if (value != "" && value != "~" && value != "null" && value != "\"\"" && value != "'"''"'") have = 1
             }
         }
-        END { out = ""; if (have["archive"]) out = "archive"; if (have["setup"]) out = out (out == "" ? "" : " ") "setup"; print out }' "$1"
+        END { if (have) print "archive" }' "$1"
 }
 
 # doctor_project <main>: the checks of one project; its config is read here.
@@ -865,12 +858,14 @@ doctor_project() {
     else
         bad "правило входа отличается: $(grep '^отличается' <<<"$rule_out" | sed 's/^отличается *//' | paste -sd, - | sed 's/,/, /g') — agent-queue rules"
     fi
-    if [ -f "$main/orca.yaml" ] && [ "$(orca_hooks "$main/orca.yaml")" = "archive setup" ]; then
-        ok "orca.yaml: setup и archive"
+    # The archive hook of orca.yaml: Orca runs it when it removes a task's worktree (--run-hooks). The setup of a task's
+    # worktree is the config's worktree_setup (doctor_setup), not orca.yaml's.
+    if [ -f "$main/orca.yaml" ] && [ "$(orca_archive_hook "$main/orca.yaml")" = archive ]; then
+        ok "orca.yaml: archive (его запускает Orca при удалении worktree задачи)"
     else
-        bad "orca.yaml: нет scripts.setup или scripts.archive (подготовка и удаление worktree)"
+        bad "orca.yaml: нет scripts.archive (его запускает Orca при удалении worktree задачи)"
     fi
-    doctor_setup "$main" "$(jq -r .base_branch <<<"$resolved")"
+    doctor_setup "$resolved"
     name="$(jq -r .automation.name <<<"$resolved")"
     automations=""
     if orca_list && automations="$ORCA_OUT" && auto="$(automation_named "$automations" "$name")"; then

@@ -83,6 +83,23 @@ check "autopilot.app at localhost without setup: valid, setup null, an unknown k
     eval '[ "$CODE" = 0 ] && [ "$OUT" = null ] && contains "$ERR" "unknown key autopilot.app.port"'
 printf '%s\n' "$SATU" >"$MAIN/.agent-queue/config.json"
 
+echo "# worktree_setup (#54, the owner's answer of 30.11.2026): {run} or null; required by the setup, not by the config"
+run_aq config
+check "a config without worktree_setup is valid, no warning; the resolved config has no such key (exit $CODE${ERR:+: $ERR})" \
+    eval '[ "$CODE" = 0 ] && [ -z "$ERR" ] && [ "$(jq -r "has(\"worktree_setup\")" <<<"$OUT")" = false ]'
+jq '.worktree_setup = null' <<<"$SATU" >"$MAIN/.agent-queue/config.json"
+run_aq config
+check "worktree_setup null: valid, kept as null — the project needs no setup (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ -z "$ERR" ] && [ "$(jq -c "{h: has(\"worktree_setup\"), v: .worktree_setup}" <<<"$OUT")" = "{\"h\":true,\"v\":null}" ]'
+jq '.worktree_setup = {run: "make -C <main> setup-worktree\ncp .env.example .env"}' <<<"$SATU" >"$MAIN/.agent-queue/config.json"
+run_aq config worktree_setup.run
+same "make -C '$T/my shop'\''s/satu-plus' setup-worktree"$'\n'"cp .env.example .env" "$OUT" "worktree_setup.run: <main> replaced, the line break kept"
+jq '.worktree_setup = {run: "make setup", when: "always"}' <<<"$SATU" >"$MAIN/.agent-queue/config.json"
+run_aq config worktree_setup
+check "worktree_setup with a key of its own besides run: valid, the key a warning and left out (exit $CODE: $OUT $ERR)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "{\"run\":\"make setup\"}" ] && contains "$ERR" "unknown key worktree_setup.when"'
+printf '%s\n' "$SATU" >"$MAIN/.agent-queue/config.json"
+
 echo "# from a worktree, and through a link to a copy of the kit"
 git -C "$MAIN" worktree add -q "$T/wt" -b agent/issue-7
 mkdir -p "$T/wt/.agent-queue"
@@ -132,6 +149,12 @@ invalid "empty run" '.after_merge[1].run = []' "after_merge[1].run:"
 invalid "if_running on a note" '.after_merge[2].if_running = "app"' "after_merge[2].if_running: only for a step with run"
 invalid "if_changed outside the repository" '.after_merge[1].if_changed = ["../x"]' "after_merge[1].if_changed:"
 invalid "bad report_if" '.worktree_cleanup.report_if = "(stale"' "worktree_cleanup.report_if:"
+invalid "worktree_setup a string" '.worktree_setup = "make setup"' "worktree_setup: an object {\"run\": <the setup command of a task worktree>} or null (no setup) expected"
+invalid "worktree_setup a list" '.worktree_setup = ["make setup"]' "worktree_setup: an object"
+invalid "worktree_setup without run" '.worktree_setup = {}' "worktree_setup.run: the setup command of a task worktree expected"
+invalid "worktree_setup.run empty" '.worktree_setup = {run: ""}' "worktree_setup.run:"
+invalid "worktree_setup.run a number" '.worktree_setup = {run: 5}' "worktree_setup.run:"
+invalid "worktree_setup.run with a control character" '.worktree_setup = {run: "make\u0007setup"}' "worktree_setup.run: a control character"
 invalid "bad base_branch" '.base_branch = "a..b"' "base_branch:"
 invalid "entry_rule other" '.entry_rule = "global"' "entry_rule: boost or files expected"
 invalid "worktree_dependencies other" '.worktree_dependencies = "yes"' "worktree_dependencies: own or shared expected"

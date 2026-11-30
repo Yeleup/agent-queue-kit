@@ -149,6 +149,15 @@ if [ -n "${FAKE_GH_COMMENT_AT:-}" ] && [ "$sub" = "$FAKE_GH_COMMENT_AT" ]; then
     jq -c --rawfile b "$FAKE_GH_COMMENT_FILE" '. + [{author: {login: "owner"}, body: $b}]' "$S/issue-comments.json" >"$S/c.tmp" \
         && mv "$S/c.tmp" "$S/issue-comments.json"
 fi
+# FAKE_GH_PRBODY_AT=<subcommand>#<k>: the PR body becomes $FAKE_GH_PRBODY_FILE just before the k-th read of the thread
+# (`issue view … --json author,body,comments`) — someone edits the PR while merge reads the task, after its last own edit.
+if [[ "${FAKE_GH_PRBODY_AT:-}" == "issue view#"* ]] && [ "$sub" = "issue view" ] \
+    && [ "$(grep -c -- '--json author,body,comments' "$S/calls.log")" = "${FAKE_GH_PRBODY_AT##*#}" ]; then
+    cp "$FAKE_GH_PRBODY_FILE" "$S/pr-body.md"
+fi
+# FAKE_GH_SCFILE_AT=<subcommand>: just before it acts, the file $FAKE_GH_SCFILE becomes $FAKE_GH_SCFILE_FROM — the agent's
+# self-check file replaced while merge runs.
+if [ -n "${FAKE_GH_SCFILE_AT:-}" ] && [ "$sub" = "$FAKE_GH_SCFILE_AT" ]; then cp "$FAKE_GH_SCFILE_FROM" "$FAKE_GH_SCFILE"; fi
 out() { if [ -n "$jq_expr" ]; then jq -r "$jq_expr"; else cat; fi; }
 opt() { local i; for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[$i]}" != "$1" ] || { echo "${args[$((i + 1))]}"; return 0; }; done; return 1; }
 # FAKE_GH_FAIL_STATE=1: `issue view --json state` (merge's wait for `Closes #N`) fails with exit 4, the thread reads on.
@@ -778,10 +787,12 @@ merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 unset FAKE_GH_FAIL
 check "merge: a gh failure with gh's exit 4 exits 1, not «refused» (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 ]
 
-# Finding 6 of round 1 in merge: a failing jq on the self-check file is an error, nothing merged.
+# Finding 6 of round 1 in merge: a failing jq on the self-check file is an error, nothing merged. merge reads the file
+# once, into its snapshot in TMPDIR (finding 8 of review round 1 of the new count): jq fails on that.
 ready_world
-fail_jq "$W/self-check.json"
-merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
+mkdir -p "$W/tmp"
+fail_jq "$W/tmp/" '*'
+TMPDIR="$W/tmp" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
 rm -f "$T/bin/jq"
 check "merge: a failing jq on the self-check file exits 1, not «refused self-check» (exit $CODE)" \
     [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 -a "$(origin_master)" = "$M0" ]
@@ -1005,6 +1016,29 @@ export FAKE_GH_PRBODY_AT="pr ready" FAKE_GH_PRBODY_FILE="$W/edited-body.md"
 merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_late_refused "the section «Самопроверка» edited out of the PR after merge set it"
 check "merge: the refusal names the PR section ($(field .reason))" contains "$(field .reason)" "the section «Самопроверка» of PR #7 changed while merge ran"
 unset FAKE_GH_PRBODY_AT FAKE_GH_PRBODY_FILE
+
+# Review round 1 of the new count, finding 8: the last check reads the task first and the PR last, both against one
+# snapshot of the self-check file. A PR edited while merge reads the task again — after its own edit of the PR — is
+# seen; a self-check file replaced after merge read it changes nothing: the snapshot it checked is what the PR states.
+ready_world
+printf '## Зачем\n\nПроверка.\n\nCloses #%s\n' "$N" >"$W/edited-body.md"
+export FAKE_GH_PRBODY_AT="issue view#2" FAKE_GH_PRBODY_FILE="$W/edited-body.md"
+: >"$W/gh/calls.log"
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_late_refused "the PR edited while merge read the task again (the PR is read last)"
+check "merge: read the task, then the PR, in the last check ($(grep -E -- '--json author,body,comments|^pr view' "$W/gh/calls.log" | tail -n 2 | cut -d' ' -f1,2 | paste -sd '|'))" \
+    eval '[ "$(grep -E -- "--json author,body,comments|^pr view" "$W/gh/calls.log" | tail -n 2 | cut -d" " -f1,2 | paste -sd "|")" = "issue view|pr view" ]'
+unset FAKE_GH_PRBODY_AT FAKE_GH_PRBODY_FILE
+ready_world
+cp "$W/body.md" "$W/body-a.md"
+selfcheck "$W/self-check-b.json" "$B" '.points[0].met = false | .points[0].evidence = "не выполнен: заменён после чтения"'
+export FAKE_GH_SCFILE_AT="pr edit" FAKE_GH_SCFILE="$W/self-check.json" FAKE_GH_SCFILE_FROM="$W/self-check-b.json" FAKE_GH_AUTOCLOSE=1
+mkdir -p "$W/tmp"
+TMPDIR="$W/tmp" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
+unset FAKE_GH_SCFILE_AT FAKE_GH_SCFILE FAKE_GH_SCFILE_FROM FAKE_GH_AUTOCLOSE
+check "the self-check file replaced after merge read it: merge checks and states one snapshot — merged with the PR section of the file it read (exit $CODE: $(field .outcome) $(field .reason))" \
+    eval '[ "$CODE" = 0 ] && [ "$(field .outcome)" = merged ] && cmp -s "$W/body-a.md" "$W/gh/pr-body.md" && grep -qF "тест AppTest::line_15" "$W/gh/pr-body.md" && not grep -qF "заменён после чтения" "$W/gh/pr-body.md"'
+check "… the replaced file was never read: the file now says «not met», the merged PR does not" grep -qF "заменён после чтения" "$W/self-check.json"
+check "… merge left no snapshot behind in its temporary directory" eval '[ -d "$W/tmp" ] && [ -z "$(ls -A "$W/tmp")" ]'
 
 # Finding 8: the section self-check printed passes merge as it is, also with an evidence of several lines that holds a
 # line «## Самопроверка» and a code fence — they are inside its own block; a heading-like line outside it is refused.

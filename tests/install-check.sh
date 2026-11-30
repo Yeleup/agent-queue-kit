@@ -87,8 +87,8 @@ cat >"$SHIM" <<'EOF'
 # what it names, only that (without --enabled or --disabled it stays on or off), and, as Orca does on every change, sets
 # its updatedAt to the time of the edit; with $FAKE/orca-edit-fail it answers Orca's error with the
 # message in that file and exit 1, changing nothing; after an edit with $FAKE/orca-list-fail-after-edit the listing
-# fails. The time is a clock of the fake: one millisecond more for every create and edit. repo show --repo path:<p>
-# --json: $FAKE/repo.json, by default the repository's setting without a setup of its own (Orca 1.4.282's keys).
+# fails. The time is a clock of the fake: one millisecond more for every create and edit. Anything else (repo show among
+# them: the kit reads no setting of Orca for the setup of a task's worktree) is an error of this fake.
 set -euo pipefail
 { printf '%q ' "$@"; printf '\n'; } >>"$FAKE/orca.calls"
 store="$FAKE/automations.json"
@@ -107,9 +107,6 @@ case "${1:-} ${2:-}" in
         else
             echo '{"ok":true,"result":{"runtime":{"state":"ready","reachable":true}}}'
         fi ;;
-    "repo show")
-        if [ -f "$FAKE/repo.json" ]; then cat "$FAKE/repo.json"
-        else echo '{"ok":true,"result":{"repo":{"id":"repo-1","hookSettings":{"mode":"auto","setupRunPolicy":"run-by-default","setupAgentStartupPolicy":"start-immediately","scripts":{"setup":"","archive":""}}}}}'; fi ;;
     "automations list")
         [ "$*" = "automations list --json" ] || { echo "fake orca: unexpected $*" >&2; exit 99; }
         [ ! -f "$FAKE/orca-list-fail" ] || error runtime_unavailable "Orca is not running"
@@ -427,6 +424,8 @@ CODE=0
 OUT="$(cd "$N" && GH_REPO=evil/other "$AQI" init 2>&1)" || CODE=$?
 check "init with gh failing on labels: exit 1, the config created, it says the labels were not created" \
     eval '[ "$CODE" = 1 ] && [ -f "$N/.agent-queue/config.json" ] && contains "$OUT" "метки      не созданы"'
+check "… the line of the created config asks for worktree_setup — init never guesses the setup command, nor writes the key (#54)" \
+    eval 'contains "$OUT" "добавьте worktree_setup — команду подготовки worktree задачи или null, init её не угадывает" && [ "$(jq -r "has(\"worktree_setup\")" "$N/.agent-queue/config.json")" = false ]'
 rm "$FAKE/labels-fail"
 # shellcheck disable=SC2034 # read by the eval in check
 config_before="$(cat "$N/.agent-queue/config.json")"
@@ -441,7 +440,9 @@ check "task-rules.md from the template, the project's name in it" grep -q '(new-
 same 1 "$(grep -cxF "$N" "$PROJECTS")" "the project is in the projects file once"
 check "the entry without a line end before it was not joined" grep -qxF -- "$A" "$PROJECTS"
 check "«Дальше вручную» has only the owner's steps: no command creating an automation or enabling the timer, a repeated init for the automation created disabled, doctor last" \
-    eval '! contains "$OUT" "orca automations create" && ! contains "$OUT" "systemctl --user enable" && contains "$OUT" "  4. после записи итога — agent-queue init ещё раз: он включит автоматизацию «new-shop: очередь агентов», созданную выключенной" && [ "$(tail -n 1 <<<"$OUT")" = "  5. agent-queue doctor" ]'
+    eval '! contains "$OUT" "orca automations create" && ! contains "$OUT" "systemctl --user enable" && contains "$OUT" "  5. после записи итога — agent-queue init ещё раз: он включит автоматизацию «new-shop: очередь агентов», созданную выключенной" && [ "$(tail -n 1 <<<"$OUT")" = "  6. agent-queue doctor" ]'
+check "«Дальше вручную» names the key worktree_setup for the owner — init never guesses the setup command (#54)" \
+    eval 'contains "$OUT" "  3. в .agent-queue/config.json — ключ worktree_setup: команда подготовки worktree задачи, {\"run\": \"<команда>\"}, или" && contains "$OUT" "(init его не угадывает; без него задачи не берутся)"'
 check "init committed nothing" [ "$(git -C "$N" rev-list --count HEAD)" = 1 ]
 git -C "$N" switch -q -c feature
 CODE=0
@@ -794,7 +795,7 @@ A_V="$(auto "shop-v: очередь агентов" '.[0].id')"
 same "0 false no" "$CODE $(auto "shop-v: очередь агентов" '.[0].enabled') $(has "$(mark_of shop-v)")" \
     "Orca answers the create without updatedAt: created disabled, no mark, exit 0 ($(said))"
 check "… the command named, also in «Дальше вручную» instead of the repeated init" \
-    eval 'contains "$OUT" "init её не включит (Orca не вернула её id или время изменения) — после записи итога: orca automations edit $A_V --enabled --json" && contains "$OUT" "  4. после записи итога — orca automations edit $A_V --enabled --json" && ! contains "$OUT" "agent-queue init ещё раз"'
+    eval 'contains "$OUT" "init её не включит (Orca не вернула её id или время изменения) — после записи итога: orca automations edit $A_V --enabled --json" && contains "$OUT" "  5. после записи итога — orca automations edit $A_V --enabled --json" && ! contains "$OUT" "agent-queue init ещё раз"'
 mkdir -p "$V/docker"
 cp "$KIT_ROOT/reference/test-result.sh" "$V/docker/test-result.sh"
 init_in "$V"
@@ -916,17 +917,33 @@ OUT="$("$AQI" doctor 2>&1)" || CODE=$?
 check "doctor without the test recorder: «!!», exit 4" eval '[ "$CODE" = 4 ] && contains "$OUT" "!!   запись итога тестов: нет docker/test-result.sh"'
 mkdir -p docker
 cp "$KIT_ROOT/reference/test-result.sh" docker/test-result.sh
+# The config init wrote has no worktree_setup: init never guesses the setup command; doctor and the starting session
+# name the missing key (the owner's answer of 30.11.2026: the key is required).
+check "init's config has no key worktree_setup" eval '[ "$(jq -r "has(\"worktree_setup\")" .agent-queue/config.json)" = false ]'
+CODE=0
+OUT="$("$AQI" doctor 2>&1)" || CODE=$?
+check "doctor without worktree_setup: exit 4, «!!» naming the key and what to add (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && grep -qxF "  !!   подготовка worktree задачи: в .agent-queue/config.json нет ключа worktree_setup — добавьте {\"run\": \"<команда подготовки>\"} или null (подготовка не нужна), закоммитьте и запушьте; без него сессия запуска задач не берёт" <<<"$OUT"'
+CODE=0
+# shellcheck disable=SC2034 # read by the check below (eval)
+SAID="$("$AQI" worktree-setup --check 2>&1)" || CODE=$?
+check "… and so does the starting session's worktree-setup --check: exit 4 ($CODE)" eval '[ "$CODE" = 4 ] && contains "$SAID" "no key worktree_setup"'
+# The owner adds the key (the doctor reads the config of the main checkout as it is).
+jq '.worktree_setup = {run: "make bootstrap"}' .agent-queue/config.json >"$T/config.tmp" && mv "$T/config.tmp" .agent-queue/config.json
+: >"$FAKE/orca.calls"
 CODE=0
 OUT="$("$AQI" doctor 2>&1)" || CODE=$?
 check "doctor on a healthy project: exit 0, no «!!» (exit $CODE)" eval '[ "$CODE" = 0 ] && ! grep -q "!!" <<<"$OUT"'
+check "doctor asked Orca for no setting of the setup (no repo show)" not grep -q "repo show" "$FAKE/orca.calls"
 echo '{"version": 3}' >"$HOME/.cache/agent-queue-kit/new-shop/test-results/$(git rev-parse HEAD)/run3.json"
 touch -d '+30 seconds' "$HOME/.cache/agent-queue-kit/new-shop/test-results/$(git rev-parse HEAD)/run3.json"
 CODE=0
 OUT="$("$AQI" doctor 2>&1)" || CODE=$?
 check "doctor takes a last result file of format 3 (exit $CODE)" eval '[ "$CODE" = 0 ] && contains "$OUT" "— версия 3"'
-same 11 "$(grep -c '^  ок' <<<"$OUT")" "doctor: eleven checks ok (kit, machine, gh, config, rule, orca.yaml, the setup of a task's worktree, automation, watchdog, test results, recorder)"
-check "doctor: the setup of a task's worktree as the kit runs it — orca.yaml's, run by the task agent, not by Orca (#54)" \
-    grep -qxF "  ок   подготовка worktree задачи: scripts.setup из orca.yaml — её запускает агент задачи (agent-queue worktree-setup), Orca — нет" <<<"$OUT"
+same 11 "$(grep -c '^  ок' <<<"$OUT")" "doctor: eleven checks ok (kit, machine, gh, config, rule, orca.yaml's archive, the setup of a task's worktree, automation, watchdog, test results, recorder)"
+check "doctor: the setup of a task's worktree — the key worktree_setup of the config, its command shown (#54, the owner's answer of 30.11.2026)" \
+    grep -qxF "  ок   подготовка worktree задачи: worktree_setup.run — make bootstrap (её запускает агент задачи: agent-queue worktree-setup)" <<<"$OUT"
+check "doctor: orca.yaml checked for its archive hook only" grep -qxF "  ок   orca.yaml: archive (его запускает Orca при удалении worktree задачи)" <<<"$OUT"
 check "doctor no longer asks for the line setupAgentStartupPolicy (the fallback «б» of 30.11.2026)" not grep -q "setupAgentStartupPolicy" <<<"$OUT"
 check "doctor: the machine line — nothing missing" \
     grep -qxF "  ок   машина: инструменты команд, вход gh, codex, claude и Orca на месте" <<<"$OUT"
@@ -1092,41 +1109,40 @@ check "doctor on a broken project: exit 4" [ "$CODE" = 4 ]
 for what in "выключена" "проверка «bash .ai/skills/implement-review/queue.sh has-work»" "сторож: таймер" "не версии 2" "прослойка" "правило входа отличается: CLAUDE.md"; do
     check "doctor names «$what»" contains "$OUT" "$what"
 done
-# The setup of a task's worktree (#54, review round 1, finding 1): doctor reads it by the same functions as the starting
-# session's `agent-queue worktree-setup --check` — orca.yaml of origin/master and the repository's setting in Orca.
+# The setup of a task's worktree (#54, the owner's answer of 30.11.2026): the key worktree_setup of the config — doctor
+# shows it as the starting session's worktree-setup --check reads it; orca.yaml is checked for its archive hook only.
+cp .agent-queue/config.json "$T/config.n"
+jq '.worktree_setup = null' "$T/config.n" >.agent-queue/config.json
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: worktree_setup null — «ок», no setup needed" grep -qxF "  ок   подготовка worktree задачи: worktree_setup null — не нужна" <<<"$OUT"
+jq '.worktree_setup = {run: "make deps\ncp .env.example .env"}' "$T/config.n" >.agent-queue/config.json
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: a command of several lines — its first line and «…»" \
+    grep -qxF "  ок   подготовка worktree задачи: worktree_setup.run — make deps … (её запускает агент задачи: agent-queue worktree-setup)" <<<"$OUT"
+jq '.worktree_setup = "make deps"' "$T/config.n" >.agent-queue/config.json
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: worktree_setup of a wrong shape — the config is not read, «!!» naming the key" contains "$OUT" "!!   .agent-queue/config.json не разобран: worktree_setup: an object"
+jq 'del(.worktree_setup)' "$T/config.n" >.agent-queue/config.json
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: no key — «!!», as on a project init just set up" contains "$OUT" "!!   подготовка worktree задачи: в .agent-queue/config.json нет ключа worktree_setup"
+cp "$T/config.n" .agent-queue/config.json
 printf 'scripts:\n  setup: "make bootstrap"\n  archive: |\n    make drop\n' >orca.yaml
-git commit -qam "setup в кавычках" && local_origin git push -q origin master
 OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor: an orca.yaml of origin/master the kit cannot read — «!!» with the line and the reason (#54)" \
-    contains "$OUT" "!!   подготовка worktree задачи не читается однозначно: orca.yaml, line 2: a quoted or special value of setup"
-SAID="$(local_origin "$AQI" worktree-setup --check 2>&1)" || true
-check "… the same verdict as the starting session's worktree-setup --check" contains "$SAID" "orca.yaml, line 2: a quoted or special value of setup"
-jq -n '{ok: true, result: {repo: {id: "repo-1", hookSettings: {mode: "auto", setupAgentStartupPolicy: "start-immediately", scripts: {setup: "make local-setup", archive: ""}}}}}' >"$FAKE/repo.json"
+check "doctor: orca.yaml's setup is not the kit's — a setup Orca's own reader might refuse changes nothing: «ок» for orca.yaml and the setup" \
+    eval 'grep -qxF "  ок   orca.yaml: archive (его запускает Orca при удалении worktree задачи)" <<<"$OUT" && grep -qF "  ок   подготовка worktree задачи: worktree_setup.run — make bootstrap" <<<"$OUT"'
+printf 'scripts:\n  archive: |\n    make drop\n' >orca.yaml
 OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor: the same orca.yaml beside a setup of the repository's own setting — Orca's rule takes that one alone (local-only): «ок»" \
-    contains "$OUT" "ок   подготовка worktree задачи: подготовка из настройки репозитория в Orca — её запускает агент задачи"
-SAID="$(local_origin "$AQI" worktree-setup --check 2>&1)" || true
-check "… and so does the starting session" eval '[ "$(jq -r .source <<<"$SAID" 2>/dev/null)" = orca ]'
-printf '{"ok":false,"error":{"code":"runtime_unavailable","message":"Orca is not running."}}\n' >"$FAKE/repo.json"
+check "doctor: an orca.yaml without a setup of its own — «ок»: the kit needs only its archive hook" grep -qxF "  ок   orca.yaml: archive (его запускает Orca при удалении worktree задачи)" <<<"$OUT"
+printf 'scripts:\n  nested:\n    setup: x\n    archive: y\nother:\n  archive: z\n' >orca.yaml
 OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor: Orca failing on repo show — «не прочитана», never «ок» or «подготовки нет»" contains "$OUT" "!!   подготовка worktree задачи не прочитана: orca repo show — Orca is not running."
-rm -f "$FAKE/repo.json"
-printf 'scripts:\n  setup: |\n    make bootstrap\n  archive: |\n    make drop\n' >orca.yaml
-git commit -qam "setup блоком" && local_origin git push -q origin master
-printf 'scripts:\n  setup: "unpushed"\n  archive: x\n' >orca.yaml
+check "doctor: archive outside scripts does not count" contains "$OUT" "!!   orca.yaml: нет scripts.archive"
+printf 'scripts:\n  setup: make\n  archive: # TODO\nother: x\n' >orca.yaml
 OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor reads orca.yaml of origin/master, as the worktree gets it: an unpushed edit of the main checkout does not count" \
-    grep -qF "ок   подготовка worktree задачи: scripts.setup из orca.yaml" <<<"$OUT"
+check "doctor: a comment-only archive hook does not count" contains "$OUT" "!!   orca.yaml: нет scripts.archive"
+printf 'scripts:\n  setup: make\n  archive: ~ \n' >orca.yaml
+OUT="$("$AQI" doctor 2>&1)" || true
+check "doctor: a null archive hook does not count" contains "$OUT" "!!   orca.yaml: нет scripts.archive"
 git checkout -q -- orca.yaml
-printf 'scripts:\n  nested:\n    setup: x\n    archive: y\nother:\n  setup: z\n' >orca.yaml
-OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor: setup and archive outside scripts do not count" contains "$OUT" "!!   orca.yaml"
-printf 'scripts:\n  setup: # TODO\n  archive: "~ "\nother: x\n' >orca.yaml
-OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor: a comment-only hook does not count" contains "$OUT" "!!   orca.yaml"
-printf 'scripts:\n  setup: null \n  archive: ~ \n' >orca.yaml
-OUT="$("$AQI" doctor 2>&1)" || true
-check "doctor: a comment-only or null hook does not count" contains "$OUT" "!!   orca.yaml"
 chmod 000 "$PROJECTS"
 CODE=0
 "$AQI" doctor --all >/dev/null 2>&1 || CODE=$?

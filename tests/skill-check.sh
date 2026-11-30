@@ -304,10 +304,10 @@ for want in "One agent — a Claude session — does one issue from the claim to
     "runs as \`(cd -- \"<M>\" && \"\$Q\" <command> …)\`: \`\"\$Q\"\` is \`~/.local/bin/agent-queue\`, the activated version, never \`bin/agent-queue\` of a worktree; in the worktree you run only the task's code and tests. The same in a task of agent-queue-kit itself, whose worktree runs only its own \`tests/\`." \
     "Any other prompt — the automation's, an entry session's «сразу», the prompt «Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди.» of an automation of a kit version before rule v10 — makes you the starting session: Start, then step 1; you start the one task agent and no implementer or reviewer." \
     "\`agent-queue doctor\` names an automation with that older prompt, and \`agent-queue update-automations\` in the main checkout updates it." \
-    "The task's worktree is made by Orca together with its agent (\`orca worktree create … --setup skip --agent claude\`): Orca runs no setup there and starts the agent at once. The agent runs the project's setup of its worktree itself, first of all — \`agent-queue worktree-setup\`, synchronously, with its exit code — and does nothing of the task before it ended with exit 0." \
-    "(The owner's decision of 30.11.2026, option «б»: whether Orca would wait for a setup of its own before it starts an agent depends on Orca's effective configuration, which no public answer of Orca shows; so the kit asks Orca for no setup and runs it itself.)" \
+    "The task's worktree is made by Orca together with its agent (\`orca worktree create … --setup skip --agent claude\`): Orca runs no setup there and starts the agent at once. The agent runs the project's setup of its worktree itself — \`agent-queue worktree-setup\`: the command \`worktree_setup\` of the project's \`.agent-queue/config.json\`, synchronously, with its exit code — once it has taken the task over and checked its points and its picture, and does no work of the task before it ended with exit 0." \
+    "and the setup's command is the kit's own, the key \`worktree_setup\` of the config, apart from Orca: the kit reads neither \`orca.yaml\` nor Orca's settings for it.)" \
     "- **The starting session** is a session in the main checkout: the run of the Orca automation «<project>: очередь агентов», or an entry session that takes a queued issue «сразу» (the entry rule: a Claude session in an Orca terminal claims it and starts its one task agent, as the automation does). It claims the issue, makes sure no agent of it works, starts the task agent — step 1 — and ends. It never works on the task." \
-    "- **The task agent** is the session Orca starts in the task's worktree with the prompt «Ты агент задачи #<N> очереди этого проекта, тебя запустил <id>. …». It takes the task over from the session that started it, runs the setup of its worktree — step 1b — and does the task, steps 2 to 9, alone, from its worktree, from the claim to the merge."; do
+    "- **The task agent** is the session Orca starts in the task's worktree with the prompt «Ты агент задачи #<N> очереди этого проекта, тебя запустил <id>. …». It takes the task over from the session that started it, checks the task's points and picture and runs the setup of its worktree — step 1b — and does the task, steps 2 to 9, alone, from its worktree, from the claim to the merge."; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
 mapfile -t STARTS < <(grep -nE 'orchestration (worker-start|run-create|check --wait)|--agent (codex|claude)|agent launch|review-check|review-r<k>|Codex reviews|Implement #|Review #' "$SKILL" "$ADAPTER" "$KIT_ROOT/skill/agent-queue/references/autopilot.md" \
@@ -315,10 +315,10 @@ mapfile -t STARTS < <(grep -nE 'orchestration (worker-start|run-create|check --w
 check "the skill, the adapter and the autopilot reference start no worker, implementer or reviewer and read no review — the one agent they start is the task agent, with its worktree${STARTS[0]:+: ${STARTS[0]}}" [ "${#STARTS[@]}" = 0 ]
 check "the adapter starts exactly one agent, Claude, in one place: «Start the task agent»" \
     eval '[ "$(grep -c -- "--agent claude" "$ADAPTER")" = 1 ] && [ "$(grep -c -- "--agent " "$ADAPTER")" = 1 ]'
-mapfile -t LOCAL_Q < <(grep -nE '(^|[^.])bin/agent-queue|"\$Q" [a-z-]+' "$SKILL" | grep -vE '\(cd -- "<M>" && "\$Q"|\(cd -- "\$M" && "\$Q" config\)|`"\$Q" config` prints|Q="\$HOME/.local/bin/agent-queue"|`"\$Q"` is `~/.local/bin/agent-queue`|never `bin/agent-queue`|^[0-9]+:"\$Q" [a-z-]+ |^[0-9]+:"\$Q" (claim|owner|salvage|block|release|merge-lock|test-result|self-check|merge|sync-main|after-merge-done|sync-open|enqueue|list|autopilot)|`"\$Q" self-check <N>`|`"\$Q" list`|`"\$Q" finish` has Orca remove your worktree' || true)
+mapfile -t LOCAL_Q < <(grep -nE '(^|[^.])bin/agent-queue|"\$Q" [a-z-]+' "$SKILL" | grep -vE '\(cd -- "<M>" && "\$Q"|\(cd -- "\$M" && "\$Q" config\)|`"\$Q" config` prints|Q="\$HOME/.local/bin/agent-queue"|`"\$Q"` is `~/.local/bin/agent-queue`|never `bin/agent-queue`|^[0-9]+:"\$Q" [a-z-]+ |^[0-9]+:"\$Q" (claim|owner|salvage|block|release|merge-lock|test-result|self-check|merge|sync-main|after-merge-done|sync-open|enqueue|list|autopilot)|`"\$Q" self-check <N>`|`"\$Q" list`|`"\$Q" finish` checks that the task is merged' || true)
 check "every queue command of SKILL.md runs as (cd -- \"<M>\" && \"\$Q\" …), never bin/agent-queue of a worktree${LOCAL_Q[0]:+: ${LOCAL_Q[0]}}" [ "${#LOCAL_Q[@]}" = 0 ]
-STEP2_LINE="$(grep -nF '**The points of the task.**' "$SKILL" | cut -d: -f1)" STEP3_LINE="$(grep -nx '### 3. Your worktree' "$SKILL" | cut -d: -f1)"
-check "the points of the task are read in step 2, before any work in the worktree (lines $STEP2_LINE, $STEP3_LINE)" \
+STEP2_LINE="$(grep -nF '**The points of the task** — read in step 1b, item 3, before the setup of your worktree' "$SKILL" | cut -d: -f1)" STEP3_LINE="$(grep -nx '### 3. Your worktree' "$SKILL" | cut -d: -f1)"
+check "the points of the task are read in step 1b, before the setup and any work in the worktree; step 2 says how (lines $STEP2_LINE, $STEP3_LINE)" \
     eval '[ -n "$STEP2_LINE" ] && [ -n "$STEP3_LINE" ] && [ "$STEP2_LINE" -lt "$STEP3_LINE" ]'
 for want in '`(cd -- "<M>" && "$Q" self-check <N>) > <S>/points.json`' \
     "Exit 4: the task has no points — **before any other work** block (step 9) with «🤖 В задаче нет раздела «Готово, когда» (у задачи MVP — «Критерии приёмки»): без пунктов самопроверки задачу не веду." \
@@ -345,7 +345,7 @@ done
 for gone in "reviewer" "review round" "reviewed" "\`review\`"; do
     check "SKILL.md step 6 no longer says «$gone»" not contains "$COORD6" "$gone"
 done
-for want in "Use when: a setup of your worktree that failed or cannot be read (step 1b); a task without points (step 2);" "a point of the self-check not met or not checkable (step 5);" \
+for want in "Use when: a setup of your worktree that failed, or a config without \`worktree_setup\` (step 1b); a task without points (steps 1b and 2);" "a point of the self-check not met or not checkable (step 5);" \
     "(a task without points and a point of the self-check not met are always blocked;"; do
     check "SKILL.md step 9 says «$want»" contains "$COORD9" "$want"
 done
@@ -1505,8 +1505,8 @@ for want in 'orca worktree ps --agent-wait --json' 'orca reference find "https:/
     'The block never removes a worktree, and neither does the starting session: Orca may have made it and started the agent' \
     '`state` is `working` while a turn runs, also while a command the agent put in the background runs — the setup of its worktree too' \
     'Your own worktree — the task agent'"'"'s `<W>` — goes last of all' \
-    'At the end of a merged task (SKILL step 8) the kit'"'"'s `finish` does the rest — Orca'"'"'s removal with the archive hook, the check that the worktree is gone, then the config'"'"'s `worktree_cleanup`, then the final comment `<S>/final.md` with their outcome' \
-    'no public answer of Orca shows it; a runner Orca cannot write, a setup that differs from the approved content, or an `orca.yaml` Orca cannot parse beside a setup of the repository'"'"'s setting only go to Orca'"'"'s log, and the agent then starts at once' \
+    'At the end of a merged task (SKILL step 8) the kit'"'"'s `finish` does the rest — for the agent that leads the merged task only, and only for the Orca instance its confirmation names, which Orca must still show at that path: Orca'"'"'s removal of that instance (`--worktree identity:<its identity key>`) with the archive hook, the check that the worktree is gone, then the config'"'"'s `worktree_cleanup`, then the final comment `<S>/final.md` with their outcome in safe words' \
+    'Orca'"'"'s answer — its message carries the archive hook'"'"'s output — and the clean-up'"'"'s output stay in `<S>/finish-diagnostics.log`, never on GitHub' \
     'The session started with the prompt of a kit version before rule v10 («Ты координатор очереди агентов. …») does the same (SKILL, «Two sessions»).' \
     '`agent-queue update-automations` brings an existing one to the template without changing whether it is enabled'; do
     check "the adapter says «$want»" grep -qF -- "$want" "$ADAPTER"
@@ -1831,31 +1831,69 @@ check "the block never removes a worktree, whatever Orca answered" not grep -q "
 check "the skill and the adapter never ask Orca for an agent of an existing worktree (agent launch) or a worker — worker-start only in the rule that forbids it" \
     eval 'not grep -qF "orca agent launch" "$SKILL" "$ADAPTER" && [ "$(grep -c "orchestration worker-start" "$SKILL" "$ADAPTER" | paste -sd " ")" = "$SKILL:1 $ADAPTER:0" ]'
 
-echo "# the adapter: the setup of the task's worktree runs the kit, not Orca (#54, the owner's fallback «б» of 30.11.2026)"
+echo "# the adapter: the setup of the task's worktree runs the kit, not Orca — the config's worktree_setup (#54, the owner's answers of 30.11.2026)"
 check "the adapter has no setup policy of Orca any more (no «Setup policy», no wait-for-setup, no SETUP POLICY)" \
     eval 'not grep -qE "Setup policy|wait-for-setup|SETUP POLICY|setupAgentStartupPolicy" "$ADAPTER" "$SKILL"'
+check "the skill and the adapter no longer repeat Orca's rule of the setup (no commandSourcePolicy, no orca repo show, no ORCA_* of a runner)" \
+    eval 'not grep -qE "commandSourcePolicy|repo show|ORCA_ROOT_PATH|ORCA_WORKTREE_PATH|local-only|run-both|shared-only" "$ADAPTER" "$SKILL" "$KIT_ROOT/skill/agent-queue/references/autopilot.md"'
 for want in '## The setup of the task'"'"'s worktree (SKILL steps 1 and 1b)' \
     'Orca makes the task'"'"'s worktree with `--setup skip`: it runs no setup there, and starts the agent at once. The kit runs the setup itself, synchronously and with its exit code' \
-    'with `commandSourcePolicy` `local-only` the setting'"'"'s setup, `shared-only` the one of `orca.yaml`, `run-both` both (`orca.yaml`'"'"'s first); without one, the setting'"'"'s when it has a setup of its own, otherwise `orca.yaml`'"'"'s' \
-    'refuses anything else with the line and the reason (never guessed), and runs the setup as Orca'"'"'s runner would: `bash` with `set -e`, in the worktree, with `ORCA_ROOT_PATH` and `ORCA_WORKTREE_PATH`' \
+    'The command is the key `worktree_setup` of the project'"'"'s `.agent-queue/config.json`: `{"run": "<command>"}`, or null — the project needs none. The key is required: without it the starting session takes no task, and `agent-queue doctor` shows `!!`.' \
+    'The kit runs `run` as it is — `bash -c` in the worktree, stdin from `/dev/null` — and reads neither `orca.yaml` nor the repository'"'"'s settings in Orca for it: Orca keeps using `orca.yaml` for worktrees of its own.' \
     '- The starting session, before its claim: `(cd -- "<M>" && "$Q" worktree-setup --check)`' \
-    '(`agent-queue doctor` reads it by the same functions and names it too)' \
-    '- The task agent, before any work (SKILL step 1b): `(cd -- "<M>" && "$Q" worktree-setup "<W>" "<S>/setup.log")`'; do
+    'exit 4: the config has no key `worktree_setup` — claim nothing and end with the reason (`agent-queue doctor` names it too)' \
+    '- The task agent, after its points and picture and before any work (SKILL step 1b, item 3): `(cd -- "<M>" && "$Q" worktree-setup "<W>" "<S>/setup.log")`'; do
     check "the adapter says «$want»" grep -qF -- "$want" "$ADAPTER"
 done
 for want in '1. **The setup of the task'"'"'s worktree**, before claiming anything: `(cd -- "<M>" && "$Q" worktree-setup --check)`' \
-    'Exit 4: it cannot be read for sure — `orca.yaml` of `origin/<base>` is not in the simple form the kit reads, or the repository'"'"'s setting in Orca is no text (the reason on stderr): claim nothing and end with the reason' \
+    'Exit 4: the config has no key `worktree_setup` (the reason on stderr): claim nothing and end with the reason' \
+    '| `worktree_setup` | the setup of a task'"'"'s worktree (steps 1 and 1b): `{"run": <command>}`, or null — the project needs none; required: without the key no task is taken |' \
     '4. **The right to start**, right before the start: `(cd -- "<M>" && "$Q" owner <N>)`. `owner` is your id, `pending` and `blocked` false, `in_progress` true → go on.' \
-    '2. **Take it over:** `(cd -- "<M>" && "$Q" confirm "<owner>" <N> "<starter>" "<name>" "<instance>")`. Under the lock of `claim` — no claim falls between its read and its comment — it reads the thread now and confirms only while `<starter>` leads the task' \
-    '3. **The setup of your worktree**, before any other work: `(cd -- "<M>" && "$Q" worktree-setup "<W>" "<S>/setup.log")`' \
-    '«🤖 Подготовка worktree `<name>` не прошла (код <exit>; <source>): в неподготовленной worktree задачу не веду. Журнал подготовки — `<S>/setup.log` на машине очереди. Почините подготовку проекта и снимите метку `agent:blocked`.»' \
-    'Last, hand the end to the kit in a process of its own (adapter, «Clean up», your own worktree): `"$Q" finish` has Orca remove your worktree — the project'"'"'s archive hook runs —, checks that it is gone, only then runs the config'"'"'s `worktree_cleanup` in the main checkout'; do
+    '2. **Take it over:** `(cd -- "<M>" && "$Q" confirm "<owner>" <N> "<starter>" "<name>" "<instance>")`, in a tool call of its own with a timeout of 10 minutes. Under the lock of `claim` — no claim, block or release of the kit falls between its read and its comment — it reads the thread now and confirms only while `<starter>` leads the task' \
+    'and only for the launch `<starter>` recorded for you — «🤖 Запустил агента задачи <owner> (<starter>): worktree `<name>` (Orca <instance>)» after its claim (step 1, item 5): while `<starter>` leads and that record is not there yet, it waits for it, up to 5 minutes.' \
+    '3. **The points, the picture, then the setup of your worktree** — in this order, before any other work:' \
+    '1. **The points:** `(cd -- "<M>" && "$Q" self-check <N>) > <S>/points.json`, as step 2, «The points of the task», says. Exit 4 (no points, or sections not in the simple format): block (step 9) with the text step 2 gives — the setup does not run, nothing of the task is done.' \
+    '2. **The picture:** `picture` of `points.json` not null (Rules, «Approved picture») — the block of the adapter, «Approved picture», with its id and link. Exit 4: block (step 9) as step 3 says; exit 1 twice: block with the error — again before the setup.' \
+    '3. **The setup:** `(cd -- "<M>" && "$Q" worktree-setup "<W>" "<S>/setup.log")`' \
+    'It runs, synchronously in `<W>`, the command `worktree_setup.run` of the config as it is' \
+    '«🤖 Подготовка worktree `<name>` не прошла (код <exit>): в неподготовленной worktree задачу не веду. Команда — `worktree_setup.run` конфига, журнал — `<S>/setup.log` на машине очереди. Почините подготовку проекта и снимите метку `agent:blocked`.»' \
+    'exit 4 — the config has no key `worktree_setup`, or `<W>` is not at a commit of `origin/<base>`: block (step 9) the same way, with its reason from stderr instead of the code' \
+    'Last, hand the end to the kit in a process of its own (adapter, «Clean up», your own worktree): `"$Q" finish` checks that the task is merged and that you lead it, and removes only the worktree your confirmation names, the very Orca instance (exit 4 otherwise: nothing removed)' \
+    'The raw output — Orca'"'"'s answer, which carries the archive hook'"'"'s output, and the clean-up'"'"'s — goes only to `<S>/finish-diagnostics.log` on this machine, never to GitHub (`data_rule`).'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
-check "SKILL.md: the setup comes right after the confirmation and before the predecessors' worktrees, no work before it" \
-    eval '[ "$(grep -nF "2. **Take it over:**" "$SKILL" | cut -d: -f1)" -lt "$(grep -nF "3. **The setup of your worktree**" "$SKILL" | cut -d: -f1)" ] && [ "$(grep -nF "3. **The setup of your worktree**" "$SKILL" | cut -d: -f1)" -lt "$(grep -nF "4. **The predecessors'"'"' worktrees.**" "$SKILL" | cut -d: -f1)" ]'
+# The order of step 1b (review round 1 of the new count, finding 4): the hand-over, then the points and the picture,
+# then the setup, then the predecessors' worktrees.
+L_TAKE="$(grep -nF "2. **Take it over:**" "$SKILL" | cut -d: -f1)" L_POINTS="$(grep -nF "1. **The points:**" "$SKILL" | cut -d: -f1)"
+L_PICTURE="$(grep -nF "2. **The picture:**" "$SKILL" | cut -d: -f1)" L_SETUP="$(grep -nF "3. **The setup:**" "$SKILL" | cut -d: -f1)"
+L_PRED="$(grep -nF "4. **The predecessors' worktrees.**" "$SKILL" | cut -d: -f1)"
+check "SKILL.md step 1b: confirm ($L_TAKE), the points ($L_POINTS), the picture ($L_PICTURE), the setup ($L_SETUP), the predecessors' worktrees ($L_PRED) — in that order" \
+    eval '[ -n "$L_TAKE" ] && [ "$L_TAKE" -lt "$L_POINTS" ] && [ "$L_POINTS" -lt "$L_PICTURE" ] && [ "$L_PICTURE" -lt "$L_SETUP" ] && [ "$L_SETUP" -lt "$L_PRED" ]'
 check "SKILL.md: no worktree of an earlier kit version blocks a takeover before salvage any more (no «не начинал работу»)" \
     eval 'not grep -qF "не начинал работу" "$SKILL" && grep -qF "A worktree whose instance no comment names — of a kit version before this one, or one whose starter could not post its launch — stays as it is, its work salvaged and carried all the same" "$SKILL"'
+
+echo "# the starting session's writes go through the kit's starter, under the lock of claim (#54; review round 1, findings 2 and 3)"
+for want in "Every write of yours that decides who leads the task — the takeover, the cancellation, the record of the launch, a block — goes through the kit's \`starter\` command (below), under the lock of \`claim\`, against the thread as it is at that moment, never against an answer of \`owner\` you read before" \
+    '- an agent works (`working`) in a worktree whose instance a confirmation of `previous` names — that agent leads the task: `(cd -- "<M>" && "$Q" starter "<owner>" <N> cancel "<previous>" "<instance>")`, which checks that link again under the lock;' \
+    '- an agent works in a worktree whose instance another comment names — a launch whose agent has not taken the task over, or a confirmation of another agent than `previous`: by the thread it leads nothing' \
+    'Never return the task to `previous` for it: wait for its definite outcome — the adapter'"'"'s block with `T=500` — and run item 3 again from 1.' \
+    '4. Nobody leads, with `pending` true → `(cd -- "<M>" && "$Q" starter "<owner>" <N> takeover)`' \
+    'record the launch — `(cd -- "<M>" && "$Q" starter "<owner>" <N> launched "orca:<handle>" "<name>" "<instance>")`' \
+    '— the record the task agent waits for before it takes the task over (step 1b): an agent no record names takes nothing over.' \
+    'A block of the starting session is only `(cd -- "<M>" && "$Q" starter "<owner>" <N> block -)` with its comment on stdin' \
+    'it blocks only while you lead the task — exit 4: another session or the task agent leads it now, block nothing.'; do
+    check "SKILL.md step 1 says «$want»" grep -qF -- "$want" "$SKILL"
+done
+mapfile -t DIRECT < <(grep -nE 'gh issue comment <N> --repo <repo> --body "🤖 (Перехват подтверждён|Повторный захват ошибочный|Запустил агента задачи)|"\$Q" block <N> -\)` with its comment' "$SKILL" || true)
+check "SKILL.md: no direct comment of a takeover, a cancellation or a launch, no plain block of the starting session — all through starter${DIRECT[0]:+: ${DIRECT[0]}}" [ "${#DIRECT[@]}" = 0 ]
+
+echo "# the autopilot: a new attempt runs the setup again for the new base (#54; review round 1, finding 5)"
+for want in '`git -C "<W>" fetch -q origin && git -C "<W>" reset --hard origin/<base> && git -C "<W>" clean -ffdx`' \
+    'Then the setup again, before any work: `(cd -- "<M>" && "$Q" worktree-setup "<W>" "<S>/setup-<k>.log")`' \
+    'Never go on in a worktree whose setup did not end with exit 0 for this base.'; do
+    check "references/autopilot.md says «$want»" grep -qF -- "$want" "$KIT_ROOT/skill/agent-queue/references/autopilot.md"
+done
+check "references/autopilot.md no longer keeps the old setup for a new attempt" not grep -qF "the setup you ran in \`<W>\` (SKILL step 1b) stays" "$KIT_ROOT/skill/agent-queue/references/autopilot.md"
 
 echo "# the adapter: the task agent's worktree and its Orca instance (#54)"
 YOURS_BLOCK="$(adapter_block 'echo "INSTANCE=$i"')"
@@ -1918,7 +1956,7 @@ for want in '- **Approved picture.** A task whose thread has a section `## Ут�
     'Only for such a task: check that the artifact is there before any work (step 3) and again before the self-check (step 5) — adapter, «Approved picture» —, build what it shows and compare your result with it (step 5).' \
     'Never `update` that artifact: you work by the version the owner approved.' \
     "Never delete it either, merged or not: whether its link goes or stays the owner decides in Orca's artifacts panel — the final comment names its id (step 8)." \
-    'A task with an approved picture (Rules): first check that it is there — the block of the adapter, «Approved picture», with the id and link of the section.' \
+    'A task with an approved picture (Rules): first check that it is there — the block of the adapter, «Approved picture», with the id and link of the section; it runs in step 1b, item 3, before the setup of your worktree.' \
     'Exit 4 (`NOT AVAILABLE`: gone, another link or expired): block (step 9) with its line and, for a section «Утверждённая картина», «🤖 Утверждённой картины нет в Orca: <причина из строки>. Без неё задачу не веду: покажите картину заново и добавьте комментарием новый раздел «Утверждённая картина» (правило входа) или ответьте «без картины»» — without the picture nothing of the task is done;' \
     'for a section «Утверждённый макет», as before, «🤖 Утверждённого макета нет в Orca: <причина из строки>. Без него задачу не веду: покажите макет заново и добавьте комментарием новый раздел «Утверждённый макет» (правило входа) или ответьте «без макета»» — without the mock-up nothing of the task is done.' \
     'Exit 1: run it again; failing again, block (step 9) with the error.' \
@@ -1952,17 +1990,17 @@ for want in '1. **The setup of the task'"'"'s worktree**, before claiming anythi
     'Its worktrees stay — those of an earlier kit version too, where Orca may still run its setup: the task agent salvages their work and carries it over (step 1b).' \
     'Otherwise someone claimed the task after you, or a label holds it: start nothing' \
     'Orca makes the worktree `agent-issue-<N>` from `origin/<base>`, linked to the issue, runs no setup there (`--setup skip`) and starts the agent in it at once' \
-    '- Exit 0 `AGENT=orca:<handle>`, `W=<path>` and `INSTANCE=<instance>`: `gh issue comment <N> --repo <repo> --body "🤖 Запустил агента задачи orca:<handle> (<owner>): worktree \`<name>\` (Orca <instance>) от origin/<base>. Подготовку worktree он запускает сам, задачу дальше ведёт он."`' \
+    '«🤖 Запустил агента задачи orca:<handle> (<owner>): worktree `<name>` (Orca <instance>) от origin/<base>. Подготовку worktree он запускает сам, задачу дальше ведёт он.»' \
     'Exit 3 `LAUNCH UNKNOWN: <operationId>`: Orca'"'"'s answer was lost — the agent may run already. Run the block again after 15 seconds with `R="<operationId>"` at its start: the same command with `--retry-launch`, which gives the outcome of that launch and never starts a second agent.' \
     'Never start it anew without `R`.' \
     'never a fresh start, never a removal: Orca may have made the worktree and started the agent.' \
-    'A block of the starting session is only `(cd -- "<M>" && "$Q" block <N> -)` with its comment' \
+    'A block of the starting session is only `(cd -- "<M>" && "$Q" starter "<owner>" <N> block -)` with its comment' \
     '«сразу»: tell the user that the task agent orca:<handle> does the task in that worktree, and do nothing more of the task.'; do
     check "SKILL.md step 1 (the starting session) says «$want»" contains "$STEP1_PART" "$want"
 done
 check "SKILL.md step 1 no longer blocks on a worktree whose agent never started" \
     eval 'not contains "$STEP1_PART" "never started" && not contains "$STEP1_PART" "no comment of the thread names"'
-for want in 'Orca started you in the task'"'"'s worktree at once, without a setup: you run it yourself (item 3) before any work of the task.' \
+for want in 'Orca started you in the task'"'"'s worktree at once, without a setup: you run it yourself (item 3) — after you took the task over and checked its points and picture, before any work of the task.' \
     'Then it posts «🤖 Перехват подтверждён (<owner>): агент задачи, запустил <starter>; worktree `<name>` (Orca <instance>).»' \
     'моя worktree \`<name>\` (Orca <instance>) пустая — удаляю её."`' \
     'A predecessor'"'"'s worktree is removed (adapter, «Clean up») only when a comment of the thread names its Orca `instance` — the launch comment of a starting session or the confirmation of a task agent of this kit version: Orca made it without a setup of its own, so nothing of Orca runs there' \

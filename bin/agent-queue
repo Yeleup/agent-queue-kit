@@ -5,8 +5,9 @@
 # .agent-queue/config.json, sets PATH, checks the tools and runs the command. Commands and the config: README.md.
 #
 #   agent-queue <queue command> [args]   setup-labels, enqueue, enqueue-plan, list, has-work, claim, owner, confirm,
-#                                        worktree-setup, finish, salvage, block, release, merge-lock, review-check,
-#                                        test-result, self-check, merge, sync-main, after-merge-done, sync-open, autopilot
+#                                        starter, worktree-setup, finish, salvage, block, release, merge-lock,
+#                                        review-check, test-result, self-check, merge, sync-main, after-merge-done,
+#                                        sync-open, autopilot
 #                                        (lib/queue.sh)
 #   agent-queue enqueue --kit <title> [file|-] | list --kit
 #                                        the same in the kit's own queue, from any directory: the project of the
@@ -248,7 +249,8 @@ agent-queue — очередь агентов проекта (README.md кита
               enqueue-plan [--mvp <E> [--driver]] [--autopilot] <plan-file>   (план MVP в очередь, docs/autopilot.md)
               owner <issue> [wait] | salvage <issue> | block <issue> <file|-> | release <issue>
               confirm <owner> <issue> <starter> <worktree name> <instance>   (агент задачи берёт задачу у сессии запуска)
-              worktree-setup --check | <worktree> <log>        (подготовка worktree задачи — её запускает сам кит)
+              starter <owner> <issue> takeover|cancel|launched|block …   (записи сессии запуска под блокировкой claim)
+              worktree-setup --check | <worktree> <log>        (подготовка worktree задачи: worktree_setup конфига)
               finish <owner> <issue> <worktree> <comment-file>  (конец влитой задачи: worktree, очистка, итог)
               merge-lock acquire|release <owner> [wait] | review-check <file> <SHA> [issue]
               test-result <SHA> | self-check <issue> [<file>] | merge <owner> <issue> <SHA> <self-check> <pr-body>
@@ -278,7 +280,7 @@ EOF
 }
 
 case "$COMMAND" in
-    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | confirm | worktree-setup | finish | salvage \
+    setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | confirm | starter | worktree-setup | finish | salvage \
         | block | release | merge-lock | review-check | test-result | self-check | merge | sync-main | after-merge-done \
         | sync-open | autopilot)
         answer_help "$@"
