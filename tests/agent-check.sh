@@ -1236,15 +1236,17 @@ check "… the owner sees the refusal in the final comment by Orca's code and ex
 check "… the hook's output — the invented private marker — never reached GitHub; it stays in the private diagnostics file (data_rule)" \
     eval 'not grep -qF "PRIVATE-MARKER-4471" "$GH_STATE/issues.json" && not grep -qF "PRIVATE-MARKER-4471" "$GH_STATE/calls.log" && grep -qF "PRIVATE-MARKER-4471" "$DIAG15" && [ "$(stat -c %a "$DIAG15")" = 600 ]'
 # Review round 1 of ba46118, finding 5: the comment file is never a file finish writes — its diagnostics, its record.
+# The record of the refusal above set aside first: each of these is a fresh finish of #15, whose worktree is still
+# there — one that took such a file for the agent's text would post the hook's output.
+mkdir -p "$SA/old" && mv "$SA/finish-state.json" "$SA/old/"
 ln -s "$DIAG15" "$SA/final-link.md"
-for comment in "$DIAG15" "$SA/final-link.md" "$SA/finish-state.json"; do
+for comment in "$DIAG15" "$SA/final-link.md" "$SA/old/finish-state.json"; do
     CODE=0
     q finish "orca:$H15" 15 "$W15" "$comment" >/dev/null 2>"$T/err" || CODE=$?
-    check "the comment file is ${comment##*/} — a file finish writes (or a link to it): exit 4, nothing posted ($CODE: $(tail -n 1 "$T/err" | cut -c1-90))" \
-        eval '[ "$CODE" = 4 ] && [ "$(comment_count 15)" = "$((COUNT15 + 1))" ] && not grep -qF "PRIVATE-MARKER-4471" "$GH_STATE/issues.json"'
+    check "the comment file is ${comment##*/} — a file finish writes (or a link to it): exit 4, nothing removed or posted ($CODE, the hook's marker on GitHub $(grep -o PRIVATE-MARKER-4471 "$GH_STATE/issues.json" | grep -c .) times: $(tail -n 1 "$T/err" | cut -c1-90))" \
+        eval '[ "$CODE" = 4 ] && [ -d "$W15" ] && [ "$(comment_count 15)" = "$((COUNT15 + 1))" ] && not grep -qF "PRIVATE-MARKER-4471" "$GH_STATE/issues.json" && [ ! -e "$SA/finish-state.json" ]'
 done
 # A fresh finish of #15 again (its record of the refusal set aside): jq fails on Orca's answer after the removal.
-mkdir -p "$SA/old" && mv "$SA/finish-state.json" "$SA/old/"
 printf '%s' '"refused " + (.error.code' >"$ORCA_STATE/jq-fails"
 # shellcheck disable=SC2034 # read by the checks below (eval)
 CLEANUPS15="$(cleanups)"
