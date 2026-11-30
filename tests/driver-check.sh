@@ -2,43 +2,37 @@
 # Check of the driver of the autopilot of an MVP (docs/autopilot.md, «Драйвер»; lib/autopilot.sh) against a fake gh
 # that keeps the issues, pull requests, comments and labels of the repository in files: the lease of the MVP issue (a
 # second driver stops at once, the same owner renews it, a lease not renewed for its time is broken, release; no
-# GitHub call); `autopilot has-work` (1 and one read of GitHub without an MVP issue under the autopilot; 0 for a task
-# on splitting, an unfinished step, a due summary or the acceptance due; 1 for a blocked MVP issue, one without
-# agent:autopilot, one whose lease a running driver holds, and once the acceptance step ended; 2 when gh fails, never
-# «no work»); `autopilot state`; the step marks (posted once, an end without a start and a start without the autopilot
-# refused, a driver that lost the lease posts nothing); the split of a task — Fable's parts plan checked and saved once
-# (a malformed answer refused with nothing saved, a second answer never replaces the first), the parts enqueued with
-# «MVP: #E» and «Часть #N», the decision «🤖 Решение по #N: деление» in the log and in the task, the dependents waiting
-# for the parts (their other numbers and the rest of the body kept) before the original is closed with links to the
-# parts, its draft pull request closed unmerged with the branch kept, other issues unchanged; a driver resuming after a
-# crash at any of these steps creates no second set of parts and posts no comment twice, also over an empty comment, one
-# of blanks, one without a body and a single line before the decision an earlier kit posted; a part is never split
-# again; the limit total refuses the parts with exit 5 and nothing created, and `autopilot block` hands the MVP issue
-# (or a part) to the owner; a split the owner took back (agent:split removed, agent:blocked, closed) is exit 4 for
-# parts and divide — never «no plan», so a resumed driver ends the step without asking Fable —, also with a saved plan;
-# the autopilot switched off or #E or #N blocked while enqueue-plan waits for its lock (enqueue-plan --driver) or
-# between any two writes of divide (after the first part, the decision in the log, the first dependent, the comment on
-# the pull request, the closing comment): no later write, and once switched on again each item exactly once; a valid answer longer than one argument takes; a failure of
-# gh or git where a command read it inside an argument before (the last read of the task in divide, its second read in
-# parts, the git common dir of the lease) is an error, never «closed», «refused» or «free»; the daily summary (merged,
-# in progress, blocked with the question, Fable's decisions, what is left per stage, the limits), posted once a day,
-# not after the autopilot was switched off meanwhile; the command of the driver's automation; the acceptance — the
-# driver's worktree at a freshly fetched origin/<base> prepared by autopilot.app.setup (a fresh one each time, a failing
-# setup named, --remove; no GitHub call), `autopilot acceptance` (the running step, its outcome, the rounds of the cycle,
-# the stand and the criteria for review-app), a round of fixes (the answer checked and saved once, the tasks of the
-# same MVP with keys accept-<n>-<k> in the checklist, the round comment once; a resumed driver creates and posts nothing
-# twice, also after a failed comment), a second round, the stop after two (blocked, resume refused until a task is
-# added), the owner's remarks enqueued with --mvp and resume, a new cycle of rounds, ready (the stand and what the owner
-# may do, blocked, posted once) and accept (refused before the ready of the current tasks; agent:autopilot removed before
-# #E is closed, the comment once, a repeat after a failed close finishes, after success changes nothing); refusals —
-# malformed answers, the limit total, a blocked #E, a task open, no autopilot.app, the autopilot switched off between the
-# ready comment and the label, gh failing; a driver that crashed between the ready or stop comment and agent:blocked —
-# the resumed one runs the same command without a text: one comment, #E blocked, the step ended; not once a task was
-# added since; the stand of the ready comment with <main> in its commands — "$M", set by the block itself, which run
-# as published from another checkout of the clone starts and stops the stand in the main checkout, no local path
-# posted; accept — jq failing on the labels to remove is an error before any write; a task added in another clone or
-# reopened between its writes stops it (exit 4) before the comment or the close, #E stays open; it waits for an
-# enqueue-plan of this clone that holds the lock.
+# GitHub call); `autopilot has-work` (1 and one read of GitHub without an MVP issue under the autopilot; 0 for an
+# unfinished step, a due summary or the acceptance due; 1 for a blocked MVP issue, one without agent:autopilot, one
+# whose lease a running driver holds, and once the acceptance step ended; 2 when gh fails, never «no work»); `autopilot
+# state`; the step marks (posted once, an end without a start and a start without the autopilot refused, a driver that
+# lost the lease posts nothing; the steps are «сводка» and «приёмка <n>», the split step «деление #<N>» is no step any
+# more: exit 1); #55 — no split in the driver: no field split in the state, a task with the label agent:split is no
+# work, and the start mark of a split step a kit before #55 left without its end is no work, never in `unfinished`,
+# never ended, never in the way of the acceptance; `autopilot split`, `parts` and `divide` are no subcommands;
+# `autopilot block` hands the MVP issue or a task of it to the owner (agent:in-progress removed, the comment once);
+# `enqueue-plan --mvp --driver` (the tasks of a round of the acceptance) — the autopilot switched off or #E blocked
+# while it waits for its lock: exit 5, nothing created; between two of its writes (after a task, before the
+# checklist): no later write, what was created stays and is named, and once switched on again each task once;
+# without agent:autopilot exit 5, without --mvp exit 1, without --driver the tasks go in as before; the daily summary
+# (merged, in progress, blocked with the question, Fable's decisions, what is left per stage, the limits; no line «На
+# делении»), posted once a day, not after the autopilot was switched off meanwhile; the command of the driver's
+# automation; the acceptance — the driver's worktree at a freshly fetched origin/<base> prepared by
+# autopilot.app.setup (a fresh one each time, a failing setup named, --remove; no GitHub call), `autopilot acceptance`
+# (the running step, its outcome, the rounds of the cycle, the stand and the criteria for review-app), a round of fixes
+# (the answer checked and saved once, the tasks of the same MVP with keys accept-<n>-<k> in the checklist, the round
+# comment once; a resumed driver creates and posts nothing twice, also after a failed comment), a second round, the
+# stop after two (blocked, resume refused until a task is added), the owner's remarks enqueued with --mvp and resume, a
+# new cycle of rounds, ready (the stand and what the owner may do, blocked, posted once) and accept (refused before the
+# ready of the current tasks; agent:autopilot removed before #E is closed, the comment once, a repeat after a failed
+# close finishes, after success changes nothing); refusals — malformed answers, the limit total, a blocked #E, a task
+# open, no autopilot.app, the autopilot switched off between the ready comment and the label, gh failing; a driver that
+# crashed between the ready or stop comment and agent:blocked — the resumed one runs the same command without a text:
+# one comment, #E blocked, the step ended; not once a task was added since; the stand of the ready comment with <main>
+# in its commands — "$M", set by the block itself, which run as published from another checkout of the clone starts and
+# stops the stand in the main checkout, no local path posted; accept — jq failing on the labels to remove is an error
+# before any write; a task added in another clone or reopened between its writes stops it (exit 4) before the comment
+# or the close, #E stays open; it waits for an enqueue-plan of this clone that holds the lock.
 #
 #   bash tests/driver-check.sh
 set -euo pipefail
@@ -244,14 +238,14 @@ task_body() { # task_body <key> <stage> [<extra lines>]
 
 # world: the repository of the checks, every issue the owner's unless named otherwise.
 #   #41 the MVP issue (agent:mvp, agent:autopilot), created two days ago, no comment
-#   #42 auth, closed     #43 catalog, in progress     #44 orders, on splitting (agent:split), depends on #42
+#   #42 auth, closed     #43 catalog, in progress     #44 orders, queued, depends on #42
 #   #45 payment — depends on #44 and #43 (a list item)  #46 status — depends on #44, its link form
-#   #47 a queue issue outside the MVP that depends on #44 too (it waits for the parts as well)
+#   #47 a queue issue outside the MVP that depends on #44 too
 #   #48 the draft pull request of #44 (branch agent/issue-44)     #49 a stranger's issue that depends on #44
 world() {
     rm -f "$FAKE"/*
     rm -rf "$T/cache"
-    printf '%s\n' agent agent:in-progress agent:blocked agent:mvp agent:autopilot agent:split >"$FAKE/labels"
+    printf '%s\n' agent agent:in-progress agent:blocked agent:mvp agent:autopilot >"$FAKE/labels"
     jq -n --arg mvp "$MVP_BODY" --arg t42 "$(task_body auth 1)" --arg t43 "$(task_body catalog 1)" \
         --arg t44 "$(task_body orders 2 'Зависит от #42')" --arg t45 "$(task_body payment 2 '- [ ] **Зависит от:** #44, #43')" \
         --arg t46 "$(task_body status 2 'Зависит от https://github.com/acme/shop/issues/44')" \
@@ -261,13 +255,12 @@ world() {
         [issue(41; "MVP: Магазин"; $mvp; ["agent:mvp", "agent:autopilot"]),
          (issue(42; "Вход владельца"; $t42; ["agent"]) | .state = "CLOSED"),
          issue(43; "Каталог"; $t43; ["agent", "agent:in-progress"]),
-         issue(44; "Список заказов"; $t44; ["agent", "agent:split"]),
+         issue(44; "Список заказов"; $t44; ["agent"]),
          issue(45; "Оплата заказа"; $t45; ["agent"]),
          issue(46; "Статус заказа"; $t46; ["agent"]),
          issue(47; "Обычная задача"; "Зависит от #44\n\nТекст."; ["agent"]),
          (issue(48; "Список заказов (черновик)"; "Closes #44"; []) | .pr = true | .head = "agent/issue-44"),
          (issue(49; "Чужая"; "Зависит от #44"; ["agent"]) | .author.login = "stranger")]' >"$FAKE/issues.json"
-    add_comment 44 owner '🤖 Отдано на деление (метка `agent:split`): задачу разделит драйвер автопилота MVP #41.'
     : >"$FAKE/calls"
 }
 issue_json() { jq -c --argjson n "$1" '.[] | select(.number == $n)' "$FAKE/issues.json"; }
@@ -292,16 +285,6 @@ set_field() { # set_field <number> <jq assignment>
 writes() { grep -E '^(issue (create|edit|comment|close)|pr (comment|close)|label create)' "$FAKE/calls" || true; }
 # gh_calls: the calls of gh but the user's login (a --jq program may span lines of the log).
 gh_calls() { grep -E '^(api|issue|pr|label) ' "$FAKE/calls" | grep -cv '^api user ' || true; }
-
-# Fable's answer for the split of #44: two parts, the second after the first, both after auth (#42, closed).
-cat >"$T/answer.json" <<'EOF'
-{"reasoning": "Список и фильтры независимы: сначала таблица, потом фильтры по статусу.",
- "tasks": [
-   {"title": "Таблица заказов", "what": "Страница /admin/orders: таблица заказов, новые сверху.",
-    "acceptance": ["Тест: владелец видит заказы, новые сверху"], "depends_on": ["auth"], "stage": 2},
-   {"title": "Фильтры заказов", "what": "Фильтр таблицы заказов по статусу.",
-    "acceptance": ["Тест: фильтр по статусу оставляет только такие заказы"], "depends_on": [1], "stage": 2}]}
-EOF
 
 echo "# lease: a second driver stops at once, the same owner renews, a stale lease is broken"
 world
@@ -354,7 +337,7 @@ same 1 "$CODE" "… the same failure for autopilot state: exit 1"
 rm -f "$FAKE/fail"
 world
 run_aq autopilot has-work
-check "a task on splitting: work (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && contains "$ERR" "split"'
+check "#41 created two days ago without a summary: work, the summary (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && contains "$ERR" "summary"'
 printf '^api repos/acme/shop/issues/41/comments' >"$FAKE/fail"
 run_aq autopilot has-work
 same 2 "$CODE" "gh fails reading the comments of the MVP issue: exit 2"
@@ -386,14 +369,13 @@ touch -d '-91 minutes' "$COMMON/agent-autopilot-41.lock"
 run_aq autopilot has-work
 same 0 "$CODE" "a stale lease: work again (a crashed driver's step is finished)"
 rm -f "$COMMON/agent-autopilot-41.lock"
-set_labels 44 agent,agent:split,agent:blocked
+set_labels 44 agent,agent:split
 add_comment 41 owner '🤖 Сводка автопилота MVP #41 — вчера' "$(ago 2)"
 run_aq autopilot has-work
-same 1 "$CODE" "a task on splitting that is blocked too is the owner's: no work"
+same 1 "$CODE" "a task with the label agent:split (a split of a kit before #55): no work for the driver (#55)"
 world
-set_labels 44 agent
 run_aq autopilot has-work
-same 0 "$CODE" "no task on splitting, #41 created two days ago without a summary: the summary is due"
+same 0 "$CODE" "#41 created two days ago without a summary: the summary is due"
 add_comment 41 owner '🤖 Сводка автопилота MVP #41 — вчера' "$(ago 23)"
 run_aq autopilot has-work
 same 1 "$CODE" "the last summary 23 hours ago: no work"
@@ -401,12 +383,16 @@ add_comment 41 owner '🤖 Драйвер: начат шаг «сводка» (o
 run_aq autopilot has-work
 check "an unfinished step (a start without an end): work" eval '[ "$CODE" = 0 ] && contains "$ERR" "unfinished"'
 add_comment 41 owner '🤖 Драйвер: закончен шаг «сводка» (orca:term_a).'
-add_comment 41 stranger '🤖 Драйвер: начат шаг «деление #45» (orca:term_x).'
+add_comment 41 stranger '🤖 Драйвер: начат шаг «сводка» (orca:term_x).'
 run_aq autopilot has-work
 same 1 "$CODE" "the step ended; a stranger's mark does not count: no work"
+add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
+run_aq autopilot has-work
+same 1 "$CODE" "the start of a split step a kit before #55 left without its end: no work (#55)"
 for n in 43 44 45 46; do set_field "$n" '.state = "CLOSED"'; done
 run_aq autopilot has-work
-check "every task of the MVP closed: the acceptance is due (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && contains "$ERR" "acceptance"'
+check "every task of the MVP closed: the acceptance is due; the split step left before #55 is no unfinished step (exit $CODE, $ERR)" \
+    eval '[ "$CODE" = 0 ] && contains "$ERR" "(acceptance)"'
 add_comment 41 owner '🤖 Драйвер: начат шаг «приёмка 5» (orca:term_a).'
 add_comment 41 owner '🤖 Драйвер: закончен шаг «приёмка 5» (orca:term_a).'
 run_aq autopilot has-work
@@ -415,14 +401,18 @@ same 1 "$CODE" "the acceptance step of these five tasks ended: no work on every 
 echo "# state: what the driver needs, read only"
 world
 add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
+add_comment 41 owner '🤖 Драйвер: начат шаг «сводка» (orca:term_a).'
+set_labels 44 agent,agent:split
 printf 'orca:term_a\n' >"$COMMON/agent-autopilot-41.lock"
 touch -d '-10 minutes' "$COMMON/agent-autopilot-41.lock"
 : >"$FAKE/calls"
 run_aq autopilot state 41
 check "state: exit 0 (exit $CODE, $ERR)" [ "$CODE" = 0 ]
-same '{"autopilot":true,"blocked":false,"lease":{"owner":"orca:term_a","minutes":10,"fresh":true},"unfinished":[{"step":"деление #44","by":"orca:term_a","kind":"split","issue":44}],"split":[{"issue":44,"part_of":null}],"due":true,"tasks":{"count":5,"open":4,"not_queued":0,"all_closed":false},"acceptance":{"due":false,"step":"приёмка 5"},"work":["unfinished","split","summary"]}' \
-    "$(jq -c '{autopilot, blocked, lease, unfinished: [.unfinished[] | del(.at)], split, due: .summary.due, tasks, acceptance, work}' <<<"$OUT")" \
-    "state: the lease, the unfinished split, the task on splitting, the summary due, the tasks and the acceptance"
+same '{"autopilot":true,"blocked":false,"lease":{"owner":"orca:term_a","minutes":10,"fresh":true},"unfinished":[{"step":"сводка","by":"orca:term_a","kind":"summary"}],"due":true,"tasks":{"count":5,"open":4,"not_queued":0,"all_closed":false},"acceptance":{"due":false,"step":"приёмка 5"},"work":["unfinished","summary"]}' \
+    "$(jq -c '{autopilot, blocked, lease, unfinished: [.unfinished[] | del(.at)], due: .summary.due, tasks, acceptance, work}' <<<"$OUT")" \
+    "state: the lease, the unfinished summary — not the split step left before #55 —, the summary due, the tasks and the acceptance"
+same '["mvp","title","autopilot","reason","blocked","lease","unfinished","summary","tasks","acceptance","work"]' "$(jq -c keys_unsorted <<<"$OUT")" \
+    "state: its fields, no split (#55: a task with agent:split is no work of the driver)"
 check "state changes nothing" [ -z "$(writes)" ]
 run_aq autopilot state
 same "1 41" "$(jq -r '"\(length) \(.[0].mvp)"' <<<"$OUT")" "state without an issue: the MVP issues under the autopilot"
@@ -432,27 +422,32 @@ same 'false [] the MVP issue #41 has no label agent:autopilot: the autopilot is 
     "$(jq -r '"\(.autopilot) \(.work) \(.reason)"' <<<"$OUT")" "state without agent:autopilot: no work, the reason"
 rm -f "$COMMON/agent-autopilot-41.lock"
 
-echo "# step marks: once each, only with the lease and under the autopilot"
+echo "# step marks: once each, only with the lease and under the autopilot; the split step is no step any more"
 world
 : >"$FAKE/calls"
-run_aq autopilot step start orca:term_a 41 'деление #44'
-same '0 {"mvp":41,"step":"деление #44","mark":"start","posted":true}' "$CODE $OUT" "start: posted"
-same '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).' "$(last_comment 41)" "start: the mark in #41"
+run_aq autopilot step start orca:term_a 41 'сводка'
+same '0 {"mvp":41,"step":"сводка","mark":"start","posted":true}' "$CODE $OUT" "start: posted"
+same '🤖 Драйвер: начат шаг «сводка» (orca:term_a).' "$(last_comment 41)" "start: the mark in #41"
 check "start took the lease" eval '[ "$(cat "$COMMON/agent-autopilot-41.lock")" = orca:term_a ]'
-run_aq autopilot step start orca:term_a 41 'деление #44'
+run_aq autopilot step start orca:term_a 41 'сводка'
 same '0 false 1' "$CODE $(jq -r .posted <<<"$OUT") $(comments_of 41)" "start again (a resumed driver): not posted twice"
-run_aq autopilot step start orca:term_b 41 'деление #44'
+run_aq autopilot step start orca:term_b 41 'сводка'
 same '2 1' "$CODE $(comments_of 41)" "another driver while the lease is fresh: exit 2, nothing posted"
-printf 'Части: #50, #51.\n' >"$T/end.md"
-run_aq autopilot step end orca:term_a 41 'деление #44' "$T/end.md"
+printf 'Сводка написана.\n' >"$T/end.md"
+run_aq autopilot step end orca:term_a 41 'сводка' "$T/end.md"
 same '0 true' "$CODE $(jq -r .posted <<<"$OUT")" "end: posted"
-same $'🤖 Драйвер: закончен шаг «деление #44» (orca:term_a).\n\nЧасти: #50, #51.' "$(last_comment 41)" "end: the mark with its text"
-run_aq autopilot step end orca:term_a 41 'деление #44' "$T/end.md"
+same $'🤖 Драйвер: закончен шаг «сводка» (orca:term_a).\n\nСводка написана.' "$(last_comment 41)" "end: the mark with its text"
+run_aq autopilot step end orca:term_a 41 'сводка' "$T/end.md"
 same '0 false 2' "$CODE $(jq -r .posted <<<"$OUT") $(comments_of 41)" "end again: not posted twice"
-run_aq autopilot step end orca:term_a 41 'сводка'
+run_aq autopilot step end orca:term_a 41 'приёмка 5'
 same '4 2' "$CODE $(comments_of 41)" "end of a step never started: exit 4, nothing posted"
 run_aq autopilot step start orca:term_a 41 'перекур'
 same 1 "$CODE" "an unknown step: exit 1"
+for action in start end; do
+    run_aq autopilot step "$action" orca:term_a 41 'деление #44'
+    check "step $action of the split step «деление #44» (no step since #55): exit 1, nothing posted (exit $CODE)" \
+        eval '[ "$CODE" = 1 ] && [ "$(comments_of 41)" = 2 ] && contains "$ERR" "«сводка» or «приёмка <n>» expected"'
+done
 set_labels 41 agent:mvp
 run_aq autopilot step start orca:term_a 41 'сводка'
 same '4 2' "$CODE $(comments_of 41)" "start without agent:autopilot: exit 4, nothing posted"
@@ -462,398 +457,122 @@ run_aq autopilot step start orca:term_a 41 'сводка'
 same '1 2' "$CODE $(comments_of 41)" "gh fails posting: exit 1"
 rm -f "$FAKE/fail" "$COMMON/agent-autopilot-41.lock"
 
-echo "# parts: Fable's answer checked and saved once"
-world
-PLAN="$T/cache/autopilot/split-44.json"
-run_aq autopilot parts 44 "$T/answer.json"
-check "parts: exit 0, saved (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && [ "$(jq -r .saved <<<"$OUT")" = true ] && [ -f "$PLAN" ]'
-same '["split-44-1","split-44-2"]' "$(jq -c .keys <<<"$OUT")" "parts: the keys split-<N>-<k>"
-same '44 41 44 ["auth"] ["split-44-1"]' "$(jq -c '[.plan.part_of, .mvp, .issue, .plan.tasks[0].depends_on, .plan.tasks[1].depends_on] | map(tojson) | join(" ")' -r "$PLAN")" \
-    "parts: part_of, the MVP, a dependency by key and one on another part by number"
-check "parts: the material line names the branch of #44 as material, not as a base" \
-    eval 'contains "$(jq -r ".plan.tasks[0].what" "$PLAN")" "только материал, не основа: ветка \`agent/issue-44\`"'
-check "parts writes nothing to GitHub" [ -z "$(writes)" ]
-jq '.tasks[0].title = "Другое деление"' "$T/answer.json" >"$T/other.json"
-run_aq autopilot parts 44 "$T/other.json"
-same '0 false Таблица заказов' "$CODE $(jq -r .saved <<<"$OUT") $(jq -r '.plan.tasks[0].title' "$PLAN")" "a second answer never replaces the saved plan"
-world
-for bad in '{"reasoning": "x", "tasks": [{"title": "Одна", "what": "w", "acceptance": ["a"], "stage": 2}]}' \
-    '{"reasoning": "x", "tasks": [{"key": "a", "title": "t", "what": "w", "acceptance": ["a"], "stage": 2}, {"title": "t", "what": "w", "acceptance": ["a"], "stage": 2}]}' \
-    '{"reasoning": "x", "tasks": [{"title": "t", "what": "Зависит от #42", "acceptance": ["a"], "stage": 2}, {"title": "t", "what": "w", "acceptance": ["a"], "stage": 2}]}' \
-    '{"reasoning": "x", "tasks": [{"title": "t", "what": "w", "acceptance": ["a"], "depends_on": ["payment"], "stage": 2}, {"title": "t", "what": "w", "acceptance": ["a"], "stage": 2}]}' \
-    '{"reasoning": "x", "tasks": [{"title": "t", "what": "w", "acceptance": ["a"], "depends_on": [2], "stage": 2}, {"title": "t", "what": "w", "acceptance": ["a"], "depends_on": [1], "stage": 2}]}' \
-    'not json'; do
-    printf '%s\n' "$bad" >"$T/bad.json"
-    run_aq autopilot parts 44 "$T/bad.json"
-    check "a malformed answer is refused: exit 5, nothing saved, the reason named ($(head -c 60 <<<"$bad")…; $(grep -m1 REFUSED <<<"$ERR" || true))" \
-        eval '[ "$CODE" = 5 ] && [ ! -e "$PLAN" ] && contains "$ERR" "REFUSED"'
-done
-run_aq autopilot parts 43 "$T/answer.json"
-check "parts for a task not on splitting: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$T/cache/autopilot/split-43.json" ]'
-set_field 44 '.body |= sub("MVP: #41\n"; "MVP: #41\nЧасть #40\n")'
-run_aq autopilot parts 44 "$T/answer.json"
-check "parts for a part of a split task: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ] && contains "$ERR" "never split again"'
-world
-set_labels 41 agent:mvp
-run_aq autopilot parts 44 "$T/answer.json"
-check "parts without agent:autopilot: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ]'
-world
-set_labels 41 agent:mvp,agent:autopilot,agent:blocked
-run_aq autopilot parts 44 "$T/answer.json"
-check "parts while the MVP issue is blocked: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ] && contains "$ERR" "waits for the owner"'
-world
-set_labels 44 agent,agent:split,agent:blocked
-run_aq autopilot parts 44 "$T/answer.json"
-check "parts for a task on splitting that the owner blocked: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ] && contains "$ERR" "owner decides"'
-world
-# The second read of #44 — parts reads it again for part_of — fails.
-cat >"$FAKE/before" <<'EOF'
-if [ "$*" = "api repos/acme/shop/issues/44" ]; then
-    seen=$(($(cat "$FAKE/seen" 2>/dev/null || echo 0) + 1))
-    echo "$seen" >"$FAKE/seen"
-    if [ "$seen" -ge 2 ]; then
-        echo "HTTP 502: Bad Gateway (fake)" >&2
-        exit 1
-    fi
-fi
-EOF
-run_aq autopilot parts 44 "$T/answer.json"
-check "gh fails reading #44 again: exit 1, an error and not a refused answer, nothing saved (exit $CODE)" \
-    eval '[ "$CODE" = 1 ] && [ ! -e "$PLAN" ] && not contains "$ERR" "REFUSED"'
-rm -f "$FAKE/before"
-
-echo "# divide: the parts, the decision, the dependents, the pull request, the original closed — in this order"
-world
-run_aq autopilot divide 44
-check "divide without a saved plan: exit 3, nothing written (exit $CODE)" eval '[ "$CODE" = 3 ] && [ -z "$(writes)" ]'
-run_aq autopilot parts 44 "$T/answer.json"
-before_49="$(body_of 49)" before_43="$(issue_json 43)"
-: >"$FAKE/calls"
-run_aq autopilot divide 44
-check "divide: exit 0 (exit $CODE, $ERR)" [ "$CODE" = 0 ]
-same '{"split-44-1":50,"split-44-2":51}' "$(jq -c .parts <<<"$OUT")" "divide: two parts created, #50 and #51"
-check "each part: the marker, «MVP: #41» and «Часть #44» right after it" \
-    eval '[ "$(body_of 50 | head -n 3)" = "$(printf "<!-- agent-queue:mvp-task mvp=41 key=split-44-1 stage=2 -->\nMVP: #41\nЧасть #44")" ] && [ "$(body_of 51 | sed -n 3p)" = "Часть #44" ]'
-same 'Зависит от #42|Зависит от #50' "$(body_of 50 | grep '^Зависит' || true)|$(body_of 51 | grep '^Зависит' || true)" "the parts' dependencies: auth's #42, the first part"
-same agent "$(labels_of 50)" "a part is a queue task"
-check "the checklist of #41 lists the parts in stage 2" \
-    eval 'contains "$(body_of 41)" "- [ ] #50 Таблица заказов <!-- agent-queue:item key=split-44-1 -->" && contains "$(body_of 41)" "- [ ] #51 Фильтры заказов <!-- agent-queue:item key=split-44-2 -->"'
-same '🤖 Решение по #44: деление' "$(jq -r '.[] | select(.number == 41) | .comments[-1].body' "$FAKE/issues.json" | head -n 1)" "the decision in the log of #41"
-check "… names the parts and Fable's reasoning" \
-    eval 'contains "$(last_comment 41)" "#50 «Таблица заказов», #51 «Фильтры заказов»" && contains "$(last_comment 41)" "**Обоснование:** Список и фильтры независимы"'
-check "the decision is in #44 too" eval '[ "$(jq -r ".[] | select(.number == 44) | [.comments[].body | select(startswith(\"🤖 Решение по #44: деление\"))] | length" "$FAKE/issues.json")" = 1 ]'
-same '- [ ] **Зависит от:** #50, #51, #43' "$(body_of 45 | grep 'Зависит')" "a dependent: #44 replaced by the parts, its other number and its list form kept"
-same 'Зависит от #50, #51' "$(body_of 46 | grep 'Зависит')" "a dependent through a link: the parts"
-same "$(task_body payment 2 '- [ ] **Зависит от:** #50, #51, #43')" "$(body_of 45)" "the rest of the dependent's body (the marker line) unchanged"
-same $'Зависит от #50, #51\n\nТекст.' "$(body_of 47)" "a queue issue outside the MVP that depended on #44 waits for the parts too"
-same "$before_49" "$(body_of 49)" "a stranger's issue is left alone"
-same "$before_43" "$(issue_json 43)" "an issue not depending on #44 unchanged"
-same "CLOSED" "$(state_of 48)" "the draft pull request closed"
-check "… with a comment naming the parts and the branch kept" \
-    eval 'contains "$(last_comment 48)" "PR закрыт без мержа" && contains "$(last_comment 48)" "#50, #51" && contains "$(last_comment 48)" "agent/issue-44"'
-check "… not merged, the branch not deleted (no merge or delete call)" not grep -qE 'pr merge|--delete-branch|git push' "$FAKE/calls"
-same "CLOSED not planned" "$(state_of 44) $(jq -r '.[] | select(.number == 44) | .stateReason' "$FAKE/issues.json")" "#44 closed as not planned"
-check "#44's last comment links the parts" eval 'contains "$(last_comment 44)" "🤖 Задача разделена драйвером автопилота MVP #41 на части: #50 «Таблица заказов», #51 «Фильтры заказов»"'
-order="$(grep -oE '^(issue (create|close)|issue edit [0-9]+ -R acme/shop --body-file|issue comment 4[14]|pr (comment|close))' "$FAKE/calls" \
-    | sed -E 's/^issue edit ([0-9]+).*/edit \1/' | uniq | paste -sd, -)"
-same "issue create,edit 41,issue comment 41,issue comment 44,edit 45,edit 46,edit 47,pr comment,pr close,issue comment 44,issue close" "$order" \
-    "the order: the parts and the checklist, the decision, the dependents, the pull request, the original closed last"
-check "the dependents were rewritten before the original was closed" \
-    eval '[ "$(grep -n "^issue edit 47" "$FAKE/calls" | cut -d: -f1)" -lt "$(grep -n "^issue close 44" "$FAKE/calls" | cut -d: -f1)" ]'
-same '[45,46,47] [48]' "$(jq -c .dependents <<<"$OUT") $(jq -c .prs <<<"$OUT")" "divide: the dependents and the pull request it changed"
-# shellcheck disable=SC2034 # read by the eval in check
-snapshot="$(cat "$FAKE/issues.json")"
-: >"$FAKE/calls"
-run_aq autopilot divide 44
-same "0 {\"split-44-1\":50,\"split-44-2\":51} []" "$CODE $(jq -c .parts <<<"$OUT") $(jq -c .dependents <<<"$OUT")" "divide again: the same parts"
-check "divide again changes nothing (no issue, comment, edit or close)" eval '[ -z "$(writes)" ] && [ "$snapshot" = "$(cat "$FAKE/issues.json")" ]'
-
-echo "# a driver resuming after a crash at any step creates nothing twice"
-for crash in '^issue create .*Фильтры' '^issue edit 41 ' '^issue comment 44' '^issue edit 46' '^pr comment 48' '^pr close 48' '^issue comment 44 .*' '^issue close 44'; do
-    world
-    bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-    case "$crash" in '^issue comment 44 .*') crash_after=1 ;; *) crash_after=0 ;; esac
-    printf '%s' "$crash" >"$FAKE/fail"
-    if [ "$crash_after" = 1 ]; then
-        # The decision reached #44; the driver dies before the close comment.
-        printf '^issue close 44' >"$FAKE/fail"
-    fi
-    run_aq autopilot divide 44
-    first="$CODE"
-    rm -f "$FAKE/fail"
-    run_aq autopilot divide 44
-    check "crash at «$crash» (exit $first), then a resumed divide: exit 0, two parts, each comment once, #44 closed" \
-        eval '[ "$first" = 1 ] && [ "$CODE" = 0 ] && [ "$(count_issues)" = 11 ] && [ "$(jq "[.[] | select(.body | test(\"Часть #44\"))] | length" "$FAKE/issues.json")" = 2 ] &&
-            [ "$(jq -r ".[] | select(.number == 41) | [.comments[].body | select(startswith(\"🤖 Решение по #44\"))] | length" "$FAKE/issues.json")" = 1 ] &&
-            [ "$(jq -r ".[] | select(.number == 44) | [.comments[].body | select(startswith(\"🤖 Решение по #44\") or startswith(\"🤖 Задача разделена\"))] | length" "$FAKE/issues.json")" = 2 ] &&
-            [ "$(comments_of 48)" = 1 ] && [ "$(state_of 44)" = CLOSED ] && [ "$(state_of 48)" = CLOSED ] &&
-            [ "$(body_of 46 | grep Зависит)" = "Зависит от #50, #51" ]'
-done
-
-echo "# divide over comments that are no decision: an empty one, blanks only, one without a body, a single line"
-# ODD_COMMENTS: the four, as the owner's comments a jq program gets; GitHub's REST schema allows a comment without a body.
-ODD_COMMENTS='[{author: {login: "owner"}, body: "", createdAt: "2026-01-01T00:00:00Z"},
-    {author: {login: "owner"}, body: " \r\n\t\r\n", createdAt: "2026-01-01T00:00:00Z"},
-    {author: {login: "owner"}, createdAt: "2026-01-01T00:00:00Z"},
-    {author: {login: "owner"}, body: "Одна строка.", createdAt: "2026-01-01T00:00:00Z"}]'
-decisions_in() { jq -r --argjson n "$1" '.[] | select(.number == $n) | [.comments[] | (.body // "") | select(startswith("🤖 Решение по #44: деление"))] | length' "$FAKE/issues.json"; }
-world
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-set_field 41 ".comments += $ODD_COMMENTS"
-set_field 44 ".comments += $ODD_COMMENTS"
-run_aq autopilot divide 44
-same '0 {"posted":[41,44],"present":[]} 1 1 CLOSED 11' \
-    "$CODE $(jq -c .decision <<<"$OUT") $(decisions_in 41) $(decisions_in 44) $(state_of 44) $(count_issues)" \
-    "divide over those comments in #41 and #44: exit 0, the decision once in each, #44 closed"
-world
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-printf '^issue comment 44' >"$FAKE/fail"
-run_aq autopilot divide 44
-first="$CODE"
-rm -f "$FAKE/fail"
-# The decision reached the log before the driver died; as an earlier kit wrote it — a version of Fable in its last line —
-# and after those comments.
-set_field 41 ".comments |= (.[:-1] + $ODD_COMMENTS + [.[-1] | .body |= sub(\"Решил Claude Fable \\\\(effort max\\\\)\"; \"Решил Claude Fable 5.1 (effort max)\")])"
-check "the log holds the earlier kit's decision after the four comments" \
-    eval 'last_comment 41 | grep -qxF "Решил Claude Fable 5.1 (effort max). Журнал решений — задача «MVP» #41." && [ "$(decisions_in 41)" = 1 ]'
-run_aq autopilot divide 44
-same '1 0 {"posted":[44],"present":[41]} 1 1 CLOSED 11' \
-    "$first $CODE $(jq -c .decision <<<"$OUT") $(decisions_in 41) $(decisions_in 44) $(state_of 44) $(count_issues)" \
-    "… the resumed divide finds it: not posted into the log twice, the decision in #44, #44 closed, two parts only"
-same "Решил Claude Fable (effort max). Журнал решений — задача «MVP» #41." \
-    "$(jq -r '.[] | select(.number == 44) | [.comments[] | (.body // "") | select(startswith("🤖 Решение по #44: деление"))][0]' "$FAKE/issues.json" | tail -n 1)" \
-    "… #44 gets the decision without a version of Fable"
-
-echo "# a part is never split again; the limit total stops the MVP"
-world
-set_field 44 '.body |= sub("MVP: #41\n"; "MVP: #41\nЧасть #40\n")'
-mkdir -p "$T/cache/autopilot"
-bash "$AQ" autopilot parts 43 "$T/answer.json" >/dev/null 2>&1 || true
-printf '{"issue": 44, "mvp": 41, "title": "t", "reasoning": "r", "salvage": null, "plan": {"part_of": 44, "tasks": []}}\n' >"$PLAN"
-: >"$FAKE/calls"
-run_aq autopilot divide 44
-check "divide of a part: exit 4, nothing written" eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ] && contains "$ERR" "never split again"'
-printf 'Часть разделённой задачи #40 снова не дошла до мержа: ревью не сошлось.\n' >"$T/block.md"
-run_aq autopilot block 44 "$T/block.md"
-same '0 {"issue":44,"comment":"posted"} agent,agent:blocked' "$CODE $OUT $(labels_of 44)" "block of a part: agent:blocked, agent:split removed"
-run_aq autopilot block 44 "$T/block.md"
-same '0 {"issue":44,"comment":"present"} 2' "$CODE $OUT $(comments_of 44)" "block again: the comment once (the hand-over and the block)"
-world
-set_field 41 '.body |= sub("`total`: 9"; "`total`: 6")'
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-: >"$FAKE/calls"
-run_aq autopilot divide 44
-check "divide over the limit total (5 tasks + 2 parts > 6): exit 5, nothing created or posted (exit $CODE)" \
-    eval '[ "$CODE" = 5 ] && [ -z "$(writes)" ] && contains "$ERR" "its limit total is 6" && [ "$(count_issues)" = 9 ]'
-printf '🤖 Автопилот остановлен: деление #44 упёрлось в предел `total`. Поднимите `total` и снимите метку `agent:blocked`.\n' >"$T/stop.md"
-run_aq autopilot block 41 "$T/stop.md"
-same '0 agent:autopilot,agent:blocked,agent:mvp agent,agent:split' "$CODE $(labels_of 41) $(labels_of 44)" \
-    "the driver blocks the MVP issue; the task stays on splitting for later"
-run_aq autopilot has-work
-same 1 "$CODE" "a blocked MVP issue: no work until the owner removes the label"
-set_field 41 '.body |= sub("`total`: 6"; "`total`: 7")'
-set_labels 41 agent:mvp,agent:autopilot
-run_aq autopilot divide 44
-same "0 {\"split-44-1\":50,\"split-44-2\":51}" "$CODE $(jq -c .parts <<<"$OUT")" "total raised by the owner: the same saved plan is divided"
-world
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-set_field 41 '.body |= sub("<!-- /agent-queue:checklist -->\n"; "")'
-run_aq autopilot divide 44
-check "divide into an MVP issue with a broken checklist: exit 5, nothing created (exit $CODE)" eval '[ "$CODE" = 5 ] && [ "$(count_issues)" = 9 ]'
-world
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-set_labels 41 agent:mvp
-: >"$FAKE/calls"
-run_aq autopilot divide 44
-check "divide without agent:autopilot: exit 4, nothing written" eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ]'
-run_aq autopilot block 49 "$T/stop.md"
-same 4 "$CODE" "block of an issue that is neither an MVP issue nor its task: exit 4"
-
-echo "# a split taken back before its end mark: the next driver ends the step, never asks Fable again"
-# The driver blocked #44 (autopilot block: agent:blocked instead of agent:split) after Fable failed, and died before
-# its end mark; no parts plan is saved.
+echo "# a split step a kit before #55 left without its end mark: no work, never unfinished, never ended (#55)"
+# The driver of an earlier kit started «деление #44» and died, or the owner took the split back before its end mark; the
+# task may still carry agent:split (bin/activate refuses that while it is open, but the driver must not care either).
 world
 add_comment 41 owner '🤖 Сводка автопилота MVP #41 — вчера' "$(ago 2)"
 add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
-set_labels 44 agent,agent:blocked
-run_aq autopilot has-work
-check "the unfinished step is work (exit $CODE)" eval '[ "$CODE" = 0 ] && contains "$ERR" "unfinished"'
-: >"$FAKE/calls"
-run_aq autopilot divide 44
-check "divide: exit 4, the split taken back — not 3 «no plan» (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "agent:split"'
-run_aq autopilot parts 44 "$T/answer.json"
-check "parts: exit 4, nothing saved" eval '[ "$CODE" = 4 ] && [ ! -e "$PLAN" ]'
-check "… nothing written" [ -z "$(writes)" ]
-run_aq autopilot state 41
-same 'true false []' "$(jq -c -r '"\(.autopilot) \(.blocked) \(.split)"' <<<"$OUT")" "the state: under the autopilot, not blocked, #44 not on splitting — the step is cancelled"
-printf 'Отменено: задача у владельца.\n' >"$T/end.md"
-run_aq autopilot step end orca:term_b 41 'деление #44' "$T/end.md"
-same '0 true' "$CODE $(jq -r .posted <<<"$OUT")" "the next driver ends the cancelled step"
-run_aq autopilot has-work
-same 1 "$CODE" "… and the step is no work any more"
-rm -f "$COMMON/agent-autopilot-41.lock"
-world
-set_labels 44 agent
-run_aq autopilot divide 44
-same 4 "$CODE" "the owner took the task back (agent:split removed): divide exit 4, not 3"
-world
-set_field 44 '.state = "CLOSED"'
-bash "$AQ" autopilot parts 43 "$T/answer.json" >/dev/null 2>&1 || true
-run_aq autopilot divide 44
-check "a task the owner closed, not the split: divide exit 4 (exit $CODE)" eval '[ "$CODE" = 4 ] && contains "$ERR" "not by a split"'
-
-echo "# the owner blocks a task on splitting after its parts plan was saved: nothing is split"
-world
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
-set_labels 44 agent,agent:split,agent:blocked
-before_45="$(body_of 45)"
-: >"$FAKE/calls"
-run_aq autopilot divide 44
-check "divide of a task with agent:split and agent:blocked: exit 4, nothing written (exit $CODE)" \
-    eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ] && [ "$(count_issues)" = 9 ] && contains "$ERR" "owner decides"'
-same "OPEN $before_45" "$(state_of 44) $(body_of 45)" "… #44 open, its dependents unchanged"
 set_labels 44 agent,agent:split
-run_aq autopilot divide 44
-same "0 CLOSED" "$CODE $(state_of 44)" "the owner removes agent:blocked: the same saved plan is divided"
+: >"$FAKE/calls"
+run_aq autopilot has-work
+check "has-work: the start mark without its end is no work (exit $CODE, $(tail -n 1 <<<"$ERR"))" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR" "nothing for the driver"'
+run_aq autopilot state 41
+same '[] [] false' "$(jq -c '.unfinished, .work, has("split")' <<<"$OUT" | paste -sd ' ')" "state: no unfinished step, no work, no field split"
+for action in start end; do
+    run_aq autopilot step "$action" orca:term_b 41 'деление #44'
+    check "the next driver neither starts nor ends it: step $action exit 1, nothing posted (exit $CODE)" \
+        eval '[ "$CODE" = 1 ] && [ "$(comments_of 41)" = 2 ]'
+done
+check "… nothing written" [ -z "$(writes)" ]
+for n in 43 44 45 46; do set_field "$n" '.state = "CLOSED"'; done
+run_aq autopilot state 41
+same '[] ["acceptance"] приёмка 5' "$(jq -c -r '"\(.unfinished) \(.work) \(.acceptance.step)"' <<<"$OUT")" \
+    "every task closed: the acceptance is the work, the split step stays out of the way"
+rm -f "$COMMON/agent-autopilot-41.lock"
 
-echo "# the autopilot switched off while enqueue-plan waits for its lock: no part is created"
-for change in 'set_labels 41 agent:mvp' 'set_labels 41 agent:mvp,agent:autopilot,agent:blocked' 'set_labels 44 agent,agent:split,agent:blocked'; do
+echo "# block: an MVP issue or a task of an MVP to the owner, agent:in-progress removed, the comment once"
+world
+printf 'Тесты каталога не проходят третий раз подряд: решает владелец.\n' >"$T/block.md"
+: >"$FAKE/calls"
+run_aq autopilot block 43 "$T/block.md"
+same '0 {"issue":43,"comment":"posted"} agent,agent:blocked' "$CODE $OUT $(labels_of 43)" "block of a task in progress: agent:blocked, agent:in-progress removed"
+run_aq autopilot block 43 "$T/block.md"
+same '0 {"issue":43,"comment":"present"} 1' "$CODE $OUT $(comments_of 43)" "block again: the comment once"
+printf '🤖 Автопилот остановлен: приёмка MVP не прошла, а её задачи не поставлены. Поднимите `total` и снимите метку `agent:blocked`.\n' >"$T/stop.md"
+run_aq autopilot block 41 "$T/stop.md"
+same '0 agent:autopilot,agent:blocked,agent:mvp' "$CODE $(labels_of 41)" "the driver blocks the MVP issue"
+run_aq autopilot has-work
+same 1 "$CODE" "a blocked MVP issue: no work until the owner removes the label"
+run_aq autopilot block 49 "$T/stop.md"
+same 4 "$CODE" "block of an issue that is neither an MVP issue nor its task: exit 4"
+check "… the stranger's issue unchanged" eval '[ "$(labels_of 49)" = agent ] && [ "$(comments_of 49)" = 0 ]'
+
+# The tasks of a round of the acceptance, as `autopilot acceptance … fixes` enqueues them (enqueue-plan --mvp --driver).
+printf '%s\n' '{"tasks": [{"key": "accept-5-1", "title": "t1", "what": "w", "acceptance": ["Тест: a"], "stage": 2},
+    {"key": "accept-5-2", "title": "t2", "what": "w", "acceptance": ["Тест: b"], "stage": 2}]}' >"$T/round.json"
+
+echo "# the autopilot switched off or #E blocked while enqueue-plan --driver waits for its lock: nothing is created"
+for change in 'set_labels 41 agent:mvp' 'set_labels 41 agent:mvp,agent:autopilot,agent:blocked'; do
     world
-    bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
     : >"$FAKE/calls"
     : >"$T/hold"
     flock "$COMMON/agent-enqueue-plan.lock" bash -c 'while [ -e "$0" ]; do sleep 0.1; done' "$T/hold" &
     holder=$!
     for _ in $(seq 100); do flock -n "$COMMON/agent-enqueue-plan.lock" true || break; sleep 0.1; done
-    bash "$AQ" autopilot divide 44 >"$T/out" 2>"$T/err" &
-    divider=$!
-    # The enqueue-plan of divide has started (its own login) and waits for the lock.
-    for _ in $(seq 300); do [ "$(grep -c '^api user' "$FAKE/calls")" -lt 2 ] || break; sleep 0.1; done
+    bash "$AQ" enqueue-plan --mvp 41 --driver "$T/round.json" >"$T/out" 2>"$T/err" &
+    enqueuer=$!
+    # The command has started (its login) and waits for the lock.
+    for _ in $(seq 300); do [ "$(grep -c '^api user' "$FAKE/calls")" -lt 1 ] || break; sleep 0.1; done
     sleep 0.5
     eval "$change"
     rm -f "$T/hold"
     wait "$holder"
     code=0
-    wait "$divider" || code=$?
-    check "«$change» while enqueue-plan waits: divide exit 4, no part created, nothing written (exit $code; $(grep -m1 REFUSED "$T/err" || true))" \
-        eval '[ "$code" = 4 ] && [ "$(count_issues)" = 9 ] && [ -z "$(writes)" ] && grep -q "enqueues nothing now" "$T/err"'
+    wait "$enqueuer" || code=$?
+    check "«$change» while enqueue-plan --driver waits: exit 5, no task created, nothing written (exit $code; $(grep -m1 REFUSED "$T/err" || true))" \
+        eval '[ "$code" = 5 ] && [ "$(count_issues)" = 9 ] && [ -z "$(writes)" ] && grep -q "enqueues nothing now" "$T/err"'
 done
 world
-printf '{"part_of": 44, "tasks": [{"key": "split-44-1", "title": "t", "what": "w", "acceptance": ["Тест: a"], "stage": 2}]}\n' >"$T/parts.json"
 set_labels 41 agent:mvp
-run_aq enqueue-plan --mvp 41 --driver "$T/parts.json"
+run_aq enqueue-plan --mvp 41 --driver "$T/round.json"
 same "5 9" "$CODE $(count_issues)" "enqueue-plan --driver without agent:autopilot on #41: exit 5, nothing created"
-run_aq enqueue-plan --driver "$T/parts.json"
+run_aq enqueue-plan --driver "$T/round.json"
 same "1 9" "$CODE $(count_issues)" "--driver without --mvp: exit 1"
-run_aq enqueue-plan --mvp 41 "$T/parts.json"
-same "0 10" "$CODE $(count_issues)" "without --driver the owner adds the parts as before, the autopilot off"
+run_aq enqueue-plan --mvp 41 "$T/round.json"
+same "0 11" "$CODE $(count_issues)" "without --driver the owner adds the tasks as before, the autopilot off"
 
-echo "# the autopilot switched off, #E or #N blocked between two writes of divide: no later write, then each item once"
-# Where the owner acts: right after the first part was created (inside enqueue-plan --driver), after the decision
-# reached the log of #41, after the first dependent was rewritten, after the comment on the pull request, after the
-# closing comment of #44. The hook marks the moment in the log of calls.
-declare -A HOOK_AT=(
-    [first-part]='[ "$sub" = "issue create" ]'
-    [decision]='[ "$sub" = "issue comment" ] && [ "${pos[0]}" = 41 ] && [[ "$body" == "🤖 Решение по #44"* ]]'
-    [dependent]='[ "$sub" = "issue edit" ] && [ "${pos[0]}" = 45 ]'
-    [pr-comment]='[ "$sub" = "pr comment" ]'
-    [closing-comment]='[ "$sub" = "issue comment" ] && [ "${pos[0]}" = 44 ] && [[ "$body" == "🤖 Задача разделена"* ]]'
-)
-declare -A HOOK_DO=(
-    [off]='map(if .number == 41 then .labels = [{name: "agent:mvp"}] else . end)'
-    [block-E]='map(if .number == 41 then .labels += [{name: "agent:blocked"}] else . end)'
-    [block-N]='map(if .number == 44 then .labels += [{name: "agent:blocked"}] else . end)'
-)
-hook_after() { # hook_after <at> <change>
+echo "# the autopilot switched off or #E blocked between two writes of enqueue-plan --driver: no later write, then each task once"
+# hook_after <create> <jq change of #41>: right after the <create>-th issue create the owner changes #41; the hook marks
+# the moment in the log of calls.
+hook_after() {
     {
-        printf 'if %s; then\n' "${HOOK_AT[$1]}"
-        printf '    jq %q "$FAKE/issues.json" >"$FAKE/i.tmp"\n' "${HOOK_DO[$2]}"
+        printf 'if [ "$sub" = "issue create" ] && [ "$(grep -c "^issue create" "$FAKE/calls")" = %s ]; then\n' "$1"
+        printf '    jq %q "$FAKE/issues.json" >"$FAKE/i.tmp"\n' "$2"
         printf '    mv "$FAKE/i.tmp" "$FAKE/issues.json"\n    echo "--- hook" >>"$FAKE/calls"\n    rm -f "$FAKE/after"\nfi\n'
     } >"$FAKE/after"
 }
 writes_after_hook() { sed -n '/^--- hook$/,$p' "$FAKE/calls" | grep -E '^(issue (create|edit|comment|close)|pr (comment|close)|label create)' || true; }
-# The split of #44 done, each item once: two parts in the checklist, the decision in #41 and #44, the dependents, the
-# pull request commented and closed, #44 closed with one closing comment.
-split_once() {
-    local n41 n44
-    n41="$(jq -r '.[] | select(.number == 41) | [.comments[].body | select(startswith("🤖 Решение по #44"))] | length' "$FAKE/issues.json")"
-    n44="$(jq -r '.[] | select(.number == 44) | [.comments[].body | select(startswith("🤖 Решение по #44") or startswith("🤖 Задача разделена"))] | length' "$FAKE/issues.json")"
-    [ "$(count_issues)" = 11 ] && [ "$(jq '[.[] | select(.body | test("\nЧасть #44\n"))] | length' "$FAKE/issues.json")" = 2 ] &&
-        [ "$(body_of 41 | grep -c 'agent-queue:item key=split-44-')" = 2 ] && [ "$n41" = 1 ] && [ "$n44" = 2 ] &&
-        [ "$(body_of 45 | grep 'Зависит')" = '- [ ] **Зависит от:** #50, #51, #43' ] && [ "$(body_of 46 | grep Зависит)" = "Зависит от #50, #51" ] &&
-        [ "$(comments_of 48)" = 1 ] && [ "$(state_of 48)" = CLOSED ] && [ "$(state_of 44)" = CLOSED ]
-}
-for at in first-part decision dependent pr-comment closing-comment; do
-    for change in off block-E block-N; do
-        world
-        bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-        hook_after "$at" "$change"
-        : >"$FAKE/calls"
-        run_aq autopilot divide 44
-        check "«$change» after the $at: divide exit 4, #44 open, no write after it (exit $CODE; $(writes_after_hook | head -n 1))" \
-            eval '[ "$CODE" = 4 ] && contains "$ERR" "STOPPED" && grep -qx -- "--- hook" "$FAKE/calls" && [ -z "$(writes_after_hook)" ] && [ "$(state_of 44)" = OPEN ]'
-        if [ "$at" = first-part ]; then
-            same "10 0" "$(count_issues) $(body_of 41 | grep -c 'key=split-44-' || true)" "… one part created, kept, the checklist not changed"
-            check "… stderr names the part created before the stop" contains "$ERR" "#50 «split-44-1»"
-        fi
-        set_labels 41 agent:mvp,agent:autopilot
-        set_labels 44 agent,agent:split
-        run_aq autopilot divide 44
-        check "… switched on again: divide finishes, each part, comment, edit and close once (exit $CODE)" eval '[ "$CODE" = 0 ] && split_once'
-    done
+OFF='map(if .number == 41 then .labels = [{name: "agent:mvp"}] else . end)'
+BLOCK_E='map(if .number == 41 then .labels += [{name: "agent:blocked"}] else . end)'
+for case in "1 off" "1 block-E" "2 off"; do
+    read -r at change <<<"$case"
+    world
+    if [ "$change" = off ]; then hook_after "$at" "$OFF"; else hook_after "$at" "$BLOCK_E"; fi
+    : >"$FAKE/calls"
+    run_aq enqueue-plan --mvp 41 --driver "$T/round.json"
+    check "«$change» after task $at of 2: exit 5, no write after it, the checklist of #41 unchanged (exit $CODE; $(writes_after_hook | head -n 1))" \
+        eval '[ "$CODE" = 5 ] && grep -qx -- "--- hook" "$FAKE/calls" && [ -z "$(writes_after_hook)" ] && [ "$(body_of 41 | grep -c "key=accept-5-")" = 0 ]'
+    same "$((9 + at))" "$(count_issues)" "… the tasks created before the stop are kept"
+    check "… stderr names them" contains "$ERR" "created before the stop and kept — #50 «accept-5-1»"
+    set_labels 41 agent:mvp,agent:autopilot
+    run_aq enqueue-plan --mvp 41 --driver "$T/round.json"
+    same '0 11 2' "$CODE $(count_issues) $(body_of 41 | grep -c 'key=accept-5-')" \
+        "… switched on again: only what is missing created, both tasks in the checklist, none twice"
 done
-world
-printf '{"part_of": 44, "tasks": [{"key": "split-44-1", "title": "t1", "what": "w", "acceptance": ["Тест: a"], "stage": 2},
-    {"key": "split-44-2", "title": "t2", "what": "w", "acceptance": ["Тест: b"], "stage": 2}]}\n' >"$T/parts.json"
-hook_after first-part off
-run_aq enqueue-plan --mvp 41 --driver "$T/parts.json"
-check "enqueue-plan --driver, the autopilot off after the first part: exit 5, the second not created, the checklist unchanged (exit $CODE)" \
-    eval '[ "$CODE" = 5 ] && [ "$(count_issues)" = 10 ] && ! grep -q "^issue edit 41" "$FAKE/calls" && contains "$ERR" "created before the stop and kept — #50 «split-44-1»"'
-set_labels 41 agent:mvp,agent:autopilot
-run_aq enqueue-plan --mvp 41 --driver "$T/parts.json"
-same '0 ["split-44-2"] ["split-44-1"] 11 2' "$CODE $(jq -c .created <<<"$OUT") $(jq -c .existing <<<"$OUT") $(count_issues) $(body_of 41 | grep -c 'key=split-44-')" \
-    "… on again: only the missing part created, both in the checklist"
-
-echo "# a failed read of #44 before it is closed is an error, never «closed»"
-world
-bash "$AQ" autopilot parts 44 "$T/answer.json" >/dev/null 2>&1
-cat >"$FAKE/after" <<'EOF'
-if [ "$sub" = "issue comment" ] && [ "${pos[0]}" = 44 ] && [[ "$body" == "🤖 Задача разделена"* ]]; then
-    printf '^api repos/acme/shop/issues/44$' >"$FAKE/fail"
-    rm -f "$FAKE/after"
-fi
-EOF
-run_aq autopilot divide 44
-check "gh fails on the last read of #44: exit 1, no answer «closed», #44 open (exit $CODE, $OUT)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ "$(state_of 44)" = OPEN ]'
-rm -f "$FAKE/fail"
-run_aq autopilot divide 44
-same "0 CLOSED 2 true false" "$CODE $(state_of 44) $(jq -r '.[] | select(.number == 44) | [.comments[].body | select(startswith("🤖 Решение по #44") or startswith("🤖 Задача разделена"))] | length' "$FAKE/issues.json") $(jq -r .closed <<<"$OUT") $(jq -r .already_closed <<<"$OUT")" \
-    "… the next divide closes it, each comment once"
-run_aq autopilot divide 44
-same '0 true {"split-44-1":50,"split-44-2":51}' "$CODE $(jq -r .already_closed <<<"$OUT") $(jq -c .parts <<<"$OUT")" "divide of #44 closed by its split: its parts, nothing changed"
-
-echo "# a valid answer longer than one argument takes (128 KiB) is saved and divided"
-world
-jq -n '{reasoning: "Три независимые части.", tasks: [range(3) as $i | {title: "Часть \($i + 1)", what: ("x" * 45000),
-    acceptance: ["Тест: часть \($i + 1) работает"], stage: 2}]}' >"$T/big.json"
-check "the answer is longer than 131072 bytes ($(wc -c <"$T/big.json"))" [ "$(wc -c <"$T/big.json")" -gt 131072 ]
-run_aq autopilot parts 44 "$T/big.json"
-check "parts of a big answer: exit 0, saved (exit $CODE, $(grep -m1 -E 'ERROR|REFUSED|long' <<<"$ERR" || true))" \
-    eval '[ "$CODE" = 0 ] && [ "$(jq -r .saved <<<"$OUT")" = true ]'
-run_aq autopilot divide 44
-check "divide of the big plan: exit 0, three parts, each body within 60000 characters (exit $CODE)" \
-    eval '[ "$CODE" = 0 ] && [ "$(jq ".parts | length" <<<"$OUT")" = 3 ] && [ "$(count_issues)" = 12 ] && [ "$(body_of 52 | wc -m)" -le 60000 ] && [ "$(body_of 52 | wc -m)" -gt 45000 ]'
 
 echo "# summary: once a day, what was merged, what is in progress, blocked with the question, Fable, the stages, the limits"
 world
-set_labels 44 agent
+# #44 still labelled agent:split by a kit before #55, and a decision of the kind «деление» it logged: the summary has no
+# line of the split any more, the decision counts as any.
+set_labels 44 agent,agent:split
 set_labels 46 agent,agent:blocked
 add_comment 46 owner $'🤖 Нужен владелец: какой статус показывать для отменённого заказа?\nОтветьте и снимите метку `agent:blocked`.'
 add_comment 46 owner '🤖 Стоит метка `agent:blocked` — по задаче ничего не делаю (orca:term_c)'
 add_comment 41 owner $'🤖 Решение по #43: вопрос\n\n**Вопрос:** …'
 add_comment 41 owner $'🤖 Решение по #45: пакет\n\n**Вопрос:** …' "$(ago 30)"
+add_comment 41 owner $'🤖 Решение по #44: деление\n\n**Вопрос:** …'
 set_field 42 ".closedAt = \"$(ago 3)\""
 add_comment 43 owner '🤖 Взял в работу (orca:term_b). Ветка: `agent/issue-43`.'
 jq -n --arg at "$(ago 2)" '[{number: 60, state: "closed", merged_at: $at, updated_at: $at, head: {ref: "agent/issue-42"}, base: {ref: "master"}}]' >"$FAKE/pulls.json"
@@ -863,12 +582,13 @@ check "summary: exit 0, posted (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && [ "$
 SUMMARY="$(last_comment 41)"
 for want in "🤖 Сводка автопилота MVP #41 — " "**Влито:** #42 «Вход владельца»." "**В работе:** #43 «Каталог»." \
     "**Заблокировано — нужен владелец:**" "- #46 «Статус заказа»:" "  > 🤖 Нужен владелец: какой статус показывать для отменённого заказа?" \
-    "**Решения Fable:** 1 — по #43 (вопрос)." "- Этап 1: осталось 1 из 2 — #43" "- Этап 2: осталось 3 из 3 — #44, #45, #46" \
+    "**Решения Fable:** 2 — по #43 (вопрос), по #44 (деление)." "- Этап 1: осталось 1 из 2 — #43" "- Этап 2: осталось 3 из 3 — #44, #45, #46" \
     "**Пределы:** взято за сутки 1 из 20 (\`per_day\`), в работе 1 из 3 (\`in_progress\`), всего задач 5 из 9 (\`total\`)."; do
     check "the summary says «$want»" contains "$SUMMARY" "$want"
 done
 check "the summary leaves out the later note about the label and the decision of the day before" \
     eval 'not contains "$SUMMARY" "Стоит метка" && not contains "$SUMMARY" "по #45"'
+check "the summary has no line of tasks on splitting (#55)" eval 'not contains "$SUMMARY" "делении" && not contains "$SUMMARY" "agent:split"'
 run_aq autopilot summary 41
 same '0 false 1' "$CODE $(jq -r .posted <<<"$OUT") $(grep -c '^issue comment 41' "$FAKE/calls")" "summary again the same day: not posted twice"
 check "… it names when the next one is due" eval '[ "$(jq -r .next <<<"$OUT")" != null ]'
@@ -947,7 +667,6 @@ idle_driver() { rm -f "$COMMON/agent-autopilot-41.lock"; }
 acceptance_world() {
     world
     for n in 43 44 45 46; do set_field "$n" '.state = "CLOSED"'; done
-    set_labels 44 agent
     set_field 41 '.body |= sub("## Только владелец"; "## Критерии приёмки MVP\n\nПокупатель выбирает букет и оформляет заказ.\n\n## Только владелец")'
     : >"$FAKE/calls"
 }

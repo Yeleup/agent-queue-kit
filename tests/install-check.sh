@@ -2,8 +2,9 @@
 # Check of install (the command, the skill of the agent of a task and the start skill; «Не хватает:» — what the machine lacks, read
 # from the tool lists of bin/agent-queue, the Orca CLI of ORCA_CLI_COMMAND named as a file that is not there, one tool
 # at a path with a space too: found, or named once and whole, by install and doctor),
-# bin/activate (switch, rollback, status, the barrier over the projects, the refusal of a non-link where install puts a
-# link, every missing tool of the check of a copy named at once), init (the config, the labels, the projects file, the
+# bin/activate (switch, rollback, status, the barrier over the projects — #55: an open issue with the label agent:split
+# refuses an activation, named with its «MVP» issue, a closed one does not, --rollback does not check it —, the refusal
+# of a non-link where install puts a link, every missing tool of the check of a copy named at once), init (the config, the labels, the projects file, the
 # Orca automations of the queue's agents and of the driver from their templates, the watchdog timer, never twice, a
 # partial failure finished by a repeat), doctor (a project without an open MVP issue: one «--» line of the autopilot;
 # the machine; an automation with the prompt of a kit version before rule v10 named with the command that updates it)
@@ -35,15 +36,19 @@ PROJECTS="$HOME/.config/agent-queue-kit/projects"
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh. repo view: $FAKE/repo-<dir name> or acme/<dir name>; issues in progress of a repository: $FAKE/inprogress/<owner>_<name>;
-# labels: $FAKE/labels (one per line); $FAKE/labels-fail makes label create fail; issue create: the repository and a copy of
-# the body in $FAKE/created-repo and $FAKE/created-body; auth status: logged in unless $FAKE/gh-auth-fail.
+# its issues with the label agent:split (`issue list --label agent:split`, --state applied): $FAKE/split/<owner>_<name>, a
+# JSON array of {number, state, body}; labels: $FAKE/labels (one per line); $FAKE/labels-fail makes label create fail;
+# issue create: the repository and a copy of the body in $FAKE/created-repo and $FAKE/created-body; auth status: logged
+# in unless $FAKE/gh-auth-fail.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/gh.calls"
-jq_expr="" args=() repo=""
+jq_expr="" args=() repo="" label="" state=open
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --jq) jq_expr="$2"; shift 2 ;;
         -R) repo="$2"; shift 2 ;;
+        --label) label="$2"; shift 2 ;;
+        --state) state="$2"; shift 2 ;;
         *) args+=("$1"); shift ;;
     esac
 done
@@ -55,8 +60,15 @@ case "${args[0]} ${args[1]}" in
         jq -nc --arg n "$name" '{nameWithOwner: $n, defaultBranchRef: {name: "master"}}' | out ;;
     "api user") echo '{"login":"owner"}' | out ;;
     "issue list")
-        f="$FAKE/inprogress/${repo/\//_}"
-        if [ -f "$f" ]; then jq -R '{number: tonumber}' "$f" | jq -s . | out; else echo '[]' | out; fi ;;
+        if [ "$label" = agent:split ]; then
+            f="$FAKE/split/${repo/\//_}"
+            if [ -f "$f" ]; then
+                jq -c --arg state "$state" '[.[] | select($state == "all" or (.state | ascii_downcase) == $state) | {number, body}]' "$f" | out
+            else echo '[]' | out; fi
+        else
+            f="$FAKE/inprogress/${repo/\//_}"
+            if [ -f "$f" ]; then jq -R '{number: tonumber}' "$f" | jq -s . | out; else echo '[]' | out; fi
+        fi ;;
     "pr list") echo '[]' | out ;;
     "auth status") [ ! -f "$FAKE/gh-auth-fail" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; } ;;
     "issue create")
@@ -362,6 +374,34 @@ echo 7 >"$FAKE/inprogress/acme_old-b"
 activate "$SHA2"
 same "4 refused" "$CODE $(f .outcome)" "a project still on its own copy is checked too (its repository from gh)"
 rm "$FAKE/inprogress/acme_old-b"
+# #55: a task handed over to splitting by a kit before #55 is divided by that version alone — an open one holds the
+# activation, named with its «MVP» issue; what to do with it is the owner's (no hint per case).
+mkdir -p "$FAKE/split"
+SPLIT_BODY=$'<!-- agent-queue:mvp-task mvp=10 key=orders stage=2 -->\nMVP: #10\nЗависит от #9\n\n## Что сделать\n\nСписок заказов.'
+jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "OPEN", body: $b}]' >"$FAKE/split/acme_shop-a"
+: >"$FAKE/gh.calls"
+activate "$SHA2"
+same "4 refused projects $SHA1" "$CODE $(f .outcome) $(f .check) $(current)" "an open issue with agent:split in a project: the activation refused, nothing switched"
+same "shop-a: задача #12 agent:split (деление прежней версии кита), её задача «MVP» — #10" "$(f .reason)" \
+    "the reason names the project, the issue and its «MVP» issue, and no hint per case"
+check "… the barrier released every lock after the refusal" eval 'flock -n "$A/.git/agent-queue.lock" true && flock -n "$A/.git/agent-merge.mutex" true'
+check "… it asked for the open issues with agent:split only" grep -qxF 'issue list -R acme/shop-a --state open --label agent:split --limit 100 --json number,body' "$FAKE/gh.calls"
+jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "OPEN", body: $b}, {number: 13, state: "OPEN", body: "Деление без строки задачи «MVP»."}]' >"$FAKE/split/acme_shop-a"
+activate "$SHA2"
+check "two open issues with agent:split: both named, one without a line «MVP: #E» as such ($(f .reason))" \
+    eval '[ "$CODE" = 4 ] && contains "$(f .reason)" "задача #12 agent:split (деление прежней версии кита), её задача «MVP» — #10; задача #13 agent:split (деление прежней версии кита), её задача «MVP» — не названа (в описании нет строки «MVP: #E»)"'
+jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "OPEN", body: $b}]' >"$FAKE/split/acme_old-b"
+rm "$FAKE/split/acme_shop-a"
+activate "$SHA2"
+check "a project still on its own copy is checked too ($(f .reason))" eval '[ "$CODE" = 4 ] && contains "$(f .reason)" "old-b: задача #12 agent:split"'
+rm "$FAKE/split/acme_old-b"
+jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "CLOSED", body: $b}]' >"$FAKE/split/acme_shop-a"
+activate "$SHA2"
+same "0 activated $SHA2" "$CODE $(f .outcome) $(current)" "a closed issue with agent:split (a split task is closed with it) does not hold the activation"
+jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "OPEN", body: $b}]' >"$FAKE/split/acme_shop-a"
+activate --rollback
+same "0 rolled-back $SHA1" "$CODE $(f .outcome) $(current)" "--rollback does not check agent:split: the way back is never held"
+rm -rf "$FAKE/split"
 printf 'orca:someone\n' >"$A/.git/agent-merge.lock"
 activate "$SHA2"
 check "a merge in progress: refused ($(f .reason))" eval '[ "$CODE" = 4 ] && contains "$(f .reason)" "идёт мерж"'

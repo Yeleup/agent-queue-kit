@@ -11,7 +11,9 @@
 # check of the driver's automation (automation --check) and the stand check of the start skill (stand check|save), of
 # self-check the points, the picture in force, the simple format of the sections (30.11.2026) and its section of the
 # PR body, of merge the self-check instead of a
-# review file, of doctor and update-automations the update of an automation that keeps its switch (#54); the help of
+# review file, of doctor and update-automations the update of an automation that keeps its switch (#54); no help and
+# not `agent-queue help` names the commands, steps and label of the code review and the split removed by #55
+# (review-check is an unknown command now, part_of a refused field of a plan); the help of
 # each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
@@ -201,7 +203,6 @@ help_is merge-lock merge-lock acquire --help
 help_is merge-lock merge-lock acquire someone --help
 help_is merge-lock merge-lock acquire someone 60 -h
 help_is merge-lock merge-lock release someone --help
-help_is review-check review-check "$T/review.json" "$SHA" --help
 help_is test-result test-result "$SHA" -h
 help_is self-check self-check 5 --help
 help_is self-check self-check 5 "$T/body.md" -h
@@ -220,15 +221,12 @@ help_is review-app review-app "$T/elsewhere" --wait 5 -h
 help_is config config tests.full --help
 help_is autopilot autopilot task 5 --help
 help_is autopilot autopilot decide 5 package "$T/body.md" -h
-help_is autopilot autopilot split 5 - --help
 help_is autopilot autopilot defer 5 30 -h
 help_is autopilot autopilot limits 5 --help
 help_is autopilot autopilot has-work --help
 help_is autopilot autopilot state 5 -h
 help_is autopilot autopilot lease acquire someone 5 --help
 help_is autopilot autopilot step start someone 5 сводка -h
-help_is autopilot autopilot parts 5 - --help
-help_is autopilot autopilot divide 5 -h
 help_is autopilot autopilot summary 5 --help
 help_is autopilot autopilot block 5 - -h
 help_is autopilot autopilot automation --help
@@ -265,6 +263,9 @@ run_aq help --help
 check "agent-queue help --help: the same help (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "$USAGE" ]'
 run_aq no-such-command --help
 check "an unknown command with --help: still an error (exit $CODE)" eval '[ "$CODE" = 1 ] && contains "$ERR" "unknown command"'
+run_aq review-check "$T/review.json" "$SHA" --help
+check "review-check (#55 removed it) is an unknown command, with --help too (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "unknown command '"'"'review-check'"'"'"'
 untouched "the help of every command"
 
 echo "# the help cannot be printed (cat fails, with status 3 too): an error, never the command itself"
@@ -310,8 +311,12 @@ done
 
 echo "# the help of enqueue-plan names its options, the fields of the plan and its exit codes"
 for want in --mvp --autopilot agent:mvp agent:autopilot "MVP: #E" "Зависит от #N, #M" owner_only limits depends_on packages \
-    stage "Код 0" "4 — план или #E отклонены" data_rule docs/autopilot.md part_of "Часть #N" --driver "5 — с --driver" "созданное до остановки остаётся"; do
+    stage "Код 0" "4 — план или #E отклонены" data_rule docs/autopilot.md --driver "5 — с --driver" "созданное до остановки остаётся" \
+    "autopilot acceptance … fixes — задачи раунда приёмки" "Другое поле — отказ (код 4), с --mvp и --driver тоже; так и part_of"; do
     check "the help of enqueue-plan names «$want»" contains "${HELP[enqueue-plan]}" "$want"
+done
+for gone in "Часть #N" "agent:split" "autopilot divide" "задача part_of"; do
+    check "the help of enqueue-plan no longer names «$gone» (#55)" not contains "${HELP[enqueue-plan]}" "$gone"
 done
 
 echo "# the help of self-check, merge, doctor and update-automations: one agent, merged by its tests and self-check (#54)"
@@ -363,19 +368,25 @@ for want in "skills/agent-queue (агент задачи)" "skills/agent-queue-s
 done
 
 echo "# the help of autopilot names its subcommands, the answers and the comments they write"
-for want in "agent-queue autopilot task <issue>" "agent-queue autopilot decide <issue> <question|package|review> <body-file|->" \
-    "agent-queue autopilot split <issue> <reason-file|->" "agent-queue autopilot defer <issue> [minutes]" "MVP: #E" \
-    agent:autopilot agent:split "Часть #N" "🤖 Решение по #<issue>" "🤖 Отдано на деление" "🤖 Отложено до" \
-    worktree_dependencies "**Обоснование:**" "4 — decide, split, defer" "agent-queue autopilot limits <mvp-issue>" \
-    takeovers "returns ≥ 2" tasks_taken last_merged "закрытие без мержа — не мерж" "held"; do
+for want in "agent-queue autopilot task <issue>" "agent-queue autopilot decide <issue> <question|package> <body-file|->" \
+    "agent-queue autopilot defer <issue> [minutes]" "MVP: #E" \
+    agent:autopilot "🤖 Решение по #<issue>" "🤖 Отложено до" \
+    worktree_dependencies "**Обоснование:**" "4 — decide, defer" "agent-queue autopilot limits <mvp-issue>" \
+    takeovers "returns —" tasks_taken last_merged "закрытие без мержа — не мерж" "held"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
 done
 echo "# the help of autopilot names the driver's subcommands, their codes and the comments they write"
 for want in "«<project>: автопилот»" "references/autopilot-driver.md" "🤖 Драйвер: начат шаг «<step>» (<owner>)." \
-    "«деление #<N>», «сводка» или «приёмка <n>»" "🤖 Решение по #N: деление" "split-<N>-<k>" "код 2 сразу, без ожидания" \
-    "2 — GitHub или jq не" "Код 3 — плана" "5 — задача «MVP»" "через 24 часа после прошлой" already_closed \
-    "перед каждой записью #N и #E читаются заново" "сделанное (и созданные части) остаётся" "--driver с part_of"; do
+    "шаг — «сводка» или «приёмка <n>»" "код 2 сразу, без ожидания" "2 — GitHub или jq не" "через 24 часа после прошлой" \
+    "отметка другого шага — деления" "не шаг этого драйвера и дела не даёт"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
+done
+# #55: the code review and the split are gone from the kit — no synopsis, subcommand, kind of decision, label, field or
+# step of them in the help of autopilot.
+for gone in "agent-queue autopilot split" "agent-queue autopilot parts" "agent-queue autopilot divide" "  split " "  parts " \
+    "  divide " "question|package|review" "вопрос|пакет|ревью" agent:split part_of "Часть #N" "🤖 Отдано на деление" \
+    "«деление #<N>»" "🤖 Решение по #N: деление" "split-<N>-<k>" already_closed "На делении" "на делении"; do
+    check "the help of autopilot no longer names «$gone» (#55)" not contains "${HELP[autopilot]}" "$gone"
 done
 for want in held:in_progress held:per_day held:limits; do
     check "the help of list names «$want»" contains "${HELP[list]}" "$want"
@@ -384,11 +395,19 @@ for want in in_progress per_day "«Пределы автопилота»" REST; 
     check "the help of claim names «$want»" contains "${HELP[claim]}" "$want"
 done
 check "the help of enqueue-plan names the limit total" contains "${HELP[enqueue-plan]}" "Предел total: пока на задаче «MVP» #E стоит agent:autopilot"
-for want in agent:split "🤖 Отложено до"; do
-    check "the help of claim names «$want»" contains "${HELP[claim]}" "$want"
-    check "the help of has-work names «$want»" contains "${HELP[has-work]}" "$want"
+check "the help of claim names «🤖 Отложено до»" contains "${HELP[claim]}" "🤖 Отложено до"
+check "the help of has-work names «🤖 Отложено до»" contains "${HELP[has-work]}" "🤖 Отложено до"
+check "the help of owner names its fields, no split (#55)" contains "${HELP[owner]}" "{owner, pending, previous, blocked, in_progress, events}"
+# No help of any command, and not `agent-queue help`, names a command, a step or the label of the code review and the
+# split #55 removed.
+for cmd in "${COMMANDS[@]}"; do
+    for gone in review-check "autopilot split" "autopilot parts" "autopilot divide" agent:split "decide … review" "«деление #"; do
+        check "the help of $cmd no longer names «$gone» (#55)" not contains "${HELP[$cmd]}" "$gone"
+    done
 done
-check "the help of owner names the field split" contains "${HELP[owner]}" "{owner, pending, previous, blocked, split, in_progress, events}"
+for gone in review-check "autopilot split" "parts" "divide" agent:split "question|package|review"; do
+    check "agent-queue help no longer names «$gone» (#55)" not contains "$USAGE" "$gone"
+done
 
 echo "# the help of review-doc names each of its options"
 for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \
