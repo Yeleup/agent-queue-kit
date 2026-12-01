@@ -16,5 +16,6 @@
     { "note": "новая версия кита влита, но не включена: `bin/activate` в основном чекауте кита, затем `~/.local/share/agent-queue-kit/current/bin/agent-queue install` (README, «Как дорабатывать»)" },
     { "if_changed": ["templates/agent-queue.md"],
       "note": "шаблон правила входа изменился: после включения версии — `agent-queue rules` в каждом проекте очереди (boost: в .ai/guidelines/agent-queue.md и boost:update командой проекта), `agent-queue doctor --all`" }
-  ]
+  ],
+  "worktree_setup": {"run": "missing=\"\"\nfor tool in bash git gh jq flock tar make script systemd-escape systemd-socket-activate; do\n  command -v \"$tool\" >/dev/null 2>&1 || missing=\"$missing $tool\"\ndone\ncommand -v shellcheck >/dev/null 2>&1 || command -v docker >/dev/null 2>&1 || missing=\"$missing shellcheck-or-docker\"\nif [ -n \"$missing\" ]; then echo \"agent-queue-kit worktree: missing tools:$missing\" >&2; exit 1; fi"}
 }
