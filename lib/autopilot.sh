@@ -136,8 +136,7 @@ def step_marks($owner):
         | capture("^🤖 Драйвер: (?<kind>начат|закончен) шаг «(?<step>[^»]+)» \\((?<by>[^()\\s]+)\\)")
         | {kind: (if .kind == "начат" then "start" else "end" end), step, by, at: $c.created_at, i: $c.i}];
 # The steps this driver runs, by the name in their marks: the summary and the acceptance of <n> tasks. A mark of any
-# other step — the split «деление #<N>» a kit version before #55 ran among them — is no step of this driver: never
-# unfinished, never work.
+# other step is no step of this driver: never unfinished, never work.
 def step_kind:
     if . == "сводка" then "summary" elif test("^приёмка [0-9]+$") then "acceptance" else null end;
 def unfinished_steps:
