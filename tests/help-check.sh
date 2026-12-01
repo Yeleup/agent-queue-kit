@@ -11,9 +11,7 @@
 # check of the driver's automation (automation --check) and the stand check of the start skill (stand check|save), of
 # self-check the points, the picture in force, the simple format of the sections (30.11.2026) and its section of the
 # PR body, of merge the self-check instead of a
-# review file, of doctor and update-automations the update of an automation that keeps its switch (#54); no help and
-# not `agent-queue help` names the commands, steps and label of the code review and the split removed by #55
-# (review-check is an unknown command now, part_of a refused field of a plan); the help of
+# review file, of doctor and update-automations the update of an automation that keeps its switch (#54); the help of
 # each queue command names its synopsis from the header of lib/queue.sh word for word,
 # so the two cannot drift apart silently; only an argument equal to -h or --help counts (a title such as --help-me and a
 # body on stdin stay what they are). A help that cannot be printed — no lib/help.sh, no help for the command in it, a
@@ -263,9 +261,6 @@ run_aq help --help
 check "agent-queue help --help: the same help (exit $CODE)" eval '[ "$CODE" = 0 ] && [ "$OUT" = "$USAGE" ]'
 run_aq no-such-command --help
 check "an unknown command with --help: still an error (exit $CODE)" eval '[ "$CODE" = 1 ] && contains "$ERR" "unknown command"'
-run_aq review-check "$T/review.json" "$SHA" --help
-check "review-check (#55 removed it) is an unknown command, with --help too (exit $CODE)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && contains "$ERR" "unknown command '"'"'review-check'"'"'"'
 untouched "the help of every command"
 
 echo "# the help cannot be printed (cat fails, with status 3 too): an error, never the command itself"
@@ -312,15 +307,13 @@ done
 echo "# the help of enqueue-plan names its options, the fields of the plan and its exit codes"
 for want in --mvp --autopilot agent:mvp agent:autopilot "MVP: #E" "Зависит от #N, #M" owner_only limits depends_on packages \
     stage "Код 0" "4 — план или #E отклонены" data_rule docs/autopilot.md --driver "5 — с --driver" "созданное до остановки остаётся" \
-    "autopilot acceptance … fixes — задачи раунда приёмки" "Другое поле — отказ (код 4), с --mvp и --driver тоже; так и part_of"; do
+    "autopilot acceptance … fixes — задачи раунда приёмки" "Другое поле — отказ (код 4), с --mvp и --driver тоже."; do
     check "the help of enqueue-plan names «$want»" contains "${HELP[enqueue-plan]}" "$want"
-done
-for gone in "Часть #N" "agent:split" "autopilot divide" "задача part_of"; do
-    check "the help of enqueue-plan no longer names «$gone» (#55)" not contains "${HELP[enqueue-plan]}" "$gone"
 done
 
 echo "# the help of self-check, merge, doctor and update-automations: one agent, merged by its tests and self-check (#54)"
-for want in "agent-queue self-check <issue> [<file>]" "«Готово, когда»" "«Критерии приёмки»" "«без картины» / «без макета»" \
+for want in "agent-queue self-check <issue> [<file>]" "«Готово, когда»" "«Критерии приёмки»" "«без картины»" \
+    "раздел с другим названием — текст задачи, не картина" \
     "met: true и evidence" "«Самопроверка»" "Код 0; 4 — у задачи нет пунктов" "нет полного зелёного прогона этого"; do
     check "the help of self-check names «$want»" contains "${HELP[self-check]}" "$want"
 done
@@ -378,15 +371,8 @@ done
 echo "# the help of autopilot names the driver's subcommands, their codes and the comments they write"
 for want in "«<project>: автопилот»" "references/autopilot-driver.md" "🤖 Драйвер: начат шаг «<step>» (<owner>)." \
     "шаг — «сводка» или «приёмка <n>»" "код 2 сразу, без ожидания" "2 — GitHub или jq не" "через 24 часа после прошлой" \
-    "отметка другого шага — деления" "не шаг этого драйвера и дела не даёт"; do
+    "отметка другого шага — не шаг" "этого драйвера и дела не даёт"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
-done
-# #55: the code review and the split are gone from the kit — no synopsis, subcommand, kind of decision, label, field or
-# step of them in the help of autopilot.
-for gone in "agent-queue autopilot split" "agent-queue autopilot parts" "agent-queue autopilot divide" "  split " "  parts " \
-    "  divide " "question|package|review" "вопрос|пакет|ревью" agent:split part_of "Часть #N" "🤖 Отдано на деление" \
-    "«деление #<N>»" "🤖 Решение по #N: деление" "split-<N>-<k>" already_closed "На делении" "на делении"; do
-    check "the help of autopilot no longer names «$gone» (#55)" not contains "${HELP[autopilot]}" "$gone"
 done
 for want in held:in_progress held:per_day held:limits; do
     check "the help of list names «$want»" contains "${HELP[list]}" "$want"
@@ -397,17 +383,7 @@ done
 check "the help of enqueue-plan names the limit total" contains "${HELP[enqueue-plan]}" "Предел total: пока на задаче «MVP» #E стоит agent:autopilot"
 check "the help of claim names «🤖 Отложено до»" contains "${HELP[claim]}" "🤖 Отложено до"
 check "the help of has-work names «🤖 Отложено до»" contains "${HELP[has-work]}" "🤖 Отложено до"
-check "the help of owner names its fields, no split (#55)" contains "${HELP[owner]}" "{owner, pending, previous, blocked, in_progress, events}"
-# No help of any command, and not `agent-queue help`, names a command, a step or the label of the code review and the
-# split #55 removed.
-for cmd in "${COMMANDS[@]}"; do
-    for gone in review-check "autopilot split" "autopilot parts" "autopilot divide" agent:split "decide … review" "«деление #"; do
-        check "the help of $cmd no longer names «$gone» (#55)" not contains "${HELP[$cmd]}" "$gone"
-    done
-done
-for gone in review-check "autopilot split" "parts" "divide" agent:split "question|package|review"; do
-    check "agent-queue help no longer names «$gone» (#55)" not contains "$USAGE" "$gone"
-done
+check "the help of owner names its fields" contains "${HELP[owner]}" "{owner, pending, previous, blocked, in_progress, events}"
 
 echo "# the help of review-doc names each of its options"
 for want in "agent-queue review-doc --request <file>" --changed --previous --answers --output --timeout "VERDICT: approve" \

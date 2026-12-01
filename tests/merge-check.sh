@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Check of test-result, self-check and merge (satu-plus #317 and #323, carried over into the kit; review-check, the
-# check of a reviewer's file before rule v10, is gone with #55 — an unknown command now), on
+# Check of test-result, self-check and merge (satu-plus #317 and #323, carried over into the kit), on
 # throw-away repositories only: a failing git in merge (the commit check of verify_merged, the base check of an open PR)
 # is an error of the command (exit 1, nothing on stdout), not bad-merge or a refusal; a fake `git` first in PATH
 # (fail_git) fails the one targeted invocation; «origin/<base> does not contain the tested SHA» only after a complete
@@ -18,9 +17,6 @@
 #
 #   bash tests/merge-check.sh                  base branch master, tests.full «make test-worktree» (satu-plus)
 #   CHECK_BASE=main bash tests/merge-check.sh  base branch main, tests.full «make test»
-#   AQ_COMPARE_QUEUE=<old queue.sh> bash tests/merge-check.sh
-#                                              also: the refusals and the test-result answers are the same as those of
-#                                              an old project copy of queue.sh (base master only)
 #
 # Everything happens in a temporary directory: a bare `origin` with its own <base> and agent/issue-42, a clone that the
 # kit runs in (its config committed on <base>), a fake `gh` first in PATH (it records its calls and answers from state
@@ -35,7 +31,6 @@ AQ="$KIT/bin/agent-queue"
 RECORDER_SH="$KIT/reference/test-result.sh"
 BASE="${CHECK_BASE:-master}"
 if [ "$BASE" = master ]; then TESTS_FULL="make test-worktree"; else TESTS_FULL="make test"; fi
-OLDQ="${AQ_COMPARE_QUEUE:+$(realpath "$AQ_COMPARE_QUEUE")}"
 # The project's config, committed on <base> by new_world; CONFIG_EDIT is a jq filter over it for one world.
 CONFIG_EDIT="."
 config() {
@@ -373,16 +368,8 @@ expect_refused() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
-echo "== review-check is gone (#55)"
-new_world
-printf '{"issue": %s, "round": 1, "reviewed_sha": "%s", "verdict": "approve", "findings": []}\n' "$N" "$B" >"$W/r.json"
-CODE=0
-OUT="$(cd "$C" && bash "$AQ" review-check "$W/r.json" "$B" "$N" 2>"$W/err")" || CODE=$?
-check "review-check (the file of a reviewer before rule v10): an unknown command — exit 1, nothing on stdout (exit $CODE)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && grep -q "unknown command '"'"'review-check'"'"'" "$W/err"'
-
-# ---------------------------------------------------------------------------------------------------------------------
 echo "== test-result"
+new_world
 tr_run() {
     CODE=0
     OUT="$(cd "$C" && bash "$AQ" test-result "$@" 2>"$W/err")" || CODE=$?
@@ -805,16 +792,28 @@ comment "без картины"
 comment "$(picture_section pic000003 "$SHOWS")"
 selfcheck "$W/self-check.json" "$B"
 check "a section posted after «без картины» is in force again" [ "$(jq -r .picture.id "$W/self-check.json")" = pic000003 ]
-# A task of rule v7: «Утверждённый макет», cancelled only by «без макета».
+# The picture of a task is the section «Утверждённая картина» only: a section «Утверждённый макет» (of the entry rule v7
+# before) is text of the task like any other — no picture, nothing to compare, read in any form; «без макета» cancels
+# nothing.
 picture_world "$(picture_section mock00001 "экраны «Строки»: пусто и изменено." "" "Утверждённый макет")"
-check "a «Утверждённый макет» is the picture of the task, named as a mock-up in the PR" \
-    eval '[ "$(jq -r .picture.heading "$W/self-check.json")" = "Утверждённый макет" ] && grep -q "^✓ сверено с макетом: https://share.example.invalid/a/mock00001 (id mock00001)" "$W/body.md"'
-comment "без картины"
-selfcheck "$W/self-check.json" "$B"
-check "«без картины» does not cancel a «Утверждённый макет»" [ "$(jq -r .picture.id "$W/self-check.json")" = mock00001 ]
+self_check "$N"
+check "a task with a section «Утверждённый макет» only: self-check gives its points, picture null (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c .picture <<<"$OUT")" = null ] && [ "$(jq -r ".points | length" <<<"$OUT")" -gt 0 ]'
+check "… the PR section compares with no picture" not grep -q "сверено с" "$W/body.md"
+export FAKE_GH_AUTOCLOSE=1
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
+check "merge: a task with a section «Утверждённый макет», the self-check without a comparison → merged (exit $CODE: $(field .outcome))" [ "$CODE" = 0 -a "$(field .outcome)" = merged ]
+unset FAKE_GH_AUTOCLOSE
+picture_world "$(picture_section mock00001 "экраны «Строки»." "" "Утверждённый макет")"
+selfcheck "$W/self-check.json" "$B" '.picture = {heading: "Утверждённый макет", link: "https://share.example.invalid/a/mock00001", id: "mock00001", section: "экраны", met: true, evidence: "просмотр"}'
+merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"; expect_refused "a comparison with a section «Утверждённый макет»: the task has no picture" self-check "$M0"
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "$(picture_section mock00002 "экраны «Строки»." "" "Утверждённый макет")"
 comment "Без макета."
-selfcheck "$W/self-check.json" "$B"
-check "«без макета» cancels it" [ "$(jq -c .picture "$W/self-check.json")" = null ]
+comment "$(printf 'Образец:\n\n```\n## Утверждённый макет\n```\n\n  ### Утверждённый макет\n')"
+self_check "$N"
+check "a later «Утверждённый макет», «без макета» and the heading «Утверждённый макет» in a code block or indented: the picture in force stays «Утверждённая картина», no refusal (exit $CODE)" \
+    eval '[ "$CODE" = 0 ] && [ "$(jq -c "[.picture.heading, .picture.id]" <<<"$OUT")" = "[\"Утверждённая картина\",\"pic000001\"]" ]'
 # Only a comment of just these words cancels (the owner's decision of 30.11.2026): letter case free, blanks around them
 # and between them, at most a full stop after them — never a comment that says more, a negation, a quote or code.
 picture_world "$(picture_section pic000001 "$SHOWS")"
@@ -833,27 +832,20 @@ check "«Без картины», продолжайте; «Делайте бе�
 comment "$(printf '\n  БЕЗ   КАРТИНЫ.  \n')"
 selfcheck "$W/self-check.json" "$B"
 check "«БЕЗ   КАРТИНЫ.» alone in the comment, blanks around it: cancelled" [ "$(jq -c .picture "$W/self-check.json")" = null ]
-picture_world "$(picture_section mock00002 "экраны «Строки»." "" "Утверждённый макет")"
-comment "Без макета не надо, делайте по нему."
-selfcheck "$W/self-check.json" "$B"
-check "«Без макета не надо …» cancels no mock-up" [ "$(jq -r .picture.id "$W/self-check.json")" = mock00002 ]
 # Reviews 2 and 3 of #54: an indented code block, a paragraph that goes on after the words on its next line (R3-6: also
 # with «2. …», which GitHub shows in the same paragraph), a list item — no comment of just the words: nothing cancelled.
-for w in картины макета; do
-    if [ "$w" = картины ]; then picture_world "$(picture_section pic000001 "$SHOWS")"; id=pic000001
-    else picture_world "$(picture_section mock00003 "экраны «Строки»." "" "Утверждённый макет")"; id=mock00003; fi
-    comment "$(printf 'Пример ответа:\n\n    без %s\n' "$w")"
-    comment "$(printf 'Без %s\nне начинайте.\n' "$w")"
-    comment "$(printf 'Без %s\n2. не начинайте работу\n' "$w")"
-    comment "$(printf 'Делайте\n- без %s\n' "$w")"
-    comment "$(printf 'Хорошо.\n\nДелайте\nбез %s.\n' "$w")"
-    selfcheck "$W/self-check.json" "$B"
-    check "«без $w» in an indented code block, followed on its next line («не начинайте», «2. не начинайте работу», R3-6), in a list item or after «Делайте»: nothing cancelled" \
-        [ "$(jq -r .picture.id "$W/self-check.json")" = "$id" ]
-    comment "без $w"
-    selfcheck "$W/self-check.json" "$B"
-    check "«без $w» alone: cancelled" [ "$(jq -c .picture "$W/self-check.json")" = null ]
-done
+picture_world "$(picture_section pic000001 "$SHOWS")"
+comment "$(printf 'Пример ответа:\n\n    без картины\n')"
+comment "$(printf 'Без картины\nне начинайте.\n')"
+comment "$(printf 'Без картины\n2. не начинайте работу\n')"
+comment "$(printf 'Делайте\n- без картины\n')"
+comment "$(printf 'Хорошо.\n\nДелайте\nбез картины.\n')"
+selfcheck "$W/self-check.json" "$B"
+check "«без картины» in an indented code block, followed on its next line («не начинайте», «2. не начинайте работу», R3-6), in a list item or after «Делайте»: nothing cancelled" \
+    [ "$(jq -r .picture.id "$W/self-check.json")" = pic000001 ]
+comment "без картины"
+selfcheck "$W/self-check.json" "$B"
+check "«без картины» alone: cancelled" [ "$(jq -c .picture "$W/self-check.json")" = null ]
 # A picture section in a code block or an HTML comment of a later comment: refused, never read as «no newer section».
 picture_world "$(picture_section pic000001 "$SHOWS")"
 comment "$(printf 'Образец:\n\n```\n%s\n```\n' "$(picture_section pic000009 "другое")")"
@@ -1490,41 +1482,6 @@ EOF
     check "merge: gh api user failing with $code exits 1, nothing merged (exit $CODE)" [ "$CODE" = 1 -a -z "$OUT" -a "$(merge_calls)" = 0 ]
 done
 rm -f "$T/jqfail/gh"
-
-# ---------------------------------------------------------------------------------------------------------------------
-if [ -n "$OLDQ" ] && [ "$BASE" = master ]; then
-    echo "== the same answers as the project copy $OLDQ"
-    # same_answer <name> <command...>: the kit and the old copy, in the same world, give the same stdout and exit code.
-    same_answer() {
-        local name="$1" new_code=0 old_code=0
-        shift
-        (cd "$C" && bash "$AQ" "$@") >"$W/new.out" 2>/dev/null || new_code=$?
-        (cd "$C" && bash "$OLDQ" "$@") >"$W/old.out" 2>/dev/null || old_code=$?
-        if cmp -s "$W/new.out" "$W/old.out" && [ "$new_code" = "$old_code" ]; then
-            ok "same answer: $name (exit $new_code, $(wc -c <"$W/new.out") bytes)"
-        else
-            bad "same answer: $name — kit exit $new_code: $(cat "$W/new.out"); old exit $old_code: $(cat "$W/old.out")"
-        fi
-    }
-    # The old copies read format 2 only: every run of this block is a file of format 2.
-    compare_world() {
-        ready_world
-        rm -rf "${RESULTS:?}"
-        record_v2 "$B"
-    }
-    compare_world
-    same_answer "test-result of a green run" test-result "$B"
-    same_answer "test-result without runs" test-result "$M0"
-    lock ""
-    same_answer "merge with a free lock" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
-    lock "$OWNER_ID"
-    same_answer "merge of a SHA that is not the branch" merge "$OWNER_ID" "$N" "$M0" "$W/self-check.json" "$W/body.md"
-    rm -rf "${RESULTS:?}/$B"
-    # The old copy takes a review file where the kit takes the self-check (rule v10): no refusal past the base compares.
-    compare_world
-    (cd "$W/seed" && git checkout -q "$BASE" && echo more >>other.txt && git commit -qam M1 && git push -q origin "$BASE")
-    same_answer "merge on an outdated base" merge "$OWNER_ID" "$N" "$B" "$W/self-check.json" "$W/body.md"
-fi
 
 echo
 echo "$PASSED passed, $FAILED failed (base $BASE)"

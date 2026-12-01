@@ -14,12 +14,8 @@
 # The switch itself sits inside a barrier of at most 30 seconds over every project of ~/.config/agent-queue-kit/projects
 # (the ones still on their own copy of the queue too): the claim lock agent-queue.lock and the merge mutex
 # agent-merge.mutex of its clone are taken — a new claim and a new merge lock wait, in an old copy of queue.sh and in the
-# kit alike — no issue of it is agent:in-progress, and its merge lock is free. An activation also needs no open issue of
-# it with the label agent:split: a task handed over to splitting by a kit version before #55, whose division only that
-# version does (this one has no split); the refusal names the issue and its «MVP» issue (its line «MVP: #E»), and what
-# to do with it is the owner's. A closed one does not count: a split task is closed with the label. --rollback does
-# not check it: the way back is never held. The budget is checked before every step and right before the switch;
-# otherwise the answer is a refusal and nothing switches. A coordinator that already holds a task keeps the commands it
+# kit alike — no issue of it is agent:in-progress, and its merge lock is free. The budget is checked before every step
+# and right before the switch; otherwise the answer is a refusal and nothing switches. A coordinator that already holds a task keeps the commands it
 # started with: commands stay backward compatible between versions (an incompatible change is a project switch with the
 # automations off). Preparing the copy and its tests happens before the barrier.
 #
@@ -155,22 +151,12 @@ project_repo() {
     printf '%s\n' "$repo"
 }
 
-# The open issues with the label agent:split of a project (`gh issue list --json number,body`), each with its «MVP»
-# issue — the numbers of its lines «MVP: #E», Markdown decoration ignored as the queue reads them — as one text; nothing
-# when there is none. Run by the system jq, as the queue reads the line.
-SPLIT_JQ='def mvps: [(.body // "") | split("\n")[] | sub("\r$"; "") | gsub("[*_`]"; "") | sub("^[\\s>#]*"; "")
-        | sub("^([-+]|[0-9]+[.)])\\s+"; "") | sub("^\\[[ xX]\\]\\s*"; "")
-        | capture("^MVP:\\s*#(?<n>[0-9]+)\\s*$") | .n | tonumber] | unique;
-    map("задача #\(.number) agent:split (деление прежней версии кита), её задача «MVP» — "
-        + (mvps | if length == 0 then "не названа (в описании нет строки «MVP: #E»)" else map("#\(.)") | join(", ") end))
-    | join("; ")'
-
-# barrier <sha> [split]: takes the claim lock and the merge mutex of every project and checks it is idle, within the
-# budget — with «split» (an activation) also that it has no open issue with agent:split; the descriptors stay open (the
-# locks held) until release_barrier. A project that is not idle, or a budget spent, refuses before anything switches.
+# barrier <sha>: takes the claim lock and the merge mutex of every project and checks it is idle, within the budget; the
+# descriptors stay open (the locks held) until release_barrier. A project that is not idle, or a budget spent, refuses
+# before anything switches.
 LOCK_FDS=()
 barrier() {
-    local sha="$1" splits="${2:-}" main common commons=$'\n' fd repo busy holder lock name projects split
+    local sha="$1" main common commons=$'\n' fd repo busy holder lock name projects
     DEADLINE=$(($(date +%s) + BARRIER_SECONDS))
     projects="$(aq_projects "$PROJECTS")"
     while IFS= read -r main; do
@@ -201,15 +187,6 @@ barrier() {
         busy="$(timeout -k 2 "$BUDGET" gh issue list -R "$repo" --state open --label agent:in-progress --limit 100 --json number \
             --jq 'map("#\(.number)") | join(", ")')" || refuse "$sha" projects "$name: gh could not list its issues in progress in time"
         [ -z "$busy" ] || refuse "$sha" projects "$name: задача $busy agent:in-progress — дождитесь конца или остановите очередь"
-        # After the issues in progress: a task an old coordinator hands over to splitting leaves agent:in-progress for
-        # agent:split, so between the two reads it is seen by one of them.
-        if [ "$splits" = split ]; then
-            budget "$sha" "$name"
-            split="$(timeout -k 2 "$BUDGET" gh issue list -R "$repo" --state open --label agent:split --limit 100 --json number,body)" \
-                || refuse "$sha" projects "$name: gh could not list its open issues with agent:split in time"
-            split="$(jq -r "$SPLIT_JQ" <<<"$split")" || refuse "$sha" projects "$name: cannot read its open issues with agent:split (jq failed)"
-            [ -z "$split" ] || refuse "$sha" projects "$name: $split"
-        fi
     done <<<"$projects"
     if [ -n "${AGENT_QUEUE_ACTIVATE_PAUSE:-}" ]; then
         : >"$KIT_HOME/.barrier-held"
@@ -314,7 +291,7 @@ case "${1:-}" in
             || refuse "$SHA" origin "$SHA is on no branch of origin: push it first"
         prepare "$SHA"
         preflight "$SHA"
-        barrier "$SHA" split
+        barrier "$SHA"
         switch_to activate "$SHA" "$FROM" activated
         ;;
 esac

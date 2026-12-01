@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Check of `agent-queue owner`: who leads an issue according to its thread (OWNERSHIP_JQ of lib/queue.sh) on fixed
-# threads — the texts every copy of the queue writes, the old ones included; only agent:blocked blocks (#55: the label
-# agent:split of a split started before means nothing to the queue, the answer has no field split) — and the command
+# threads — the texts every copy of the queue writes, the old ones included; agent:blocked blocks — and the command
 # itself against a fake gh, with its wait for a pending claim.
 #
 #   bash tests/owner-check.sh
@@ -57,12 +56,10 @@ same '["orca:term_a",false,null,false,true]' \
     "only comments that start with 🤖 and the phrase count"
 same '["ao:satu-1",false,null,false,true]' "$(thread agent:in-progress 'owner|🤖 Взял в работу (ao:satu-1). Ветка: `agent/issue-1`.' | own)" \
     "an id of the old AO adapter is an owner as well"
-# `blocked` is agent:blocked only: the queue no longer reads agent:split (#55), and the answer has no field split.
-blocked_of() { jq -c --arg blocked agent:blocked --arg active agent:in-progress "$OWNERSHIP_JQ ownership | [.blocked, has(\"split\")]"; }
-same '[true,false]' "$(thread agent,agent:blocked "$CLAIM_A" | blocked_of)" "agent:blocked: blocked, no field split"
-same '[false,false]' "$(thread agent:in-progress,agent:split "$CLAIM_A" | blocked_of)" \
-    "agent:split of a split started before #55: not blocked, no field split"
-same '[false,false]' "$(thread agent:in-progress "$CLAIM_A" | blocked_of)" "neither label: not blocked"
+# `blocked` is the label agent:blocked.
+blocked_of() { jq -c --arg blocked agent:blocked --arg active agent:in-progress "$OWNERSHIP_JQ ownership | .blocked"; }
+same true "$(thread agent,agent:blocked "$CLAIM_A" | blocked_of)" "agent:blocked: blocked"
+same false "$(thread agent:in-progress "$CLAIM_A" | blocked_of)" "without it: not blocked"
 many=()
 for i in $(seq 1 12); do many+=("owner|🤖 Взял в работу (orca:term_$i)."); done
 same 10 "$(thread agent:in-progress "${many[@]}" | jq -c --arg blocked agent:blocked --arg active agent:in-progress "$OWNERSHIP_JQ ownership | .events | length")" \
@@ -103,7 +100,7 @@ thread agent:in-progress "$CLAIM_A" >"$FAKE/issue.json"
 run_aq owner 1
 check "owner: exit 0 and one JSON object" eval '[ "$CODE" = 0 ] && [ "$(jq -s length <<<"$OUT")" = 1 ]'
 same '["owner","pending","previous","blocked","in_progress","events"]' "$(jq -c keys_unsorted <<<"$OUT")" \
-    "owner: the fields of the answer, no split (#55)"
+    "owner: the fields of the answer"
 same orca:term_a "$(jq -r .owner <<<"$OUT")" "owner: the claimant"
 check "owner: the repository from the config" grep -q 'issue view 1 -R acme/shop' "$FAKE/calls"
 thread agent:in-progress "$CLAIM_A" "$STALE_B" >"$FAKE/issue.json"

@@ -23,11 +23,10 @@
 #   aq_automation_problems <automation> <settings> <where>
 #                                         how an automation of `orca automations list --json` differs from the settings —
 #                                         its schedule, precheck, workspace mode, fresh session, working directory, agent
-#                                         (agentId: the template's provider) and prompt (AQ_PREVIOUS_PROMPT: the
-#                                         coordinators' one of kit versions before rule v10 is named as such); an
-#                                         automation whose agent or prompt Orca does not show is named as not checked,
-#                                         never taken for one like the template; in doctor's words joined by «; », nothing when it does
-#                                         not; whether it is enabled is the caller's. <where> says where the expected
+#                                         (agentId: the template's provider) and prompt; an automation whose agent or
+#                                         prompt Orca does not show is named as not checked, never taken for one like
+#                                         the template; in doctor's words joined by «; », nothing when it does not;
+#                                         whether it is enabled is the caller's. <where> says where the expected
 #                                         schedule comes from («в конфиге», «в шаблоне»)
 #   aq_automation_edit_args <array> <settings>
 #                                         the arguments of `orca automations edit <id> …` that give an existing automation
@@ -38,10 +37,6 @@
 
 # shellcheck disable=SC2034 # read by the scripts that source this file
 AQ_DRIVER_TRIGGER='*/30 * * * *'
-# The prompt of the coordinators' automation of kit versions before rule v10 (a coordinator with an implementer and a
-# Codex reviewer). An agent of v10 started with it still follows the skill of one agent (SKILL.md, the top); doctor names
-# it, and agent-queue update-automations replaces it.
-AQ_PREVIOUS_PROMPT='Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди.'
 
 aq_driver_name() { printf '%s: автопилот\n' "$1"; }
 
@@ -215,7 +210,7 @@ aq_automation_settings() {
 # The precheck of the template names $HOME as written; Orca may show it so or expanded. Prompts are compared with their
 # blanks collapsed (Orca may wrap or trim a prompt); a missing or invalid agentId or prompt is a difference, never a match.
 aq_automation_problems() {
-    jq -r --argjson s "$2" --arg where "$3" --arg home "$HOME" --arg previous "$AQ_PREVIOUS_PROMPT" '
+    jq -r --argjson s "$2" --arg where "$3" --arg home "$HOME" '
         def same: gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ");
         [ (if (.rrule // "" | gsub("\\s+"; " ")) == ($s.trigger | gsub("\\s+"; " ")) then empty
            else "расписание \(.rrule), \($where) \($s.trigger)" end),
@@ -230,7 +225,6 @@ aq_automation_problems() {
            elif .agentId == $s.provider then empty else "агент \(.agentId), в шаблоне \($s.provider)" end),
           (if (.prompt | type) != "string" then "промпт не показан Orca (не проверен)"
            elif (.prompt | same) == ($s.prompt | same) then empty
-           elif (.prompt | same) == ($previous | same) then "промпт прежней версии кита (координатор с исполнителем и ревьюером)"
            else "промпт не по шаблону" end)
         ] | join("; ")' <<<"$1"
 }

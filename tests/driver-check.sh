@@ -6,17 +6,13 @@
 # unfinished step, a due summary or the acceptance due; 1 for a blocked MVP issue, one without agent:autopilot, one
 # whose lease a running driver holds, and once the acceptance step ended; 2 when gh fails, never «no work»); `autopilot
 # state`; the step marks (posted once, an end without a start and a start without the autopilot refused, a driver that
-# lost the lease posts nothing; the steps are «сводка» and «приёмка <n>», the split step «деление #<N>» is no step any
-# more: exit 1); #55 — no split in the driver: no field split in the state, a task with the label agent:split is no
-# work, and the start mark of a split step a kit before #55 left without its end is no work, never in `unfinished`,
-# never ended, never in the way of the acceptance; `autopilot split`, `parts` and `divide` are no subcommands;
-# `autopilot block` hands the MVP issue or a task of it to the owner (agent:in-progress removed, the comment once);
+# lost the lease posts nothing; the steps are «сводка» and «приёмка <n>», any other one exit 1); `autopilot block` hands the MVP issue or a task of it to the owner (agent:in-progress removed, the comment once);
 # `enqueue-plan --mvp --driver` (the tasks of a round of the acceptance) — the autopilot switched off or #E blocked
 # while it waits for its lock: exit 5, nothing created; between two of its writes (after a task, before the
 # checklist): no later write, what was created stays and is named, and once switched on again each task once;
 # without agent:autopilot exit 5, without --mvp exit 1, without --driver the tasks go in as before; the daily summary
-# (merged, in progress, blocked with the question, Fable's decisions, what is left per stage, the limits; no line «На
-# делении»), posted once a day, not after the autopilot was switched off meanwhile; the command of the driver's
+# (merged, in progress, blocked with the question, Fable's decisions, what is left per stage, the limits), posted once a
+# day, not after the autopilot was switched off meanwhile; the command of the driver's
 # automation; the acceptance — the driver's worktree at a freshly fetched origin/<base> prepared by
 # autopilot.app.setup (a fresh one each time, a failing setup named, --remove; no GitHub call), `autopilot acceptance`
 # (the running step, its outcome, the rounds of the cycle, the stand and the criteria for review-app), a round of fixes
@@ -229,7 +225,7 @@ MVP_BODY='<!-- agent-queue:mvp plan=0123456789abcdef -->
 <!-- agent-queue:limits -->
 - `in_progress`: 3 — задач MVP в работе одновременно
 - `per_day`: 20 — задач MVP, взятых в работу за сутки
-- `total`: 9 — всего задач MVP, с частями после деления и исправлениями после приёмки
+- `total`: 9 — всего задач MVP, с исправлениями после приёмки
 <!-- /agent-queue:limits -->'
 task_body() { # task_body <key> <stage> [<extra lines>]
     printf '<!-- agent-queue:mvp-task mvp=41 key=%s stage=%s -->\nMVP: #41\n%s\n## Что сделать\n\nЗадача %s.\n\nЭтап %s плана MVP #41, ключ `%s`.\n' \
@@ -369,10 +365,6 @@ touch -d '-91 minutes' "$COMMON/agent-autopilot-41.lock"
 run_aq autopilot has-work
 same 0 "$CODE" "a stale lease: work again (a crashed driver's step is finished)"
 rm -f "$COMMON/agent-autopilot-41.lock"
-set_labels 44 agent,agent:split
-add_comment 41 owner '🤖 Сводка автопилота MVP #41 — вчера' "$(ago 2)"
-run_aq autopilot has-work
-same 1 "$CODE" "a task with the label agent:split (a split of a kit before #55): no work for the driver (#55)"
 world
 run_aq autopilot has-work
 same 0 "$CODE" "#41 created two days ago without a summary: the summary is due"
@@ -386,12 +378,9 @@ add_comment 41 owner '🤖 Драйвер: закончен шаг «сводк�
 add_comment 41 stranger '🤖 Драйвер: начат шаг «сводка» (orca:term_x).'
 run_aq autopilot has-work
 same 1 "$CODE" "the step ended; a stranger's mark does not count: no work"
-add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
-run_aq autopilot has-work
-same 1 "$CODE" "the start of a split step a kit before #55 left without its end: no work (#55)"
 for n in 43 44 45 46; do set_field "$n" '.state = "CLOSED"'; done
 run_aq autopilot has-work
-check "every task of the MVP closed: the acceptance is due; the split step left before #55 is no unfinished step (exit $CODE, $ERR)" \
+check "every task of the MVP closed: the acceptance is due (exit $CODE, $ERR)" \
     eval '[ "$CODE" = 0 ] && contains "$ERR" "(acceptance)"'
 add_comment 41 owner '🤖 Драйвер: начат шаг «приёмка 5» (orca:term_a).'
 add_comment 41 owner '🤖 Драйвер: закончен шаг «приёмка 5» (orca:term_a).'
@@ -400,9 +389,7 @@ same 1 "$CODE" "the acceptance step of these five tasks ended: no work on every 
 
 echo "# state: what the driver needs, read only"
 world
-add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
 add_comment 41 owner '🤖 Драйвер: начат шаг «сводка» (orca:term_a).'
-set_labels 44 agent,agent:split
 printf 'orca:term_a\n' >"$COMMON/agent-autopilot-41.lock"
 touch -d '-10 minutes' "$COMMON/agent-autopilot-41.lock"
 : >"$FAKE/calls"
@@ -410,9 +397,9 @@ run_aq autopilot state 41
 check "state: exit 0 (exit $CODE, $ERR)" [ "$CODE" = 0 ]
 same '{"autopilot":true,"blocked":false,"lease":{"owner":"orca:term_a","minutes":10,"fresh":true},"unfinished":[{"step":"сводка","by":"orca:term_a","kind":"summary"}],"due":true,"tasks":{"count":5,"open":4,"not_queued":0,"all_closed":false},"acceptance":{"due":false,"step":"приёмка 5"},"work":["unfinished","summary"]}' \
     "$(jq -c '{autopilot, blocked, lease, unfinished: [.unfinished[] | del(.at)], due: .summary.due, tasks, acceptance, work}' <<<"$OUT")" \
-    "state: the lease, the unfinished summary — not the split step left before #55 —, the summary due, the tasks and the acceptance"
+    "state: the lease, the unfinished summary, the summary due, the tasks and the acceptance"
 same '["mvp","title","autopilot","reason","blocked","lease","unfinished","summary","tasks","acceptance","work"]' "$(jq -c keys_unsorted <<<"$OUT")" \
-    "state: its fields, no split (#55: a task with agent:split is no work of the driver)"
+    "state: its fields"
 check "state changes nothing" [ -z "$(writes)" ]
 run_aq autopilot state
 same "1 41" "$(jq -r '"\(length) \(.[0].mvp)"' <<<"$OUT")" "state without an issue: the MVP issues under the autopilot"
@@ -422,7 +409,7 @@ same 'false [] the MVP issue #41 has no label agent:autopilot: the autopilot is 
     "$(jq -r '"\(.autopilot) \(.work) \(.reason)"' <<<"$OUT")" "state without agent:autopilot: no work, the reason"
 rm -f "$COMMON/agent-autopilot-41.lock"
 
-echo "# step marks: once each, only with the lease and under the autopilot; the split step is no step any more"
+echo "# step marks: once each, only with the lease and under the autopilot"
 world
 : >"$FAKE/calls"
 run_aq autopilot step start orca:term_a 41 'сводка'
@@ -443,11 +430,6 @@ run_aq autopilot step end orca:term_a 41 'приёмка 5'
 same '4 2' "$CODE $(comments_of 41)" "end of a step never started: exit 4, nothing posted"
 run_aq autopilot step start orca:term_a 41 'перекур'
 same 1 "$CODE" "an unknown step: exit 1"
-for action in start end; do
-    run_aq autopilot step "$action" orca:term_a 41 'деление #44'
-    check "step $action of the split step «деление #44» (no step since #55): exit 1, nothing posted (exit $CODE)" \
-        eval '[ "$CODE" = 1 ] && [ "$(comments_of 41)" = 2 ] && contains "$ERR" "«сводка» or «приёмка <n>» expected"'
-done
 set_labels 41 agent:mvp
 run_aq autopilot step start orca:term_a 41 'сводка'
 same '4 2' "$CODE $(comments_of 41)" "start without agent:autopilot: exit 4, nothing posted"
@@ -456,31 +438,6 @@ printf '^issue comment 41' >"$FAKE/fail"
 run_aq autopilot step start orca:term_a 41 'сводка'
 same '1 2' "$CODE $(comments_of 41)" "gh fails posting: exit 1"
 rm -f "$FAKE/fail" "$COMMON/agent-autopilot-41.lock"
-
-echo "# a split step a kit before #55 left without its end mark: no work, never unfinished, never ended (#55)"
-# The driver of an earlier kit started «деление #44» and died, or the owner took the split back before its end mark; the
-# task may still carry agent:split (bin/activate refuses that while it is open, but the driver must not care either).
-world
-add_comment 41 owner '🤖 Сводка автопилота MVP #41 — вчера' "$(ago 2)"
-add_comment 41 owner '🤖 Драйвер: начат шаг «деление #44» (orca:term_a).'
-set_labels 44 agent,agent:split
-: >"$FAKE/calls"
-run_aq autopilot has-work
-check "has-work: the start mark without its end is no work (exit $CODE, $(tail -n 1 <<<"$ERR"))" \
-    eval '[ "$CODE" = 1 ] && contains "$ERR" "nothing for the driver"'
-run_aq autopilot state 41
-same '[] [] false' "$(jq -c '.unfinished, .work, has("split")' <<<"$OUT" | paste -sd ' ')" "state: no unfinished step, no work, no field split"
-for action in start end; do
-    run_aq autopilot step "$action" orca:term_b 41 'деление #44'
-    check "the next driver neither starts nor ends it: step $action exit 1, nothing posted (exit $CODE)" \
-        eval '[ "$CODE" = 1 ] && [ "$(comments_of 41)" = 2 ]'
-done
-check "… nothing written" [ -z "$(writes)" ]
-for n in 43 44 45 46; do set_field "$n" '.state = "CLOSED"'; done
-run_aq autopilot state 41
-same '[] ["acceptance"] приёмка 5' "$(jq -c -r '"\(.unfinished) \(.work) \(.acceptance.step)"' <<<"$OUT")" \
-    "every task closed: the acceptance is the work, the split step stays out of the way"
-rm -f "$COMMON/agent-autopilot-41.lock"
 
 echo "# block: an MVP issue or a task of an MVP to the owner, agent:in-progress removed, the comment once"
 world
@@ -564,15 +521,12 @@ done
 
 echo "# summary: once a day, what was merged, what is in progress, blocked with the question, Fable, the stages, the limits"
 world
-# #44 still labelled agent:split by a kit before #55, and a decision of the kind «деление» it logged: the summary has no
-# line of the split any more, the decision counts as any.
-set_labels 44 agent,agent:split
 set_labels 46 agent,agent:blocked
 add_comment 46 owner $'🤖 Нужен владелец: какой статус показывать для отменённого заказа?\nОтветьте и снимите метку `agent:blocked`.'
 add_comment 46 owner '🤖 Стоит метка `agent:blocked` — по задаче ничего не делаю (orca:term_c)'
 add_comment 41 owner $'🤖 Решение по #43: вопрос\n\n**Вопрос:** …'
 add_comment 41 owner $'🤖 Решение по #45: пакет\n\n**Вопрос:** …' "$(ago 30)"
-add_comment 41 owner $'🤖 Решение по #44: деление\n\n**Вопрос:** …'
+add_comment 41 owner $'🤖 Решение по #44: вопрос\n\n**Вопрос:** …'
 set_field 42 ".closedAt = \"$(ago 3)\""
 add_comment 43 owner '🤖 Взял в работу (orca:term_b). Ветка: `agent/issue-43`.'
 jq -n --arg at "$(ago 2)" '[{number: 60, state: "closed", merged_at: $at, updated_at: $at, head: {ref: "agent/issue-42"}, base: {ref: "master"}}]' >"$FAKE/pulls.json"
@@ -582,13 +536,12 @@ check "summary: exit 0, posted (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && [ "$
 SUMMARY="$(last_comment 41)"
 for want in "🤖 Сводка автопилота MVP #41 — " "**Влито:** #42 «Вход владельца»." "**В работе:** #43 «Каталог»." \
     "**Заблокировано — нужен владелец:**" "- #46 «Статус заказа»:" "  > 🤖 Нужен владелец: какой статус показывать для отменённого заказа?" \
-    "**Решения Fable:** 2 — по #43 (вопрос), по #44 (деление)." "- Этап 1: осталось 1 из 2 — #43" "- Этап 2: осталось 3 из 3 — #44, #45, #46" \
+    "**Решения Fable:** 2 — по #43 (вопрос), по #44 (вопрос)." "- Этап 1: осталось 1 из 2 — #43" "- Этап 2: осталось 3 из 3 — #44, #45, #46" \
     "**Пределы:** взято за сутки 1 из 20 (\`per_day\`), в работе 1 из 3 (\`in_progress\`), всего задач 5 из 9 (\`total\`)."; do
     check "the summary says «$want»" contains "$SUMMARY" "$want"
 done
 check "the summary leaves out the later note about the label and the decision of the day before" \
     eval 'not contains "$SUMMARY" "Стоит метка" && not contains "$SUMMARY" "по #45"'
-check "the summary has no line of tasks on splitting (#55)" eval 'not contains "$SUMMARY" "делении" && not contains "$SUMMARY" "agent:split"'
 run_aq autopilot summary 41
 same '0 false 1' "$CODE $(jq -r .posted <<<"$OUT") $(grep -c '^issue comment 41' "$FAKE/calls")" "summary again the same day: not posted twice"
 check "… it names when the next one is due" eval '[ "$(jq -r .next <<<"$OUT")" != null ]'

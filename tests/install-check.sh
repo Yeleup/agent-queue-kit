@@ -2,12 +2,13 @@
 # Check of install (the command, the skill of the agent of a task and the start skill; «Не хватает:» — what the machine lacks, read
 # from the tool lists of bin/agent-queue, the Orca CLI of ORCA_CLI_COMMAND named as a file that is not there, one tool
 # at a path with a space too: found, or named once and whole, by install and doctor),
-# bin/activate (switch, rollback, status, the barrier over the projects — #55: an open issue with the label agent:split
-# refuses an activation, named with its «MVP» issue, a closed one does not, --rollback does not check it —, the refusal
-# of a non-link where install puts a link, every missing tool of the check of a copy named at once), init (the config, the labels, the projects file, the
+# bin/activate (switch, rollback, status, the barrier over the projects — the claim lock, the issues in progress, the
+# merge lock; the barrier asks GitHub for nothing but the issues in progress —, the refusal of a non-link where install
+# puts a link, every missing tool of the check of a copy named at once), init (the config, the labels, the projects file, the
 # Orca automations of the queue's agents and of the driver from their templates, the watchdog timer, never twice, a
 # partial failure finished by a repeat), doctor (a project without an open MVP issue: one «--» line of the autopilot;
-# the machine; an automation with the prompt of a kit version before rule v10 named with the command that updates it)
+# the machine; an automation with the prompt of the coordinators of a kit version before rule v10: «промпт не по
+# шаблону», as any other prompt that differs from the template, named with the command that updates it — so does init)
 # and update-automations (#54: the prompt and the settings of both automations brought to their templates by one
 # `orca automations edit` each, never --enabled or --disabled — a disabled one stays disabled, an enabled one enabled;
 # nothing edited when nothing differs; a failing edit, a missing automation, Orca down: exit 1), in a fake HOME with fake gh, orca (the shim Orca puts
@@ -36,19 +37,16 @@ PROJECTS="$HOME/.config/agent-queue-kit/projects"
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # Fake gh. repo view: $FAKE/repo-<dir name> or acme/<dir name>; issues in progress of a repository: $FAKE/inprogress/<owner>_<name>;
-# its issues with the label agent:split (`issue list --label agent:split`, --state applied): $FAKE/split/<owner>_<name>, a
-# JSON array of {number, state, body}; labels: $FAKE/labels (one per line); $FAKE/labels-fail makes label create fail;
+# labels: $FAKE/labels (one per line); $FAKE/labels-fail makes label create fail;
 # issue create: the repository and a copy of the body in $FAKE/created-repo and $FAKE/created-body; auth status: logged
 # in unless $FAKE/gh-auth-fail.
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE/gh.calls"
-jq_expr="" args=() repo="" label="" state=open
+jq_expr="" args=() repo=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --jq) jq_expr="$2"; shift 2 ;;
         -R) repo="$2"; shift 2 ;;
-        --label) label="$2"; shift 2 ;;
-        --state) state="$2"; shift 2 ;;
         *) args+=("$1"); shift ;;
     esac
 done
@@ -60,15 +58,8 @@ case "${args[0]} ${args[1]}" in
         jq -nc --arg n "$name" '{nameWithOwner: $n, defaultBranchRef: {name: "master"}}' | out ;;
     "api user") echo '{"login":"owner"}' | out ;;
     "issue list")
-        if [ "$label" = agent:split ]; then
-            f="$FAKE/split/${repo/\//_}"
-            if [ -f "$f" ]; then
-                jq -c --arg state "$state" '[.[] | select($state == "all" or (.state | ascii_downcase) == $state) | {number, body}]' "$f" | out
-            else echo '[]' | out; fi
-        else
-            f="$FAKE/inprogress/${repo/\//_}"
-            if [ -f "$f" ]; then jq -R '{number: tonumber}' "$f" | jq -s . | out; else echo '[]' | out; fi
-        fi ;;
+        f="$FAKE/inprogress/${repo/\//_}"
+        if [ -f "$f" ]; then jq -R '{number: tonumber}' "$f" | jq -s . | out; else echo '[]' | out; fi ;;
     "pr list") echo '[]' | out ;;
     "auth status") [ ! -f "$FAKE/gh-auth-fail" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; } ;;
     "issue create")
@@ -374,34 +365,15 @@ echo 7 >"$FAKE/inprogress/acme_old-b"
 activate "$SHA2"
 same "4 refused" "$CODE $(f .outcome)" "a project still on its own copy is checked too (its repository from gh)"
 rm "$FAKE/inprogress/acme_old-b"
-# #55: a task handed over to splitting by a kit before #55 is divided by that version alone — an open one holds the
-# activation, named with its «MVP» issue; what to do with it is the owner's (no hint per case).
-mkdir -p "$FAKE/split"
-SPLIT_BODY=$'<!-- agent-queue:mvp-task mvp=10 key=orders stage=2 -->\nMVP: #10\nЗависит от #9\n\n## Что сделать\n\nСписок заказов.'
-jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "OPEN", body: $b}]' >"$FAKE/split/acme_shop-a"
+# The barrier asks GitHub of each project for its issues in progress only: an activation is held by nothing else there.
 : >"$FAKE/gh.calls"
 activate "$SHA2"
-same "4 refused projects $SHA1" "$CODE $(f .outcome) $(f .check) $(current)" "an open issue with agent:split in a project: the activation refused, nothing switched"
-same "shop-a: задача #12 agent:split (деление прежней версии кита), её задача «MVP» — #10" "$(f .reason)" \
-    "the reason names the project, the issue and its «MVP» issue, and no hint per case"
-check "… the barrier released every lock after the refusal" eval 'flock -n "$A/.git/agent-queue.lock" true && flock -n "$A/.git/agent-merge.mutex" true'
-check "… it asked for the open issues with agent:split only" grep -qxF 'issue list -R acme/shop-a --state open --label agent:split --limit 100 --json number,body' "$FAKE/gh.calls"
-jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "OPEN", body: $b}, {number: 13, state: "OPEN", body: "Деление без строки задачи «MVP»."}]' >"$FAKE/split/acme_shop-a"
-activate "$SHA2"
-check "two open issues with agent:split: both named, one without a line «MVP: #E» as such ($(f .reason))" \
-    eval '[ "$CODE" = 4 ] && contains "$(f .reason)" "задача #12 agent:split (деление прежней версии кита), её задача «MVP» — #10; задача #13 agent:split (деление прежней версии кита), её задача «MVP» — не названа (в описании нет строки «MVP: #E»)"'
-jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "OPEN", body: $b}]' >"$FAKE/split/acme_old-b"
-rm "$FAKE/split/acme_shop-a"
-activate "$SHA2"
-check "a project still on its own copy is checked too ($(f .reason))" eval '[ "$CODE" = 4 ] && contains "$(f .reason)" "old-b: задача #12 agent:split"'
-rm "$FAKE/split/acme_old-b"
-jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "CLOSED", body: $b}]' >"$FAKE/split/acme_shop-a"
-activate "$SHA2"
-same "0 activated $SHA2" "$CODE $(f .outcome) $(current)" "a closed issue with agent:split (a split task is closed with it) does not hold the activation"
-jq -n --arg b "$SPLIT_BODY" '[{number: 12, state: "OPEN", body: $b}]' >"$FAKE/split/acme_shop-a"
+same "0 activated $SHA2" "$CODE $(f .outcome) $(current)" "every project idle: activated"
+same "issue list -R acme/old-b --state open --label agent:in-progress --limit 100 --json number --jq map(\"#\\(.number)\") | join(\", \")
+issue list -R acme/shop-a --state open --label agent:in-progress --limit 100 --json number --jq map(\"#\\(.number)\") | join(\", \")" \
+    "$(grep '^issue ' "$FAKE/gh.calls" | sort)" "… its only questions about issues: those in progress of each project, once each"
 activate --rollback
-same "0 rolled-back $SHA1" "$CODE $(f .outcome) $(current)" "--rollback does not check agent:split: the way back is never held"
-rm -rf "$FAKE/split"
+same "0 rolled-back $SHA1" "$CODE $(f .outcome) $(current)" "… and back, for the checks below"
 printf 'orca:someone\n' >"$A/.git/agent-merge.lock"
 activate "$SHA2"
 check "a merge in progress: refused ($(f .reason))" eval '[ "$CODE" = 4 ] && contains "$(f .reason)" "идёт мерж"'
@@ -505,7 +477,7 @@ echo "# init: the Orca automations and the watchdog timer"
 # What init must give the Orca CLI, as the fake records it: the command of the template with the project's values, by
 # hand — coord_args <name> <trigger> <main> <enabled|disabled>, driver_args <project> <main> — then --json.
 PROMPT_COORD="Ты запускаешь задачи очереди этого проекта. Выполни навык agent-queue: возьми следующую задачу из очереди и запусти её единственного агента задачи — дальше задачу ведёт он, сам и один."
-# The prompt of the coordinators' automation of kit versions before rule v10 (#54).
+# The prompt of the coordinators' automation of kit versions before rule v10: a prompt not of the template like any other.
 PROMPT_OLD="Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди."
 PROMPT_DRIVER="Ты драйвер автопилота MVP этого проекта. Прочитай ~/.claude/skills/agent-queue/references/autopilot-driver.md навыка agent-queue и сделай по нему один проход драйвера; шагов координатора из SKILL.md не выполняй."
 coord_args() {
@@ -995,7 +967,7 @@ check "doctor with GH_REPO pointing elsewhere: still healthy, the repository fro
 check "doctor: the kit line names the command and both skills" \
     grep -q "^  ок   кит: активна версия [0-9a-f]\{12\}, команда и навыки agent-queue agent-queue-start установлены$" <<<"$OUT"
 
-echo "# an automation of an earlier kit version (#54): doctor names it and the command; update-automations updates it, never its switch"
+echo "# an automation with the coordinators' prompt of a kit version before rule v10: «промпт не по шаблону» — doctor and init name it and the command; update-automations updates it, never its switch"
 U="$T/shop-u"
 fresh_project "$U" acme/shop-u
 mkdir -p "$U/docker"
@@ -1011,8 +983,12 @@ mv "$FAKE/a.tmp" "$FAKE/automations.json"
 BEFORE_U="$(jq -c --arg id "$COORD_U" '.result.automations[] | select(.id == $id) | del(.prompt, .updatedAt)' "$FAKE/automations.json")"
 CODE=0
 OUT="$(cd "$U" && "$AQI" doctor 2>&1)" || CODE=$?
-check "doctor names the automation with the prompt of an earlier version and the command that updates it (exit $CODE)" \
-    eval '[ "$CODE" = 4 ] && grep -qxF "  !!   автоматизация «shop-u: очередь агентов»: выключена; промпт прежней версии кита (координатор с исполнителем и ревьюером) — обновить: (cd '"'"'$U'"'"' && agent-queue update-automations)" <<<"$OUT"'
+check "doctor names the automation with the prompt of an earlier version as a prompt not of the template, and the command that updates it (exit $CODE)" \
+    eval '[ "$CODE" = 4 ] && grep -qxF "  !!   автоматизация «shop-u: очередь агентов»: выключена; промпт не по шаблону — обновить: (cd '"'"'$U'"'"' && agent-queue update-automations)" <<<"$OUT"'
+check "… and no line of it names «промпт прежней версии кита»" not contains "$OUT" "промпт прежней версии кита"
+init_in "$U"
+check "init names it too as one that differs from the template — «промпт не по шаблону» — with agent-queue update-automations, and changes nothing (exit $CODE)" \
+    eval 'contains "$OUT" "orca       «shop-u: очередь агентов» — расходится с шаблоном: промпт не по шаблону — init её не меняет; обновить: agent-queue update-automations" && [ "$(orca_calls edit)" = 0 ] && [ "$(auto "shop-u: очередь агентов" ".[0].prompt")" = "$PROMPT_OLD" ] && not contains "$OUT" "промпт прежней версии кита"'
 update_in() {
     : >"$FAKE/orca.calls"
     CODE=0
@@ -1029,7 +1005,7 @@ same "*/30 * * * * true" "$(auto "shop-u: автопилот" '.[0].rrule') $(au
 same "$BEFORE_U" "$(jq -c --arg id "$COORD_U" '.result.automations[] | select(.id == $id) | del(.prompt, .updatedAt)' "$FAKE/automations.json")" \
     "… the agents' automation otherwise as it was: its id, name, schedule, precheck, workspace and switch"
 check "update-automations names what it changed and that the switch stayed" \
-    eval 'contains "$OUT" "orca       «shop-u: очередь агентов» — обновлена по шаблону (было: промпт прежней версии кита (координатор с исполнителем и ревьюером)); выключена, как и была" && contains "$OUT" "orca       «shop-u: автопилот» — обновлена по шаблону (было: расписание */10 * * * *, в шаблоне */30 * * * *); включена, как и была"'
+    eval 'contains "$OUT" "orca       «shop-u: очередь агентов» — обновлена по шаблону (было: промпт не по шаблону); выключена, как и была" && contains "$OUT" "orca       «shop-u: автопилот» — обновлена по шаблону (было: расписание */10 * * * *, в шаблоне */30 * * * *); включена, как и была"'
 CODE=0
 OUT="$(cd "$U" && "$AQI" doctor 2>&1)" || CODE=$?
 check "doctor after the update: the agents' automation only «выключена», no update command (exit $CODE)" \
