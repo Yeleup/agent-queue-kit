@@ -949,7 +949,7 @@ for want in '**Autopilot first.** When the issue body has a line `MVP: #E`, run 
 done
 for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model.' \
     'you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — where the table below says so' \
-    'There is no code review under the autopilot either, and no task is handed over to splitting any more: a task with the line `Часть #N` — a part of a task a kit version before #55 split — is a task of the MVP like any other, the line only text.' \
+    'There is no code review under the autopilot either, and no task is handed over to splitting. Everything else in SKILL.md stays as it is.' \
     'The Agent tool sets the effort only when instructions ask for it — this skill asks; it is the one exception to «Do not override the models or effort configured in Orca».' \
     'Only you, the agent of the task, ask Fable.' 'Fable answers the question and changes nothing: it is a helper you ask, not a second agent of the task.' \
     '«Fable не отвечал: <причина>»' 'Run it right before every decision below, never from an earlier answer' \
@@ -1018,13 +1018,33 @@ for want in '"$Q" autopilot lease acquire <me> <E>' '"$Q" autopilot lease releas
     '"$Q" autopilot block <E> -' 'You never write, commit, push or merge code' \
     '`autopilot` false or `blocked` true → stop here and change nothing more' \
     'Steps are `сводка` and `приёмка <n>`' \
-    'A start mark of another step — `деление #<N>`, the split of a task a kit version before #55 ran — is no step of yours: `autopilot state` never lists it in `unfinished` or `work`, and you never end it.'; do
+    'Each mark is posted once; a resumed driver re-posts nothing.'; do
     check "the driver's reference says «$want»" grep -qF -- "$want" "$DRIVER"
 done
 check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks and the summary" \
     eval 'not grep -qF "Заполнит задача 6" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Аренда" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Отметки шагов" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Сводка" "$KIT_ROOT/docs/autopilot.md"'
 check "README: the seven tasks of the autopilot are ready, the sixth is the driver, the seventh the acceptance" \
     eval 'grep -qF "готовы все семь" "$KIT_ROOT/README.md" && grep -qF "Шестая — драйвер" "$KIT_ROOT/README.md" && grep -qF "Седьмая — приёмка" "$KIT_ROOT/README.md"'
+echo "# the skill and its references name no kit version before #55 or rule v10 (#62): what they do is described as it is now"
+for gone in 'Часть #' 'before #55' 'kit version'; do
+    check "references/autopilot.md no longer says «$gone»" not grep -qF -- "$gone" "$AUTOPILOT"
+done
+for gone in 'деление #' 'before #55' 'kit version'; do
+    check "references/autopilot-driver.md no longer says «$gone»" not grep -qF -- "$gone" "$DRIVER"
+done
+LIVE_PART="$(awk 'index($0, "## Live predecessor") == 1 { f = 1; next } f && index($0, "## ") == 1 { exit } f' "$ADAPTER")"
+check "the adapter has its section «Live predecessor»" [ -n "$LIVE_PART" ]
+for gone in 'rule v10' 'kit version'; do
+    check "the adapter's «Live predecessor» no longer says «$gone»" not contains "$LIVE_PART" "$gone"
+done
+check "the adapter's «Live predecessor»: in the terminals of the main checkout run the starting sessions" \
+    contains "$LIVE_PART" 'in Orca terminals of the main checkout run the starting sessions. The agent terminals there other than yours:'
+for gone in 'rule v10' 'kit version' 'earlier kit'; do
+    check "SKILL.md no longer says «$gone»" not grep -qF -- "$gone" "$SKILL"
+done
+README_SKILL="$(awk 'index($0, "## Навык и правило входа") == 1 { f = 1; next } f && index($0, "## ") == 1 { exit } f' "$KIT_ROOT/README.md")"
+check "README has its section «Навык и правило входа»" [ -n "$README_SKILL" ]
+check "README, «Навык и правило входа», calls no worktree one of an earlier kit version" not contains "$README_SKILL" "прежней версии кита"
 echo "# the acceptance in the driver's reference and in docs/autopilot.md"
 for want in '"$Q" autopilot acceptance <E> > "$S/acceptance.json"' '"$Q" autopilot worktree <E> > "$S/worktree.json"' \
     '"$Q" review-app --request "$S/request.md" --output "$S/review-app.md" <W>' '"$Q" autopilot worktree <E> --remove' \
@@ -1868,8 +1888,8 @@ L_PICTURE="$(grep -nF "2. **The picture:**" "$SKILL" | cut -d: -f1)" L_SETUP="$(
 L_PRED="$(grep -nF "4. **The predecessors' worktrees.**" "$SKILL" | cut -d: -f1)"
 check "SKILL.md step 1b: confirm ($L_TAKE), the points ($L_POINTS), the picture ($L_PICTURE), the setup ($L_SETUP), the predecessors' worktrees ($L_PRED) — in that order" \
     eval '[ -n "$L_TAKE" ] && [ "$L_TAKE" -lt "$L_POINTS" ] && [ "$L_POINTS" -lt "$L_PICTURE" ] && [ "$L_PICTURE" -lt "$L_SETUP" ] && [ "$L_SETUP" -lt "$L_PRED" ]'
-check "SKILL.md: no worktree of an earlier kit version blocks a takeover before salvage any more (no «не начинал работу»)" \
-    eval 'not grep -qF "не начинал работу" "$SKILL" && grep -qF "A worktree whose instance no comment names — of a kit version before this one, or one whose starter could not post its launch — stays as it is, its work salvaged and carried all the same" "$SKILL"'
+check "SKILL.md: no worktree whose instance no comment names blocks a takeover before salvage any more (no «не начинал работу»)" \
+    eval 'not grep -qF "не начинал работу" "$SKILL" && grep -qF "A worktree whose instance no comment names — one whose starter could not post its launch, for one — stays as it is, its work salvaged and carried all the same" "$SKILL"'
 
 echo "# the starting session's writes go through the kit's starter, under the lock of claim (#54; review round 1, findings 2 and 3)"
 for want in "Every write of yours that decides who leads the task or who may be started — the takeover, the cancellation, the attempt of a launch and its outcome, a block — goes through the kit's \`starter\` command (below), under the lock of \`claim\`, against the thread as it is at that moment, never against an answer of \`owner\` you read before" \
@@ -1985,12 +2005,13 @@ check "the picture is checked and opened before any work in the worktree (step 3
     eval 'after "$CHECK3" "$OPEN3" "$WORK3" && after "$OPEN3" "$WORK3" && after "$CHECK5" "$FILE5"'
 # The starting session and the task agent (#54, the owner's fallback «б» of 30.11.2026): Orca makes the worktree with
 # --setup skip and starts the agent at once, the agent runs the setup itself; a lost launch is retried by its
-# operation id; a worktree whose instance no comment names (an earlier kit version) is salvaged, never removed, and
+# operation id; a worktree whose instance no comment names is salvaged, never removed, and
 # never blocks a takeover; the hand-over is confirmed under the lock of claim.
 STEP1_PART="$(skill_part '### 1. Claim and start the task agent' '### 1b. ')"
 STEP1B_PART="$(skill_part '### 1b. Take the task over' '### 2. ')"
 for want in '1. **The setup of the task'"'"'s worktree**, before claiming anything' \
-    'Its worktrees stay — those of an earlier kit version too, where Orca may still run its setup: the task agent salvages their work and carries it over (step 1b).' \
+    'Its worktrees stay — those whose instance no comment names too, where Orca may still run its setup: the task agent salvages their work and carries it over (step 1b).' \
+    '- an agent works in a worktree whose instance no comment names: go on (item 4); the task agent waits for it before it salvages that worktree (step 1b).' \
     'Exit 4 with `open` null: someone claimed the task after you, or a label holds it: start nothing' \
     'Orca makes the worktree `agent-issue-<N>` from `origin/<base>`, linked to the issue, runs no setup there (`--setup skip`) and starts the agent in it at once' \
     '«🤖 Запустил агента задачи orca:<handle> (<owner>): worktree `<name>` (Orca <instance>) от origin/<base>, попытка <attempt>. Подготовку worktree он запускает сам, задачу дальше ведёт он.»' \
@@ -2006,8 +2027,10 @@ check "SKILL.md step 1 no longer blocks on a worktree whose agent never started"
 for want in 'Orca started you in the task'"'"'s worktree at once, without a setup: you run it yourself (item 3) — after you took the task over and checked its points and picture, before any work of the task.' \
     'Then it posts «🤖 Перехват подтверждён (<owner>): агент задачи, запустил <starter>; worktree `<name>` (Orca <instance>).»' \
     'моя worktree \`<name>\` (Orca <instance>) пустая — удаляю её."`' \
-    'A predecessor'"'"'s worktree is removed (adapter, «Clean up») only when a comment of the thread names its Orca `instance` — the launch comment of a starting session or the confirmation of a task agent of this kit version: Orca made it without a setup of its own, so nothing of Orca runs there' \
-    'A worktree whose instance no comment names — of a kit version before this one, or one whose starter could not post its launch — stays as it is, its work salvaged and carried all the same: Orca may still run its setup there. The final comment names it for the owner.'; do
+    'Otherwise take their work over without losing it — every one of them, also one whose instance no comment names:' \
+    '1. The adapter waits until no agent still writes in them (`T=500`).' \
+    'A predecessor'"'"'s worktree is removed (adapter, «Clean up») only when a comment of the thread names its Orca `instance` — the launch comment of a starting session or the confirmation of a task agent: Orca made it without a setup of its own, so nothing of Orca runs there' \
+    'A worktree whose instance no comment names — one whose starter could not post its launch, for one — stays as it is, its work salvaged and carried all the same: no comment shows that Orca made it without a setup of its own, so Orca may still run one there. The final comment names it for the owner.'; do
     check "SKILL.md step 1b (the task agent) says «$want»" contains "$STEP1B_PART" "$want"
 done
 check "SKILL.md no longer waits for the setup itself or reads its output" not grep -qE 'SETUP (DONE|ENDED|RUNNING|UNCONFIRMED|NOT RUN)|Setup of the worktree|EnterWorktree' "$SKILL"
