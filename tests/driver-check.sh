@@ -6,7 +6,8 @@
 # unfinished step, a due summary or the acceptance due; 1 for a blocked MVP issue, one without agent:autopilot, one
 # whose lease a running driver holds, and once the acceptance step ended; 2 when gh fails, never «no work»); `autopilot
 # state`; the step marks (posted once, an end without a start and a start without the autopilot refused, a driver that
-# lost the lease posts nothing; the steps are «сводка» and «приёмка <n>», any other one exit 1); `autopilot block` hands the MVP issue or a task of it to the owner (agent:in-progress removed, the comment once);
+# lost the lease posts nothing; the steps are «сводка» and «приёмка <n>», any other one exit 1); `autopilot block`
+# hands the MVP issue or a task of it to the owner (agent:in-progress removed, the comment once);
 # `enqueue-plan --mvp --driver` (the tasks of a round of the acceptance) — the autopilot switched off or #E blocked
 # while it waits for its lock: exit 5, nothing created; between two of its writes (after a task, before the
 # checklist): no later write, what was created stays and is named, and once switched on again each task once;

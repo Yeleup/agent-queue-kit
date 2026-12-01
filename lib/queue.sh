@@ -3142,8 +3142,8 @@ cmd_test_result() {
 #   expected      {section, points, picture, doubts} of the task now. section: for a task of an MVP plan «Критерии
 #                 приёмки» (its newest section; «Готово, когда» only when it has none), for any other task «Готово,
 #                 когда» («Критерии приёмки» only when it has none); null with neither. picture: the newest section
-#                 «Утверждённая картина», unless a later comment cancels it; null without one: {heading, section (its lines), link, id, expiry (its lines «- Ссылка:», «- id:»,
-#                 «- Срок:», null when missing)}. doubts: why the thread is not in the simple format, one text each
+#                 «Утверждённая картина», unless a later comment cancels it; null without one: {heading, section (its
+#                 lines), link, id, expiry (its lines «- Ссылка:», «- id:», «- Срок:», null when missing)}. doubts: why the thread is not in the simple format, one text each
 #   problems($e; $issue; $sha)
 #                 why a self-check file (the input) is not the self-check of the task $e now, one text each, nothing for
 #                 a valid one: no doubts, issue $issue, sha 40 hex ($sha when given), the same section, the same points

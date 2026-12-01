@@ -15,9 +15,9 @@
 # (the ones still on their own copy of the queue too): the claim lock agent-queue.lock and the merge mutex
 # agent-merge.mutex of its clone are taken — a new claim and a new merge lock wait, in an old copy of queue.sh and in the
 # kit alike — no issue of it is agent:in-progress, and its merge lock is free. The budget is checked before every step
-# and right before the switch; otherwise the answer is a refusal and nothing switches. A coordinator that already holds a task keeps the commands it
-# started with: commands stay backward compatible between versions (an incompatible change is a project switch with the
-# automations off). Preparing the copy and its tests happens before the barrier.
+# and right before the switch; otherwise the answer is a refusal and nothing switches. A coordinator that already holds
+# a task keeps the commands it started with: commands stay backward compatible between versions (an incompatible change
+# is a project switch with the automations off). Preparing the copy and its tests happens before the barrier.
 #
 # Prints one JSON line {outcome, active, previous, sha, check, reason}; outcome activated | rolled-back | unchanged |
 # status | refused | error. Exit 0: switched, unchanged or status; 4: refused, nothing changed (check names what); 1: an
