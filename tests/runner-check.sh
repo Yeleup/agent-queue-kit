@@ -31,28 +31,47 @@ cat >"$T/fake.sh" <<'EOF'
 set -uo pipefail
 name="$1${CHECK_BASE:+ ($CHECK_BASE)}"
 shift
+# Its notes are written and read under the lock only, each file replaced whole: a fake that reads while another
+# writes never sees a half-written number.
 exec 8>>"$FAKE/lock"
+put() { echo "$2" >"$FAKE/$1.new" && mv "$FAKE/$1.new" "$FAKE/$1"; }
+get() { cat "$FAKE/$1" 2>/dev/null || echo 0; }
 flock 8
-now=$(($(cat "$FAKE/now" 2>/dev/null || echo 0) + 1))
-echo "$now" >"$FAKE/now"
-[ "$now" -le "$(cat "$FAKE/max" 2>/dev/null || echo 0)" ] || echo "$now" >"$FAKE/max"
+now=$(($(get now) + 1))
+put now "$now"
+[ "$now" -le "$(get max)" ] || put max "$now"
 echo "start $name" >>"$FAKE/events"
 echo "$$" >>"$FAKE/pids"
 flock -u 8
 [[ "${FAKE_KILL:-}" != *"|$name|"* ]] || kill -KILL "$PPID"
 if [ -n "${FAKE_HOLD:-}" ]; then
-    for _ in $(seq 150); do [ "$(cat "$FAKE/max")" -lt "$FAKE_HOLD" ] || break; sleep 0.1; done
+    for _ in $(seq 150); do
+        flock 8
+        max="$(get max)"
+        flock -u 8
+        [ "$max" -lt "$FAKE_HOLD" ] || break
+        sleep 0.1
+    done
 fi
 if [ -n "${FAKE_CHAIN:-}" ]; then
     for other in "$@"; do
-        for _ in $(seq 150); do ! grep -qxF "end $other" "$FAKE/events" || break; sleep 0.1; done
+        for _ in $(seq 150); do
+            flock 8
+            ended=no
+            ! grep -qxF "end $other" "$FAKE/events" || ended=yes
+            flock -u 8
+            [ "$ended" = no ] || break
+            sleep 0.1
+        done
     done
 fi
 sleep "${FAKE_SLEEP:-0}" &
+flock 8
 echo "$!" >>"$FAKE/pids"
+flock -u 8
 wait
 flock 8
-echo $(($(cat "$FAKE/now") - 1)) >"$FAKE/now"
+put now $(($(get now) - 1))
 echo "end $name" >>"$FAKE/events"
 flock -u 8
 if [[ "${FAKE_FAIL:-}" == *"|$name|"* ]]; then
