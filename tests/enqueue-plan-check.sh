@@ -15,11 +15,7 @@
 # a re-run of the plan file) whose new keys would give the MVP more tasks than the limit total of #E — its checklist
 # items, «ещё не в очереди» ones included, plus the new keys — is refused (exit 4) before a label, an issue or an edit,
 # total read from #E every time (raised by the owner: accepted; a broken block: refused), a recovery re-run without a
-# new key is never refused, and without the label the tasks are added as before; a plan with part_of (the parts of a
-# split task, which the driver of a kit before #55 enqueued) is a plan with an unknown field — exit 4, nothing created
-# in GitHub, with --mvp, with --mvp --driver and without; a line «Часть #N» in a text is text, enqueue-plan writes no such
-# line of its own; a part made before #55 («Часть #N» in its body) is a task of the MVP like any other — found by its
-# key, not created again, a dependency of a new task, an item of the checklist.
+# new key is never refused, and without the label the tasks are added as before.
 #
 #   bash tests/enqueue-plan-check.sh
 set -euo pipefail
@@ -416,53 +412,6 @@ mv "$FAKE/i.tmp" "$FAKE/issues.json"
 refused "--mvp of a closed MVP issue" "#60 is closed" --mvp 60 "$T/plans/more.json"
 refused "--mvp of a pull request" "#61 is a pull request" --mvp 61 "$T/plans/more.json"
 refused "--mvp of an MVP issue whose checklist markers are gone" "#62: its checklist markers" --mvp 62 "$T/plans/more.json"
-
-echo "# part_of (the parts of a split task, before #55): an unknown field — exit 4, nothing created, with --mvp, --driver and without"
-jq 'map(if .number == 41 then .body |= sub("- `total`: [0-9]+"; "- `total`: 20") else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp"
-mv "$FAKE/i.tmp" "$FAKE/issues.json"
-cat >"$T/plans/parts.json" <<'EOF'
-{"part_of": 45, "tasks": [
-  {"key": "split-45-1", "title": "Таблица заказов", "what": "Таблица заказов.", "acceptance": ["Тест: таблица"], "depends_on": ["auth"], "stage": 2},
-  {"key": "split-45-2", "title": "Колонки заказов", "what": "Колонки таблицы.", "acceptance": ["Тест: колонки"], "depends_on": ["split-45-1"], "stage": 2}]}
-EOF
-plan parts-new '. + {part_of: 45}'
-refused "part_of without --mvp: an unknown field of the plan" 'unknown field "part_of" of the plan' "$T/plans/parts-new.json"
-refused "part_of with --mvp: an unknown field of the plan" \
-    'unknown field "part_of" of the plan (with --mvp the plan holds tasks only: #41 keeps its own title, criteria, list and limits)' \
-    --mvp 41 "$T/plans/parts.json"
-same "agent:mvp,agent:autopilot" "$(labels_of 41)" "setup: #41 under the autopilot and not blocked — the driver may enqueue into it"
-refused "part_of with --mvp --driver (as the driver before #55 enqueued parts): an unknown field of the plan" \
-    'unknown field "part_of" of the plan' --mvp 41 --driver "$T/plans/parts.json"
-check "… no part anywhere: no issue with a line «Часть #45» or the key split-45-1" \
-    eval '! jq -r ".[].body" "$FAKE/issues.json" | grep -qE "^Часть #45\$|key=split-45-1"'
-jq 'del(.part_of) | .tasks[0].what += "\n- Часть #45 уже сделана."' "$T/plans/parts.json" >"$T/plans/parts-line.json"
-: >"$FAKE/calls"
-run_aq enqueue-plan --mvp 41 "$T/plans/parts-line.json"
-same '0 {"split-45-1":63,"split-45-2":64}' "$CODE $(jq -c .tasks <<<"$OUT")" \
-    "a line «Часть #45» in a text is text now (#55): the tasks are created"
-same $'<!-- agent-queue:mvp-task mvp=41 key=split-45-1 stage=2 -->\nMVP: #41\nЗависит от #42' "$(body_of 63 | head -n 3)" \
-    "… after «MVP: #41» only its dependencies"
-same 0 "$(body_of 63 | grep -c '^Часть' || true)" "… enqueue-plan writes no line «Часть #N» of its own"
-check "… the line stays where the plan put it, in «Что сделать»" eval 'body_of 63 | grep -qxF -- "- Часть #45 уже сделана."'
-
-echo "# a part the driver of a kit before #55 made («Часть #N» in its body): a task of #41 like any other"
-jq --arg b $'<!-- agent-queue:mvp-task mvp=41 key=split-46-1 stage=2 -->\nMVP: #41\nЧасть #46\nЗависит от #42\n\n## Что сделать\n\nСтраница статуса.\n' \
-    '. + [{number: 65, title: "Статус заказа: страница", body: $b, state: "OPEN", labels: [{name: "agent"}], author: {login: "owner"},
-           createdAt: "2026-01-02T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z", comments: []}]' "$FAKE/issues.json" >"$FAKE/i.tmp"
-mv "$FAKE/i.tmp" "$FAKE/issues.json"
-cat >"$T/plans/after-part.json" <<'EOF'
-{"tasks": [
-  {"key": "split-46-1", "title": "Статус заказа: страница", "what": "Страница статуса.", "acceptance": ["Тест: статус виден"], "stage": 2},
-  {"key": "status-mail", "title": "Письмо о статусе", "what": "Письмо при смене статуса.", "acceptance": ["Тест: письмо уходит"],
-   "depends_on": ["split-46-1"], "stage": 2}]}
-EOF
-: >"$FAKE/calls"
-run_aq enqueue-plan --mvp 41 "$T/plans/after-part.json"
-same '0 {"split-46-1":65,"status-mail":66} ["status-mail"] ["split-46-1"]' "$CODE $(jq -c '.tasks, .created, .existing' <<<"$OUT" | paste -sd ' ')" \
-    "the old part is found by its key and not created again; a new task may depend on it"
-same "MVP: #41|Зависит от #65" "$(body_of 66 | sed -n '2,3p' | paste -sd '|')" "… the new task waits for the part, as for any task"
-check "… the checklist of #41 lists the part like any task" \
-    eval 'section 41 checklist | grep -qxF -- "- [ ] #65 Статус заказа: страница <!-- agent-queue:item key=split-46-1 -->"'
 
 echo "# without --autopilot: no agent:autopilot anywhere"
 world

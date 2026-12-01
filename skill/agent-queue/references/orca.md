@@ -106,13 +106,9 @@ r="$(orca worktree ps --json)" && i="$(jq -er --arg w "$W" 'if .ok == true and (
 echo "W=$W"; echo "INSTANCE=${i%%$'\t'*}"; echo "KEY=${i#*$'\t'}"
 ```
 
-## Approved mock-up (SKILL steps 3 and 5)
-
-An agent that loaded the skill of an earlier kit version (entry rule v7) looks for this heading: the section «Утверждённый макет» is checked by the block of «Approved picture» below, unchanged, and «How to open the link» there is the way to open it.
-
 ## Approved picture (SKILL steps 3 and 5)
 
-Only for a task with the section «Утверждённая картина» in force — or «Утверждённый макет» of a task enqueued by the entry rule v7, checked the same way (SKILL, «Rules»; `picture` of `"$Q" self-check <N>`): a public Orca artifact the owner approved before the task was enqueued. You only check and view it: you never change or remove it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel. Orca's artifact commands run as `"$O"`, `O="${ORCA_CLI_COMMAND:-orca-ide}"` — never a bare `orca`: on Linux outside an Orca terminal that is GNOME's screen reader. `artifacts list` pages the artifacts of the owner's Orca account (`result.artifacts[]`: `artifact.slug` — the id —, `artifact.expiresAt`, `artifact.deletedAt`, `shareUrl` — the link; `result.nextCursor` while there is a next page, for `--cursor`).
+Only for a task with the section «Утверждённая картина» in force (SKILL, «Rules»; `picture` of `"$Q" self-check <N>`): a public Orca artifact the owner approved before the task was enqueued. You only check and view it: you never change or remove it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel. Orca's artifact commands run as `"$O"`, `O="${ORCA_CLI_COMMAND:-orca-ide}"` — never a bare `orca`: on Linux outside an Orca terminal that is GNOME's screen reader. `artifacts list` pages the artifacts of the owner's Orca account (`result.artifacts[]`: `artifact.slug` — the id —, `artifact.expiresAt`, `artifact.deletedAt`, `shareUrl` — the link; `result.nextCursor` while there is a next page, for `--cursor`).
 
 The block — before step 3 and before the self-check (step 5); `<id>` and `<link>` from the section (`id` and `link` of `picture`). It runs as written with and without `set -euo pipefail`: every answer of Orca and every jq is checked on its own, and an answer counts only as exactly one JSON object of the expected shape (jq 1.6 reads an answer of blanks as no value at all):
 
@@ -176,15 +172,15 @@ Exit 0 `OPENS` — the frame page holds the picture's file, and the file loads w
 
 ### How to open the link
 
-The owner saw the mock-up (or the picture) at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the mock-up in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up. Open it this way (SKILL steps 3 and 5), `<link>` the link of the section, and for a section «Утверждённая картина» every «mock-up» read as «picture», and «your report» as the comment that blocks the task (SKILL step 9) — the way checked on a real publication with Orca 1.4.261, by a Claude agent and by Codex:
+The owner saw the picture at its link, as Orca shows it: Orca's frame page (a bar with the title, «Expires in …» and «Report») with the file of the picture in a sandboxed iframe of another origin. Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the picture. Open it this way (SKILL steps 3 and 5), `<link>` the link of the section — the way checked on a real publication with Orca 1.4.261, by a Claude agent and by Codex:
 
 ```text
-Open the approved mock-up in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the mock-up. The Orca CLI is O="${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca); run each command on its own:
+Open the approved picture in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the picture. The Orca CLI is O="${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca); run each command on its own:
 1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.
-2. "$O" screenshot --page <P> --json and look at the PNG it names: the mock-up as the owner saw it, inside Orca's frame. snapshot and exec read of this page show only the frame.
-3. "$O" eval --page <P> --expression "document.querySelector('iframe').src" --json — result.result is the address of the mock-up's own file (the same bytes the frame shows); "$O" goto --page <P> --url "<that address>" --json opens it alone in your tab. Read it with "$O" exec --page <P> --command read --json or "$O" snapshot --page <P>, click through its states ("$O" click --page <P> --element <ref> --json), and look at it with "$O" screenshot --page <P> --json at the widths it shows: "$O" viewport --page <P> --width 390 --height 844 --mobile --json, "$O" viewport --page <P> --width 1440 --height 900 --json (a goto or reload resets it).
+2. "$O" screenshot --page <P> --json and look at the PNG it names: the picture as the owner saw it, inside Orca's frame. snapshot and exec read of this page show only the frame.
+3. "$O" eval --page <P> --expression "document.querySelector('iframe').src" --json — result.result is the address of the picture's own file (the same bytes the frame shows); "$O" goto --page <P> --url "<that address>" --json opens it alone in your tab. Read it with "$O" exec --page <P> --command read --json or "$O" snapshot --page <P>, click through its states ("$O" click --page <P> --element <ref> --json), and look at it with "$O" screenshot --page <P> --json at the widths it shows: "$O" viewport --page <P> --width 390 --height 844 --mobile --json, "$O" viewport --page <P> --width 1440 --height 900 --json (a goto or reload resets it).
 4. When done: "$O" tab close --page <P> --json. Never touch another tab.
-If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the mock-up.
+If it does not open (an error of Orca, the page gone), block the task (SKILL step 9) with Orca's answer; never guess the picture.
 ```
 
 ## Clean up (SKILL steps 1b, 8 and 9)
@@ -224,6 +220,6 @@ orca automations create --name "<automation.name>" --trigger "<automation.trigge
   --prompt "Ты запускаешь задачи очереди этого проекта. Выполни навык agent-queue: возьми следующую задачу из очереди и запусти её единственного агента задачи — дальше задачу ведёт он, сам и один."
 ```
 
-The session started with the prompt of a kit version before rule v10 («Ты координатор очереди агентов. …») does the same (SKILL, «Two sessions»). Inspect with `orca automations list --json` and `orca automations runs --id <id> --json`, disable with `orca automations edit <id> --disabled`. `orca automations run <id>` skips the precheck and starts a paid session even on an empty queue; to start one now: `"$HOME/.local/bin/agent-queue" has-work && orca automations run <id>`.
+Inspect with `orca automations list --json` and `orca automations runs --id <id> --json`, disable with `orca automations edit <id> --disabled`. `orca automations run <id>` skips the precheck and starts a paid session even on an empty queue; to start one now: `"$HOME/.local/bin/agent-queue" has-work && orca automations run <id>`.
 
 The watchdog that notices a queue standing still is part of the kit: README of agent-queue-kit, «Сторож».

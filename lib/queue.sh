@@ -1776,12 +1776,6 @@ def launched_for($s; $agent; $name; $instance): since($s) as $from | attempts as
 def linked($prev; $it): $prev != null and any(own_comments[]; .b | contains("(" + $it + ", прежде " + $prev + ")"));
 '
 
-# ownership_now <issue>: the ownership of the issue as `owner` prints it (OWNERSHIP_JQ), read now, not from the index.
-ownership_now() {
-    gh issue view "$1" -R "$REPO" --json author,labels,comments \
-        | jq -c --arg blocked "$LABEL_BLOCKED" --arg active "$LABEL_ACTIVE" "$OWNERSHIP_JQ ownership"
-}
-
 # require_word <what> <value>...: each value a word without blanks, backticks, parentheses or semicolons (ids, worktree
 # names and Orca instances go into comments the kit parses back).
 require_word() {
@@ -3116,21 +3110,21 @@ cmd_test_result() {
 # jq definitions of the self-check, over the thread of an issue (`gh issue view --json author,body,comments`). The
 # sections of a task are read in one simple format (the owner's decision of 30.11.2026, #54); anything outside it is a
 # refusal with the reason (doubts), never read some other way:
-#   - a heading of the task («Готово, когда», «Критерии приёмки», «Утверждённая картина», «Утверждённый макет») is the
-#     line «## <title>» at the start of the line, outside code blocks and HTML. A heading-like line with one of these
-#     titles in any other form — indented, in a list item or a quote, of another level, underlined on the next line,
-#     inside a code block, an HTML block or an HTML comment — is refused wherever it stands;
+#   - a heading of the task («Готово, когда», «Критерии приёмки», «Утверждённая картина») is the line «## <title>» at
+#     the start of the line, outside code blocks and HTML. A heading-like line with one of these titles in any other
+#     form — indented, in a list item or a quote, of another level, underlined on the next line, inside a code block, an
+#     HTML block or an HTML comment — is refused wherever it stands;
 #   - a section of points («Готово, когда», «Критерии приёмки») is a list only: each point starts at the start of a
 #     line with «- », «* », «+ » or «1. » / «1) » (a checkbox [ ] / [x] after it is dropped); the lines right under it,
 #     with no blank line between, are the same point (its wrapped text or nested items); blank lines may stand between
 #     points. Inline code in backticks is text. A code block (a line starting with ``` or ~~~ after any indentation),
 #     HTML (a tag or «<!--» outside backticks), a quote, a heading, a rule, an empty point or other text (a line after a
 #     blank line that is not a new point) is refused;
-#   - the section of the picture («Утверждённая картина», «Утверждённый макет») is text without code blocks (fenced, or
-#     a line indented by 4 or more right after a blank line), HTML and quotes;
-#   - the picture is cancelled only by a later comment of the issue author that says just «без картины» (for
-#     «Утверждённый макет» «без макета»): letter case free, blanks around it and between the two words, at most a full
-#     stop after it, nothing else.
+#   - the section of the picture («Утверждённая картина») is text without code blocks (fenced, or a line indented by 4 or
+#     more right after a blank line), HTML and quotes; a section of any other title is text of the task, never a
+#     picture;
+#   - the picture is cancelled only by a later comment of the issue author that says just «без картины»: letter case
+#     free, blanks around it and between the two words, at most a full stop after it, nothing else.
 # A section ends at the next line that starts with «# » or «## ». The PR body: one line «## Самопроверка» at the start
 # of the line, outside code blocks and HTML, followed by the section self-check printed, line for line.
 #   zoned         the lines of a text as {raw, zone}: zone «code» — a fenced code block at the margin (its fences too),
@@ -3148,9 +3142,8 @@ cmd_test_result() {
 #   expected      {section, points, picture, doubts} of the task now. section: for a task of an MVP plan «Критерии
 #                 приёмки» (its newest section; «Готово, когда» only when it has none), for any other task «Готово,
 #                 когда» («Критерии приёмки» only when it has none); null with neither. picture: the newest section
-#                 «Утверждённая картина» or «Утверждённый макет» (rule v7), unless a later comment cancels it; null
-#                 without one: {heading, section (its lines), link, id, expiry (its lines «- Ссылка:», «- id:»,
-#                 «- Срок:», null when missing)}. doubts: why the thread is not in the simple format, one text each
+#                 «Утверждённая картина», unless a later comment cancels it; null without one: {heading, section (its
+#                 lines), link, id, expiry (its lines «- Ссылка:», «- id:», «- Срок:», null when missing)}. doubts: why the thread is not in the simple format, one text each
 #   problems($e; $issue; $sha)
 #                 why a self-check file (the input) is not the self-check of the task $e now, one text each, nothing for
 #                 a valid one: no doubts, issue $issue, sha 40 hex ($sha when given), the same section, the same points
@@ -3194,7 +3187,7 @@ def zoned: reduce text_lines[] as $l ({out: [], fence: null, comment: false, htm
 def heading_text: ([capture("^[ \t>]*(([-*+]|[0-9]{1,9}[.)])[ \t]+)*(\\[[ xX]\\][ \t]+)?#{1,6}(?<h>([ \t].*)?)$")] | .[0]) as $m
     | if $m == null then null else $m.h | gsub("<!--.*?-->"; "") | sub("[ \t]#+[ \t]*$"; "") | trim end;
 def top_heading: if .zone == null then ([.raw | capture("^##[ \t]+(?<h>.*\\S)[ \t]*$")] | .[0].h) else null end;
-def titles: ["Готово, когда", "Критерии приёмки", "Утверждённая картина", "Утверждённый макет"];
+def titles: ["Готово, когда", "Критерии приёмки", "Утверждённая картина"];
 def sources: (.author.login // "") as $a
     | [{text: (.body // ""), at: null, k: 0}]
       + [(.comments // []) | to_entries[] | .key as $k | .value | select((.author.login // "") == $a)
@@ -3265,11 +3258,10 @@ def section_text: map(.raw) | (map(blank | not) | index(true)) as $a | (map(blan
 def field_of($lines; $name): first($lines[] | .raw | select(test("^ {0,3}([-*+][ \t]+)?" + $name + ":[ \t]*\\S"))
     | sub("^ {0,3}([-*+][ \t]+)?" + $name + ":[ \t]*"; "") | trim) // null;
 def mvp_task: (.body // "") | test("^\\s*<!-- agent-queue:mvp-task ");
-def picture_section: found(["Утверждённая картина", "Утверждённый макет"]) as $f
+def picture_section: found(["Утверждённая картина"]) as $f
     | if ($f | length) == 0 then null
       else ($f | last) as $s
-        | (if $s.heading == "Утверждённая картина" then "картины" else "макета" end) as $w
-        | if any(sources | .[$s.source + 1:][]; .text | cancels($w)) then null else $s end end;
+        | if any(sources | .[$s.source + 1:][]; .text | cancels("картины")) then null else $s end end;
 def expected:
     (if mvp_task then ["Критерии приёмки", "Готово, когда"] else ["Готово, когда", "Критерии приёмки"] end) as $order
     | ((found([$order[0]]) | last) // (found([$order[1]]) | last)) as $p
@@ -3313,7 +3305,7 @@ def problems($e; $issue; $sha):
          end),
         (if $e.picture == null then
             (if .picture == null then empty
-                else "picture: the task has no approved picture in force now (none, or cancelled by «без картины» / «без макета»): no comparison point" end)
+                else "picture: the task has no approved picture in force now (none, or cancelled by «без картины»): no comparison point" end)
          elif (.picture | type) != "object" then
             "picture: the task has the section «\($e.picture.heading)» in force: the comparison with it is missing"
          else .picture as $c
@@ -3330,7 +3322,7 @@ def problems($e; $issue; $sha):
 def shown($first): text_lines | map(trim) | map(select(. != "")) | (.[0:1] | map($first + .)) + (.[1:] | map("  " + .));
 def picture_lines: (.section | text_lines | map(select(test("^ {0,3}([-*+][ \t]+)?(Ссылка|id|Срок):") | not))
         | map(trim | sub("^[-*+][ \t]+"; "")) | map(select(. != ""))) as $shows
-    | ["✓ сверено с \(if .heading == "Утверждённый макет" then "макетом" else "картиной" end): \(.link // "без ссылки") (id \(.id // "нет"))"]
+    | ["✓ сверено с картиной: \(.link // "без ссылки") (id \(.id // "нет"))"]
       + ($shows | map("  " + .));
 def run_line: if test("^Полный прогон: .* на [0-9a-f]+$") then sub("^Полный прогон: .* на "; "Полный прогон: … на ") else . end;
 def pr_problem($want): zoned as $z | ($want | text_lines) as $w

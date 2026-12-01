@@ -2,18 +2,16 @@
 # Check of the agent of a task under the autopilot (docs/autopilot.md, «Агент задачи под автопилотом») against a fake gh that
 # keeps the issues, comments and labels of the repository in files: `autopilot task` reads whether a task is under the
 # autopilot (a line «MVP: #E», #E an open MVP issue of the owner with agent:autopilot; removing the label turns it off at
-# once), its packages, the owner-only list of its MVP and the new attempts, and changes nothing — a part of a task
-# split before #55 (its line «Часть #N») like any task, with no field part_of;
+# once), its packages, the owner-only list of its MVP and the new attempts, and changes nothing;
 # `autopilot decide` posts the same decision «🤖 Решение по #N: …», its last line without a version of Fable, into the
 # decision log and the task, once each (one an earlier kit posted — every line the same but the last, the whole service
 # line with a numeric version of Fable — is the same; a quote of that line in the reasoning, another reasoning, kind or
 # MVP, and the reason of a block are compared exactly; an empty comment, one of blanks, one without a body and a single
-# line never stop the scan of decide or block); the kind review is gone (#55): exit 1;
-# `autopilot split`, `parts` and `divide` are gone (#55): exit 1 with the usage, nothing written, no label created;
+# line never stop the scan of decide or block); a kind other than question and package: exit 1;
 # `autopilot defer` releases a task and defers it for an hour; it and decide refuse (exit 4, nothing written) a task
 # that is not under the autopilot; claim and has-work never take a task whose last deferral of its author is still to
 # come (an earlier or a stranger's does not count; the last one also beyond the first 100 comments that `gh issue list`
-# gives, read in full only for such an issue), and no longer read the label agent:split; `list` shows the deferral; an
+# gives, read in full only for such an issue); `list` shows the deferral; an
 # issue without the autopilot is claimed as before; a gh failure is exit 1 (has-work 2), never «not under the autopilot», «refused» or «nothing to claim». The
 # limits of an MVP (docs/autopilot.md, «Пределы и остановка»): a queue without a line «MVP: #E» makes the reads of
 # before and no REST read; a queued task of an MVP is held — claim does not take it (by number: exit 1 naming the
@@ -214,14 +212,14 @@ task_body() { # task_body <mvp> [extra line]
 
 # world: the repository of the checks, every issue the owner's unless named otherwise.
 #   #41  open MVP issue, agent:mvp + agent:autopilot          #42  its task, in progress
-#   #43  a queue issue without «MVP: #E»                       #44  a part of #40 of MVP #41, split before #55
+#   #43  a queue issue without «MVP: #E»                       #44  another task of MVP #41, in progress
 #   #45  task of #46, an MVP issue without agent:autopilot     #47  task of #48, a closed MVP issue with the label
 #   #49  a stranger's issue with agent:mvp + agent:autopilot   #50  task of #49
 #   #51  task whose line names #999, no issue                  #52  task with two lines «MVP: #E»
 world() {
     rm -f "$FAKE"/*
     printf '%s\n' agent agent:in-progress agent:blocked agent:mvp agent:autopilot >"$FAKE/labels"
-    jq -n --arg mvp "$MVP_BODY" --arg t41 "$(task_body 41)" --arg part "$(task_body 41 'Часть #40')" \
+    jq -n --arg mvp "$MVP_BODY" --arg t41 "$(task_body 41)" \
         --arg t46 "$(task_body 46)" --arg t48 "$(task_body 48)" --arg t49 "$(task_body 49)" --arg t999 "$(task_body 999)" \
         --arg two "$(task_body 41 'MVP: #46')" '
         def issue($n; $body; $labels): {number: $n, title: "Задача \($n)", body: $body, state: "OPEN",
@@ -229,7 +227,7 @@ world() {
         [issue(41; $mvp; ["agent:mvp", "agent:autopilot"]),
          issue(42; $t41; ["agent", "agent:in-progress"]),
          issue(43; "Обычная задача без автопилота."; ["agent"]),
-         issue(44; $part; ["agent", "agent:in-progress"]),
+         issue(44; $t41; ["agent", "agent:in-progress"]),
          issue(45; $t46; ["agent"]),
          issue(46; $mvp; ["agent:mvp"]),
          issue(47; $t48; ["agent"]),
@@ -271,9 +269,6 @@ check "task of an open MVP issue with agent:autopilot: exit 0, one JSON object (
 same '{"issue":42,"mvp":41,"autopilot":true,"reason":null,"attempts":0,"packages":["laravel/breeze","acme/forms.v2"],"packages_in_task":false,"owner_only":["Аккаунт платёжной системы и его ключи","Домен и почта"],"takeovers":0,"returns":0,"history":[]}' \
     "$OUT" "the state: MVP #41, the packages of «Пакеты», the owner-only list of #41; packages_in_task false by default (shared); no returns"
 check "autopilot task changes nothing" [ -z "$(writes)" ]
-run_aq autopilot task 44
-same '{"issue":44,"mvp":41,"autopilot":true,"reason":null,"attempts":0,"packages":["laravel/breeze","acme/forms.v2"],"packages_in_task":false,"owner_only":["Аккаунт платёжной системы и его ключи","Домен и почта"],"takeovers":0,"returns":0,"history":[]}' \
-    "$OUT" "a part of a task split before #55 (its line «Часть #40»): a task of the MVP like any other, no part_of (#55)"
 # not_under <issue> <reason part> <name>
 not_under() {
     # shellcheck disable=SC2034 # read by the eval in check
@@ -450,11 +445,6 @@ set_labels 41 agent:mvp
 run_aq autopilot decide 42 question "$T/decision.md"
 check "decide after the label was removed: exit 4, nothing written" eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ]'
 world
-: >"$FAKE/calls"
-run_aq autopilot decide 42 review "$T/decision.md"
-check "decide of the kind review (the review of a coordinator before rule v10, #55 removed it): exit 1 with the usage, nothing written (exit $CODE)" \
-    eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ] && contains "$ERR" "usage: agent-queue autopilot decide <issue> <question|package> <body-file|->"'
-world
 grep -v Обоснование "$T/decision.md" >"$T/half.md"
 run_aq autopilot decide 42 package "$T/half.md"
 check "a decision without «**Обоснование:**»: exit 1, named, nothing written" \
@@ -463,19 +453,6 @@ run_aq autopilot decide 42 opinion "$T/decision.md"
 same 1 "$CODE" "an unknown kind: exit 1"
 run_aq autopilot decide 42 package "$T/missing.md"
 same 1 "$CODE" "a missing body file: exit 1"
-
-echo "# autopilot split, parts and divide are gone (#55): exit 1 with the usage, nothing written, no label"
-world
-printf 'Причина: задача слишком большая.\n' >"$T/reason.md"
-for args in "split 42 $T/reason.md" "parts 42 $T/reason.md" "divide 42"; do
-    : >"$FAKE/calls"
-    # shellcheck disable=SC2086 # the arguments are split on purpose
-    run_aq autopilot $args
-    check "autopilot ${args%% *}: exit 1, the usage of autopilot names no ${args%% *}, nothing written (exit $CODE)" \
-        eval '[ "$CODE" = 1 ] && [ -z "$OUT" ] && [ -z "$(writes)" ] && contains "$ERR" "usage: agent-queue autopilot task" && not contains "$ERR" "${args%% *} <issue>"'
-done
-same "agent,agent:in-progress" "$(labels_of 42)" "… the task keeps its labels"
-check "… and no label agent:split is created" not grep -qx agent:split "$FAKE/labels"
 
 echo "# autopilot defer: release and «🤖 Отложено до <time>» an hour ahead"
 world
@@ -503,7 +480,7 @@ done
 run_aq autopilot defer 43
 check "defer of a task without the autopilot: exit 4, nothing written" eval '[ "$CODE" = 4 ] && [ -z "$(writes)" ]'
 
-echo "# claim and has-work: a deferral still to come is not taken; the label agent:split is read no more (#55)"
+echo "# claim and has-work: a deferral still to come is not taken"
 # has_work <code> <name>
 has_work() {
     local status=0
@@ -515,12 +492,6 @@ only_open 43
 has_work 0 "an issue without the autopilot: work, as before"
 run_aq claim orca:term_a
 same "0 43" "$CODE $(jq -r .number <<<"$OUT")" "an issue without the autopilot is claimed as before"
-world
-only_open 42
-set_labels 42 agent,agent:split
-has_work 0 "a queued task with the label agent:split of a kit before #55: work like any (no task has it after bin/activate)"
-run_aq claim orca:term_a 42
-same "0 42" "$CODE $(jq -r .number <<<"$OUT")" "claim 42 with agent:split: taken like any queued task"
 world
 only_open 42
 set_labels 42 agent
