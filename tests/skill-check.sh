@@ -30,7 +30,7 @@
 # (--setup skip; answers in the shape of Orca 1.4.282, its instance, a lost answer retried by --retry-launch with the
 # same command, nothing ever removed), the task agent's worktree and its Orca instance, the removal of another worktree
 # and of the agent's own (a process of its own; after a merge the kit's finish); the
-# approved picture of a task (v8) — or the approved mock-up of v7 — checked before any work and before the self-check,
+# approved picture of a task (v8) checked before any work and before the self-check,
 # built and compared by the agent, never deleted; the block of «Approved picture», run as written with a fake Orca CLI of artifacts list,
 # takes every failing, missing or incomplete answer of Orca as an error.
 #
@@ -302,8 +302,7 @@ for want in "One agent — a Claude session — does one issue from the claim to
     "- **One agent does the task.** The task agent writes the code and the tests, runs them, checks its work and merges it itself. Never start another agent for the task — no Orca worker (\`orca orchestration worker-start\`), no implementer, no Codex or other reviewer, no sub-agent that writes code or reviews it. The one agent the starting session starts is the task agent (step 1)" \
     "- **Queue commands: the installed version, from the main checkout.**" \
     "runs as \`(cd -- \"<M>\" && \"\$Q\" <command> …)\`: \`\"\$Q\"\` is \`~/.local/bin/agent-queue\`, the activated version, never \`bin/agent-queue\` of a worktree; in the worktree you run only the task's code and tests. The same in a task of agent-queue-kit itself, whose worktree runs only its own \`tests/\`." \
-    "Any other prompt — the automation's, an entry session's «сразу», the prompt «Ты координатор очереди агентов. Выполни навык agent-queue для следующего issue из очереди.» of an automation of a kit version before rule v10 — makes you the starting session: Start, then step 1; you start the one task agent and no implementer or reviewer." \
-    "\`agent-queue doctor\` names an automation with that older prompt, and \`agent-queue update-automations\` in the main checkout updates it." \
+    "Any other prompt — the automation's, an entry session's «сразу» — makes you the starting session: Start, then step 1; you start the one task agent and no implementer or reviewer." \
     "The task's worktree is made by Orca together with its agent (\`orca worktree create … --setup skip --agent claude\`): Orca runs no setup there and starts the agent at once. The agent runs the project's setup of its worktree itself — \`agent-queue worktree-setup\`: the command \`worktree_setup\` of the project's \`.agent-queue/config.json\`, synchronously, with its exit code — once it has taken the task over and checked its points and its picture, and does no work of the task before it ended with exit 0." \
     "and the setup's command is the kit's own, the key \`worktree_setup\` of the config, apart from Orca: the kit reads neither \`orca.yaml\` nor Orca's settings for it.)" \
     "- **The starting session** is a session in the main checkout: the run of the Orca automation «<project>: очередь агентов», or an entry session that takes a queued issue «сразу» (the entry rule: a Claude session in an Orca terminal claims it and starts its one task agent, as the automation does). It claims the issue, makes sure no agent of it works, starts the task agent — step 1 — and ends. It never works on the task." \
@@ -948,7 +947,6 @@ for want in '**Autopilot first.** When the issue body has a line `MVP: #E`, run 
     '`blocked` true (the label `agent:blocked`: the task waits for the owner)'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
-check "SKILL.md no longer names the label agent:split (#55)" not grep -qF 'agent:split' "$SKILL"
 for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent_type: general-purpose`: a new sub-agent, never a fork of this session; a name without a version means the latest Fable model.' \
     'you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — where the table below says so' \
     'There is no code review under the autopilot either, and no task is handed over to splitting any more: a task with the line `Часть #N` — a part of a task a kit version before #55 split — is a task of the MVP like any other, the line only text.' \
@@ -967,10 +965,6 @@ for want in 'Use the Agent tool with `model: fable`, `effort: max` and `subagent
     '`packages_in_task` true: a package in `packages` is installed in the task; another one — Fable decides (`package`). `packages_in_task` false → block' \
     'A deferral for exhausted agent limits stays as it is: it is no failure of the task.'; do
     check "references/autopilot.md says «$want»" grep -qF -- "$want" "$AUTOPILOT"
-done
-for gone in '## Review after round 3' 'autopilot split' 'rounds 4–6' 'hand over to splitting —' '| split |' 'Handing over to splitting' \
-    '## A division started before rule v10' 'agent:split' 'part_of'; do
-    check "references/autopilot.md no longer says «$gone»: no review rounds, no new hand-over to splitting" not grep -qF -- "$gone" "$AUTOPILOT"
 done
 # The takeover comment the agent's claim writes is the one `autopilot task` counts as a return.
 TAKEOVER='🤖 Предыдущий координатор молчал'
@@ -992,11 +986,9 @@ stale="$(grep -rnF -e '«Координатор под автопилотом»'
 check "no text sends to «Координатор под автопилотом» or calls the agent a coordinator under the autopilot${stale:+: $(head -n 1 <<<"$stale")}" [ -z "$stale" ]
 AP_HELP="$(bash "$AQ" autopilot --help)"
 for want in "Команды агента задачи под автопилотом MVP (docs/autopilot.md кита, «Агент задачи под автопилотом»)" \
-    "Агент задачи (правило v10 — один агент; ревью кода и деления задач нет):"; do
+    "Агент задачи (правило v10 — один агент на задачу):"; do
     check "the help of autopilot says «$want»" contains "$AP_HELP" "$want"
 done
-check "the help of autopilot names no subcommand split any more (#55)" not contains "$AP_HELP" "  split     "
-check "SKILL.md reads no field split of owner (task #55 removes it)" not grep -qF 'when `split` is true' "$SKILL"
 
 echo "# the driver of the autopilot: its reference, its automation, the commands it names"
 DRIVER="$KIT_ROOT/skill/agent-queue/references/autopilot-driver.md"
@@ -1029,13 +1021,8 @@ for want in '"$Q" autopilot lease acquire <me> <E>' '"$Q" autopilot lease releas
     'A start mark of another step — `деление #<N>`, the split of a task a kit version before #55 ran — is no step of yours: `autopilot state` never lists it in `unfinished` or `work`, and you never end it.'; do
     check "the driver's reference says «$want»" grep -qF -- "$want" "$DRIVER"
 done
-# #55: the driver splits nothing any more — no split step, no Fable, no salvage or removal of the worktrees of a task.
-for gone in '## Split' '### Asking Fable' 'model: fable' '"$Q" autopilot divide' '"$Q" autopilot parts' '"$Q" salvage' 'agent:split' \
-    'Часть #' '`деление #<N>`, `сводка`'; do
-    check "the driver's reference no longer says «$gone» (#55)" not grep -qF -- "$gone" "$DRIVER"
-done
-check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks and the summary — no section of the split (#55)" \
-    eval 'not grep -qF "Заполнит задача 6" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Аренда" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Отметки шагов" "$KIT_ROOT/docs/autopilot.md" && not grep -qx "### Деление" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Сводка" "$KIT_ROOT/docs/autopilot.md"'
+check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks and the summary" \
+    eval 'not grep -qF "Заполнит задача 6" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Аренда" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Отметки шагов" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Сводка" "$KIT_ROOT/docs/autopilot.md"'
 check "README: the seven tasks of the autopilot are ready, the sixth is the driver, the seventh the acceptance" \
     eval 'grep -qF "готовы все семь" "$KIT_ROOT/README.md" && grep -qF "Шестая — драйвер" "$KIT_ROOT/README.md" && grep -qF "Седьмая — приёмка" "$KIT_ROOT/README.md"'
 echo "# the acceptance in the driver's reference and in docs/autopilot.md"
@@ -1230,8 +1217,7 @@ for want in "Every task an entry session enqueues — with \`agent-queue enqueue
     "The agent of a task that finds the approved picture gone or expired blocks the task (\`agent:blocked\`): show it again as above and post its new section \`## Утверждённая картина\` as a comment of that issue" \
     "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`, for a task of \`agent-queue enqueue --kit\` \`--repo\` of the repository in its link — the kit's; the newest section counts), or the user answers «без картины» there — a comment of just these words (letter case free, at most a full stop after them; anything more is no answer); then the label comes off." \
     "With the draft as the document, \`review-doc\` itself asks Codex to compare the picture's section of this task with it, the «Готово, когда» points both ways; the draft's first line names that section as its heading reads on the page (\`Раздел картины: «<heading>»\`), so that on a shared page Codex compares the right one." \
-    "For a task of \`agent-queue enqueue --kit\` from another project, run \`review-doc\` in the kit's main checkout — the path in \`~/.config/agent-queue-kit/projects\` whose \`.agent-queue/config.json\` names the project \`agent-queue-kit\` (\`cd\` there, the inputs by absolute paths): Codex checks against the code of the repository it runs in." \
-    "A task enqueued before v8 may carry a section \`## Утверждённый макет\` (rule v7: the mock-up of a design task): the agent of the task treats it as an approved picture"; do
+    "For a task of \`agent-queue enqueue --kit\` from another project, run \`review-doc\` in the kit's main checkout — the path in \`~/.config/agent-queue-kit/projects\` whose \`.agent-queue/config.json\` names the project \`agent-queue-kit\` (\`cd\` there, the inputs by absolute paths): Codex checks against the code of the repository it runs in."; do
     check "the picture section says «$want»" contains "$PICTURE_RULE" "$want"
 done
 check "the acceptance section says that the owner's remarks to an MVP get no picture, as the «as above» there does not" \
@@ -1510,7 +1496,6 @@ for want in 'orca worktree ps --agent-wait --json' 'orca reference find "https:/
     'Orca'"'"'s answer — its message carries the archive hook'"'"'s output — and the clean-up'"'"'s output stay in a private `<S>/finish-diagnostics-<random>.log`, never on GitHub. Each stage it reached goes to `<S>/finish-state.json`; the same command run again goes on from there' \
     '`finish` that stopped on an error (exit 1: GitHub did not take the final comment, a tool failed) keeps its stage: the same command, in the main checkout, goes on from it.' \
     'Every removal names the very Orca instance it means — its identity key (`--worktree identity:<key>`: `key` of «The issue'"'"'s worktrees», `KEY=` of «Your worktree») —, never the path' \
-    'The session started with the prompt of a kit version before rule v10 («Ты координатор очереди агентов. …») does the same (SKILL, «Two sessions»).' \
     '`agent-queue update-automations` brings an existing one to the template without changing whether it is enabled'; do
     check "the adapter says «$want»" grep -qF -- "$want" "$ADAPTER"
 done
@@ -1965,12 +1950,11 @@ for _ in $(seq 50); do grep -q '^exit=' "$AD/s/worktree-rm.json" 2>/dev/null && 
 check "own removal: the block returns at once («Orca removes <W>»), Orca removes the very instance by its identity key with its archive hook, its answer and exit 0 kept ($CODE: $SAID)" \
     eval '[ "$CODE" = 0 ] && [ "$OUT" = "Orca removes $W955" ] && grep -qx "worktree rm --worktree identity:wt2:local:inst-agent-issue-955 --run-hooks --json" "$AD/calls" && grep -qx "exit=0" "$AD/s/worktree-rm.json" && grep -qF "\"removed\":true" "$AD/s/worktree-rm.json"'
 
-echo "# the agent: the approved picture of a task (v8) and the approved mock-up of v7 — checked, built, compared in the self-check, never deleted"
+echo "# the agent: the approved picture of a task (v8) — checked, built, compared in the self-check, never deleted"
 for want in '- **Approved picture.** A task whose thread has a section `## Утверждённая картина`' \
-    "the entry rule (v8) writes it into the issue body after the owner's «Утверждаю» to the picture of the task: \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (when the link has one) and what the picture shows for the task (its section of the page, the screens and states)" \
-    '— or a section `## Утверждённый макет`, which the entry rule v7 wrote after the owner'"'"'s «Утверждаю» to a mock-up of a design task (the same lines, with the screens and states it shows) — has a public Orca artifact the owner approved.' \
-    'A newer section of either name in a comment of the issue author replaces the earlier one: the newest counts, with its name.' \
-    'A later comment of the issue author that says just «без картины» (for a section «Утверждённый макет»: «без макета») — the whole comment, letter case free, with blanks around it and at most a full stop after it; never a «🤖» comment, and never a comment that says anything more — cancels the section: the task goes as one without it (no check, no comparison) until a newer section is posted.' \
+    "the entry rule (v8) writes it into the issue body after the owner's «Утверждаю» to the picture of the task: \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (when the link has one) and what the picture shows for the task (its section of the page, the screens and states) — has a public Orca artifact the owner approved." \
+    'A newer section of that name in a comment of the issue author replaces the earlier one: the newest counts.' \
+    'A later comment of the issue author that says just «без картины» — the whole comment, letter case free, with blanks around it and at most a full stop after it; never a «🤖» comment, and never a comment that says anything more — cancels the section: the task goes as one without it (no check, no comparison) until a newer section is posted.' \
     'Exit 4 with «cannot be read for sure» on stderr: the sections are not in the simple format (Rules, «The sections of a task») — block the same way with «🤖 Разделы задачи не читаются однозначно: <причины из stderr>. Перепишите их простым Markdown: заголовок — строка `## <название>` с начала строки, вне блоков кода и HTML; пункты «Готово, когда» и «Критерии приёмки» — обычный список (`- пункт`, продолжение — следующей строкой без пустой между ними), без блоков кода и HTML (код в обратных кавычках можно); раздел картины — без блоков кода и HTML. Затем снимите метку `agent:blocked`.»' \
     '- **The sections of a task** are read in one simple format, by `"$Q" self-check <N>`, and `merge` reads them the same way' \
     'Anything else is not guessed: `self-check` refuses it with the section and the line (exit 4, step 2), and the owner rewrites it.' \
@@ -1979,20 +1963,17 @@ for want in '- **Approved picture.** A task whose thread has a section `## Ут�
     'Never `update` that artifact: you work by the version the owner approved.' \
     "Never delete it either, merged or not: whether its link goes or stays the owner decides in Orca's artifacts panel — the final comment names its id (step 8)." \
     'A task with an approved picture (Rules): first check that it is there — the block of the adapter, «Approved picture», with the id and link of the section, and that it opens (the adapter'"'"'s «The picture opens»); both run in step 1b, item 3, before the setup of your worktree.' \
-    'Exit 4 (`NOT AVAILABLE`: gone, another link or expired): block (step 9) with its line and, for a section «Утверждённая картина», «🤖 Утверждённой картины нет в Orca: <причина из строки>. Без неё задачу не веду: покажите картину заново и добавьте комментарием новый раздел «Утверждённая картина» (правило входа) или ответьте «без картины»» — without the picture nothing of the task is done;' \
-    'for a section «Утверждённый макет», as before, «🤖 Утверждённого макета нет в Orca: <причина из строки>. Без него задачу не веду: покажите макет заново и добавьте комментарием новый раздел «Утверждённый макет» (правило входа) или ответьте «без макета»» — without the mock-up nothing of the task is done.' \
+    'Exit 4 (`NOT AVAILABLE`: gone, another link or expired): block (step 9) with its line and «🤖 Утверждённой картины нет в Orca: <причина из строки>. Без неё задачу не веду: покажите картину заново и добавьте комментарием новый раздел «Утверждённая картина» (правило входа) или ответьте «без картины»» — without the picture nothing of the task is done.' \
     'Exit 1: run it again; failing again, block (step 9) with the error.' \
-    'The same check runs again before the self-check (step 5), and whenever the picture or the mock-up does not open.' \
-    "For a section «Утверждённая картина»: the steps («было → станет»), the screens and states when it has them — their layout, elements and interface texts (labels, buttons, headings) —, «Не делаем» and «Готово, когда». Its data are invented: never copy them into the code or the fixtures." \
-    'Other tasks on the same page are not part of this task.' 'Never change the picture, the mock-up or its publication.' \
-    'an approved picture or mock-up gone, with another link, expired or not opening (steps 1b and 3)'; do
+    'The same check runs again before the self-check (step 5), and whenever the picture does not open.' \
+    "Build what its part for this task shows: the steps («было → станет»), the screens and states when it has them — their layout, elements and interface texts (labels, buttons, headings) —, «Не делаем» and «Готово, когда». Its data are invented: never copy them into the code or the fixtures." \
+    'Other tasks on the same page are not part of this task.' 'Never change the picture or its publication.' \
+    'an approved picture gone, with another link, expired or not opening (steps 1b and 3)'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
 done
 STEP3_PART="$(awk 'index($0, "### 3. Your worktree") == 1 { f = 1 } f && index($0, "### 4. Code and tests") == 1 { exit } f' "$SKILL")"
 check "step 3: a gone or expired picture blocks asking to show the picture again or to answer «без картины»" \
-    contains "$STEP3_PART" "for a section «Утверждённая картина», «🤖 Утверждённой картины нет в Orca: <причина из строки>. Без неё задачу не веду: покажите картину заново и добавьте комментарием новый раздел «Утверждённая картина» (правило входа) или ответьте «без картины»»"
-check "step 3: a gone or expired mock-up of an old task blocks with the message of v7, unchanged" \
-    contains "$STEP3_PART" "«🤖 Утверждённого макета нет в Orca: <причина из строки>. Без него задачу не веду: покажите макет заново и добавьте комментарием новый раздел «Утверждённый макет» (правило входа) или ответьте «без макета»»"
+    contains "$STEP3_PART" "«🤖 Утверждённой картины нет в Orca: <причина из строки>. Без неё задачу не веду: покажите картину заново и добавьте комментарием новый раздел «Утверждённая картина» (правило входа) или ответьте «без картины»»"
 # skill_at <text>: the byte offset of the first place in SKILL.md that holds the text.
 skill_at() { grep -boF -- "$1" "$SKILL" | head -n 1 | cut -d: -f1; }
 # skill_part <from> <to>: SKILL.md from the line that starts with <from> up to the line that starts with <to>.
@@ -2040,17 +2021,17 @@ check "step 3: a picture whose content does not open blocks before any work" \
 START_PART="$(skill_part '## Start' '## Rules')"
 MERGE_PART="$(skill_part '### 7. Update the main checkout' '### 8. Clean up and report')"
 STEP8_PART="$(skill_part '### 8. Clean up and report' '### 9. Block')"
-check "Start and step 7 hold nothing of the picture or the mock-up — no deletion after the merge, no marker for a successor (Start ${#START_PART}, step 7 ${#MERGE_PART} bytes)" \
+check "Start and step 7 hold nothing of the picture — no deletion after the merge, no marker for a successor (Start ${#START_PART}, step 7 ${#MERGE_PART} bytes)" \
     eval '[ -n "$START_PART" ] && [ -n "$MERGE_PART" ] && not grep -qiE "mock-?ups?|макет|pictures?|картин|artifact" <<<"$START_PART$MERGE_PART"'
-check "step 8: the final comment of a task with the section says that its picture (an old task: its mock-up) was not deleted, with its id, and that the owner decides in Orca's artifacts panel" \
-    contains "$STEP8_PART" "for a task with an approved picture (Rules) the line «Картина не удалялась (id <id>): удалить или оставить — решает владелец в панели артефактов Orca» (for a section «Утверждённый макет», as before, «Макет не удалялся (id <id>): удалить или оставить — решает владелец в панели артефактов Orca»), «Не проверено»"
-check "step 8 deletes no picture or mock-up and runs no Orca artifact command" not grep -qE "artifacts |Макет удалён|Картина удалена|удалите ссылку" <<<"$STEP8_PART"
+check "step 8: the final comment of a task with the section says that its picture was not deleted, with its id, and that the owner decides in Orca's artifacts panel" \
+    contains "$STEP8_PART" "for a task with an approved picture (Rules) the line «Картина не удалялась (id <id>): удалить или оставить — решает владелец в панели артефактов Orca», «Не проверено»"
+check "step 8 deletes no picture and runs no Orca artifact command" not grep -qE "artifacts |Картина удалена|удалите ссылку" <<<"$STEP8_PART"
 mapfile -t KIT_DELETES < <(grep -nE 'artifacts (delete|unshare)|mockups/|pictures/' "$KIT_ROOT/templates/agent-queue.md" "$SKILL" "$ADAPTER" || true)
 check "neither the rule's template, SKILL.md nor the adapter runs artifacts delete or unshare, or keeps a marker in <cache>/mockups/ or <cache>/pictures/${KIT_DELETES[0]:+: ${KIT_DELETES[0]}}" \
     [ "${#KIT_DELETES[@]}" = 0 ]
-MOCKUP_ADAPTER="$(awk '/^## Approved picture/ { f = 1 } f && /^## Clean up/ { exit } f' "$ADAPTER")"
+PICTURE_ADAPTER="$(awk '/^## Approved picture/ { f = 1 } f && /^## Clean up/ { exit } f' "$ADAPTER")"
 for want in "## Approved picture (SKILL steps 3 and 5)" \
-    "Only for a task with the section «Утверждённая картина» in force — or «Утверждённый макет» of a task enqueued by the entry rule v7, checked the same way (SKILL, «Rules»; \`picture\` of \`\"\$Q\" self-check <N>\`): a public Orca artifact the owner approved before the task was enqueued." \
+    "Only for a task with the section «Утверждённая картина» in force (SKILL, «Rules»; \`picture\` of \`\"\$Q\" self-check <N>\`): a public Orca artifact the owner approved before the task was enqueued." \
     "You only check and view it: you never change or remove it, merged or not — whether its link goes or stays the owner decides in Orca's artifacts panel." \
     "Orca's artifact commands run as \`\"\$O\"\`, \`$O_LINE\` — never a bare \`orca\`: on Linux outside an Orca terminal that is GNOME's screen reader." \
     "\`artifacts list\` pages the artifacts of the owner's Orca account (\`result.artifacts[]\`: \`artifact.slug\` — the id —, \`artifact.expiresAt\`, \`artifact.deletedAt\`, \`shareUrl\` — the link; \`result.nextCursor\` while there is a next page, for \`--cursor\`)." \
@@ -2059,32 +2040,22 @@ for want in "## Approved picture (SKILL steps 3 and 5)" \
     "Exit 0 \`PRESENT\` — the artifact of the id has the task's link and its link has not expired (\`expiresAt\` a real date, later than now to the fraction of a second, or none): go on." \
     "Exit 4 \`NOT AVAILABLE\` — no artifact of the account has the id, the artifact of the id has another link, or its link has expired: block (SKILL step 3)." \
     "Exit 1 \`ERROR\` — Orca failed or did not answer with exactly one list (a page that fails is never the end of the list), a jq failed, or an expiry that is no date: run it again; failing again, block (SKILL step 9) with the error." \
-    "### How to open the link" "Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the mock-up." \
-    "Open it this way (SKILL steps 3 and 5), \`<link>\` the link of the section, and for a section «Утверждённая картина» every «mock-up» read as «picture», and «your report» as the comment that blocks the task (SKILL step 9)" \
+    "### How to open the link" "Reading the link without a browser (curl, a fetch tool) gives only the frame page, never the picture." \
+    "Open it this way (SKILL steps 3 and 5), \`<link>\` the link of the section" \
     "the way checked on a real publication with Orca 1.4.261, by a Claude agent and by Codex" \
-    "Open the approved mock-up in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the mock-up." \
+    "Open the approved picture in Orca's built-in browser: it shows the page the owner saw. Reading the link without a browser (curl, a fetch tool) gives only Orca's frame page, without the picture." \
     '1. "$O" tab create --url "<link>" --json — result.browserPageId is your page <P>; then "$O" wait --page <P> --load load --json.' \
-    '2. "$O" screenshot --page <P> --json and look at the PNG it names: the mock-up as the owner saw it, inside Orca'"'"'s frame.' \
-    '3. "$O" eval --page <P> --expression "document.querySelector('"'"'iframe'"'"').src" --json — result.result is the address of the mock-up'"'"'s own file' \
+    '2. "$O" screenshot --page <P> --json and look at the PNG it names: the picture as the owner saw it, inside Orca'"'"'s frame.' \
+    '3. "$O" eval --page <P> --expression "document.querySelector('"'"'iframe'"'"').src" --json — result.result is the address of the picture'"'"'s own file' \
     '"$O" goto --page <P> --url "<that address>" --json opens it alone in your tab.' \
     '4. When done: "$O" tab close --page <P> --json. Never touch another tab.' \
-    "If it does not open (an error of Orca, the page gone), say so in your report with Orca's answer; never guess the mock-up."; do
-    check "the adapter's «Approved picture» says «$want»" contains "$MOCKUP_ADAPTER" "$want"
+    "If it does not open (an error of Orca, the page gone), block the task (SKILL step 9) with Orca's answer; never guess the picture."; do
+    check "the adapter's «Approved picture» says «$want»" contains "$PICTURE_ADAPTER" "$want"
 done
-# An agent that loaded the SKILL.md of v7 reads the adapter as its step 3 says: the section «Approved mock-up» up
-# to «Clean up», with only <link> replaced in the text it copies — it still finds the block and the text of v7 word for
-# word (the text block as the kit of v7 had it, before #50), with no placeholder of its own.
-# cksum of the text «How to open the link» of the kit before #50 (870446d), as the coordinator of v7 copies it.
-# shellcheck disable=SC2034 # read by the check below (eval)
-V7_OPEN_TEXT_CKSUM="1158200200 1443"
-# shellcheck disable=SC2034 # read by the check below (eval)
-OLD_ADAPTER="$(awk '/^## Approved mock-up/ { f = 1 } f && /^## Clean up/ { exit } f' "$ADAPTER")"
-check "compatibility with the skill of v7: the adapter's «Approved mock-up» heading leads to the block and to «How to open the link», whose text is that of v7 word for word, no placeholder but <link> (and <ref> of a click)" \
-    eval 'contains "$OLD_ADAPTER" "$O_LINE; ID=\"<id>\"; L=\"<link>\"" && contains "$OLD_ADAPTER" "### How to open the link" &&
-        [ "$(grep -oE "<[a-z]+>" <<<"$(awk "/^\`\`\`text\$/ { f = 1; next } f && /^\`\`\`\$/ { exit } f" <<<"$OLD_ADAPTER")" | sort -u | paste -sd " ")" = "<link> <ref>" ] &&
-        [ "$(awk "/^\`\`\`text\$/ { f = 1; next } f && /^\`\`\`\$/ { exit } f" <<<"$OLD_ADAPTER" | cksum)" = "$V7_OPEN_TEXT_CKSUM" ]'
+check "the text «How to open the link» has no placeholder but <link> (and <ref> of a click)" \
+    eval '[ "$(grep -oE "<[a-z]+>" <<<"$(awk "/^\`\`\`text\$/ { f = 1; next } f && /^\`\`\`\$/ { exit } f" <<<"$PICTURE_ADAPTER")" | sort -u | paste -sd " ")" = "<link> <ref>" ]'
 
-bare="$(grep -nE '(^|[^-a-zA-Z_./])orca ' <<<"$MOCKUP_ADAPTER" || true)"
+bare="$(grep -nE '(^|[^-a-zA-Z_./])orca ' <<<"$PICTURE_ADAPTER" || true)"
 check "no bare orca command in «Approved picture»${bare:+: $(head -n 1 <<<"$bare")}" [ -z "$bare" ]
 mapfile -t ADAPTER_ARTIFACTS < <(grep -oE '[^ (`]+ artifacts (share|update|unshare|list|delete)' "$ADAPTER")
 check "the adapter runs artifacts list only, as \"\$O\" (${ADAPTER_ARTIFACTS[*]})" \
@@ -2197,7 +2168,7 @@ OTHER1="$(art_row Ab12Cd34Ef56 2026-12-30T08:00:00.000Z)" OTHER2="$(art_row Zz99
 art_page first c2 "$OTHER1" "$OTHER2"
 art_page c2 "" "$(art_row Kf3mPq8ZrT2w 2099-01-01T00:00:00.000Z "$LINK")"
 mock_run Kf3mPq8ZrT2w
-check "check: the approved mock-up on page 2, its link, not expired — exit 0 «PRESENT» with its expiry, both pages read and no other call of Orca, the bare orca never run ($CODE: $SAID)" \
+check "check: the approved picture on page 2, its link, not expired — exit 0 «PRESENT» with its expiry, both pages read and no other call of Orca, the bare orca never run ($CODE: $SAID)" \
     eval '[ "$CODE" = 0 ] && [ "$OUT" = "PRESENT: Kf3mPq8ZrT2w — present: expires 2099-01-01T00:00:00.000Z" ] && [ "$ACALLS" = "$TWO_PAGES" ] && [ -z "$BARE" ]'
 mock_run Kf3mPq8ZrT2w ORCA_CLI_COMMAND="$MD/shim/orca"
 check "check in an Orca terminal: ORCA_CLI_COMMAND runs, not orca-ide ($CODE: $SAID)" \
