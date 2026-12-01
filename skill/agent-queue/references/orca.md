@@ -16,7 +16,7 @@ Whether an agent works comes from Orca's agent status, never from a screen: `orc
 
 ## Live predecessor (SKILL step 1)
 
-Task agents run in their worktrees («The issue's worktrees» below); in Orca terminals of the main checkout run the starting sessions and the agents of kit versions before rule v10, which did their tasks there. The agent terminals there other than yours:
+Task agents run in their worktrees («The issue's worktrees» below); in Orca terminals of the main checkout run the starting sessions. The agent terminals there other than yours:
 
 ```bash
 M="$(git rev-parse --path-format=absolute --git-common-dir)" && M="$(dirname -- "$M")" || { echo "ERROR: git rev-parse failed"; exit 1; }

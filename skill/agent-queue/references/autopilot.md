@@ -1,6 +1,6 @@
 # Autopilot of an MVP (the agent of a task)
 
-A task of an MVP plan has the line `MVP: #E` in its body; #E is the project's «MVP» issue. While #E is open and has the label `agent:autopilot`, the owner has handed the MVP to the autopilot: where SKILL step 9 would block the task, you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — where the table below says so; the rest is blocked for the owner as in SKILL.md. There is no code review under the autopilot either, and no task is handed over to splitting any more: a task with the line `Часть #N` — a part of a task a kit version before #55 split — is a task of the MVP like any other, the line only text. Everything else in SKILL.md stays as it is. The whole autopilot: `docs/autopilot.md` of agent-queue-kit.
+A task of an MVP plan has the line `MVP: #E` in its body; #E is the project's «MVP» issue. While #E is open and has the label `agent:autopilot`, the owner has handed the MVP to the autopilot: where SKILL step 9 would block the task, you decide yourself — with the strongest Claude model with effort `max`, currently Fable («Asking Fable» below) — where the table below says so; the rest is blocked for the owner as in SKILL.md. There is no code review under the autopilot either, and no task is handed over to splitting. Everything else in SKILL.md stays as it is. The whole autopilot: `docs/autopilot.md` of agent-queue-kit.
 
 ## Is the task under the autopilot?
 
