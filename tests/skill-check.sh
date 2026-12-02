@@ -30,7 +30,8 @@
 # runs the setup: its texts here, its command in worktree-setup-check), the start of the task agent with its worktree
 # (--setup skip; answers in the shape of Orca 1.4.282, its instance, a lost answer retried by --retry-launch with the
 # same command, nothing ever removed), the task agent's worktree and its Orca instance, the removal of another worktree
-# and of the agent's own (a process of its own; after a merge the kit's finish); the
+# and of the agent's own (a terminal of the main checkout Orca opens for it, #66: the removal and the clean-up there, or
+# after a merge the kit's finish there; its command typed into a POSIX shell too); the
 # approved picture of a task (v8) checked before any work and before the self-check,
 # built and compared by the agent, never deleted; the block of «Approved picture», run as written with a fake Orca CLI of artifacts list,
 # takes every failing, missing or incomplete answer of Orca as an error.
@@ -1530,7 +1531,12 @@ for want in 'orca worktree ps --agent-wait --json' 'orca reference find "https:/
     'The block never removes a worktree, and neither does the starting session: Orca may have made it and started the agent' \
     '`state` is `working` while a turn runs, also while a command the agent put in the background runs — the setup of its worktree too' \
     'Your own worktree — the task agent'"'"'s `<W>` — goes last of all' \
-    'At the end of a merged task (SKILL step 8) the kit'"'"'s `finish` does the rest — for the agent that leads the merged task only, and only for the Orca instance its confirmation names, which Orca must still show at that path: Orca'"'"'s removal of that instance (`--worktree identity:<its identity key>`) with the archive hook, the check that the worktree is gone (a lost answer of Orca is waited out: the host may finish the removal), then the config'"'"'s `worktree_cleanup`, then the final comment `<S>/final.md` with their outcome in safe words' \
+    'Your own worktree — the task agent'"'"'s `<W>` — goes last of all, and never from a terminal of its own: Orca refuses to remove a worktree from a terminal of that very worktree — `orca worktree rm` answers `caller_terminal_in_target_workspace`' \
+    'and a process of its own (`setsid`) does not help: Orca takes the call for one of the agent'"'"'s terminal. Orca'"'"'s own advice is «Run the same command from a terminal in another workspace». So you ask Orca to open a terminal in the main checkout — `orca terminal create --worktree path:<M> --command "<command>; exit"` — and the removal, and all that follows it, runs there. Never hide your terminal from Orca'"'"'s check (no `ORCA_TERMINAL_HANDLE` unset or changed). The command ends with `exit`: the terminal closes once it is over, after a success and after an error.' \
+    'At the end of a merged task (SKILL step 8) the terminal runs the kit'"'"'s `finish` with the same arguments as before — your id (never the new terminal'"'"'s), the issue, your worktree and the absolute path of `<S>/final.md` —, its answer into `<S>/finish.json`, a file the terminal'"'"'s command creates first of all, before any check of `finish` and before its first stage is recorded.' \
+    '`finish` does the rest — for the agent that leads the merged task only, and only for the Orca instance its confirmation names, which Orca must still show at that path: Orca'"'"'s removal of that instance (`--worktree identity:<its identity key>`) with the archive hook, the check that the worktree is gone (a lost answer of Orca is waited out: the host may finish the removal), then the config'"'"'s `worktree_cleanup`, then the final comment `<S>/final.md` with their outcome in safe words' \
+    'the block waits up to a minute for `<S>/finish.json`: there, `finish` started, and it posts the outcome when it gets that far; not there, the block posts the final comment itself — `<S>/final.md` with «⚠»: Orca did not confirm the terminal of the main checkout, Orca'"'"'s code when it named one, and the command that removes your instance.' \
+    'no final comment — your comment of step 1b or the comment of the block is there already. You ask for the terminal and check and post nothing after it: a terminal that does not open, or a removal Orca refuses, leaves your worktree without a clean-up, with your instance named in the thread — the next takeover may remove it by its rules (SKILL step 1b)' \
     'Orca'"'"'s answer — its message carries the archive hook'"'"'s output — and the clean-up'"'"'s output stay in a private `<S>/finish-diagnostics-<random>.log`, never on GitHub. Each stage it reached goes to `<S>/finish-state.json`; the same command run again goes on from there' \
     '`finish` that stopped on an error (exit 1: GitHub did not take the final comment, a tool failed) keeps its stage: the same command, in the main checkout, goes on from it.' \
     'Every removal names the very Orca instance it means — its identity key (`--worktree identity:<key>`: `key` of «The issue'"'"'s worktrees», `KEY=` of «Your worktree») —, never the path' \
@@ -1551,7 +1557,7 @@ mkdir -p "$AD/bin" "$AD/s" "$AD/no-git" "$AA"
 # logs its arguments to FAKE_CALLS and answers a command with the file FAKE_<KEY> — or, when that is a directory, with its
 # files 1, 2, … in turn, the last one again — and the exit code FAKE_<KEY>_CODE (0 by default), after FAKE_<KEY>_ERR on
 # stderr. Keys: PS worktree ps, FIND reference find, ADD reference add, CREATE worktree create, TERMS terminal list, WAIT
-# terminal wait, READ terminal read, RM worktree rm, REPO repo show.
+# terminal wait, READ terminal read, RM worktree rm, REPO repo show, TCREATE terminal create.
 cat >"$AD/bin/orca" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_CALLS"
@@ -1565,6 +1571,7 @@ case "$1 ${2:-}" in
     "terminal read") key=READ ;;
     "worktree rm") key=RM ;;
     "repo show") key=REPO ;;
+    "terminal create") key=TCREATE ;;
     *) printf '{"ok":false,"error":{"code":"invalid_argument","message":"not in this fake: %s"}}\n' "$1 ${2:-}"; exit 1 ;;
 esac
 answer="FAKE_$key" code="FAKE_${key}_CODE" err="FAKE_${key}_ERR"
@@ -1894,7 +1901,9 @@ for want in '1. **The setup of the task'"'"'s worktree**, before claiming anythi
     'It runs, synchronously in `<W>`, the command `worktree_setup.run` of the config as it is' \
     '«🤖 Подготовка worktree `<name>` не прошла (код <exit>): в неподготовленной worktree задачу не веду. Команда — `worktree_setup.run` конфига, журнал — `<S>/setup.log` на машине очереди. Почините подготовку проекта и снимите метку `agent:blocked`.»' \
     'exit 4 — the config has no key `worktree_setup`, or `<W>` is not at a commit of `origin/<base>`: block (step 9) the same way, with its reason from stderr instead of the code' \
-    'Last, hand the end to the kit in a process of its own (adapter, «Clean up», your own worktree): `"$Q" finish` checks that the task is merged and that you lead it, and removes only the worktree your confirmation names, the very Orca instance (exit 4 otherwise: nothing removed)' \
+    'Last, hand the end to the kit in a terminal of the main checkout (adapter, «Clean up», your own worktree). Orca refuses to remove a worktree from a terminal of that very worktree — `caller_terminal_in_target_workspace`, also from a process of its own —, so you ask Orca to open a terminal in the main checkout, and `"$Q" finish` runs there with the same arguments — your id, the issue, your worktree and the absolute path of `<S>/final.md` —; the terminal closes once it is over, after a success and after an error.' \
+    '`"$Q" finish` checks that the task is merged and that you lead it, and removes only the worktree your confirmation names, the very Orca instance (exit 4 otherwise: nothing removed)' \
+    'Orca does not confirm the terminal (it refuses, or it does not answer): the adapter'"'"'s block waits up to a minute for `finish` to start in it — started, it posts nothing, `finish` posts the outcome when it gets that far; not started, it posts the final comment itself, `<S>/final.md` with «⚠»: Orca did not confirm the terminal of the main checkout, Orca'"'"'s code when it named one, and the command that removes your instance — your worktree then stays for the owner. Do nothing after the block: Orca ends this session with your worktree.' \
     'The raw output — Orca'"'"'s answer, which carries the archive hook'"'"'s output, and the clean-up'"'"'s — goes only to a private file `<S>/finish-diagnostics-<random>.log` of its own on this machine, never to GitHub (`data_rule`); `<S>/final.md` is read once, before anything is written, and is never one of these files.' \
     'Every stage it reached is recorded in `<S>/finish-state.json`: the same command run again (by the owner, or a session asked to) goes on from there — it never removes, cleans up or posts twice.'; do
     check "SKILL.md says «$want»" grep -qF -- "$want" "$SKILL"
@@ -1974,19 +1983,117 @@ for code in 1 0; do
     check "a removal whose orca call gives no answer (exit $code): «ERROR … no answer», never silence ($CODE: $SAID)" \
         [ "$(grep -v '^jq: ' <<<"$OUT")" = "ERROR: orca worktree rm gave no answer (exit $code)" ]
 done
-# The task agent's own worktree, its last action: handed to Orca in a process of its own (setsid), which outlives the
-# session Orca stops with the worktree; Orca's answer and its exit in <S>/worktree-rm.json. After a merge the kit's
-# finish does it (agent-check runs it end to end); otherwise only Orca's removal.
-FINISH_LINE="$({ grep -F 'setsid -f bash -c' "$ADAPTER" | grep -F ' finish ' || true; })"
-check "the end of a merged task: the installed agent-queue finish, in a process of its own, with the owner, the issue, the worktree and the final comment" \
-    contains "$FINISH_LINE" 'cd -- "<M>" && setsid -f bash -c '"'"'"$HOME/.local/bin/agent-queue" finish "$1" "$2" "$3" "$4" >"$5" 2>&1; echo "exit=$?" >>"$5"'"'"' _ "<owner>" "<N>" "<W>" "<S>/final.md" "<S>/finish.json"'
-OWN_RM="$({ grep -F 'setsid -f bash -c' "$ADAPTER" | grep -F 'orca worktree rm' || true; } | sed "s|<M>|$AM|g; s|<W>|$W955|g; s|<S>|$AD/s|g; s|<KEY>|wt2:local:inst-agent-issue-955|g")"
-check "the clean-up of the task agent's own worktree runs Orca's removal in a session of its own" contains "$OWN_RM" 'cd -- "'"$AM"'" && setsid -f bash -c'
+
+echo "# the adapter: the agent's own worktree goes through a terminal of the main checkout (#66)"
+# Orca refuses to remove a worktree from a terminal of that very worktree (caller_terminal_in_target_workspace), also
+# from a process of its own: the blocks ask Orca for a terminal of the main checkout that does it — after a merge the
+# kit's finish, otherwise Orca's removal and the clean-up. agent-check runs both end to end with a fake Orca that
+# refuses the old way; here: what the blocks ask of Orca, what they say, and their command typed into a shell.
+SETSID_LINES="$(awk '/^ *```bash$/ { f = 1; next } /^ *```$/ { f = 0 } f' "$ADAPTER" | grep -c setsid || true)"
+check "no block of the adapter hands the agent's own worktree to a process of its own (setsid) any more" [ "$SETSID_LINES" = 0 ]
+FINISH_BLOCK="$(adapter_block 'finish "$3" "$4" "$5" "$6"')"
+OWN_BLOCK="$(adapter_block "'\$S/worktree-rm.json' '\$K' '\$S/cleanup.log'; exit")"
+check "the adapter has the block of step 8 and the block of steps 1b and 9" eval '[ -n "$FINISH_BLOCK" ] && [ -n "$OWN_BLOCK" ]'
+# own_fill <block> [<placeholder>=<value>...]: the block with the values of agent-issue-955 (or the ones given).
+own_fill() {
+    local b="$1" pair
+    shift
+    for pair in "$@" "<M>=$AM" "<S>=$AD/s" "<N>=955" "<owner>=orca:term_agent" "<W>=$W955" "<KEY>=wt2:local:inst-agent-issue-955" \
+        "<repo>=acme/shop"; do
+        b="${b//"${pair%%=*}"/"${pair#*=}"}"
+    done
+    printf '%s' "$b"
+}
+# A fake agent-queue of the terminal's login shell, in its HOME: logs its calls; `config worktree_cleanup.run` prints
+# FAKE_CLEANUP (null by default); finish prints where it runs and its arguments, exit FAKE_FINISH_CODE (0).
+mkdir -p "$AD/home/.local/bin"
+cat >"$AD/home/.local/bin/agent-queue" <<'STUB'
+#!/usr/bin/env bash
+printf 'agent-queue %s\n' "$*" >>"$FAKE_CALLS"
+case "$1" in
+    config) printf '%s\n' "${FAKE_CLEANUP:-null}" ;;
+    finish) printf 'finish in %s:' "$PWD"; printf ' %s' "${@:2}"; printf '\n'; exit "${FAKE_FINISH_CODE:-0}" ;;
+esac
+STUB
+chmod +x "$AD/home/.local/bin/agent-queue"
+# typed <command> <shell> [<variable>=<value>...]: the command Orca types into the login shell of the new terminal, in the
+# main checkout, with the fake orca and agent-queue; TYPED — what the shell printed (a line after the command shows
+# whether the shell went on).
+typed() {
+    local cmd="$1" shell="$2"
+    shift 2
+    TYPED="$(cd "$AM" && env FAKE_CALLS="$AD/calls" HOME="$AD/home" PATH="$AD/bin:$PATH" ORCA_TERMINAL_HANDLE=term_main_7 "$@" \
+        "$shell" -c "$cmd"$'\n''echo "the shell went on"' 2>&1)" || true
+}
+# the_command: the --command Orca was asked to run, from the calls of the fake orca.
+the_command() { sed -n 's/^terminal create --worktree path:[^ ]* --title .* --command \(.*\) --json$/\1/p' "$AD/calls" | head -n 1; }
+printf '%s\n' '{"id":"1","ok":true,"result":{"terminal":{"handle":"term_main_7","worktreePath":"'"$AM"'"}}}' >"$AA/tcreate.json"
+printf '%s\n' '{"id":"1","ok":false,"error":{"code":"runtime_timeout","message":"Timed out waiting for the Orca runtime."}}' >"$AA/tcreate-lost.json"
+
+FILLED="$(own_fill "$FINISH_BLOCK")"
+rm -f "$AD/s/finish.json" "$AD/s/terminal-create.json"
+adapter_run "$W955" "$FILLED" FAKE_TCREATE="$AA/tcreate.json" ORCA_TERMINAL_HANDLE=term_agent
+# shellcheck disable=SC2034 # read by the checks below (eval)
+WANT_TC="terminal create --worktree path:$AM --title agent-queue finish #955 --command bash -c '{ cd -- \"\$1\" && \"\$HOME/.local/bin/agent-queue\" finish \"\$3\" \"\$4\" \"\$5\" \"\$6\"; } >\"\$2\" 2>&1; echo \"exit=\$?\" >>\"\$2\"' _ '$AM' '$AD/s/finish.json' 'orca:term_agent' '955' '$W955' '$AD/s/final.md'; exit --json"
+check "step 8: one terminal create in the main checkout, its command the kit's finish with the agent's arguments, then exit; Orca confirmed — «TERMINAL», exit 0, nothing more asked ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "TERMINAL: a terminal of the main checkout finishes $W955 — do nothing more" ] && [ "$CALLS" = "$WANT_TC" ]'
+check "… Orca's answer kept privately in S (terminal-create.json)" \
+    eval 'grep -qF term_main_7 "$AD/s/terminal-create.json" && [ "$(stat -c %a "$AD/s/terminal-create.json")" = 600 ]'
+CMD8="$(the_command)"
+for shell in bash sh; do
+    rm -f "$AD/s/finish.json"
+    : >"$AD/calls"
+    typed "$CMD8" "$shell"
+    check "step 8, its command typed into $shell in the main checkout: finish runs there with the agent's id (not the terminal's), the issue, the worktree and final.md, its answer and exit in finish.json, then the shell ends (${TYPED:-nothing})" \
+        eval '[ -z "$TYPED" ] && [ "$(cat "$AD/s/finish.json")" = "$(printf "%s\n" "finish in $AM: orca:term_agent 955 $W955 $AD/s/final.md" "exit=0")" ] && [ "$(cat "$AD/calls")" = "agent-queue finish orca:term_agent 955 $W955 $AD/s/final.md" ]'
+done
+rm -f "$AD/s/finish.json"
+typed "$CMD8" sh FAKE_FINISH_CODE=1
+check "… finish failing: its exit in finish.json, and the shell ends after the error too (${TYPED:-nothing})" \
+    eval '[ -z "$TYPED" ] && [ "$(tail -n 1 "$AD/s/finish.json")" = "exit=1" ]'
+for bad in "<W>=$WT/agent-issue-955'x" '<S>=s' "<owner>=orca:term\\x"; do
+    adapter_run "$W955" "$(own_fill "$FINISH_BLOCK" "$bad")" FAKE_TCREATE="$AA/tcreate.json"
+    check "step 8 with ${bad%%=*} «${bad#*=}» (a quote, a backslash, a path that is not absolute): «ERROR», exit 1, Orca not asked ($CODE: $SAID)" \
+        eval '[ "$CODE" = 1 ] && [[ "$OUT" == ERROR:* ]] && [ -z "$CALLS" ]'
+done
+printf '{}\n' >"$AD/s/finish.json"
+adapter_run "$W955" "$FILLED" FAKE_TCREATE="$AA/tcreate-lost.json" FAKE_TCREATE_CODE=1
+check "step 8, Orca did not confirm the terminal (runtime_timeout) but finish.json is there — finish started: «STARTED», exit 0, nothing posted, no wait ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "STARTED: Orca did not confirm the terminal (exit 1), but finish started in it" && [ "$(grep -c "" <<<"$CALLS")" = 1 ] && not grep -q "^gh \|^sleep" <<<"$CALLS"'
+rm -f "$AD/s/finish.json"
+
+FILLED="$(own_fill "$OWN_BLOCK")"
+adapter_run "$W955" "$FILLED" FAKE_TCREATE="$AA/tcreate.json" ORCA_TERMINAL_HANDLE=term_agent
+# shellcheck disable=SC2034 # read by the checks below (eval)
+WANT_TC="terminal create --worktree path:$AM --title agent-queue: worktree of #955 --command bash -c 'umask 077; cd -- \"\$1\" || exit; orca worktree rm --worktree \"identity:\$3\" --run-hooks --json >\"\$2\" 2>&1; e=\$?; echo \"exit=\$e\" >>\"\$2\"; [ \"\$e\" = 0 ] || exit; x=\"\$(\"\$HOME/.local/bin/agent-queue\" config worktree_cleanup.run 2>/dev/null)\" || { echo \"agent-queue config failed: no clean-up\" >\"\$4\"; echo \"exit=1\" >>\"\$4\"; exit; }; [ \"\$x\" != null ] || exit; bash -c \"\$x\" </dev/null >\"\$4\" 2>&1; echo \"exit=\$?\" >>\"\$4\"' _ '$AM' '$AD/s/worktree-rm.json' 'wt2:local:inst-agent-issue-955' '$AD/s/cleanup.log'; exit --json"
+check "steps 1b and 9: one terminal create in the main checkout, its command Orca's removal of the agent's instance by its key, then the clean-up, then exit; «ASKED», exit 0 ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "ASKED: Orca was asked for a terminal of the main checkout that removes your worktree (exit 0) — do nothing more" ] && [ "$CALLS" = "$WANT_TC" ]'
+CMD9="$(the_command)"
+adapter_run "$W955" "$FILLED" FAKE_TCREATE="$AA/tcreate-lost.json" FAKE_TCREATE_CODE=1
+check "… Orca did not confirm the terminal: «ASKED» all the same, no wait, nothing posted — the agent checks nothing after asking ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && contains "$OUT" "ASKED: Orca was asked for a terminal of the main checkout that removes your worktree (exit 1)" && [ "$(grep -c "" <<<"$CALLS")" = 1 ]'
+adapter_run "$W955" "$(own_fill "$OWN_BLOCK" "<KEY>=wt2:local:inst'x")" FAKE_TCREATE="$AA/tcreate.json"
+check "… a key with a quote: «ERROR», exit 1, Orca not asked ($CODE: $SAID)" eval '[ "$CODE" = 1 ] && [[ "$OUT" == ERROR:* ]] && [ -z "$CALLS" ]'
+printf '%s\n' '{"id":"1","ok":true,"result":{"removed":true}}' >"$AA/rm.json"
+printf '%s\n' '{"id":"1","ok":false,"error":{"code":"worktree_archive_hook_failed","message":"Archive hook failed."}}' >"$AA/rm-refused.json"
+for shell in bash sh; do
+    rm -f "$AD/s/worktree-rm.json" "$AD/s/cleanup.log"
+    : >"$AD/calls"
+    # shellcheck disable=SC2016 # the clean-up's own command, run by bash -c in the terminal
+    typed "$CMD9" "$shell" FAKE_RM="$AA/rm.json" FAKE_CLEANUP='echo "cleaned in $PWD"'
+    check "steps 1b and 9, its command typed into $shell in the main checkout: Orca removes the instance by its key with its archive hook, then the clean-up runs there, both kept privately, then the shell ends (${TYPED:-nothing})" \
+        eval '[ -z "$TYPED" ] && [ "$(cat "$AD/calls")" = "$(printf "%s\n" "worktree rm --worktree identity:wt2:local:inst-agent-issue-955 --run-hooks --json" "agent-queue config worktree_cleanup.run")" ] && grep -qx "exit=0" "$AD/s/worktree-rm.json" && [ "$(cat "$AD/s/cleanup.log")" = "$(printf "%s\n" "cleaned in $AM" "exit=0")" ] && [ "$(stat -c %a "$AD/s/worktree-rm.json") $(stat -c %a "$AD/s/cleanup.log")" = "600 600" ]'
+done
+rm -f "$AD/s/worktree-rm.json" "$AD/s/cleanup.log"
+: >"$AD/calls"
+typed "$CMD9" sh FAKE_RM="$AA/rm-refused.json" FAKE_RM_CODE=1 FAKE_CLEANUP='echo cleaned'
+check "… Orca refuses the removal: its answer and exit 1 kept, no clean-up, the shell ends after the error too (${TYPED:-nothing})" \
+    eval '[ -z "$TYPED" ] && grep -qF worktree_archive_hook_failed "$AD/s/worktree-rm.json" && grep -qx "exit=1" "$AD/s/worktree-rm.json" && [ ! -e "$AD/s/cleanup.log" ] && not grep -q "^agent-queue" "$AD/calls"'
 rm -f "$AD/s/worktree-rm.json"
-adapter_run "$W955" "$OWN_RM" FAKE_RM="$AA/rm.json"
-for _ in $(seq 50); do grep -q '^exit=' "$AD/s/worktree-rm.json" 2>/dev/null && break; command sleep 0.1; done
-check "own removal: the block returns at once («Orca removes <W>»), Orca removes the very instance by its identity key with its archive hook, its answer and exit 0 kept ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$OUT" = "Orca removes $W955" ] && grep -qx "worktree rm --worktree identity:wt2:local:inst-agent-issue-955 --run-hooks --json" "$AD/calls" && grep -qx "exit=0" "$AD/s/worktree-rm.json" && grep -qF "\"removed\":true" "$AD/s/worktree-rm.json"'
+typed "$CMD9" sh FAKE_RM="$AA/rm.json"
+check "… a config without worktree_cleanup (null): removed, no clean-up, the shell ends (${TYPED:-nothing})" \
+    eval '[ -z "$TYPED" ] && grep -qx "exit=0" "$AD/s/worktree-rm.json" && [ ! -e "$AD/s/cleanup.log" ]'
+rm -f "$AD/s/worktree-rm.json"
 
 echo "# the agent: the approved picture of a task (v8) — checked, built, compared in the self-check, never deleted"
 for want in '- **Approved picture.** A task whose thread has a section `## Утверждённая картина`' \
@@ -2053,8 +2160,9 @@ for want in 'Orca started you in the task'"'"'s worktree at once, without a setu
 done
 check "SKILL.md no longer waits for the setup itself or reads its output" not grep -qE 'SETUP (DONE|ENDED|RUNNING|UNCONFIRMED|NOT RUN)|Setup of the worktree|EnterWorktree' "$SKILL"
 check "SKILL.md no longer removes and re-creates a worktree whose setup was not confirmed" not grep -qF 'remove the worktree and create it again (at most 3 attempts)' "$SKILL"
-for want in "4. Last, when \`<W>\` holds nothing that is not on \`origin\` — \`git -C \"<W>\" status --porcelain\` and \`git -C \"<W>\" log --oneline HEAD --not --remotes=origin\` print nothing —, remove your own worktree (adapter, «Clean up»): Orca ends this session with it. Otherwise keep it: the next takeover salvages it." \
-    "Orca ends this session with your worktree: do nothing after it."; do
+for want in "4. Last, when \`<W>\` holds nothing that is not on \`origin\` — \`git -C \"<W>\" status --porcelain\` and \`git -C \"<W>\" log --oneline HEAD --not --remotes=origin\` print nothing —, remove your own worktree through a terminal of the main checkout (adapter, «Clean up», your own worktree: Orca refuses the removal from a terminal of that very worktree): Orca removes your instance with the project's archive hook, then the config's \`worktree_cleanup\` runs there, when it has one; no final comment — the comment of item 3 is there." \
+    "You check and post nothing after asking for the terminal: a terminal that does not open, or a removal Orca refuses, leaves your worktree without a clean-up — the next takeover may remove it by its rules (step 1b). Orca ends this session with your worktree. Otherwise keep it: the next takeover salvages it." \
+    "and remove your worktree as your last action — through a terminal of the main checkout, as step 9 does (adapter, «Clean up», your own worktree): nothing was done in it. End;"; do
     check "SKILL.md steps 8 and 9: «$want»" grep -qF -- "$want" "$SKILL"
 done
 check "step 3: a picture whose content does not open blocks before any work" \

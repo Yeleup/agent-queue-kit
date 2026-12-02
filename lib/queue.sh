@@ -53,12 +53,13 @@
 #                                     when the key worktree_setup is missing or the worktree is not at a commit of
 #                                     origin/<base>
 #   finish <owner> <issue> <worktree> <comment-file>
-#                                     the end of a merged task (SKILL.md step 8), the agent's last action in a process of
-#                                     its own: only for the agent that leads the merged task and its confirmed Orca
-#                                     instance, Orca removes the worktree (archive hook), then worktree_cleanup, then the
-#                                     final comment with their outcome in safe words (raw output stays local); each stage
-#                                     recorded, so that the same command goes on from it; print JSON (see cmd_finish);
-#                                     exit 4 when it may not finish (nothing removed)
+#                                     the end of a merged task (SKILL.md step 8), the agent's last action, in a terminal
+#                                     of the main checkout Orca opens for it (Orca refuses to remove a worktree from a
+#                                     terminal of its own): only for the agent that leads the merged task and its
+#                                     confirmed Orca instance, Orca removes the worktree (archive hook), then
+#                                     worktree_cleanup, then the final comment with their outcome in safe words (raw
+#                                     output stays local); each stage recorded, so that the same command goes on from
+#                                     it; print JSON (see cmd_finish); exit 4 when it may not finish (nothing removed)
 #   salvage <issue>                   save the work of the issue's worktrees before a takeover removes them,
 #                                     print JSON (see cmd_salvage); needs only git, jq and tar
 #   sync-main [<owner>]               fast-forward the main checkout's <base> to origin/<base> when safe, print JSON
@@ -2121,9 +2122,11 @@ FINISH_POST_PAUSE_SECONDS="${AGENT_QUEUE_FINISH_POST_PAUSE_SECONDS:-10}"
 FINISH="" FINISH_STATE="" FINISH_ID="" FINISH_NAME="" FINISH_KEY="" FINISH_STAGE="" FINISH_BODY="" FINISH_TEXT_POSTED=false
 FINISH_RESUMED=false
 
-# finish <owner> <issue> <worktree> <comment-file>: the end of a merged task (SKILL.md step 8), run by the task agent
-# as its last action in a process of its own that outlives its session: Orca removes the task's worktree — the agent's
-# own — and stops its terminals.
+# finish <owner> <issue> <worktree> <comment-file>: the end of a merged task (SKILL.md step 8), the task agent's last
+# action: it asks Orca for a terminal of the main checkout, and finish runs there with the agent's arguments — Orca
+# removes the task's worktree, the agent's own, and stops its terminals, and it refuses that removal from a terminal of
+# the worktree itself (caller_terminal_in_target_workspace, also from a process of its own; references/orca.md, «Clean
+# up»).
 #   0. The comment file is read once, before anything is written; it is never a file finish writes itself (its
 #      diagnostics, its record): exit 4, nothing removed or posted.
 #   1. The right to finish, before anything is removed (exit 4, nothing removed or posted): the issue is closed and a PR
