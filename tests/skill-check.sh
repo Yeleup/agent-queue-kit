@@ -16,7 +16,8 @@
 # comments lib/queue.sh counts — blocked with the history of its attempts). The start skill agent-queue-start: its
 # rules, its questions, its showing by Orca artifacts and its Bash blocks run as written with fake Orca CLIs and a git
 # that fails where told (step 1, the showing, the take-down, step 7 and step 8 — the task-rules line under the merge
-# lock), the interface technology asked only where an installed UI framework or admin-panel package is confirmed. The
+# lock), the interface technology asked only where an installed UI framework or admin-panel package is confirmed, the
+# stand's setup that leaves no file of another user in the worktree (so README and docs/autopilot.md say too). The
 # entry rule renders for the three projects of the design without a placeholder or an old path to queue.sh; v10: one
 # agent, merged by its tests and its self-check, no «Reviewing a queue task», «сразу» only for a Claude session in an
 # Orca terminal, which claims the task and starts its one task agent, as the automation does; the picture of every task (v8) approved before enqueue; the start skill and a new project (v5), the
@@ -500,6 +501,23 @@ for want in 'the stand of the acceptance (`autopilot.app` of the config) and the
 done
 check "the stand check and the driver are for «Да» only: «В обычную очередь» needs neither" \
     grep -qF '«В обычную очередь» needs neither.' "$START"
+
+echo "# the stand's setup leaves no file of another user in the worktree: the start skill, README, docs/autopilot.md"
+# The driver runs the full tests after setup as the queue's user and removes the worktree of the acceptance without
+# root; the kit checks no owner of a file, so the texts say it to the start skill and to the owner.
+for want in '- `setup` leaves no file of another user in the worktree: a command that writes into the worktree as another user — such as a front-end build in a container that runs as root — never goes into `setup`, and the front-end build goes into `setup` only when it runs as the queue'"'"'s user.' \
+    'After `setup` the driver runs the project'"'"'s full tests in that worktree as the queue'"'"'s user, and the worktree of the acceptance is removed later without root: a file of another owner makes the tests fail (`EACCES`) and keeps the worktree from being removed.'; do
+    check "the start skill, in its rule for setup, says «$want»" contains "$(section_of "$START" '^### The stand of the acceptance$' '^###? ')" "$want"
+done
+SETUP_RULE="$(grep -n -- '- `setup` leaves no file of another user in the worktree' "$START" | cut -d: -f1 || true)"
+BUILD_RULE="$(grep -n -- '- `setup` prepares a new worktree at `origin/<base>`' "$START" | cut -d: -f1 || true)"
+check "the start skill: the rule on the user of setup comes right after the rule that setup builds the front-end assets (lines $BUILD_RULE, $SETUP_RULE)" \
+    eval '[ -n "$BUILD_RULE" ] && [ "$SETUP_RULE" = "$((BUILD_RULE + 1))" ]'
+NO_OTHER_USER='`setup` не должен оставлять в worktree файлов другого пользователя (например, root из контейнера, в котором собирается фронтенд): после него драйвер запускает полные тесты проекта от пользователя очереди, а worktree приёмки потом удаляется без прав root'
+README_APP="$(section_of "$KIT_ROOT/README.md" '^## Настройки проекта' '^## ' | awk '/^- `autopilot.app` — / { f = 1 } f && /^- / && !/^- `autopilot.app` — / { exit } f' | tr '\n' ' ' | tr -s ' ')"
+check "README, «Настройки проекта», autopilot.app: setup leaves no file of another user, and why" contains "$README_APP" "$NO_OTHER_USER"
+DOCS_SETUP_ROW="$(section_of "$KIT_ROOT/docs/autopilot.md" '^### Стенд: `autopilot.app`$' '^###? ' | grep -- '^| `setup` | нет |' || true)"
+check "docs/autopilot.md, «Стенд: autopilot.app», the row of setup: setup leaves no file of another user, and why" contains "$DOCS_SETUP_ROW" "$NO_OTHER_USER"
 
 echo "# the start skill: its Orca blocks run as written, with fake Orca CLIs"
 # block_with <text>: the first ```bash block of the start skill holding the text, de-indented.
