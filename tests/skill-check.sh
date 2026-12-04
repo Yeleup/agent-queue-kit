@@ -76,7 +76,8 @@ START_DESCRIPTION="$(sed -n 's/^description: //p' "$START")"
 check "its description fits the 1024 characters of a skill's frontmatter (${#START_DESCRIPTION})" \
     eval '[ "${#START_DESCRIPTION}" -gt 100 ] && [ "${#START_DESCRIPTION}" -le 1024 ]'
 for want in "/agent-queue-start" "main checkout" ".agent-queue/config.json" "docs/mvp/" "mvp/spec" "enqueue-plan" "Not for the agents of queue tasks" \
-    "in Orca" "as an Orca artifact" "docs/mvp/maket/index.html" "«утверждаю» to the design" "the owner is needed five times"; do
+    "in Orca" "as an Orca artifact" "docs/mvp/maket/index.html" "the owner's own story" "2–3 clickable variants of the main scenario" \
+    "without review" "«Макет и план: утверждаю»" "the detailed plan for the agents" "2 rounds at most"; do
     check "its description says when to use it: «$want»" contains "$START_DESCRIPTION" "$want"
 done
 # Every command of bin/agent-queue: its dispatch, as tests/help-check.sh reads it.
@@ -102,15 +103,14 @@ no_repo="$(grep -hoE '`gh (issue|pr) [a-z]+[^`]*`' "$START" | grep -v -- '--repo
 check "every gh issue / gh pr call of the start skill names the repository${no_repo:+: $(head -n 1 <<<"$no_repo")}" [ -z "$no_repo" ]
 for want in "Nothing goes into the queue and no application code is written before the owner's «Да» or «В обычную очередь»" \
     "The main checkout stays clean." "git -C \"\$M\" worktree add --no-track -b mvp/spec \"\$W\" origin/<base>" \
-    'W="<cache>/mvp-spec"' "AskUserQuestion" "цель и проблема; пользователи и роли; главные сценарии;" \
-    "данные (что хранится) и интеграции;" "что входит в MVP и что нет; сроки, платформы, языки интерфейса;" \
-    "список «только владелец»: аккаунты, ключи, оплата, домен, доступы внешних сервисов" \
+    'W="<cache>/mvp-spec"' "AskUserQuestion" "«открыл → вижу → нажал → получил»" \
+    "What the owner alone gives beyond the story — accounts, keys, payment, domain, accesses of external services" \
+    "the session asks shortly, only what is missing: when it meets the gap, at the latest with the short plan (step 4)." \
     '"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp"' 'timeout: 600000' \
-    'ask the strongest Claude model with effort `max`, once — currently Fable:' 'Agent tool with `model: fable` and `effort: max`), never a fork of this session' \
-    'never a fork of this session; a name without a version means the latest Fable model.' \
     "«Codex не проверял: <причина>»" "«Утверждаю»" "«Утверждённые документы MVP»" "«Приёмочные тесты MVP»" \
     'key `mvp-docs`' 'key `acceptance-tests`' "Every other task depends on \`mvp-docs\`." "«Запустить MVP без остановки?»" \
-    "«Да» — the plan with the autopilot;" "«В обычную очередь» — the same plan without it" "«Правки» — back to step 6;" \
+    "«Да» — the plan with the autopilot;" "«В обычную очередь» — the same plan without it" \
+    "«Правки» — the owner's edits, verbatim into \`decisions.md\`: an edit of the mock-up or the short plan goes to «Макет и план: утверждаю» again (step 4); the ТЗ and the plan follow the edits (step 5) and are reviewed (step 6); then this question again;" \
     "«Нет» — nothing is enqueued." 'git -C "$W" push origin mvp/spec' 'git -C "$M" worktree remove "$W"' \
     "Only on «Да», in one Bash call, under the merge lock" "no production data" "data_rule"; do
     check "the start skill says «$want»" grep -qiF -- "$want" "$START"
@@ -118,13 +118,16 @@ done
 check "the start skill pushes twice: mvp/spec at the launch and the line of step 8 to the base branch" \
     eval '[ "$(grep -oE "git -C \"[$][A-Z]\" push [^\`|;]*" "$START" | sed "s/ *$//" | paste -sd "|" -)" = "git -C \"\$W\" push origin mvp/spec|git -C \"\$M\" push -q origin \"HEAD:\$B\"" ]'
 MVP_TEMPLATES="$KIT_ROOT/templates/mvp"
-for template in tz.md plan.md decisions.md; do
+for template in tz.md plan.md decisions.md short-plan.md; do
     check "templates/mvp/$template exists, the start skill names it, no {{placeholder}} (nothing fills them)" \
         eval '[ -s "$MVP_TEMPLATES/$template" ] && grep -qF "templates/mvp/$template" "$START" "$MVP_TEMPLATES/$template" && not grep -qF "{{" "$MVP_TEMPLATES/$template"'
 done
 for want in "tz.md|## Функции и критерии приёмки" "tz.md|## Решения владельца" "tz.md|## Вне MVP" "tz.md|## Только владелец" \
-    "tz.md|Статус: черновик" "tz.md|- К1.1. Тест: " "decisions.md|## Решения владельца" "decisions.md|## Ответы на замечания ревью" \
-    "plan.md|### \`mvp-docs\` — Утверждённые документы MVP" "plan.md|### \`acceptance-tests\` — Приёмочные тесты MVP"; do
+    "tz.md|Для агентов: по макету и короткому плану, которые утвердил владелец." "tz.md|- К1.1. Тест: " \
+    "decisions.md|## Решения владельца" "decisions.md|## Ответы на замечания ревью" \
+    "plan.md|### \`mvp-docs\` — Утверждённые документы MVP" "plan.md|### \`acceptance-tests\` — Приёмочные тесты MVP" \
+    "short-plan.md|## Задачи" "short-plan.md|## Первый сценарий" "short-plan.md|## Что вы увидите после него" \
+    "short-plan.md|## Нужно от вас" "short-plan.md|Макет — \`maket/index.html\`."; do
     check "templates/mvp/${want%%|*} has «${want#*|}»" grep -qF -- "${want#*|}" "$MVP_TEMPLATES/${want%%|*}"
 done
 for section in "Функции и критерии приёмки" "Решения владельца" "Вне MVP" "Только владелец" "Ответы на замечания ревью" \
@@ -145,47 +148,83 @@ done
 check "«Файл плана», which the start skill names, is a section of docs/autopilot.md" \
     eval 'grep -qF "«Файл плана»" "$START" && grep -qx "### Файл плана" "$KIT_ROOT/docs/autopilot.md"'
 
-echo "# the start skill: the ТЗ with its screens in words first, then the design — two «утверждаю»"
-# The lines of the steps and of the two questions, in the order the owner meets them.
+echo "# the start skill: the owner's story, 2–3 variants without review, «Макет и план: утверждаю», then the ТЗ and the plan for the agents"
+# The lines of the steps and of the questions, in the order the owner meets them.
 line_of() { grep -nF -- "$1" "$START" | head -n 1 | cut -d: -f1; }
-STEPS="$(line_of "## 3. The specification") $(line_of "«ТЗ: утверждаю?»") $(line_of "## 5. The design") $(line_of "«Дизайн: утверждаю?»") $(line_of "## 6. The plan") $(line_of "«Запустить MVP без остановки?»")"
-check "the ТЗ, «ТЗ: утверждаю?», the design, «Дизайн: утверждаю?», the plan, the launch question — in this order (lines $STEPS)" \
-    eval '[ "$(wc -w <<<"$STEPS")" = 6 ] && [ "$(tr " " "\n" <<<"$STEPS" | sort -n | paste -sd " ")" = "$STEPS" ]'
-check "no single «утверждаю» of the ТЗ and the mock-up together any more" not grep -qF "«ТЗ и макет: утверждаю?»" "$START"
-for want in "The owner is needed five times in all: to prepare the project, to approve the ТЗ («ТЗ: утверждаю»), to approve the design («Дизайн: утверждаю»), to say «да» to the plan (the launch question), and to accept the MVP at the end." \
-    "«Экраны» — every screen in words, under its title: what is on it, its states — with data, empty, loading, error" \
-    "The main scenarios and the functions name the screens by these titles." \
-    "No HTML and no mock-up here: the design is drawn from this section once the owner approved the ТЗ (step 5)" \
-    '"$Q" review-doc --request "$R/request.md" "$W/docs/mvp/tz.md" --output "$R/s<n>-r1.md"' \
-    "the screens of «Экраны» drawn on one board page, as on a Figma board — \`docs/mvp/maket/index.html\`, the only file of \`maket/\`." \
+# A section of a file: the lines from the heading that matches $2 up to the next heading that matches $3.
+section_of() { awk -v from="$2" -v to="$3" '$0 ~ from { f = 1; print; next } f && $0 ~ to { exit } f' "$1"; }
+# The same, as one line: the lines of a wrapped Russian paragraph joined, runs of blanks as one.
+flat_of() { section_of "$@" | tr '\n' ' ' | tr -s ' '; }
+STEPS="$(line_of "## 2. The worktree and the owner's story") $(line_of "**The owner's story** comes first") $(line_of "**The interface technology.**") $(line_of "## 3. The variants of the mock-up") $(line_of "«Какой вариант берём?»") $(line_of "## 4. The mock-up and the short plan") $(line_of "«Макет и план: утверждаю?»") $(line_of "## 5. The ТЗ and the plan, for the agents") $(line_of "## 6. Codex review") $(line_of "«Запустить MVP без остановки?»")"
+check "the story, the interface technology, the variants, the choice, the short plan, «Макет и план: утверждаю?», the ТЗ and the plan, the review, the launch question — in this order (lines $STEPS)" \
+    eval '[ "$(wc -w <<<"$STEPS")" = 10 ] && [ "$(tr " " "\n" <<<"$STEPS" | sort -n | paste -sd " ")" = "$STEPS" ]'
+# The old order — questions in blocks, the ТЗ approved, then the design approved, Fable after round 3 — is gone from the
+# skill, the templates, docs/autopilot.md and README.
+OLD_ORDER="$(grep -nE '«(ТЗ|Дизайн): утверждаю|утверждаю» (ТЗ|дизайну)|утвердить (ТЗ|дизайн)|ТЗ и макет: утверждаю|five times|пять раз|5 раз:' \
+    "$START" "$MVP_TEMPLATES"/*.md "$KIT_ROOT/docs/autopilot.md" "$KIT_ROOT/README.md" || true)"
+check "no old order «ТЗ: утверждаю» → the design in the start skill, templates/mvp/, docs/autopilot.md and README${OLD_ORDER:+: $(head -n 1 <<<"$OLD_ORDER")}" [ -z "$OLD_ORDER" ]
+for gone in "block 3" "block by block" "one AskUserQuestion call per block" "the strongest Claude model" "«Дизайн»" "the board" "the design is drawn" \
+    "model: fable" "effort: max"; do
+    check "the start skill no longer says «$gone»" not grep -qF -- "$gone" "$START"
+done
+FABLE="$(grep -oF "Fable" "$START" | wc -l)"
+check "the start skill names Fable once, to say it has no step with Fable ($FABLE)" \
+    eval '[ "$FABLE" = 1 ] && grep -qF "at most 2 rounds, and no step with Fable in this skill." "$START"'
+for want in "**The owner's story** comes first, before any mock-up: one plain message in the chat — no AskUserQuestion, no answers of the session to pick from." \
+    "Ask the owner to tell in their own words how they use the product — «открыл → вижу → нажал → получил», step by step, for each kind of user —, which sites or apps are like it, and, if they like, to send screenshots of a product with a similar solution (a sample only: Rules)." \
+    "Then ask back only what is unclear in the story" "No blocks of questions with the session's answers come before the mock-up." \
+    "- **Screenshots are a sample.** The owner may send screenshots of a product with a similar solution (step 2): the session looks at them and draws the mock-up anew. A screenshot itself goes neither into a page that is shown nor into \`docs/mvp/\`" \
+    "2–3 variants of the main scenario, noticeably different in the scenario — the order of its steps, what the user does on which screen — and in the look, on one page \`docs/mvp/maket/index.html\`, the only file of \`maket/\`." \
+    "after the choice it holds only the chosen variant" \
     '`maket/` holds `index.html` only: the files of an earlier mock-up there go first (`git -C "$W" rm -rq --ignore-unmatch -- docs/mvp/maket`).' \
+    "- Each variant: its 3–5 main screens — those of the main scenario —, each at the phone width 390 and at the desktop width 1440, labelled with the variant, the title of the screen and the width" \
+    "- The transitions between the screens clickable: a control leads to its target screen (a link to the frame's anchor), so that the owner goes through the main scenario in each variant." \
     "Self-contained: CSS, scripts and pictures inside the page" \
-    "each at the phone width 390 and at the desktop width 1440, labelled with the title of the screen, the state and the width" \
-    "The transitions between the frames clickable" "Every screen of «Экраны» on the board, and every frame named in the ТЗ." \
-    "invented data (\`data_rule\`: the link is public)" "The board reads at both widths Codex views it at, 1440 and 390" \
-    "An MVP without screens (an API, a bot): a frame per main scenario with its requests and answers or messages." \
-    '"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" --changed "$R/s<n>-r1.diff" --output "$R/s<n>-r1.md"' \
-    'A later change of `tz.md` needs «ТЗ: утверждаю» again (step 4), and then the design is checked against it' \
-    "any later change of \`maket/index.html\` — needs «Дизайн: утверждаю» again" \
-    "the screens as frames of the design: \`maket/index.html\` and the title of the frame" \
-    "a Figma file or another mock-up is the source of the step «Дизайн» (step 5)"; do
+    "- No frames of errors, empty screens, loading and the other rare states: they go into the ТЗ as text for the agents (step 5)." \
+    "invented data (\`data_rule\`: the link is public)" "The page reads at both widths, 1440 and 390" \
+    "An MVP without screens (an API, a bot): each variant shows the course of the main scenario as its requests and answers or messages, a frame per step." \
+    "The materials moved in step 1 (documents, a Figma file, a mock-up) and an earlier \`docs/mvp/\` are the source of the variants: their screens are drawn on the page again, never kept as they are." \
+    "Commit, and show the page — the block below with \`<file>\` \`maket/index.html\` and \`<commit>\` that commit; no Codex review comes before it." \
+    "AskUserQuestion «Какой вариант берём?» — an option per variant" "«Взять из разных», when the owner wants parts of several" \
+    "Every remark of the owner on it: verbatim into \`decisions.md\`, an edit of that one variant, a commit, the block again — a new version at the same link, without review." \
+    "the short plan: \`docs/mvp/short-plan.md\` from the template" "the tasks of the MVP, a line each; the first scenario" "what the owner will see after it" \
+    "the block of step 3 with \`<file>\` \`short-plan.md\` and that commit; no Codex review." \
+    "Then AskUserQuestion «Макет и план: утверждаю?» — «Утверждаю» or «Есть правки»." \
+    "A later change of what the owner sees — on the mock-up or in the short plan —, by a fix of the review (step 6) or by the owner's «Правки» to the launch question (step 7), needs «Макет и план: утверждаю» again before the launch question" \
+    "Only after «Макет и план: утверждаю». The ТЗ and the detailed plan are for the agents of the tasks and for the acceptance, not for the owner: the owner is not asked to approve them, and they are not shown. They follow the approved mock-up and short plan: neither adds a screen or a scenario the mock-up lacks." \
+    "«Экраны» — every screen of the mock-up, under its title on the page: what is on it and its transitions, and in words the states the mock-up does not draw — errors, empty, loading and the other rare ones — for the agents to build. A screen the mock-up lacks is no screen of the MVP." \
+    "only of the main scenarios of the mock-up. The rare cases — failures of external APIs, request limits, retention periods — are no criteria of acceptance and need no scenario of the stand" \
+    "the screens as frames of the mock-up: \`maket/index.html\` and the title of the frame" \
+    "Codex checks the ТЗ and the plan against the approved mock-up and short plan. It is the start's only review, and a short one: at most 2 rounds, and no step with Fable in this skill." \
+    '"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp" "$R/plan.json" --changed "$R/review<m>-r1.diff" --output "$R/review<m>-r1.md"' \
+    "- Exit 4 of round 2: no third round." "the owner decides in the launch question (step 7), which names them." \
+    "- A fix that changes what the owner sees on the mock-up or in the short plan: «Макет и план: утверждаю» again (step 4), with the list of its changes, before the launch question." \
+    "the findings the review left after its second round, each with your answer, or «Codex не проверял: <причина>», when there are any;" \
+    "The short plan is in front of the owner" "The owner decides. The options:"; do
     check "the start skill says «$want»" grep -qF -- "$want" "$START"
 done
 # shellcheck disable=SC2034 # read by the checks below (eval)
 STEP2="$(awk '/^## 2\. / { f = 1 } /^## 3\. / { f = 0 } f' "$START")" STEP3="$(awk '/^## 3\. / { f = 1 } /^## 4\. / { f = 0 } f' "$START")"
 # shellcheck disable=SC2034
-STEP4="$(awk '/^## 4\. / { f = 1 } /^## 5\. / { f = 0 } f' "$START")"
-check "no HTML mock-up before the design: step 2 makes no maket/, step 3 names none, step 4 reviews the ТЗ as a document" \
-    eval 'contains "$STEP2" "mkdir -p \"\$W/docs/mvp\" \"\$R\"" && not contains "$STEP2" "docs/mvp/maket" && not contains "$STEP3" "maket/" &&
-        contains "$STEP4" "review-doc --request \"\$R/request.md\" \"\$W/docs/mvp/tz.md\"" && not grep -qE "\"\\\$Q\" review-doc [^\`]*--dir" <<<"$STEP4"'
+STEP4="$(awk '/^## 4\. / { f = 1 } /^## 5\. / { f = 0 } f' "$START")" STEP5="$(awk '/^## 5\. / { f = 1 } /^## 6\. / { f = 0 } f' "$START")"
+# shellcheck disable=SC2034
+STEP6="$(awk '/^## 6\. / { f = 1 } /^## 7\. / { f = 0 } f' "$START")"
+check "the mock-up before the ТЗ: step 2 makes no maket/ and copies no tz.md, step 3 draws maket/index.html, the ТЗ and the plan come from their templates in step 5, the review with the folder and the plan file in step 6" \
+    eval 'contains "$STEP2" "mkdir -p \"\$W/docs/mvp\" \"\$R\"" && not contains "$STEP2" "docs/mvp/maket" && not contains "$STEP2" "templates/mvp/tz.md" &&
+        contains "$STEP3" "docs/mvp/maket/index.html" && contains "$STEP4" "cp -n \"\$K/templates/mvp/short-plan.md\" \"\$W/docs/mvp/\"" &&
+        contains "$STEP5" "cp -n \"\$K/templates/mvp/tz.md\" \"\$W/docs/mvp/\"" && contains "$STEP5" "cp -n \"\$K/templates/mvp/plan.md\" \"\$W/docs/mvp/\"" &&
+        contains "$STEP6" "review-doc --request \"\$R/request.md\" --dir \"\$W/docs/mvp\" \"\$R/plan.json\"" &&
+        not grep -qE "\"\\\$Q\" review-doc" <<<"$STEP2$STEP3$STEP4$STEP5"'
+check "no review-doc before a showing: steps 2–5 run none, the showing says none comes before it" \
+    eval 'not contains "$STEP3$STEP4" "review-doc" && contains "$STEP3" "No Codex review comes before a showing"'
 others="$(grep -ohE 'maket/[^ `"»),;:]+' "$START" "$MVP_TEMPLATES"/*.md | grep -vx 'maket/index.html' || true)"
 check "maket/ is one page: the skill and the templates name no file of maket/ but index.html${others:+: $(head -n 1 <<<"$others")}" [ -z "$others" ]
 html="$(grep -ohE '[^ `(]*\.html' "$START" "$MVP_TEMPLATES"/*.md | grep -vxE 'index\.html|(.*/)?maket/index\.html' || true)"
 check "no other .html page of a mock-up in the skill and the templates${html:+: $(head -n 1 <<<"$html")}" [ -z "$html" ]
 SKILL_HOSTS="$(grep -oE 'the font and CDN hosts of the design \([^)]*\)' "$START" | head -n 1 | sed -E 's/.*\((.*)\)/\1/' | tr -d ' ' | tr ',' '\n' | LC_ALL=C sort | paste -sd ' ')"
-# The hosts the design may load from: those the review browser of the kit let through before Orca's browser took its
-# place (its allow-list is gone, the board keeps it as its own rule).
-check "the design loads only from the font and CDN hosts of its own rule, over https ($SKILL_HOSTS)" \
+# The hosts the mock-up may load from: those the review browser of the kit let through before Orca's browser took its
+# place (its allow-list is gone, the page keeps it as its own rule).
+check "the mock-up loads only from the font and CDN hosts of its own rule, over https ($SKILL_HOSTS)" \
     eval '[ "$SKILL_HOSTS" = "cdn.jsdelivr.net cdn.tailwindcss.com cdnjs.cloudflare.com code.jquery.com fonts.googleapis.com fonts.gstatic.com unpkg.com" ] && grep -qF "Anything external only over https from the font and CDN hosts of the design" "$START"'
 for gone in "TMPDIR=/tmp" "keeps a socket" "the review browser lets through" "the review blocks every other host" "in a browser of its own"; do
     check "the start skill no longer says «$gone»: Orca's browser has no socket of the kit's own and no allow-list" not grep -qF -- "$gone" "$START"
@@ -195,67 +234,98 @@ for gone in "Claude Design" "Artifact read" "Claude page" "canvas" "Artifact too
 done
 check "no Artifact tool of Claude in the start skill: «Artifact» only as Orca's «Settings → Artifacts»" \
     eval '[ -z "$(grep -oE "\bArtifact\b" "$START")" ]'
-for want in "tz.md|## Экраны" "tz.md|- Состояния: с данными — <…>; пусто — <…>; загрузка — <…>; ошибка — <…>" \
-    "tz.md|- Переходы: <элемент> → «<экран>»." "tz.md|Экраны: «<экран>». Функции: Ф<n>." "tz.md|доска \`maket/index.html\`" \
-    "plan.md|Кадры дизайна: \`maket/index.html\` «<название кадра>»." "decisions.md|«утверждаю» ТЗ или дизайну"; do
+for want in "tz.md|## Экраны" "tz.md|- Состояния не на макете: пусто — <…>; загрузка — <…>; ошибка — <…>" \
+    "tz.md|- Переходы: <элемент> → «<экран>»." "tz.md|Экраны: «<экран>». Функции: Ф<n>." \
+    "tz.md|Каждый экран макета \`maket/index.html\` — под его названием на макете; экрана, которого нет на макете, в MVP нет." \
+    "tz.md|Критерии приёмки — только по главным сценариям макета." "tz.md|Владельцу на утверждение ТЗ не выносится" \
+    "plan.md|Кадры макета: \`maket/index.html\` «<название кадра>»." "plan.md|Критерии приёмки (только по главным сценариям макета, как в ТЗ):" \
+    "decisions.md|«Макет и план: утверждаю»" "decisions.md|Ревью — не больше 2 раундов" \
+    "short-plan.md|показывает владельцу артефактом Orca без ревью"; do
     check "templates/mvp/${want%%|*} has «${want#*|}»" grep -qF -- "${want#*|}" "$MVP_TEMPLATES/${want%%|*}"
 done
+check "templates/mvp/ name no Fable: the start skill has no step with Fable" not grep -qF "Fable" "$MVP_TEMPLATES/tz.md" "$MVP_TEMPLATES/plan.md" "$MVP_TEMPLATES/decisions.md" "$MVP_TEMPLATES/short-plan.md"
 check "templates/mvp/tz.md has no section «Макет» of HTML pages" not grep -qx "## Макет" "$MVP_TEMPLATES/tz.md"
 check "templates/mvp/ hold no link: the links of Orca artifacts are public and never go into docs/mvp/" \
-    not grep -qiE "https?://" "$MVP_TEMPLATES/tz.md" "$MVP_TEMPLATES/plan.md" "$MVP_TEMPLATES/decisions.md"
+    not grep -qiE "https?://" "$MVP_TEMPLATES/tz.md" "$MVP_TEMPLATES/plan.md" "$MVP_TEMPLATES/decisions.md" "$MVP_TEMPLATES/short-plan.md"
+# docs/autopilot.md and README describe the same order (their paragraphs wrapped: read as one line).
+DOCS_ORDER="$(flat_of "$KIT_ROOT/docs/autopilot.md" '^## Навык старта$' '^## ')"
+for want in "Рассказ владельца — до любого макета, обычным сообщением в чате, без вопросов с вариантами сессии" \
+    "Навык переспрашивает только непонятное; четырёх блоков вопросов с вариантами сессии до макета нет." \
+    "2–3 варианта главного сценария, заметно разных сценарием и видом, на одной странице \`maket/index.html\`; в каждом 3–5 главных экранов на ширинах 390 и 1440 с кликабельными переходами" \
+    "Показ — артефакт Orca (HTML), без ревью Codex. Владелец выбирает вариант или говорит, что взять из каждого; дальше на странице — один вариант, его правки — новой версией без ревью по той же ссылке." \
+    "Вопрос «Макет и план: утверждаю?»" \
+    "ТЗ и подробный план — после «Макет и план: утверждаю», для агентов: владельцу они на утверждение не выносятся и не показываются; ни ТЗ, ни план не добавляют экранов и сценариев, которых нет на макете." \
+    "Критерии приёмки — в ТЗ и в плане — только по главным сценариям макета; редкие случаи (сбои внешних API, лимиты запросов, сроки хранения) в критерии приёмки не входят и сценариев стенда не требуют" \
+    "Не больше 2 раундов, шага с Fable в навыке старта нет; после второго \`VERDICT: changes\` оставшиеся замечания с ответами автора идут владельцу в вопрос о запуске — решает он." \
+    "Перенесённые материалы (документы, Figma, макеты) и прежние \`docs/mvp/\` базовой ветки — источник вариантов макета (п. 3)" \
+    "У MVP без экранов (API, бот) варианты показывают ход главного сценария запросами и ответами или сообщениями." \
+    "| \`short-plan.md\` | короткий план к выбранному варианту, простыми словами: задачи MVP по строке, первый сценарий и что владелец увидит после него"; do
+    check "docs/autopilot.md, «Навык старта», says «$want»" contains "$DOCS_ORDER" "$want"
+done
+DOCS_HEAD="$(flat_of "$KIT_ROOT/docs/autopilot.md" '^# Автопилот MVP$' '^## План MVP')"
+for want in "Автопилот доводит новый проект от утверждённых владельцем макета и короткого плана до готового MVP" \
+    "Навык старта в сессии Claude в Orca начинает с рассказа владельца" "После «Макет и план: утверждаю» и «да» на вопрос о запуске" \
+    "- Сначала макет, потом ТЗ (04.12.2026, #69):"; do
+    check "docs/autopilot.md, its head, says «$want»" contains "$DOCS_HEAD" "$want"
+done
+README_ORDER="$(tr '\n' ' ' <"$KIT_ROOT/README.md" | tr -s ' ')"
+for want in "Приняты 4.12.2026 (#69, старт MVP: сначала рассказ владельца и варианты макета, ТЗ — после и для агентов;" \
+    "Навык начинает с рассказа владельца (как он пользуется продуктом, похожие продукты, скрины — только образец) и показывает 2–3 кликабельных варианта главного сценария" \
+    "Режим для нового проекта: после утверждённых владельцем макета и короткого плана" \
+    "| \`templates/mvp/\` | \`short-plan.md\`, \`tz.md\`, \`plan.md\`, \`decisions.md\`"; do
+    check "README says «$want»" contains "$README_ORDER" "$want"
+done
 
 echo "# the interface technology: the start skill asks and fixes it, the coordinator never chooses it"
-# A section of a file: the lines from the heading that matches $2 up to the next heading that matches $3.
-section_of() { awk -v from="$2" -v to="$3" '$0 ~ from { f = 1; print; next } f && $0 ~ to { exit } f' "$1"; }
-# The same, as one line: the lines of a wrapped Russian paragraph joined, runs of blanks as one.
-flat_of() { section_of "$@" | tr '\n' ' ' | tr -s ' '; }
-STEP5="$(section_of "$START" '^## 5\. ' '^## ')" STEP6="$(section_of "$START" '^## 6\. ' '^## ')"
+STEP2="$(section_of "$START" '^## 2\. ' '^## ')" STEP3="$(section_of "$START" '^## 3\. ' '^## [0-9]')"
+STEP5="$(section_of "$START" '^## 5\. ' '^## ')"
+SPEC5="$(section_of "$START" '^### The specification$' '^##')" PLAN5="$(section_of "$START" '^### The plan$' '^##')"
 START_RULES="$(section_of "$START" '^## Rules$' '^## ')"
-# Block 3 of the questions names the interface technology; the paragraph after the blocks says when and how it is asked.
-for want in "3. что входит в MVP и что нет; сроки, платформы, языки интерфейса; технология интерфейса — только в проекте, где уже стоит UI-фреймворк или пакет админ-панели (below);" \
-    "**The interface technology.** Before block 3 read the project's package files — \`composer.json\`, \`package.json\` and the other manifests of its package managers — and its README, looking for an installed UI framework or admin-panel package: one that brings ready screens, panels, tables or forms of its own look" \
+# The question of the interface technology stays, after the owner's story and before the mock-up.
+for want in "**The interface technology.** Before the variants of step 3 read the project's package files — \`composer.json\`, \`package.json\` and the other manifests of its package managers — and its README, looking for an installed UI framework or admin-panel package: one that brings ready screens, panels, tables or forms of its own look" \
     "Check every candidate by the dependencies and the code before asking anything: it counts only as a dependency of the application itself, not only of a build tool, the tests or an internal preview page." \
-    "Only a package that passes this check makes block 3 ask what the screens of the MVP are built on. The options come from those packages and say what each gives and how the board of step 5 looks" \
-    "«Экраны на <пакет>: <что он даёт — панель, таблицы, формы, вход>; доска — в его стандартном виде»" \
-    "«Свои страницы проекта (<шаблоны или фреймворк страниц из файлов пакетов>); доска — свой вид»" \
+    "Only a package that passes this check makes the session ask — after the story, before the mock-up, in an AskUserQuestion call of its own, as the start always did — what the screens of the MVP are built on. The options come from those packages and say what each gives and how the mock-up looks" \
+    "«Экраны на <пакет>: <что он даёт — панель, таблицы, формы, вход>; макет — в его стандартном виде»" \
+    "«Свои страницы проекта (<шаблоны или фреймворк страниц из файлов пакетов>); макет — свой вид»" \
     "A question takes 2–4 answers: up to three such packages — an option for each and one for the project's own pages; more — the question names them all in its text, its options are three of them and the project's own pages, and the owner picks any other named one under «Other»." \
-    "When block 3 already has four questions, this one goes in an AskUserQuestion call of its own right after it." \
     "An answer of the owner's own under «Other» — for example the package's tables and forms with the project's own navigation — is kept as it is." \
-    "The answer, verbatim in \`decisions.md\` as every answer, fixes the technology of the ТЗ (step 3), the board (step 5) and the plan (step 6)." \
+    "The answer, verbatim in \`decisions.md\` as every answer, fixes the technology of the mock-up (step 3), the ТЗ and the plan (step 5)." \
     "A project without such a package gets no such question: the stack is the project's, as before." \
-    "In a project with such a package (checked as above), a fork of the interface technology the session notices later — while writing the ТЗ, the design or the plan" \
+    "In a project with such a package (checked as above), a fork of the interface technology the session notices later — while drawing the mock-up or writing the ТЗ or the plan" \
     "is the owner's as well: ask it (AskUserQuestion), its answer verbatim into \`decisions.md\` and into the documents as above. Never settle it yourself, and never leave it to the implementer of a task." \
-    "Any other gap, in any project, goes to the owner as the questions above say: never a guess."; do
+    "Any other gap, in any project, goes to the owner as a short question: never a guess."; do
     check "the start skill's step 2 says «$want»" contains "$STEP2" "$want"
 done
-# The limit the options keep is the one of every question of step 2, with no follow-up question; only a package the
-# check confirmed is asked about, never a doubt.
-check "the options keep the 2–4 answers of every question of step 2" contains "$STEP2" "each with 2–4 concrete answers the session proposes"
+# Only a package the check confirmed is asked about, never a doubt.
 for gone in "In doubt whether a package is one of these, ask." "several such packages — an option for each" \
     "or one the dependencies and the code leave in doubt" "a follow-up question offers the packages" "first their kinds"; do
     check "the start skill's step 2 no longer says «$gone»" not contains "$STEP2" "$gone"
 done
-check "the question comes in step 2 with block 3, before the ТЗ: no other step asks it anew" \
-    eval '[ "$(grep -cF "**The interface technology.**" "$START")" = 1 ] && not contains "$STEP3$STEP5$STEP6" "makes block 3 ask"'
+TECH_LINE="$(grep -nF "**The interface technology.**" "$START" | cut -d: -f1)" STORY_LINE="$(grep -nF "**The owner's story** comes first" "$START" | cut -d: -f1)"
+VARIANTS_LINE="$(grep -nx "## 3. The variants of the mock-up" "$START" | cut -d: -f1)"
+check "the question comes once, in step 2, after the story and before the variants of the mock-up (lines $STORY_LINE, $TECH_LINE, $VARIANTS_LINE)" \
+    eval '[ "$(grep -cF "**The interface technology.**" "$START")" = 1 ] && [ -n "$STORY_LINE" ] && [ -n "$VARIANTS_LINE" ] &&
+        [ "$STORY_LINE" -lt "$TECH_LINE" ] && [ "$TECH_LINE" -lt "$VARIANTS_LINE" ]'
 for want in "the interface technology, when step 2 asked about it — the owner's answer — in «Платформы, языки и сроки» of \`tz.md\`;" \
     "No design of the code beyond what the owner decided: the stack is the project's (its README and package files). What the screens are built on is the owner's answer of step 2 when there was one, never the session's choice and never left open."; do
-    check "the start skill's step 3 (the ТЗ) says «$want»" contains "$STEP3" "$want"
+    check "the start skill's step 5 (the ТЗ) says «$want»" contains "$SPEC5" "$want"
 done
-# The board follows the owner's answer: the look the owner chose, on the package's parts too; the stock look only where
-# the owner left it to the package.
-for want in "- Each screen as the ТЗ decides its interface technology (step 2): the look the owner chose wherever the owner chose one — for the parts the package builds too, such as a setting of its menu —, and what the owner left to an installed UI framework or admin-panel package in its stock look, as the package shows it out of the box, so that the board shows what the package gives." \
+# The mock-up follows the owner's answer: the look the owner chose, on the package's parts too; the stock look only
+# where the owner left it to the package.
+for want in "- Each screen as the interface technology of step 2 decides it: the look the owner chose wherever the owner chose one — for the parts the package builds too, such as a setting of its menu —, and what the owner left to an installed UI framework or admin-panel package in its stock look, as the package shows it out of the box, so that the mock-up shows what the package gives;" \
     "Without that answer (no such package), a look of their own, as before."; do
-    check "the start skill's step 5 (the design) says «$want»" contains "$STEP5" "$want"
+    check "the start skill's step 3 (the mock-up) says «$want»" contains "$STEP3" "$want"
 done
 for gone in "screens on an installed UI framework or admin-panel package drawn in its stock look — its layout, navigation" \
     "what the owner's answer puts on an installed UI framework or admin-panel package — the whole screen, or only its parts"; do
-    check "the start skill's step 5 no longer draws in the stock look what the owner set otherwise: «$gone»" not contains "$STEP5" "$gone"
+    check "the start skill's step 3 no longer draws in the stock look what the owner set otherwise: «$gone»" not contains "$STEP3" "$gone"
 done
 for want in "- The interface technology, when the ТЗ names it (step 2): the \`what\` of every task with screens names it as the owner decided — what its screens and their parts are built on" \
     "never leaves it to the implementer; «Сводка» of \`plan.md\` names it too." \
     "A fork of it the owner has not decided is asked first (step 2), never written into the plan as the session's own choice."; do
-    check "the start skill's step 6 (the plan) says «$want»" contains "$STEP6" "$want"
+    check "the start skill's step 5 (the plan) says «$want»" contains "$PLAN5" "$want"
 done
+check "steps 3 and 5 ask no question of the interface technology anew" not contains "$STEP3$STEP5" "makes the session ask"
 check "the rule «The owner's words verbatim» records an advice the owner answered with its substance, never its name alone" \
     contains "$START_RULES" "When the owner answers an advice of the session — in the questions or in the conversation before them —, that question is the advice with its substance: what exactly it proposed and what it promised (for a package: which screens, panels, tables and forms it gives), never shortened to its name."
 # The templates have the line in the section the skill names.
@@ -269,7 +339,7 @@ check "templates/mvp/tz.md: without such a package the ТЗ has no such line" co
 check "templates/mvp/plan.md: «Сводка» names the interface technology of the ТЗ" \
     contains "$PLAN_SUMMARY" "- Технология интерфейса: <из ТЗ, как решил владелец, — на чём строятся экраны; когда ТЗ её не называет, строки нет>."
 check "templates/mvp/plan.md: a task's «Что сделать» names the interface technology after its frames" \
-    eval 'contains "$PLAN_TASK" "Кадры дизайна: \`maket/index.html\` «<название кадра>».
+    eval 'contains "$PLAN_TASK" "Кадры макета: \`maket/index.html\` «<название кадра>».
   Технология интерфейса: <у задачи с экранами — из ТЗ, как решил владелец; когда ТЗ её не называет, строки нет>."'
 check "templates/mvp/decisions.md: the question of an entry keeps the substance of an advice the owner answered" \
     eval 'grep -qF "совет сессии, на который ответил владелец, — с сутью: что именно он предлагал и что обещал, а не" "$MVP_TEMPLATES/decisions.md" && grep -qF "одно название;" "$MVP_TEMPLATES/decisions.md"'
@@ -359,12 +429,12 @@ DOCS_START="$(flat_of "$KIT_ROOT/docs/autopilot.md" '^## Навык старта
 DOCS_COORD="$(flat_of "$KIT_ROOT/docs/autopilot.md" '^## Агент задачи под автопилотом$' '^## ')"
 for want in "UI-фреймворк или пакет админ-панели — с готовыми экранами, панелями, таблицами или формами своего вида" \
     "сессия сначала проверяет его по зависимостям и коду: считается только зависимость самого приложения, а не только сборки, тестов или внутренней страницы предпросмотра." \
-    "Только для пакета, прошедшего проверку, в третьем блоке ещё вопрос о технологии интерфейса: на чём строятся экраны MVP." \
+    "Только для пакета, прошедшего проверку, после рассказа и до макета — вопрос о технологии интерфейса, как и раньше: на чём строятся экраны MVP." \
     "В вопросе 2–4 ответа: до трёх пакетов — вариант на каждый и свои страницы; больше — текст вопроса называет все, варианты — три из них и свои страницы, любой другой названный пакет владелец выбирает через «Other»" \
     "Свой ответ владельца (например, таблицы и формы пакета при своей навигации проекта) остаётся как есть." \
-    "Без такого пакета вопроса нет," "закрепляет технологию в ТЗ, на доске и в плане." \
-    "В проекте с таким пакетом развилку технологии, которую сессия заметила позже" "любой другой пробел в любом проекте — обычным вопросом, никогда не догадкой." \
-    "каждый экран — по решению владельца в ТЗ: вид, который выбрал владелец, — везде, где он его выбрал, и у частей, которые строит пакет (например, настройка его меню), а то, что владелец оставил установленному UI-фреймворку или пакету админ-панели, — в стандартном виде пакета" \
+    "Без такого пакета вопроса нет," "Ответ закрепляет технологию на макете, в ТЗ и в плане." \
+    "В проекте с таким пакетом развилку технологии, которую сессия заметила позже" "любой другой пробел в любом проекте — коротким вопросом, никогда не догадкой." \
+    "Каждый экран — по решению владельца о технологии: вид, который выбрал владелец, — везде, где он его выбрал, и у частей, которые строит пакет (например, настройка его меню), а то, что владелец оставил установленному UI-фреймворку или пакету админ-панели, — в стандартном виде пакета" \
     "называет её, как решил владелец, а сводка плана — тоже; исполнителю выбор не оставляется." \
     "Совет сессии, на который владелец ответил, записывается с сутью"; do
     check "docs/autopilot.md, «Навык старта», says «$want»" contains "$DOCS_START" "$want"
@@ -380,7 +450,7 @@ for want in "на каком из двух установленных пакет
 done
 README_FLAT="$(tr '\n' ' ' <"$KIT_ROOT/README.md" | tr -s ' ')"
 for want in "Приняты 23.11.2026 (#37, технология интерфейса" "проверенный по зависимостям и коду), навык спрашивает, на чём строить экраны" \
-    "доска (вид, который выбрал владелец, — и у частей пакета; то, что он оставил пакету, — в стандартном виде пакета)" \
+    "закрепляют макет (вид, который выбрал владелец, — и у частей пакета; то, что он оставил пакету, — в стандартном виде пакета)" \
     "на каком из двух пакетов делать новый раздел" "подробность внутри закреплённого способа (настройка фильтра стандартной таблицы) — дело агента" \
     "Своего выбора агент не делает, а спрашивает; под автопилотом MVP такой вопрос решает Fable (\`question\`) с записью в журнал MVP, и агент строит по записанному решению."; do
     check "README says «$want»" contains "$README_FLAT" "$want"
@@ -388,9 +458,9 @@ done
 
 echo "# the start skill: every showing an Orca artifact, run by the Orca executable"
 for want in "\`O\` is the Orca executable — \`ORCA_CLI_COMMAND\` when it is set (Orca sets it in its terminals), otherwise \`orca-ide\`; never a bare \`orca\`: on Linux outside an Orca terminal that is GNOME's screen reader." \
-    "the first showing meets its refusal (step 4)" \
+    "the first showing meets its refusal (step 3)" \
     "Exit 1, \`Orca FAILED\` under Orca's answer: naming \`sharing_unavailable_on_host\` — a headless Orca server, with no Orca account to publish from: tell the owner to run \`/agent-queue-start\` from the Orca desktop app, and stop." \
-    "Only the commit the last review saw is published, byte for byte, with no edit between that review and the publishing; the owner's answer refers to that commit." \
+    "No Codex review comes before a showing; what goes out is a commit of \`W\`, byte for byte, with no edit between that commit and the publishing: the owner's answer refers to that commit." \
     "Orca records a shared file by its path: a showing updates the artifact Orca has a record of, and shares the file only when Orca has none — so the link stays the same." \
     "A share makes the public artifact first and records the path after it: one cut off in between leaves a public link Orca has no record of — the next share of the path finishes it, at the same link with no second artifact, but \`unshare\` does not see it." \
     "So before a share the block marks it as started (\`\$R/sharing/<file>\`, the write checked), and the take-down (step 7) counts a marked file without Orca's record as unconfirmed, never as not published." \
@@ -398,13 +468,13 @@ for want in "\`O\` is the Orca executable — \`ORCA_CLI_COMMAND\` when it is se
     "a share cut off (Orca stopped or the connection broke during it): its mark stays; run the block once more — Orca's next share of the path finishes the one cut off, at the same link with no second artifact." \
     "Exit 1, \`ERROR:\` — git failed, or the mark could not be written: nothing published" \
     "Exit 0, \`updated:\` or \`shared:\` — Orca's JSON above it names the public link (\`result.shareUrl\`)" \
-    "Exit 4, \`NOT REVIEWED:\` — nothing goes out unreviewed" "such a file goes in with \`git -C \"\$W\" add -f\`" \
+    "Exit 4, \`NOT COMMITTED:\` — nothing goes out but the commit noted" "such a file goes in with \`git -C \"\$W\" add -f\`" \
     "Exit 2, \`FAILED:\` — Orca's error above it names the reason" "Exit 1, \`ERROR:\` — git failed" \
     "\`artifact_sharing_disabled\`: publishing is off in this Orca, and only the owner turns it on — tell them to enable Settings → Artifacts → «Allow publishing public artifact links» and wait for their word; then run the block once more. Never retry it in a loop." \
     "\`sharing_unavailable_on_host\`: a headless Orca server — tell the owner to run the start from the Orca desktop app, and stop" \
     "an update that finds the artifact gone (the owner deleted it in Orca's artifacts panel)" \
     "the skill gives it to the owner in the chat, never writes it into \`docs/mvp/\`, an issue or a commit" \
-    "Take the links down: after the answer to the launch question and before the worktree goes. Orca finds an artifact by the path of its file, so every path of a showing is taken down, whatever was published; a file Orca has no record of counts as not published only when no share of it was started — its mark (step 4) is not there, and \`\$R/sharing\` can be read." \
+    "Take the links down: after the answer to the launch question and before the worktree goes. Orca finds an artifact by the path of its file, so every path of a showing is taken down, whatever was published — \`tz.md\` and \`plan.md\` too: an earlier version of this skill showed them, and a start it began may have shared them; a file Orca has no record of counts as not published only when no share of it was started — its mark (step 3) is not there, and \`\$R/sharing\` can be read." \
     "Several outcomes at once: the exit is the first of 2, 3 and 1 that applies — act on every line. Whatever it reports, go on with item 3" \
     "Exit 0: none of the start's links is open: each file \`taken down:\`, or \`not published:\` — Orca has no record of it, and no share of it was started." \
     "Exit 2, \`STILL PUBLIC:\` under Orca's error: tell the owner which links are still open — they can delete them in Orca's artifacts panel" \
@@ -439,7 +509,7 @@ while IFS= read -r line; do
 done < <(blocks)
 check "every Bash block that runs \"\$O\" sets $O_LINE itself ($using blocks, $missing without)" eval '[ "$using" = 3 ] && [ "$missing" = 0 ]'
 check "both refusals of publishing named: sharing_unavailable_on_host in the checks and at the showing, artifact_sharing_disabled at the showing" \
-    eval 'contains "$(awk "/^## 1\\. /{f=1} /^## 2\\. /{f=0} f" "$START")" sharing_unavailable_on_host && contains "$STEP4" sharing_unavailable_on_host && contains "$STEP4" artifact_sharing_disabled'
+    eval 'contains "$(awk "/^## 1\\. /{f=1} /^## 2\\. /{f=0} f" "$START")" sharing_unavailable_on_host && contains "$STEP3" sharing_unavailable_on_host && contains "$STEP3" artifact_sharing_disabled'
 # shellcheck disable=SC2034 # read by the checks below (eval)
 STEP7="$(awk '/^## 7\. / { f = 1 } /^## 8\. / { f = 0 } f' "$START")"
 # lines_of <text>: the numbers of the lines of step 7 that hold the text.
@@ -635,127 +705,127 @@ ORCA_PATH="$OB/bare:$OB/tools" orca_run "$LIST_BLOCK"
 check "step 1 with no Orca CLI: exit 1, «Orca FAILED», and the bare orca is not run in its place ($CODE: $SAID)" \
     eval '[ "$CODE" = 1 ] && contains "$OUT" "orca-ide: command not found" && [ "$(tail -n 1 <<<"$OUT")" = "Orca FAILED" ] && [ -z "$CALLS" ]'
 
-# The showing: the block of step 4, its placeholders filled, in a worktree of mvp/spec with docs/mvp/ committed.
+# The showing: the block of step 3, its placeholders filled, in a worktree of mvp/spec with docs/mvp/ committed.
 SHOW_BLOCK="$(block_with '"$O" artifacts share')"
-check "step 4 has the showing block" eval 'contains "$SHOW_BLOCK" "W=\"<cache>/mvp-spec\"; R=\"<cache>/mvp-start\"; $O_LINE; F=\"<file>\"; C=\"<commit>\""'
+check "step 3 has the showing block" eval 'contains "$SHOW_BLOCK" "W=\"<cache>/mvp-spec\"; R=\"<cache>/mvp-start\"; $O_LINE; F=\"<file>\"; C=\"<commit>\""'
 SC="$T/start-cache" SW="$T/start-cache/mvp-spec" SR="$T/start-cache/mvp-start"
 mkdir -p "$SW/docs/mvp" "$SR"
 git init -q -b mvp/spec "$SW"
-printf '# ТЗ MVP: Запись в кофейню\n\nСтатус: черновик\n' >"$SW/docs/mvp/tz.md"
+printf '# Короткий план MVP: Запись в кофейню\n\n1. Запись на время.\n' >"$SW/docs/mvp/short-plan.md"
 git -C "$SW" add docs
-git -C "$SW" commit -q -m "ТЗ — показ 1, раунд 1"
+git -C "$SW" commit -q -m "короткий план — показ 1"
 # show <file> <commit> [<cache>]: the showing block filled for them.
 show() { local b="${SHOW_BLOCK//<cache>/${3:-$SC}}"; b="${b//<file>/$1}"; printf '%s' "${b//<commit>/$2}"; }
-# reviewed_as <slug> <commit> <file>: the public artifact shows the file of the commit, byte for byte.
-reviewed_as() { cmp -s "$OB/state/artifacts/$1" <(git -C "$SW" show "$2:docs/mvp/$3"); }
+# shown_as <slug> <commit> <file>: the public artifact shows the file of the commit, byte for byte.
+shown_as() { cmp -s "$OB/state/artifacts/$1" <(git -C "$SW" show "$2:docs/mvp/$3"); }
 # marks: the names of the marks of shares started, on one line.
 marks() { if [ -d "$SR/sharing" ]; then find "$SR/sharing" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | paste -sd ' '; fi; }
 R1="$(git -C "$SW" rev-parse HEAD)"
-orca_run "$(show tz.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
-check "the first showing of tz.md: exit 0, an update Orca has no record for, then a share, marked as started first; the link in the output; the reviewed file public ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$(printf "%s\n" "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" "$SHIM: artifacts share $SW/docs/mvp/tz.md --json")" ] && contains "$OUT" "\"shareUrl\": \"https://artifacts.example.invalid/a1\"" && [ "$(tail -n 1 <<<"$OUT")" = "shared: docs/mvp/tz.md" ] && [ "$(marks)" = tz.md ] && reviewed_as a1 "$R1" tz.md'
-orca_run "$(show tz.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
-check "the next showing of tz.md: exit 0, an update of the same artifact, no second one ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" ] && contains "$OUT" "artifacts.example.invalid/a1" && [ "$(tail -n 1 <<<"$OUT")" = "updated: docs/mvp/tz.md" ] && [ "$(created)" = 1 ]'
-printf '\nПравка после ревью.\n' >>"$SW/docs/mvp/tz.md"
-orca_run "$(show tz.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
-check "an edit after the review, not committed: exit 4, «NOT REVIEWED», nothing published ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && contains "$OUT" "NOT REVIEWED: docs/mvp/tz.md is not the file of $R1, the commit of the last review: nothing published" && [ -z "$CALLS" ]'
-git -C "$SW" commit -q -am "правка без ревью"
-orca_run "$(show tz.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
-check "an edit after the review, committed: exit 4, nothing published ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
-# Names git cannot resolve to a commit (exit 1 of rev-parse --verify -q): a review refusal, not an error of git.
+orca_run "$(show short-plan.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
+check "the first showing of short-plan.md: exit 0, an update Orca has no record for, then a share, marked as started first; the link in the output; the committed file public ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$(printf "%s\n" "$SHIM: artifacts update $SW/docs/mvp/short-plan.md --json" "$SHIM: artifacts share $SW/docs/mvp/short-plan.md --json")" ] && contains "$OUT" "\"shareUrl\": \"https://artifacts.example.invalid/a1\"" && [ "$(tail -n 1 <<<"$OUT")" = "shared: docs/mvp/short-plan.md" ] && [ "$(marks)" = short-plan.md ] && shown_as a1 "$R1" short-plan.md'
+orca_run "$(show short-plan.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
+check "the next showing of short-plan.md: exit 0, an update of the same artifact, no second one ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/short-plan.md --json" ] && contains "$OUT" "artifacts.example.invalid/a1" && [ "$(tail -n 1 <<<"$OUT")" = "updated: docs/mvp/short-plan.md" ] && [ "$(created)" = 1 ]'
+printf '\nПравка после коммита.\n' >>"$SW/docs/mvp/short-plan.md"
+orca_run "$(show short-plan.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
+check "an edit after the commit, not committed: exit 4, «NOT COMMITTED», nothing published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && contains "$OUT" "NOT COMMITTED: docs/mvp/short-plan.md is not the file of $R1, the commit to show: nothing published" && [ -z "$CALLS" ]'
+git -C "$SW" commit -q -am "правка"
+orca_run "$(show short-plan.md "$R1")" ORCA_CLI_COMMAND="$SHIM"
+check "the edit committed, the earlier commit named: exit 4, nothing published ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
+# Names git cannot resolve to a commit (exit 1 of rev-parse --verify -q): a refusal, not an error of git.
 for commit in HEAD "<commit>" mvp/spec deadbeefdeadbeef "$(git -C "$SW" rev-parse "HEAD^{tree}")"; do
-    orca_run "$(show tz.md "$commit")" ORCA_CLI_COMMAND="$SHIM"
-    check "«$commit» in place of the SHA of the commit the review saw: exit 4, nothing published ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
+    orca_run "$(show short-plan.md "$commit")" ORCA_CLI_COMMAND="$SHIM"
+    check "«$commit» in place of the SHA of the commit shown: exit 4, nothing published ($CODE: $SAID)" eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
 done
 R2="$(git -C "$SW" rev-parse HEAD)"
-# A git that fails (exit 128) only where the block resolves the SHA of the review, every other git call as usual.
-ORCA_PATH="$OB/gitfail:$OB/bin:/usr/local/bin:/usr/bin:/bin" orca_run "$(show tz.md "$R2")" ORCA_CLI_COMMAND="$SHIM" \
+# A git that fails (exit 128) only where the block resolves the SHA of the commit shown, every other git call as usual.
+ORCA_PATH="$OB/gitfail:$OB/bin:/usr/local/bin:/usr/bin:/bin" orca_run "$(show short-plan.md "$R2")" ORCA_CLI_COMMAND="$SHIM" \
     FAKE_GIT_FAIL="-C $SW rev-parse --verify -q $R2^{commit}"
-check "git failing only on the resolution of the reviewed SHA: exit 1, «ERROR», never «NOT REVIEWED», nothing published ($CODE: $SAID)" \
-    eval '[ "$CODE" = 1 ] && contains "$OUT" "broken on purpose" && [ "$(tail -n 1 <<<"$OUT")" = "ERROR: git failed in $SW: nothing published" ] && not contains "$OUT" "NOT REVIEWED" && [ -z "$CALLS" ]'
-orca_run "$(show tz.md "${R2:0:12}")" ORCA_CLI_COMMAND="$SHIM"
-check "the edit reviewed (a short SHA of its commit): exit 0, updated at the same link, the new version public ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" ] && [ "$(tail -n 1 <<<"$OUT")" = "updated: docs/mvp/tz.md" ] && reviewed_as a1 "$R2" tz.md'
+check "git failing only on the resolution of the SHA shown: exit 1, «ERROR», never «NOT COMMITTED», nothing published ($CODE: $SAID)" \
+    eval '[ "$CODE" = 1 ] && contains "$OUT" "broken on purpose" && [ "$(tail -n 1 <<<"$OUT")" = "ERROR: git failed in $SW: nothing published" ] && not contains "$OUT" "NOT COMMITTED" && [ -z "$CALLS" ]'
+orca_run "$(show short-plan.md "${R2:0:12}")" ORCA_CLI_COMMAND="$SHIM"
+check "the edit shown by a short SHA of its commit: exit 0, updated at the same link, the new version public ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/short-plan.md --json" ] && [ "$(tail -n 1 <<<"$OUT")" = "updated: docs/mvp/short-plan.md" ] && shown_as a1 "$R2" short-plan.md'
 # What git compares passes the project's .gitattributes, what Orca publishes is the bytes of the file. A clean filter
-# that drops the lines «# local: …» on their way into git hides such a line added after the review: git add (as every
-# round commits) has nothing to commit, git status is clean, and git's hash of the file is the reviewed blob.
+# that drops the lines «# local: …» on their way into git hides such a line added after the commit: git add (as every
+# version commits) has nothing to commit, git status is clean, and git's hash of the file is the committed blob.
 printf 'docs/mvp/*.md filter=droplocal\n' >"$SW/.gitattributes"
 git -C "$SW" config filter.droplocal.clean "sed '/^# local:/d'"
 git -C "$SW" config filter.droplocal.smudge cat
 git -C "$SW" add .gitattributes
 git -C "$SW" commit -q -m "фильтр проекта"
 RF="$(git -C "$SW" rev-parse HEAD)"
-printf '# local: строка, которую ревью не видело\n' >>"$SW/docs/mvp/tz.md"
+printf '# local: строка, которой нет в коммите\n' >>"$SW/docs/mvp/short-plan.md"
 git -C "$SW" add docs/mvp
-# hidden_from_git <commit>: git status of docs/mvp/ is clean and git's hash of tz.md through the project's attributes
+# hidden_from_git <commit>: git status of docs/mvp/ is clean and git's hash of short-plan.md through the project's attributes
 # is its blob in the commit — every check of git that applies them passes.
 hidden_from_git() {
     [ -z "$(git -C "$SW" status --porcelain --untracked-files=all --ignored -- docs/mvp)" ] &&
-        [ "$(git -C "$SW" hash-object -- docs/mvp/tz.md)" = "$(git -C "$SW" rev-parse "$1:docs/mvp/tz.md")" ]
+        [ "$(git -C "$SW" hash-object -- docs/mvp/short-plan.md)" = "$(git -C "$SW" rev-parse "$1:docs/mvp/short-plan.md")" ]
 }
-orca_run "$(show tz.md "$RF")" ORCA_CLI_COMMAND="$SHIM"
-check "an edit after the review that a clean filter hides from git: exit 4, neither update nor share ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && hidden_from_git "$RF" && not cmp -s "$SW/docs/mvp/tz.md" <(git -C "$SW" show "$RF:docs/mvp/tz.md")'
-# The reviewed bytes back, then git add as every round does (git status counts a file of another size changed until
-# git add records it): with the same filter, the reviewed file is shown.
-git -C "$SW" cat-file blob "$RF:docs/mvp/tz.md" >"$SW/docs/mvp/tz.md"
+orca_run "$(show short-plan.md "$RF")" ORCA_CLI_COMMAND="$SHIM"
+check "an edit after the commit that a clean filter hides from git: exit 4, neither update nor share ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && hidden_from_git "$RF" && not cmp -s "$SW/docs/mvp/short-plan.md" <(git -C "$SW" show "$RF:docs/mvp/short-plan.md")'
+# The committed bytes back, then git add as every version does (git status counts a file of another size changed until
+# git add records it): with the same filter, the committed file is shown.
+git -C "$SW" cat-file blob "$RF:docs/mvp/short-plan.md" >"$SW/docs/mvp/short-plan.md"
 git -C "$SW" add docs/mvp
-orca_run "$(show tz.md "$RF")" ORCA_CLI_COMMAND="$SHIM"
-check "the reviewed bytes on disk again, the filter still on: exit 0, updated, the reviewed file public ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$(tail -n 1 <<<"$OUT")" = "updated: docs/mvp/tz.md" ] && reviewed_as a1 "$RF" tz.md'
-# Line ends: with the attribute text git keeps LF, so the file written again with CRLF after the review is no change
+orca_run "$(show short-plan.md "$RF")" ORCA_CLI_COMMAND="$SHIM"
+check "the committed bytes on disk again, the filter still on: exit 0, updated, the committed file public ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(tail -n 1 <<<"$OUT")" = "updated: docs/mvp/short-plan.md" ] && shown_as a1 "$RF" short-plan.md'
+# Line ends: with the attribute text git keeps LF, so the file written again with CRLF after the commit is no change
 # to git.
 git -C "$SW" config --remove-section filter.droplocal
 printf 'docs/mvp/*.md text\n' >"$SW/.gitattributes"
 git -C "$SW" add .gitattributes
 git -C "$SW" commit -q -m "атрибуты проекта"
 RE="$(git -C "$SW" rev-parse HEAD)"
-sed -i 's/$/\r/' "$SW/docs/mvp/tz.md"
+sed -i 's/$/\r/' "$SW/docs/mvp/short-plan.md"
 git -C "$SW" add docs/mvp 2>/dev/null
-orca_run "$(show tz.md "$RE")" ORCA_CLI_COMMAND="$SHIM"
-check "line ends changed after the review, which the attribute text hides from git (CRLF on disk, LF in the blob): exit 4, neither update nor share ($CODE: $SAID)" \
-    eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && hidden_from_git "$RE" && not cmp -s "$SW/docs/mvp/tz.md" <(git -C "$SW" show "$RE:docs/mvp/tz.md")'
-git -C "$SW" cat-file blob "$RE:docs/mvp/tz.md" >"$SW/docs/mvp/tz.md"
+orca_run "$(show short-plan.md "$RE")" ORCA_CLI_COMMAND="$SHIM"
+check "line ends changed after the commit, which the attribute text hides from git (CRLF on disk, LF in the blob): exit 4, neither update nor share ($CODE: $SAID)" \
+    eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && hidden_from_git "$RE" && not cmp -s "$SW/docs/mvp/short-plan.md" <(git -C "$SW" show "$RE:docs/mvp/short-plan.md")'
+git -C "$SW" cat-file blob "$RE:docs/mvp/short-plan.md" >"$SW/docs/mvp/short-plan.md"
 git -C "$SW" rm -q .gitattributes
 git -C "$SW" add docs/mvp
 git -C "$SW" commit -q -m "без атрибутов"
-# The design in a project that ignores *.html: `git add docs/mvp` leaves the page out, the review read it from the disk.
+# The mock-up in a project that ignores *.html: `git add docs/mvp` leaves the page out, it is only on the disk.
 printf '*.html\n' >"$SW/.gitignore"
 mkdir -p "$SW/docs/mvp/maket"
-printf '<!doctype html><title>Доска: Запись в кофейню</title>\n' >"$SW/docs/mvp/maket/index.html"
-printf '\nЭкраны: «Запись».\n' >>"$SW/docs/mvp/tz.md"
+printf '<!doctype html><title>Макет: Запись в кофейню</title>\n' >"$SW/docs/mvp/maket/index.html"
+printf '\n2. Напоминание о записи.\n' >>"$SW/docs/mvp/short-plan.md"
 git -C "$SW" add .gitignore docs/mvp
-git -C "$SW" commit -q -m "дизайн — показ 3, раунд 1"
+git -C "$SW" commit -q -m "макет — показ 3"
 R3="$(git -C "$SW" rev-parse HEAD)"
 orca_run "$(show maket/index.html "$R3")" ORCA_CLI_COMMAND="$SHIM"
-check "a design page the project ignores, so not in the reviewed commit: exit 4, nothing published ($CODE: $SAID)" \
+check "a mock-up page the project ignores, so not in the commit shown: exit 4, nothing published ($CODE: $SAID)" \
     eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && [ "$(git -C "$SW" status --porcelain --untracked-files=all --ignored -- docs/mvp)" = "!! docs/mvp/maket/index.html" ]'
-orca_run "$(show tz.md "$R3")" ORCA_CLI_COMMAND="$SHIM"
-check "tz.md of that commit either: exit 4 — the review read a file of docs/mvp/ the commit lacks ($CODE: $SAID)" \
+orca_run "$(show short-plan.md "$R3")" ORCA_CLI_COMMAND="$SHIM"
+check "short-plan.md of that commit either: exit 4 — docs/mvp/ holds a file the commit lacks ($CODE: $SAID)" \
     eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ]'
 git -C "$SW" add -f docs/mvp/maket/index.html
-git -C "$SW" commit -q -m "дизайн — показ 3, раунд 2"
+git -C "$SW" commit -q -m "макет — показ 3, git add -f"
 R4="$(git -C "$SW" rev-parse HEAD)"
 orca_run "$(show maket/index.html "$R4")" ORCA_CLI_COMMAND="$SHIM"
-check "the page added with git add -f and reviewed: exit 0, shared and marked, the reviewed page public ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$(tail -n 1 <<<"$OUT")" = "shared: docs/mvp/maket/index.html" ] && reviewed_as a2 "$R4" maket/index.html && [ "$(marks)" = "maket_index.html tz.md" ]'
+check "the page added with git add -f and committed: exit 0, shared and marked, the committed page public ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$(tail -n 1 <<<"$OUT")" = "shared: docs/mvp/maket/index.html" ] && shown_as a2 "$R4" maket/index.html && [ "$(marks)" = "maket_index.html short-plan.md" ]'
 git -C "$SW" update-index --assume-unchanged docs/mvp/maket/index.html
-printf '<!doctype html><title>Доска, правка после ревью</title>\n' >"$SW/docs/mvp/maket/index.html"
+printf '<!doctype html><title>Макет, правка после коммита</title>\n' >"$SW/docs/mvp/maket/index.html"
 orca_run "$(show maket/index.html "$R4")" ORCA_CLI_COMMAND="$SHIM"
-check "an edit after the review that git status does not show (assume-unchanged): exit 4, nothing published ($CODE: $SAID)" \
+check "an edit after the commit that git status does not show (assume-unchanged): exit 4, nothing published ($CODE: $SAID)" \
     eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && [ -z "$(git -C "$SW" status --porcelain -- docs/mvp)" ]'
 git -C "$SW" update-index --no-assume-unchanged docs/mvp/maket/index.html
 git -C "$SW" checkout -q -- docs/mvp/maket/index.html
 git -C "$SW" config status.showUntrackedFiles no
 printf 'черновик\n' >"$SW/docs/mvp/notes.md"
-orca_run "$(show tz.md "$R4")" ORCA_CLI_COMMAND="$SHIM"
+orca_run "$(show short-plan.md "$R4")" ORCA_CLI_COMMAND="$SHIM"
 check "an untracked file git status hides (status.showUntrackedFiles=no): exit 4, nothing published ($CODE: $SAID)" \
     eval '[ "$CODE" = 4 ] && [ -z "$CALLS" ] && [ -z "$(git -C "$SW" status --porcelain -- docs/mvp)" ]'
 rm "$SW/docs/mvp/notes.md"
 git -C "$SW" config --unset status.showUntrackedFiles
-ln -s tz.md "$SW/docs/mvp/plan.md"
+ln -s short-plan.md "$SW/docs/mvp/plan.md"
 git -C "$SW" add docs/mvp/plan.md
 git -C "$SW" commit -q -m "план — ссылка"
 orca_run "$(show plan.md "$(git -C "$SW" rev-parse HEAD)")" ORCA_CLI_COMMAND="$SHIM"
@@ -763,21 +833,21 @@ check "a symbolic link committed in place of the file: exit 4, nothing published
 git -C "$SW" rm -q docs/mvp/plan.md
 printf '# План MVP: Запись в кофейню\n' >"$SW/docs/mvp/plan.md"
 git -C "$SW" add docs/mvp/plan.md
-git -C "$SW" commit -q -m "план — показ 4, раунд 1"
+git -C "$SW" commit -q -m "план прежнего старта — показ 4"
 R5="$(git -C "$SW" rev-parse HEAD)"
-orca_run "$(show tz.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts update *" FAKE_ORCA_CODE=artifact_sharing_disabled
+orca_run "$(show short-plan.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts update *" FAKE_ORCA_CODE=artifact_sharing_disabled
 check "publishing off in Orca (its update meets the setting before the record): exit 2, «FAILED» under Orca's error naming artifact_sharing_disabled, no share tried ($CODE: $SAID)" \
-    eval '[ "$CODE" = 2 ] && contains "$OUT" "\"code\": \"artifact_sharing_disabled\"" && [ "$(tail -n 1 <<<"$OUT")" = "FAILED: update of docs/mvp/tz.md" ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" ]'
-orca_run "$(show tz.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts update *" FAKE_ORCA_CODE=sharing_unavailable_on_host
+    eval '[ "$CODE" = 2 ] && contains "$OUT" "\"code\": \"artifact_sharing_disabled\"" && [ "$(tail -n 1 <<<"$OUT")" = "FAILED: update of docs/mvp/short-plan.md" ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/short-plan.md --json" ]'
+orca_run "$(show short-plan.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts update *" FAKE_ORCA_CODE=sharing_unavailable_on_host
 check "a headless Orca server: exit 2, Orca's error names sharing_unavailable_on_host ($CODE: $SAID)" \
     eval '[ "$CODE" = 2 ] && contains "$OUT" "\"code\": \"sharing_unavailable_on_host\""'
 orca_run "$(show plan.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts share *" FAKE_ORCA_CODE=runtime_error
 check "a share that fails: exit 2, «FAILED: share of …», no artifact made; its mark stays, as the block cannot tell what a failed share left ($CODE: $SAID)" \
-    eval '[ "$CODE" = 2 ] && [ "$(tail -n 1 <<<"$OUT")" = "FAILED: share of docs/mvp/plan.md" ] && [ "$(created)" = 2 ] && [ "$(marks)" = "maket_index.html plan.md tz.md" ]'
+    eval '[ "$CODE" = 2 ] && [ "$(tail -n 1 <<<"$OUT")" = "FAILED: share of docs/mvp/plan.md" ] && [ "$(created)" = 2 ] && [ "$(marks)" = "maket_index.html plan.md short-plan.md" ]'
 # Orca stops between the public artifact and the record of its path: the artifact is public, Orca has no record of it.
 orca_run "$(show plan.md "$R5")" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_CRASH=after-create
 check "a share cut off after Orca made the public artifact, before it recorded the path: exit 2, the artifact public with no record, the mark kept ($CODE: $SAID)" \
-    eval '[ "$CODE" = 2 ] && [ "$(tail -n 1 <<<"$OUT")" = "FAILED: share of docs/mvp/plan.md" ] && [ "$(created)" = 3 ] && [ "$(public)" = 3 ] && [ "$(records)" = 2 ] && [ "$(marks)" = "maket_index.html plan.md tz.md" ]'
+    eval '[ "$CODE" = 2 ] && [ "$(tail -n 1 <<<"$OUT")" = "FAILED: share of docs/mvp/plan.md" ] && [ "$(created)" = 3 ] && [ "$(public)" = 3 ] && [ "$(records)" = 2 ] && [ "$(marks)" = "maket_index.html plan.md short-plan.md" ]'
 
 # Taking the links down: the block of step 7, item 2 — right after that cut-off share, no showing in between.
 DOWN_BLOCK="$(block_with '"$O" artifacts unshare')"
@@ -786,67 +856,67 @@ DOWN_BLOCK="${DOWN_BLOCK//<cache>/$SC}"
 # shellcheck disable=SC2034 # read by the checks below (eval)
 UNCONFIRMED_PLAN="UNCONFIRMED: docs/mvp/plan.md — a share of it was started and Orca has no record of it: its link may be public"
 orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM"
-check "the take-down right after the cut-off share: exit 3 — tz.md and the design taken down and their marks gone, the plan «UNCONFIRMED» with its mark kept, never «not published» ($CODE: $SAID)" \
-    eval '[ "$CODE" = 3 ] && [ "$OUT" = "$(printf "%s\n" "taken down: docs/mvp/tz.md" "taken down: docs/mvp/maket/index.html" "$UNCONFIRMED_PLAN")" ] && [ "$(public)" = 1 ] && [ "$(records)" = 0 ] && [ "$(marks)" = plan.md ]'
+check "the take-down right after the cut-off share: exit 3 — the mock-up and the short plan taken down and their marks gone, tz.md not published, the plan «UNCONFIRMED» with its mark kept, never «not published» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 3 ] && [ "$OUT" = "$(printf "%s\n" "taken down: docs/mvp/maket/index.html" "taken down: docs/mvp/short-plan.md" "not published: docs/mvp/tz.md" "$UNCONFIRMED_PLAN")" ] && [ "$(public)" = 1 ] && [ "$(records)" = 0 ] && [ "$(marks)" = plan.md ]'
 # «Again» of step 2 takes the links of the earlier start down before its worktree goes: the block needs the paths and R.
 mv "$SW" "$SW.gone"
 orca_run "$DOWN_BLOCK"
 mv "$SW.gone" "$SW"
-check "the take-down again without the worktree, outside an Orca terminal: exit 3 — orca-ide unshares all three paths, tz.md and the design not published any more, the plan still «UNCONFIRMED» ($CODE: $SAID)" \
-    eval '[ "$CODE" = 3 ] && [ "$OUT" = "$(printf "%s\n" "not published: docs/mvp/tz.md" "not published: docs/mvp/maket/index.html" "$UNCONFIRMED_PLAN")" ] && [ "$(grep -c "^$OB/bin/orca-ide: artifacts unshare " <<<"$CALLS")" = 3 ] && [ "$(public)" = 1 ] && [ "$(marks)" = plan.md ]'
+check "the take-down again without the worktree, outside an Orca terminal: exit 3 — orca-ide unshares all four paths, the mock-up and the short plan not published any more, the plan still «UNCONFIRMED» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 3 ] && [ "$OUT" = "$(printf "%s\n" "not published: docs/mvp/maket/index.html" "not published: docs/mvp/short-plan.md" "not published: docs/mvp/tz.md" "$UNCONFIRMED_PLAN")" ] && [ "$(grep -c "^$OB/bin/orca-ide: artifacts unshare " <<<"$CALLS")" = 4 ] && [ "$(public)" = 1 ] && [ "$(marks)" = plan.md ]'
 orca_run "$(show plan.md "$R5")"
 check "a showing of the plan again, outside an Orca terminal: exit 0, orca-ide's share finishes the one cut off — the same artifact, no second ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$(printf "%s\n" "$OB/bin/orca-ide: artifacts update $SW/docs/mvp/plan.md --json" "$OB/bin/orca-ide: artifacts share $SW/docs/mvp/plan.md --json")" ] && contains "$OUT" "artifacts.example.invalid/a3" && [ "$(created)" = 3 ] && [ "$(public)" = 1 ] && reviewed_as a3 "$R5" plan.md'
+    eval '[ "$CODE" = 0 ] && [ "$CALLS" = "$(printf "%s\n" "$OB/bin/orca-ide: artifacts update $SW/docs/mvp/plan.md --json" "$OB/bin/orca-ide: artifacts share $SW/docs/mvp/plan.md --json")" ] && contains "$OUT" "artifacts.example.invalid/a3" && [ "$(created)" = 3 ] && [ "$(public)" = 1 ] && shown_as a3 "$R5" plan.md'
 orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM"
-check "the take-down then: exit 0 — the plan taken down, the two others not published any more, nothing public, no mark left ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "not published: docs/mvp/tz.md" "not published: docs/mvp/maket/index.html" "taken down: docs/mvp/plan.md")" ] && [ "$(public)" = 0 ] && [ -z "$(marks)" ]'
+check "the take-down then: exit 0 — the plan taken down, the three others not published, nothing public, no mark left ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "not published: docs/mvp/maket/index.html" "not published: docs/mvp/short-plan.md" "not published: docs/mvp/tz.md" "taken down: docs/mvp/plan.md")" ] && [ "$(public)" = 0 ] && [ -z "$(marks)" ]'
 orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM"
 check "a take-down with nothing published: exit 0, every path «not published» ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "not published: docs/mvp/tz.md" "not published: docs/mvp/maket/index.html" "not published: docs/mvp/plan.md")" ]'
-# Several outcomes at once, without the worktree: tz.md shared, the design shared and its unshare failing, a share of
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "not published: docs/mvp/maket/index.html" "not published: docs/mvp/short-plan.md" "not published: docs/mvp/tz.md" "not published: docs/mvp/plan.md")" ]'
+# Several outcomes at once, without the worktree: the short plan shared, the mock-up shared and its unshare failing, a share of
 # the plan cut off before Orca made anything (only its mark).
-orca_run "$(show tz.md "$R5")" ORCA_CLI_COMMAND="$SHIM"
+orca_run "$(show short-plan.md "$R5")" ORCA_CLI_COMMAND="$SHIM"
 orca_run "$(show maket/index.html "$R5")" ORCA_CLI_COMMAND="$SHIM"
-check "tz.md and the design shared again: two records, two public, two marks" \
-    eval '[ "$(records)" = 2 ] && [ "$(public)" = 2 ] && [ "$(marks)" = "maket_index.html tz.md" ]'
+check "the short plan and the mock-up shared again: two records, two public, two marks" \
+    eval '[ "$(records)" = 2 ] && [ "$(public)" = 2 ] && [ "$(marks)" = "maket_index.html short-plan.md" ]'
 mkdir -p "$SR/sharing"
 : >"$SR/sharing/plan.md"
 mv "$SW" "$SW.gone"
 orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM" FAKE_ORCA_FAIL="artifacts unshare *maket/index.html *"
 mv "$SW.gone" "$SW"
-check "several outcomes, without the worktree: exit 2 before 3 — tz.md taken down by its path, «STILL PUBLIC» under Orca's error for the design, the plan «UNCONFIRMED» ($CODE: $SAID)" \
-    eval '[ "$CODE" = 2 ] && [ "$(grep -v "^ \|^[{}]" <<<"$OUT")" = "$(printf "%s\n" "taken down: docs/mvp/tz.md" "STILL PUBLIC: docs/mvp/maket/index.html" "$UNCONFIRMED_PLAN")" ] && contains "$OUT" "Refused on purpose." && [ "$(public)" = 1 ] && [ "$(marks)" = "maket_index.html plan.md" ]'
+check "several outcomes, without the worktree: exit 2 before 3 — «STILL PUBLIC» under Orca's error for the mock-up, the short plan taken down by its path, the plan «UNCONFIRMED» ($CODE: $SAID)" \
+    eval '[ "$CODE" = 2 ] && [ "$(grep -v "^ \|^[{}]" <<<"$OUT")" = "$(printf "%s\n" "STILL PUBLIC: docs/mvp/maket/index.html" "taken down: docs/mvp/short-plan.md" "not published: docs/mvp/tz.md" "$UNCONFIRMED_PLAN")" ] && contains "$OUT" "Refused on purpose." && [ "$(public)" = 1 ] && [ "$(marks)" = "maket_index.html plan.md" ]'
 # The owner found no artifact of the plan in the panel: its mark goes, as the skill says.
 rm -f -- "$SR/sharing/plan.md"
 orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM"
-check "the take-down once more: exit 0, the design taken down ($CODE: $SAID)" \
-    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "not published: docs/mvp/tz.md" "taken down: docs/mvp/maket/index.html" "not published: docs/mvp/plan.md")" ] && [ "$(public)" = 0 ] && [ -z "$(marks)" ]'
+check "the take-down once more: exit 0, the mock-up taken down ($CODE: $SAID)" \
+    eval '[ "$CODE" = 0 ] && [ "$OUT" = "$(printf "%s\n" "taken down: docs/mvp/maket/index.html" "not published: docs/mvp/short-plan.md" "not published: docs/mvp/tz.md" "not published: docs/mvp/plan.md")" ] && [ "$(public)" = 0 ] && [ -z "$(marks)" ]'
 if [ "$(id -u)" != 0 ]; then
     # Marks that cannot be read (no search permission on R/sharing): a path without Orca's record proves nothing.
     chmod a-x "$SR/sharing"
     orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM"
     chmod u+x "$SR/sharing"
     check "a take-down that cannot read the marks: exit 3, every path without Orca's record «UNCONFIRMED», none «not published» ($CODE: $SAID)" \
-        eval '[ "$CODE" = 3 ] && [ "$(grep -cxF "UNCONFIRMED: docs/mvp/plan.md — Orca has no record of it, and $SR/sharing cannot be read to tell if a share of it was started" <<<"$OUT")" = 1 ] && [ "$(grep -c "^UNCONFIRMED: docs/mvp/" <<<"$OUT")" = 3 ] && not contains "$OUT" "not published"'
+        eval '[ "$CODE" = 3 ] && [ "$(grep -cxF "UNCONFIRMED: docs/mvp/plan.md — Orca has no record of it, and $SR/sharing cannot be read to tell if a share of it was started" <<<"$OUT")" = 1 ] && [ "$(grep -c "^UNCONFIRMED: docs/mvp/" <<<"$OUT")" = 4 ] && not contains "$OUT" "not published"'
     chmod a-w "$SR/sharing"
-    orca_run "$(show tz.md "$R5")" ORCA_CLI_COMMAND="$SHIM"
+    orca_run "$(show short-plan.md "$R5")" ORCA_CLI_COMMAND="$SHIM"
     chmod u+w "$SR/sharing"
     check "a mark that cannot be written: exit 1, «ERROR», the update tried and no share ($CODE: $SAID)" \
-        eval '[ "$CODE" = 1 ] && [ "$(tail -n 1 <<<"$OUT")" = "ERROR: $SR/sharing/tz.md not written: nothing published" ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/tz.md --json" ] && [ "$(public)" = 0 ] && [ -z "$(marks)" ]'
-    orca_run "$(show tz.md "$R5")" ORCA_CLI_COMMAND="$SHIM"
+        eval '[ "$CODE" = 1 ] && [ "$(tail -n 1 <<<"$OUT")" = "ERROR: $SR/sharing/short-plan.md not written: nothing published" ] && [ "$CALLS" = "$SHIM: artifacts update $SW/docs/mvp/short-plan.md --json" ] && [ "$(public)" = 0 ] && [ -z "$(marks)" ]'
+    orca_run "$(show short-plan.md "$R5")" ORCA_CLI_COMMAND="$SHIM"
     chmod a-w "$SR/sharing"
     orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM"
     chmod u+w "$SR/sharing"
     check "a mark the take-down cannot remove: exit 1, the link taken down all the same, «ERROR» names the mark ($CODE: $SAID)" \
-        eval '[ "$CODE" = 1 ] && [ "$(grep -v "^rm: " <<<"$OUT")" = "$(printf "%s\n" "taken down: docs/mvp/tz.md" "ERROR: $SR/sharing/tz.md not removed" "not published: docs/mvp/maket/index.html" "not published: docs/mvp/plan.md")" ] && [ "$(public)" = 0 ] && [ "$(marks)" = tz.md ]'
+        eval '[ "$CODE" = 1 ] && [ "$(grep -v "^rm: " <<<"$OUT")" = "$(printf "%s\n" "not published: docs/mvp/maket/index.html" "taken down: docs/mvp/short-plan.md" "ERROR: $SR/sharing/short-plan.md not removed" "not published: docs/mvp/tz.md" "not published: docs/mvp/plan.md")" ] && [ "$(public)" = 0 ] && [ "$(marks)" = short-plan.md ]'
     orca_run "$DOWN_BLOCK" ORCA_CLI_COMMAND="$SHIM"
     check "the next take-down names that file «UNCONFIRMED» until its mark goes: exit 3 ($CODE: $SAID)" \
-        eval '[ "$CODE" = 3 ] && contains "$OUT" "UNCONFIRMED: docs/mvp/tz.md — a share of it was started and Orca has no record of it"'
-    rm -f -- "$SR/sharing/tz.md"
+        eval '[ "$CODE" = 3 ] && contains "$OUT" "UNCONFIRMED: docs/mvp/short-plan.md — a share of it was started and Orca has no record of it"'
+    rm -f -- "$SR/sharing/short-plan.md"
 fi
 mkdir -p "$T/no-git/mvp-spec/docs/mvp" "$T/no-git/mvp-start"
-printf '# ТЗ\n' >"$T/no-git/mvp-spec/docs/mvp/tz.md"
-orca_run "$(show tz.md "$R1" "$T/no-git")" ORCA_CLI_COMMAND="$SHIM"
+printf '# Короткий план\n' >"$T/no-git/mvp-spec/docs/mvp/short-plan.md"
+orca_run "$(show short-plan.md "$R1" "$T/no-git")" ORCA_CLI_COMMAND="$SHIM"
 check "a failing git: exit 1, «ERROR», nothing published ($CODE: $SAID)" \
     eval '[ "$CODE" = 1 ] && [ "$(tail -n 1 <<<"$OUT")" = "ERROR: git failed in $T/no-git/mvp-spec: nothing published" ] && [ -z "$CALLS" ]'
 
