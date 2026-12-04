@@ -493,6 +493,9 @@ plan first-no-end '.tasks |= map(if .key == "catalog" or .key == "orders" then .
 refused "no task marked end" "first_scenario: no task is marked \"end\"" "$T/plans/first-no-end.json"
 plan first-outside '.tasks |= map(if .key == "auth" then .first_scenario = true elif .key == "orders-list" then .first_scenario = "end" else . end)'
 refused "the first scenario waits for a task outside it" "task «orders-list» of the first scenario depends on «orders», which is not in it" "$T/plans/first-outside.json"
+# Through others: status, its end, waits for orders of the first scenario, and orders for catalog, which is not in it.
+plan first-through '.tasks |= map(if .key == "orders" then .first_scenario = true elif .key == "status" then .first_scenario = "end" else . end)'
+refused "the first scenario waits for a task outside it through another task of it" "task «orders» of the first scenario depends on «catalog», which is not in it" "$T/plans/first-through.json"
 plan first-apart '.tasks |= map(if .key == "auth" then .first_scenario = true elif .key == "catalog" then .first_scenario = "end" else . end)'
 refused "a task of the first scenario the end does not wait for" "task «auth» of the first scenario is no dependency of «catalog»" "$T/plans/first-apart.json"
 plan first-all '.tasks |= map(.first_scenario = (if .key == "orders-list" then "end" else true end))'
