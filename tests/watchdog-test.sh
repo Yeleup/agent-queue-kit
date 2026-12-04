@@ -711,7 +711,7 @@ check $((T3 + 1800))
 marker autopilot-limit-700 absent "read again — per_day 5, total 4 of the default: cleared"
 issues "$(mvp agent:mvp,agent:autopilot,agent:blocked 27000)" "$(task 702 agent,agent:in-progress 27000 "$T3")"
 check $((T3 + 2100))
-expect 1 "MVP #700: автопилот остановлен.*заблокирована.*agent-queue autopilot accept 700" "#700 blocked with agent:autopilot on it (a ready MVP too): one notification at once, naming accept"
+expect 1 "MVP #700: автопилот остановлен.*заблокирована.*«🤖 Первый сценарий готов».*сессии Claude проекта.*agent-queue autopilot resume 700.*agent-queue autopilot accept 700" "#700 blocked with agent:autopilot on it (the show of the first scenario, a ready MVP too): one notification at once, naming the answer in the session (resume) and accept"
 check $((T3 + 2400))
 expect 0 "" "same state: silent"
 issues "$(mvp agent:mvp,agent:autopilot 27000)" "$(task 702 agent,agent:in-progress 27000 "$T3")"

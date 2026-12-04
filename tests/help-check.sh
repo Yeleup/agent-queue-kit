@@ -370,10 +370,25 @@ for want in "agent-queue autopilot task <issue>" "agent-queue autopilot decide <
 done
 echo "# the help of autopilot names the driver's subcommands, their codes and the comments they write"
 for want in "«<project>: автопилот»" "references/autopilot-driver.md" "🤖 Драйвер: начат шаг «<step>» (<owner>)." \
-    "шаг — «сводка» или «приёмка <n>»" "код 2 сразу, без ожидания" "2 — GitHub или jq не" "через 24 часа после прошлой" \
+    "шаг — «сводка», «первый сценарий» или «приёмка <n>»" "код 2 сразу, без ожидания" "2 — GitHub или jq не" "через 24 часа после прошлой" \
     "отметка другого шага — не шаг" "этого драйвера и дела не даёт"; do
     check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
 done
+echo "# the help names the show of the first scenario (#70): the plan field, the hold, the driver's commands, resume"
+for want in "agent-queue autopilot first <mvp-issue>" "agent-queue autopilot first <mvp-issue> stand [--wait <seconds>] [--minutes <minutes>]" \
+    "agent-queue autopilot first <mvp-issue> stop [--wait <seconds>]" \
+    "agent-queue autopilot first <mvp-issue> shown <text-file|-> (--shot <image> <caption>)... | --no-shots <reason>" \
+    "«🤖 Первый сценарий готов — посмотрите …»" "«🤖 Первый сценарий: ответ владельца получен …»" "first_scenario_answer" \
+    "ORCA_BROWSER_SCREENSHOT_TMPDIR" "второй остановки нет" "held:first_scenario"; do
+    check "the help of autopilot names «$want»" contains "${HELP[autopilot]}" "$want"
+done
+for want in "first_scenario  необязательно, только без --mvp" '"end" — одна задача, после которой он работает целиком' "с --mvp
+отметок нет"; do
+    check "the help of enqueue-plan names «$want»" contains "${HELP[enqueue-plan]}" "$want"
+done
+check "the help of list names held:first_scenario" contains "${HELP[list]}" "held:first_scenario"
+check "the help of has-work names the first scenario" contains "${HELP[has-work]}" "или первый сценарий MVP"
+check "the help of claim names the answer to the show" contains "${HELP[claim]}" "«🤖 Первый сценарий: ответ владельца получен»"
 for want in held:in_progress held:per_day held:limits; do
     check "the help of list names «$want»" contains "${HELP[list]}" "$want"
 done

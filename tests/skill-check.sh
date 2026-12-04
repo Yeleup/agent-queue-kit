@@ -23,7 +23,8 @@
 # Orca terminal, which claims the task and starts its one task agent, as the automation does; the picture of every task (v8) approved before enqueue; the start skill and a new project (v5), the
 # acceptance of an MVP, the Codex review of documents; v11: the picture shown without a review — the user's story first,
 # 2–3 clickable variants only for something new, a short picture —, approved, then a short Codex review of the task's
-# text against it; at most 2 rounds of any review, no Fable. The kit's own CLAUDE.md and AGENTS.md
+# text against it; at most 2 rounds of any review, no Fable; v12: the show of the first scenario of an MVP — the
+# answer «ок» or remarks in the session, then autopilot resume, no second show. The kit's own CLAUDE.md and AGENTS.md
 # hold the rule rendered with the kit's config; rules --check compares; the files mode writes only its own block. No
 # version of Fable in the kit's texts. The adapter's blocks, run as written with a fake orca first in PATH answering in
 # the shapes of Orca 1.4.250: the issue's worktrees by Orca's link and by their path with their agents (any agent
@@ -108,13 +109,22 @@ for want in "Nothing goes into the queue and no application code is written befo
     "the session asks shortly, only what is missing: when it meets the gap, at the latest with the short plan (step 4)." \
     '"$Q" review-doc --request "$R/request.md" --dir "$W/docs/mvp"' 'timeout: 600000' \
     "«Codex не проверял: <причина>»" "«Утверждаю»" "«Утверждённые документы MVP»" "«Приёмочные тесты MVP»" \
-    'key `mvp-docs`' 'key `acceptance-tests`' "Every other task depends on \`mvp-docs\`." "«Запустить MVP без остановки?»" \
+    'key `mvp-docs`' 'key `acceptance-tests`' "Every other task depends on \`mvp-docs\`." "«Запустить MVP под автопилотом?»" \
     "«Да» — the plan with the autopilot;" "«В обычную очередь» — the same plan without it" \
     "«Правки» — the owner's edits, verbatim into \`decisions.md\`: an edit of the mock-up or the short plan goes to «Макет и план: утверждаю» again (step 4); the ТЗ and the plan follow the edits (step 5) and are reviewed (step 6); then this question again;" \
     "«Нет» — nothing is enqueued." 'git -C "$W" push origin mvp/spec' 'git -C "$M" worktree remove "$W"' \
     "Only on «Да», in one Bash call, under the merge lock" "no production data" "data_rule"; do
     check "the start skill says «$want»" grep -qiF -- "$want" "$START"
 done
+# #70: the plan marks the first scenario, the launch question names the one stop after it.
+for want in 'gets `"first_scenario": true`' 'gets `"first_scenario": "end"` instead' '`mvp-docs` too' \
+    '`acceptance-tests` and at least one other task stay outside it' '`enqueue-plan` refuses marks that break these rules' \
+    "first the one stop after the first scenario, in these words: «Одна остановка — после первого сценария: когда он работает целиком, автопилот поднимет стенд, пришлёт 1–2 скриншота и ссылку в задачу «MVP», остальные задачи ждут вашего ответа в сессии проекта («ок» или правки; после правок второй остановки нет)»" \
+    "(without the marks: «Остановки после первого сценария нет»)"; do
+    check "the start skill marks the first scenario and names the stop: «$want»" grep -qF -- "$want" "$START"
+done
+check "templates/mvp/plan.md names the first scenario in «Сводка» and in each task" \
+    eval 'grep -qF -- "- Первый сценарий: <ключи его задач, \`mvp-docs\` тоже>, конец" "$KIT_ROOT/templates/mvp/plan.md" && [ "$(grep -c "^- Первый сценарий: " "$KIT_ROOT/templates/mvp/plan.md")" = 3 ]'
 check "the start skill pushes twice: mvp/spec at the launch and the line of step 8 to the base branch" \
     eval '[ "$(grep -oE "git -C \"[$][A-Z]\" push [^\`|;]*" "$START" | sed "s/ *$//" | paste -sd "|" -)" = "git -C \"\$W\" push origin mvp/spec|git -C \"\$M\" push -q origin \"HEAD:\$B\"" ]'
 MVP_TEMPLATES="$KIT_ROOT/templates/mvp"
@@ -155,7 +165,7 @@ line_of() { grep -nF -- "$1" "$START" | head -n 1 | cut -d: -f1; }
 section_of() { awk -v from="$2" -v to="$3" '$0 ~ from { f = 1; print; next } f && $0 ~ to { exit } f' "$1"; }
 # The same, as one line: the lines of a wrapped Russian paragraph joined, runs of blanks as one.
 flat_of() { section_of "$@" | tr '\n' ' ' | tr -s ' '; }
-STEPS="$(line_of "## 2. The worktree and the owner's story") $(line_of "**The owner's story** comes first") $(line_of "**The interface technology.**") $(line_of "## 3. The variants of the mock-up") $(line_of "«Какой вариант берём?»") $(line_of "## 4. The mock-up and the short plan") $(line_of "«Макет и план: утверждаю?»") $(line_of "## 5. The ТЗ and the plan, for the agents") $(line_of "## 6. Codex review") $(line_of "«Запустить MVP без остановки?»")"
+STEPS="$(line_of "## 2. The worktree and the owner's story") $(line_of "**The owner's story** comes first") $(line_of "**The interface technology.**") $(line_of "## 3. The variants of the mock-up") $(line_of "«Какой вариант берём?»") $(line_of "## 4. The mock-up and the short plan") $(line_of "«Макет и план: утверждаю?»") $(line_of "## 5. The ТЗ and the plan, for the agents") $(line_of "## 6. Codex review") $(line_of "«Запустить MVP под автопилотом?»")"
 check "the story, the interface technology, the variants, the choice, the short plan, «Макет и план: утверждаю?», the ТЗ and the plan, the review, the launch question — in this order (lines $STEPS)" \
     eval '[ "$(wc -w <<<"$STEPS")" = 10 ] && [ "$(tr " " "\n" <<<"$STEPS" | sort -n | paste -sd " ")" = "$STEPS" ]'
 # The old order — questions in blocks, the ТЗ approved, then the design approved, Fable after round 3 — is gone from the
@@ -515,7 +525,7 @@ STEP7="$(awk '/^## 7\. / { f = 1 } /^## 8\. / { f = 0 } f' "$START")"
 # lines_of <text>: the numbers of the lines of step 7 that hold the text.
 lines_of() { { grep -nF -- "$1" <<<"$STEP7" || true; } | cut -d: -f1 | paste -sd ' '; }
 DOWN_LINES="$(lines_of 'Take the links down' | cut -d' ' -f1) $(lines_of '"$O" artifacts unshare' | cut -d' ' -f1)"
-ASK_LINE="$(lines_of "«Запустить MVP без остановки?»" | cut -d' ' -f1)"
+ASK_LINE="$(lines_of "«Запустить MVP под автопилотом?»" | cut -d' ' -f1)"
 REMOVE_LINES="$(lines_of 'git -C "$M" worktree remove "$W"')"
 PUSH_LINE="$(lines_of 'git -C "$W" push origin mvp/spec' | cut -d' ' -f1)" ENQUEUE_LINE="$(lines_of '"$Q" enqueue-plan --autopilot' | cut -d' ' -f1)"
 # after <a> <b>...: every line number after the first is greater than it.
@@ -1108,10 +1118,21 @@ for want in '"$Q" autopilot lease acquire <me> <E>' '"$Q" autopilot lease releas
     'right before and right after every long call — the full tests and Codex of the acceptance above all' 'Without `agent:autopilot` the driver enqueues nothing.' \
     '"$Q" autopilot block <E> -' 'You never write, commit, push or merge code' \
     '`autopilot` false or `blocked` true → stop here and change nothing more' \
-    'Steps are `сводка` and `приёмка <n>`' \
+    'Steps are `сводка`, `первый сценарий` and `приёмка <n>`' \
     'Each mark is posted once; a resumed driver re-posts nothing.'; do
     check "the driver's reference says «$want»" grep -qF -- "$want" "$DRIVER"
 done
+# #70: the show of the first scenario in the driver's reference — the stand, 1–2 screenshots of the stand only, the
+# comment and the block; the owner's answer is the session's, never the driver's.
+for want in '## The show of the first scenario' '"$Q" autopilot first <E> > "$S/first.json"' '{ "$Q" autopilot first <E> stand; echo "exit=$?"; }' \
+    'ORCA_BROWSER_SCREENSHOT_TMPDIR=<D>/shots "<O>" screenshot --page <page> --format jpeg --json' '"$Q" autopilot first <E> stop' \
+    '"$Q" autopilot first <E> shown - --shot <D>/shots/<file> "<caption>"' '--no-shots' 'Only the stand'"'"'s data (the project'"'"'s seeds, invented)' \
+    'You never read the owner'"'"'s comments and never resume yourself.' 'the show is due again' \
+    '4. **The show of the first scenario**: `first_scenario.due` true'; do
+    check "the driver's reference names the show of the first scenario: «$want»" grep -qF -- "$want" "$DRIVER"
+done
+check "docs/autopilot.md has the section «Показ первого сценария» and its texts" \
+    eval 'grep -qx "## Показ первого сценария" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Тексты показа" "$KIT_ROOT/docs/autopilot.md"'
 check "docs/autopilot.md, «Драйвер»: filled (no stub of task 6), with the lease, the marks and the summary" \
     eval 'not grep -qF "Заполнит задача 6" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Аренда" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Отметки шагов" "$KIT_ROOT/docs/autopilot.md" && grep -qx "### Сводка" "$KIT_ROOT/docs/autopilot.md"'
 check "README: the seven tasks of the autopilot are ready, the sixth is the driver, the seventh the acceptance" \
@@ -1169,7 +1190,7 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v11 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v12 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
     check "$name: sends a change of the queue itself to the kit's queue" \
         eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
@@ -1196,8 +1217,8 @@ done
 for gone in "coordinate it per the \`agent-queue\` skill" "a coordinator picks it up" "the implementer and the reviewer see"; do
     check "the rule v10 no longer says «$gone»" not contains "$SALA_RULE" "$gone"
 done
-check "the kit's CLAUDE.md and AGENTS.md hold the rule v11 without «Reviewing a queue task»" \
-    eval '[ "$(grep -lxF "<!-- agent-queue rule v11 -->" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] && [ "$(grep -lF "## Reviewing a queue task" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 0 ]'
+check "the kit's CLAUDE.md and AGENTS.md hold the rule v12 without «Reviewing a queue task»" \
+    eval '[ "$(grep -lxF "<!-- agent-queue rule v12 -->" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] && [ "$(grep -lF "## Reviewing a queue task" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 0 ]'
 
 echo "# the entry rule: the start skill and a new project (v5)"
 start_section() { awk '/^## Start of an MVP$/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
@@ -1267,6 +1288,14 @@ for want in "«принимаю»" 'run `agent-queue autopilot accept <E>`' "Exi
     'run `agent-queue enqueue-plan --mvp <E> <file>`, then `agent-queue autopilot resume <E>`' "«🤖 MVP готов к вашей приёмке»" \
     "«🤖 Приёмка MVP не прошла за 2 раунда»" "raise \`total\`" "--label agent:mvp --state open"; do
     check "the acceptance section of the rule says «$want»" contains "$ACCEPT_RULE" "$want"
+done
+# v12 (#70): the one stop of the autopilot after the first scenario; the answer in the session, never in GitHub.
+for want in "stops for the owner once on its way — after its first scenario —" "«🤖 Первый сценарий готов — посмотрите»" \
+    "the link to 1–2 screenshots" "the tasks of #E outside the first scenario wait for the owner's answer" \
+    "The answer comes in this session, never as a comment in GitHub: the driver does not read them." \
+    "The owner says «ок» (or otherwise clearly approves what was shown): run \`agent-queue autopilot resume <E>\`" \
+    "without another stop until the acceptance" "no second show after them"; do
+    check "the acceptance section of the rule v12 names the show of the first scenario: «$want»" contains "$ACCEPT_RULE" "$want"
 done
 ACCEPT_HELP="$(bash "$AQ" autopilot --help)"
 for sub in accept resume; do
@@ -1373,7 +1402,7 @@ cd "$K"
 run_aq rules --check
 check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
-check "the kit's rule is v11" eval 'grep -qx "<!-- agent-queue rule v11 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v11 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's rule is v12" eval 'grep -qx "<!-- agent-queue rule v12 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v12 -->" "$KIT_ROOT/AGENTS.md"'
 check "the kit's CLAUDE.md and AGENTS.md offer the start skill by a check of the kit's own repository" \
     eval '[ "$(grep -lF "\`gh issue list --repo Yeleup/agent-queue-kit --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "\`/agent-queue-start\` starts it in any project" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'

@@ -20,13 +20,16 @@
 #                                     created or changed, the tasks created before stay; after exit 5 or any other
 #                                     failure (exit 1) the same command creates only what is missing
 #   list                              show open queue issues with their state and open dependencies (waits:#N), a
-#                                     deferral (deferred:<time>) and a hold by the limits of an MVP (held:<limit>)
+#                                     deferral (deferred:<time>) and a hold by the limits or the first scenario of an
+#                                     MVP (held:<limit>, held:first_scenario)
 #   has-work                          exit 0 if an issue can be claimed or an update of the main checkout was left
 #                                     unfinished (sync-open; scheduler precheck), 1 if neither, 2 if the queue could not
-#                                     be read (gh or jq failed); a task held by the limits of its MVP is no work
+#                                     be read (gh or jq failed); a task held by its MVP (its limits, its first
+#                                     scenario) is no work
 #   claim <owner> [issue]             claim the oldest claimable issue (or the given one), print JSON;
-#                                     exit 3 when the queue is empty; a task held by the limits of its MVP is not taken,
-#                                     nor one whose task agent is being launched (an open attempt of starter, below)
+#                                     exit 3 when the queue is empty; a task held by its MVP (its limits, its first
+#                                     scenario) is not taken, nor one whose task agent is being launched (an open
+#                                     attempt of starter, below)
 #   owner <issue> [wait-seconds]      who leads the issue according to its thread, print JSON
 #                                     {owner,pending,previous,blocked,in_progress,events}; while `pending`
 #                                     (a newer claim not yet confirmed or cancelled) wait up to wait-seconds; `blocked`
@@ -106,9 +109,10 @@
 #                                     counts, tasks_in_progress, tasks_taken, last_closed, last_merged, reached, held}
 #                                     (docs/autopilot.md, «Пределы и остановка»); changes nothing
 #
-# The commands of the driver of the autopilot — autopilot has-work, state, lease, step, summary, block and automation —
-# and of the acceptance of an MVP — autopilot worktree, acceptance, accept and resume — are in lib/autopilot.sh, which
-# this script sources; its header describes them.
+# The commands of the driver of the autopilot — autopilot has-work, state, lease, step, summary, block and automation —,
+# of the show of the first scenario — autopilot first (its stand: lib/autopilot-first.sh) — and of the acceptance of an
+# MVP — autopilot worktree, acceptance, accept and resume — are in lib/autopilot.sh, which this script sources; its
+# header describes them.
 #
 # `agent-queue <command> -h|--help` (an argument equal to -h or --help, in any position) never reaches this script:
 # bin/agent-queue prints the command's help from lib/help.sh, which starts with the synopsis above word for word
@@ -133,8 +137,9 @@
 #
 # A queued task under the autopilot of an MVP (one line «MVP: #E», #E with agent:mvp and agent:autopilot) is held —
 # not claimable — while #E holds its new tasks: its limit in_progress or per_day is reached, or its limits block cannot
-# be read (mvp_hold, the section «limits of an MVP» below). A stale one is a takeover and never held; every other issue
-# is claimed as before, with no read more.
+# be read; or while #E has a first scenario (its block «Первый сценарий», written by enqueue-plan from the marks of the
+# plan) the owner has not answered the show of yet, and the task is not one of it (task_hold, the section «limits of an
+# MVP» below). A stale one is a takeover and never held; every other issue is claimed as before, with no read more.
 #
 # Claims and the merge lock are serialised with flock in the git common dir: every coordinator must run
 # on this machine against a checkout of this clone (the main checkout or one of its worktrees).
@@ -382,7 +387,7 @@ queue_rows() {
 
 # The queue issues a coordinator could take, oldest first, as "<number>\t<qstate>\t<MVP>" (<MVP>: mvp_ref, «-» for
 # none); ones waiting for a dependency are logged. The limits of an MVP under the autopilot are not applied here: the
-# caller does it (mvp_hold), in its own shell, where the reads of an MVP are kept for the next task of the same MVP.
+# caller does it (task_hold), in its own shell, where the reads of an MVP are kept for the next task of the same MVP.
 claimable() {
     local rows number state mvp waits
     rows="$(queue_rows "$1")" || return 1
@@ -457,7 +462,11 @@ BODY_MAX=60000
 #                lines «### Этап <S>» and items «- [ ] #<N> <title> <!-- agent-queue:item key=<key> -->» ([x] kept as
 #                it is; a task not created yet: «- [ ] <title> — ещё не в очереди <!-- agent-queue:item key=<key> -->»);
 #                the limits between <!-- agent-queue:limits --> and <!-- /agent-queue:limits -->: lines
-#                «- `in_progress`: <n> …», «- `per_day`: <n> …», «- `total`: <n> …»
+#                «- `in_progress`: <n> …», «- `per_day`: <n> …», «- `total`: <n> …»;
+#                only for a plan whose tasks mark a first scenario (first_scenario), the line
+#                <!-- agent-queue:first-scenario end=<key> keys=<key>,<key>… --> of its section «Первый сценарий»: the
+#                keys of the tasks of the first scenario and the one after which it works whole (written when #E is
+#                created, never changed by enqueue-plan)
 #   plan task    first line <!-- agent-queue:mvp-task mvp=<E> key=<key> stage=<S> -->, then «MVP: #<E>» and, with
 #                dependencies, «Зависит от #<N>, #<M>» (real numbers, never #<E>: the MVP issue stays open until the
 #                acceptance and would hold every task)
@@ -499,7 +508,7 @@ def topo:
 def task_errors($w):
     if type != "object" then ["\($w): an object expected"]
     else
-        [(keys_unsorted - ["key", "title", "what", "acceptance", "packages", "depends_on", "stage"])[] | "\($w): unknown field \(tojson)"]
+        [(keys_unsorted - ["key", "title", "what", "acceptance", "packages", "depends_on", "stage", "first_scenario"])[] | "\($w): unknown field \(tojson)"]
         + (if .key | key_ok then [] else ["\($w): key: lowercase Latin letters and digits, single hyphens between them, at most 40 characters (auth, orders-list) expected, got \(.key | tojson)"] end)
         + (if .title | title_ok then [] else ["\($w): title: one non-empty line of at most 251 characters without «<!--» expected"] end)
         + (if .what | text_ok then [] else ["\($w): what: a non-empty text expected (everything the task needs from the spec and the mock-up)"] end)
@@ -507,6 +516,8 @@ def task_errors($w):
         + (if (.packages // [] | type) == "array" and all(.packages // [] | .[]; line_ok and test("\\A[^\\s`]+\\z")) then [] else ["\($w): packages: an array of package names without spaces or backquotes expected"] end)
         + (if (.depends_on // [] | type) == "array" and all(.depends_on // [] | .[]; key_ok) then [] else ["\($w): depends_on: an array of task keys expected"] end)
         + (if .stage | count_ok then [] else ["\($w): stage: a positive integer expected"] end)
+        + (if has("first_scenario") and .first_scenario != true and .first_scenario != "end"
+            then ["\($w): first_scenario: true (a task of the first scenario) or \"end\" (the task after which it works whole) expected"] else [] end)
         + [(["title", .title], ["what", .what], (.acceptance | if type == "array" then .[] else empty end | ["acceptance", .]))
             | select(.[1] | type == "string") | .[0] as $field | .[1] | text_problem | "\($w): \($field) \(.)"]
     end;
@@ -517,6 +528,38 @@ def limits_errors:
         + [to_entries[] | select(.key == "in_progress" or .key == "per_day" or .key == "total") | select(.value | count_ok | not)
             | "limits.\(.key): a positive integer expected"]
     end;
+# The tasks of the first scenario of a plan (first_scenario true or "end"), in plan order; [] when it marks none.
+def first_scenario_tasks: [.tasks | if type == "array" then .[] else empty end | objects | select(.first_scenario == true or .first_scenario == "end")];
+# Over the tasks of a plan: every key the task $k waits for, directly or through others.
+def dep_closure($k):
+    (map(select(type == "object" and (.key | type) == "string"))
+        | map({key: .key, value: [(.depends_on // []) | if type == "array" then .[] else empty end | strings]}) | from_entries) as $d
+    | {seen: [], todo: ($d[$k] // [])}
+    | until(.todo == []; .todo[0] as $x | .todo |= .[1:]
+        | if (.seen | index([$x])) != null then . else .seen += [$x] | .todo += ($d[$x] // []) end)
+    | .seen;
+# The problems of the marks of the first scenario of a new MVP: one task marked "end", every task of the first scenario
+# waits only for tasks of it (so, through others, too), the "end" one waits for every other of it, and the plan has
+# tasks beyond it (they wait for the show).
+def first_scenario_errors:
+    [.tasks | if type == "array" then .[] else empty end | objects | select(.key | key_ok)] as $t
+    | [$t[] | select(.first_scenario == true or .first_scenario == "end")] as $fs
+    | if $fs == [] then []
+      else [$fs[].key] as $keys
+        | [$fs[] | select(.first_scenario == "end") | .key] as $ends
+        | (if ($ends | length) == 0 then ["first_scenario: no task is marked \"end\" — the task after which the first scenario works whole, waiting for every other task of it"]
+           elif ($ends | length) > 1 then ["first_scenario: \($ends | length) tasks are marked \"end\" (\($ends | map("«\(.)»") | join(", "))): one task ends the first scenario"]
+           else [] end)
+        + [$fs[] | .key as $k | (.depends_on // [] | if type == "array" then .[] else empty end) | select(key_ok)
+            | select(. as $d | ($keys | index([$d])) == null and any($t[]; .key == $d))
+            | "task «\($k)» of the first scenario depends on «\(.)», which is not in it: every task the first scenario waits for, directly or through others, is a task of it (first_scenario: true)"]
+        + (if ($ends | length) == 1 then
+             $ends[0] as $end | ($t | dep_closure($end)) as $reach
+             | [$keys[] | select(. as $k | $k != $end and ($reach | index([$k])) == null)
+                | "task «\(.)» of the first scenario is no dependency of «\($end)», directly or through others: the task marked \"end\" waits for every task of the first scenario"]
+           else [] end)
+        + (if ($fs | length) == ($t | length) then ["every task of the plan is in the first scenario: no task would wait for its show — mark only the tasks of the first scenario"] else [] end)
+      end;
 def plan_errors($with_mvp; $mvp; $known):
     if type != "object" then ["the plan is not a JSON object"]
     else
@@ -541,6 +584,9 @@ def plan_errors($with_mvp; $mvp; $known):
                 | [.tasks[] | objects | select(.key | key_ok) | .key as $k
                     | (.depends_on | if type == "array" then .[] else empty end) | select(key_ok) | select(. as $d | $all | index([$d]) == null)
                     | "task «\($k)»: dependency «\(.)» is not a task of the plan\(if $with_mvp then " nor of MVP #\($mvp)" else "" end)"])
+             + (if $with_mvp then
+                  [first_scenario_tasks[] | "task\(if .key | key_ok then " «\(.key)»" else "" end): first_scenario: the first scenario is marked only in the plan of a new MVP — the tasks added to MVP #\($mvp) go after its show"]
+                else first_scenario_errors end)
            end)
     end;
 def task_body($mvp; $deps):
@@ -562,6 +608,16 @@ def checklist_lines($items):
 def plan_limits($in_progress; $per_day):
     {in_progress: (.limits.in_progress // $in_progress), per_day: (.limits.per_day // $per_day),
      total: (.limits.total // ((((.tasks | length) * 3 + 1) / 2) | floor))};
+# The section «Первый сценарий» of a new MVP issue: its marker line and the words for the owner; [] when the plan marks
+# no first scenario.
+def first_scenario_section:
+    first_scenario_tasks as $fs
+    | if $fs == [] then []
+      else ($fs | map(select(.first_scenario == "end"))[0]) as $end
+        | ["", "## Первый сценарий", "",
+           "<!-- agent-queue:first-scenario end=\($end.key) keys=\($fs | map(.key) | join(",")) -->",
+           "Задачи первого сценария: \($fs | map("`\(.key)`") | join(", ")). Когда влита задача `\($end.key)`, главный сценарий работает целиком: драйвер автопилота поднимает стенд, показывает его владельцу комментарием «🤖 Первый сценарий готов» со скриншотами и ставит `agent:blocked`. Задачи вне первого сценария до ответа владельца в работу не берутся. Ответ — в сессии проекта: «ок» — `agent-queue autopilot resume` с номером этой задачи; после него автопилот идёт без остановок до приёмки."]
+      end;
 def mvp_body($id; $docs; $limits; $entries):
     ["<!-- agent-queue:mvp plan=\($id) -->",
      "Задача «MVP» автопилота (agent-queue-kit, docs/autopilot.md). Координаторы её не берут: у неё нет метки `agent`. Задачи MVP — обычные задачи очереди со строкой «MVP: #» и номером этой задачи.",
@@ -573,6 +629,7 @@ def mvp_body($id; $docs; $limits; $entries):
      (if .owner_only == [] then "Ничего." else .owner_only | map("- \(.)") | join("\n") end),
      "", "## Задачи по этапам", ""]
     + checklist_lines($entries | map({stage, line: item_line(" "; .number; .title; .key)}))
+    + first_scenario_section
     + ["", "## Пределы автопилота", "",
        "<!-- agent-queue:limits -->",
        "- `in_progress`: \($limits.in_progress) — задач MVP в работе одновременно",
@@ -967,30 +1024,33 @@ cmd_enqueue_plan() {
 }
 
 cmd_list() {
-    local states issues mvps mvp holds='{}'
+    local states issues rows line holds='{}'
+    local -a lines
     states="$(issue_states)"
     issues="$(gh issue list -R "$REPO" --state open --author "$OWNER" --limit "$ISSUE_LIMIT" \
         --search "label:$LABEL_QUEUED,$LABEL_ACTIVE,$LABEL_BLOCKED" \
         --json number,title,labels,updatedAt,createdAt,author,comments,body)"
     issues="$(with_full_deferrals <<<"$issues")"
-    # held:<limit> for a queued task of an MVP that holds its new tasks (mvp_hold), read once per MVP.
-    mvps="$(queue_jq "$states" '[.[] | select(qstate == "queued") | mvp_ref | select(. != null)] | unique | .[]' <<<"$issues")"
-    for mvp in $mvps; do
-        mvp_hold "$mvp"
-        [ -z "$HOLD" ] || holds="$(jq -c --arg n "$mvp" --arg h "$HOLD" '. + {($n): $h}' <<<"$holds")"
+    # held:<what> for a queued task of an MVP that its MVP holds (task_hold), each MVP read once.
+    rows="$(queue_jq "$states" '.[] | select(qstate == "queued" and mvp_ref != null) | "\(.number)\tqueued\t\(mvp_ref)"' <<<"$issues")"
+    mapfile -t lines <<<"$rows"
+    for line in "${lines[@]}"; do
+        [ -n "$line" ] || continue
+        task_hold "$line"
+        [ -z "$HOLD" ] || holds="$(jq -c --arg n "${line%%$'\t'*}" --arg h "$HOLD" '. + {($n): $h}' <<<"$holds")"
     done
     queue_jq "$states" '.[] | (waits) as $w | (qstate) as $s
-            | "#\(.number)\t\([.labels[].name | select(startswith("agent"))] | join(","))\(if ($w | length) > 0 then "\twaits:" + ($w | join(",")) else "" end)\(if $s == "deferred" then "\tdeferred:" + deferred_until elif $s == "queued" and $holds[mvp_ref // 0 | tostring] != null then "\theld:" + $holds[mvp_ref | tostring] else "" end)\t\(.updatedAt)\t\(.title)"' \
+            | "#\(.number)\t\([.labels[].name | select(startswith("agent"))] | join(","))\(if ($w | length) > 0 then "\twaits:" + ($w | join(",")) else "" end)\(if $s == "deferred" then "\tdeferred:" + deferred_until elif $s == "queued" and $holds[.number | tostring] != null then "\theld:" + $holds[.number | tostring] else "" end)\t\(.updatedAt)\t\(.title)"' \
         --argjson holds "$holds" <<<"$issues"
 }
 
 cmd_has_work() {
-    local states candidates line number state mvp abandoned work=no seen=""
-    local -a lines mvps=()
+    local states candidates line number state mvp abandoned work=no
+    local -a lines mvp_lines=()
     states="$(issue_states)"
     candidates="$(claimable "$states")"
     # Any claimable issue that is not a new task of an MVP is work: no read more (has-work runs every few minutes for
-    # every project). Only when every candidate is a queued task of an MVP are the MVPs read (mvp_hold, once each).
+    # every project). Only when every candidate is a queued task of an MVP are the MVPs read (task_hold, each MVP once).
     mapfile -t lines <<<"$candidates"
     for line in "${lines[@]}"; do
         [ -n "$line" ] || continue
@@ -999,18 +1059,16 @@ cmd_has_work() {
             work=yes
             break
         fi
-        mvps+=("$mvp")
+        mvp_lines+=("$line")
     done
     if [ "$work" = no ]; then
-        for mvp in "${mvps[@]}"; do
-            [[ " $seen " != *" $mvp "* ]] || continue
-            seen="$seen $mvp"
-            mvp_hold "$mvp"
+        for line in "${mvp_lines[@]}"; do
+            task_hold "$line"
             if [ -z "$HOLD" ]; then
                 work=yes
                 break
             fi
-            log "The new tasks of MVP #$mvp are held (held:$HOLD)."
+            log "Issue #${line%%$'\t'*} of MVP #${line##*$'\t'} is held (held:$HOLD): $HOLD_TEXT"
         done
     fi
     # An update of the main checkout that a coordinator left unfinished is work too, with no issue open for it: the
@@ -1073,7 +1131,7 @@ cmd_claim() {
     line=""
     if [ -n "$wanted" ]; then
         line="$(verify_claimable "$wanted" "$states")"
-        [ -n "$line" ] || die "Issue #$wanted is not claimable (needs to be open, yours, labelled $LABEL_QUEUED, not blocked, not in progress, not deferred («🤖 Отложено до …» still to come), not waiting for an open issue it depends on, not held by a limit of its MVP under the autopilot)."
+        [ -n "$line" ] || die "Issue #$wanted is not claimable (needs to be open, yours, labelled $LABEL_QUEUED, not blocked, not in progress, not deferred («🤖 Отложено до …» still to come), not waiting for an open issue it depends on, not held by its MVP under the autopilot — a limit, or its first scenario not answered yet)."
         task_hold "$line"
         [ -z "$HOLD" ] || die "Issue #$wanted is not claimable: $HOLD_TEXT."
         open="$(open_attempt "$wanted")"
@@ -2727,8 +2785,31 @@ cmd_autopilot_defer() {
 #               «- `<name>`: <n> …» between <!-- agent-queue:limits --> and <!-- /agent-queue:limits -->, each name
 #               once, n a whole number from 1 to 100000 — is whole; {limits: null, problem: <why not>} otherwise
 #   mvp_state   the answer of `autopilot limits` (docs/autopilot.md): tasks of #E — issues of the owner (not pull
-#               requests) whose one line «MVP: #E» names it (mvp_ref); total — the items of the checklist of #E
+#               requests) whose one line «MVP: #E» names it (mvp_ref); total — the items of the checklist of #E;
+#               first_scenario — its block «Первый сценарий» (null without one) with the numbers of its tasks (the
+#               items of the checklist of its keys), whether the show and the owner's answer are among the comments of
+#               #E, and whether it holds the tasks outside it
+#   task_holds  over that answer: what holds the queued task #N of #E — the limits of #E (held) and first_scenario
 LIMITS_JQ='
+# The first words of the driver'"'"'s show of the first scenario and of the owner'"'"'s answer that `autopilot resume` records
+# (docs/autopilot.md, «Тексты комментариев драйвера»).
+def first_shown_prefix: "🤖 Первый сценарий готов";
+def first_answer_prefix: "🤖 Первый сценарий: ответ владельца получен";
+# Over a body: its block «Первый сценарий» as {end, keys, problem}; null when it has none (a plan without the marks, an
+# MVP of an earlier kit): no stop.
+def first_scenario_of:
+    [(. // "") | plan_lines[] | select(test("<!--\\s*/?agent-queue:first-scenario"))] as $m
+    | if $m == [] then null
+      elif ($m | length) > 1 then {end: null, keys: [], problem: "its marker <!-- agent-queue:first-scenario … --> is there \($m | length) times"}
+      else ([$m[0] | capture("^<!-- agent-queue:first-scenario end=(?<end>[a-z0-9]+(?:-[a-z0-9]+)*) keys=(?<keys>[a-z0-9]+(?:-[a-z0-9]+)*(?:,[a-z0-9]+(?:-[a-z0-9]+)*)*) -->\\s*$")] | first) as $c
+        | if $c == null then {end: null, keys: [], problem: "its marker of the first scenario is not <!-- agent-queue:first-scenario end=<key> keys=<key>,… -->"}
+          elif ($c.keys | split(",") | index([$c.end])) == null then {end: null, keys: [], problem: "the key end=\($c.end) of its first scenario is not among its keys"}
+          else {end: $c.end, keys: ($c.keys | split(",")), problem: null} end
+      end;
+# Over the comments of #E ({user, body}): whether the driver showed the first scenario and the owner answered.
+def first_scenario_marks($owner):
+    {shown: any(.[]; .user == $owner and ((.body // "") | startswith(first_shown_prefix))),
+     answered: any(.[]; .user == $owner and ((.body // "") | startswith(first_answer_prefix)))};
 def limits_of:
     ((. // "") | plan_lines) as $l
     | [$l | to_entries[] | select(.value | test("^<!-- agent-queue:limits -->\\s*$")) | .key] as $s
@@ -2751,11 +2832,13 @@ def limits_of:
       end;
 def task_of($n; $owner): (has("pull_request") | not) and .user.login == $owner and mvp_ref == $n;
 # Over [MVP issue #$n as `gh api` JSON, the open issues in progress, the issues of the owner updated since $since, the
-# claim comments of the owner since $since, the merges since $since (merges_listing)] — each listing null when it was
-# not read: then its counts are null. last_closed — the latest close of a task of #$n, with its pull request merged or
-# not; last_merged — the latest merge of the pull request of a task of #$n (closing an issue is no merge).
+# claim comments of the owner since $since, the merges since $since (merges_listing), the comments of #$n] — each
+# listing null when it was not read: then its counts are null. last_closed — the latest close of a task of #$n, with its
+# pull request merged or not; last_merged — the latest merge of the pull request of a task of #$n (closing an issue is
+# no merge). The comments are read only for a first scenario under the autopilot: until the owner'"'"'s answer is among
+# them (never read: not answered) it holds the tasks outside it — every task of #$n while its block cannot be read.
 def mvp_state($n; $owner; $since; $labels):
-    .[0] as $m | .[1] as $active | .[2] as $recent | .[3] as $claims | .[4] as $merges
+    .[0] as $m | .[1] as $active | .[2] as $recent | .[3] as $claims | .[4] as $merges | .[5] as $comments
     | [$m.labels[]?.name] as $ml
     | (if ($m | has("pull_request")) then "#\($n) is a pull request, not an MVP issue"
        elif $m.user.login != $owner then "#\($n) was not opened by \($owner): not an MVP issue of the queue"
@@ -2783,11 +2866,26 @@ def mvp_state($n; $owner; $since; $labels):
        total: (if $checklist == null then null else $checklist.items | map(.key) | unique | length end)} as $counts
     | (if $lim.limits == null then []
        else [("in_progress", "per_day", "total") as $k | select($counts[$k] != null and $counts[$k] >= $lim.limits[$k]) | $k] end) as $reached
+    | ($m.body | first_scenario_of) as $block
+    | (if $block == null then null
+       else (if $checklist == null then [] else $checklist.items end) as $items
+         | (if $comments == null then {shown: null, answered: null} else $comments | first_scenario_marks($owner) end) as $marks
+         | {end: $block.end, keys: $block.keys,
+            numbers: ([$items[] | select(.number != null and (.key as $k | $block.keys | index([$k])) != null) | .number] | unique),
+            end_number: ([$items[] | select(.key == $block.end and .number != null) | .number] | first),
+            problem: $block.problem, shown: $marks.shown, answered: $marks.answered,
+            holds: ($reason == null and ($block.problem != null or $marks.answered != true))}
+       end) as $first
     | {mvp: $n, title: $m.title, state: $m.state, created_at: $m.created_at, autopilot: ($reason == null), reason: $reason,
        blocked: (($ml | index($labels.blocked)) != null), limits: $lim.limits, problem: $lim.problem, counts: $counts,
        tasks_in_progress: $in_progress, tasks_taken: $taken, last_closed: $last_closed, last_merged: $last_merged,
        reached: $reached,
-       held: (if $reason != null then [] elif $lim.limits == null then ["limits"] else $reached - ["total"] end)};
+       held: (if $reason != null then [] elif $lim.limits == null then ["limits"] else $reached - ["total"] end),
+       first_scenario: $first};
+def task_holds($number):
+    .held + (if .first_scenario != null and .first_scenario.holds
+                and (.first_scenario.problem != null or (.first_scenario.numbers | index([$number])) == null)
+             then ["first_scenario"] else [] end);
 # Over an MVP issue #$n (`gh api` JSON) to which enqueue-plan would add the tasks of $plan ($others: its tasks found in the
 # listing of the issues of the owner): why the limit total refuses it, nothing when it does not — no agent:autopilot on #$n
 # (the limits hold only under the autopilot), no key new to #$n (a recovery re-run), or the count within total. The
@@ -2807,15 +2905,20 @@ def total_problem($plan; $others; $n; $label):
               else empty end
           end
     end;
-# Over a state of mvp_state that holds: why, in one sentence.
-def hold_text:
-    "MVP #\(.mvp) is under the autopilot and holds its new tasks: "
-    + ([.held[] as $h
-        | if $h == "limits" then "its limits cannot be read (\(.problem)) — the owner fixes the block «Пределы автопилота» of #\(.mvp)"
-          elif $h == "in_progress" then "the limit in_progress is reached: \(.counts.in_progress) of its tasks are in progress (\(.tasks_in_progress | map("#\(.)") | join(", "))), at most \(.limits.in_progress)"
-          else "the limit per_day is reached: \(.counts.per_day) of its tasks were taken within the last 24 hours (\(.tasks_taken | map("#\(.)") | join(", "))), at most \(.limits.per_day)" end]
+# Over a state of mvp_state that holds the task #$number ($holds: task_holds): why, in one sentence.
+def hold_text($holds; $number):
+    . as $s
+    | "MVP #\(.mvp) is under the autopilot and holds \(if ($holds - ["first_scenario"]) == [] then "its tasks outside the first scenario" else "its new tasks" end): "
+    + ([$holds[] as $h
+        | if $h == "limits" then "its limits cannot be read (\($s.problem)) — the owner fixes the block «Пределы автопилота» of #\($s.mvp)"
+          elif $h == "in_progress" then "the limit in_progress is reached: \($s.counts.in_progress) of its tasks are in progress (\($s.tasks_in_progress | map("#\(.)") | join(", "))), at most \($s.limits.in_progress)"
+          elif $h == "per_day" then "the limit per_day is reached: \($s.counts.per_day) of its tasks were taken within the last 24 hours (\($s.tasks_taken | map("#\(.)") | join(", "))), at most \($s.limits.per_day)"
+          elif $s.first_scenario.problem != null then "its block «Первый сценарий» cannot be read (\($s.first_scenario.problem)) — the owner fixes it in #\($s.mvp)"
+          else "#\($number) is no task of its first scenario, and the owner has not answered the show of it yet (\(if $s.first_scenario.shown == true
+                then "«\(first_shown_prefix)» is in #\($s.mvp): the answer — agent-queue autopilot resume \($s.mvp)"
+                else "the driver shows it once the task «\($s.first_scenario.end)»\(if $s.first_scenario.end_number != null then " #\($s.first_scenario.end_number)" else "" end) is merged" end))" end]
        | join("; "))
-    + " (agent-queue autopilot limits \(.mvp); held:\(.held | join(",")))";
+    + " (agent-queue autopilot limits \($s.mvp); held:\($holds | join(",")))";
 '
 # The labels mvp_state reads, as one JSON object.
 limit_labels() {
@@ -2880,13 +2983,14 @@ merges_listing() {
 
 # mvp_status <E> [full]: MVP_STATUS := the state of the MVP issue #E (mvp_state), nothing when #E is no issue of the
 # repository (404). Its counts are read only when they decide something — #E is under the autopilot and its limits
-# are readable — or with «full», which reads the merges (last_merged) too. Called in the shell of the command, never in
-# a command substitution: #E is read once per command. Any failure is an error (exit 1), never «not under the
-# autopilot» or «not held».
+# are readable — or with «full», which reads the merges (last_merged) too; its comments only for its first scenario
+# under the autopilot (the show and the owner's answer) or with «full» when it has one. Called in the shell of the
+# command, never in a command substitution: #E is read once per command. Any failure is an error (exit 1), never «not
+# under the autopilot» or «not held».
 declare -A MVP_STATES=()
 MVP_STATUS=""
 mvp_status() {
-    local number="$1" full="${2:-}" json state need
+    local number="$1" full="${2:-}" json state need first comments=null
     MVP_STATUS=""
     if [ -n "${MVP_STATES[$number]+set}" ]; then
         MVP_STATUS="${MVP_STATES[$number]}"
@@ -2897,46 +3001,49 @@ mvp_status() {
         state="$(mvp_state_of "$number" "$json")" || die "Could not read the limits of #$number (jq failed)."
         need="$(jq -r --arg full "$full" 'if $full == "full" or (.autopilot and .limits != null) then "yes" else "no" end' <<<"$state")" \
             || die "Could not read the limits of #$number (jq failed)."
+        first="$(jq -r --arg full "$full" 'if .first_scenario != null and ($full == "full" or .autopilot) then "yes" else "no" end' <<<"$state")" \
+            || die "Could not read the first scenario of #$number (jq failed)."
+        [ "$first" = no ] || comments="$(driver_comments "$number")"
         if [ "$need" = yes ]; then
             limits_listings
             [ "$full" != full ] || merges_listing
-            state="$(mvp_state_of "$number" "$json" "$LIMITS_ACTIVE" "$LIMITS_RECENT" "$LIMITS_CLAIMS" "$LIMITS_MERGES")" \
+        fi
+        if [ "$need" = yes ] || [ "$first" = yes ]; then
+            state="$(mvp_state_of "$number" "$json" "$LIMITS_ACTIVE" "$LIMITS_RECENT" "$LIMITS_CLAIMS" "$LIMITS_MERGES" "$comments")" \
                 || die "Could not count the tasks of #$number (jq failed)."
         fi
         MVP_STATUS="$state"
     fi
     MVP_STATES[$number]="$MVP_STATUS"
 }
-# mvp_state_of <E> <issue JSON> [<in progress> <recent> <claims> <merges>]: mvp_state; the texts go through stdin.
+# mvp_state_of <E> <issue JSON> [<in progress> <recent> <claims> <merges> <comments>]: mvp_state; the texts go through
+# stdin.
 mvp_state_of() {
     local labels
     labels="$(limit_labels)" || return 1
-    printf '%s\n' "$2" "${3:-null}" "${4:-null}" "${5:-null}" "${6:-null}" \
+    printf '%s\n' "$2" "${3:-null}" "${4:-null}" "${5:-null}" "${6:-null}" "${7:-null}" \
         | plan_jq -c -s --argjson n "$1" --arg owner "$OWNER" --argjson since "$LIMITS_SINCE" --argjson labels "$labels" \
             'mvp_state($n; $owner; $since; $labels)'
 }
 
-# mvp_hold <E>: HOLD := what of MVP #E holds its new (queued) tasks — «in_progress», «per_day» (comma-separated), «limits»
-# (its limits block cannot be read) — or nothing; HOLD_TEXT := why, in a sentence. Nothing when #E is not under the
-# autopilot. In the shell of the command, as mvp_status.
+# task_hold <"<number>\t<qstate>\t<MVP>">: HOLD := what holds the queued task of an MVP under the autopilot (task_holds:
+# «in_progress», «per_day», «limits» — the limits of its MVP —, «first_scenario» — the task is outside the first
+# scenario of its MVP and the owner has not answered its show; comma-separated), nothing when none does; HOLD_TEXT := why,
+# in a sentence. Nothing for any other task — a stale one is a takeover, not a new take. In the shell of the command, as
+# mvp_status: the reads of an MVP serve its next task.
 HOLD="" HOLD_TEXT=""
-mvp_hold() {
-    HOLD="" HOLD_TEXT=""
-    mvp_status "$1"
-    [ -n "$MVP_STATUS" ] || return 0
-    HOLD="$(jq -r '.held | join(",")' <<<"$MVP_STATUS")" || die "Could not read the limits of #$1 (jq failed)."
-    [ -n "$HOLD" ] || return 0
-    HOLD_TEXT="$(plan_jq -r 'hold_text' <<<"$MVP_STATUS")" || die "Could not read the limits of #$1 (jq failed)."
-}
-
-# task_hold <"<number>\t<qstate>\t<MVP>">: mvp_hold for a queued task of an MVP; nothing (HOLD empty) for any other — a
-# stale one is a takeover, not a new take.
 task_hold() {
     local number state mvp
     HOLD="" HOLD_TEXT=""
     IFS=$'\t' read -r number state mvp <<<"$1"
     [ "$state" = queued ] && [ "$mvp" != - ] || return 0
-    mvp_hold "$mvp"
+    mvp_status "$mvp"
+    [ -n "$MVP_STATUS" ] || return 0
+    HOLD="$(plan_jq -r --argjson n "$number" 'task_holds($n) | join(",")' <<<"$MVP_STATUS")" \
+        || die "Could not read the limits of #$mvp (jq failed)."
+    [ -n "$HOLD" ] || return 0
+    HOLD_TEXT="$(plan_jq -r --argjson n "$number" 'hold_text(task_holds($n); $n)' <<<"$MVP_STATUS")" \
+        || die "Could not read the limits of #$mvp (jq failed)."
 }
 
 # autopilot limits <E>: the limits of MVP #E and its counts now (mvp_status full), read only.
@@ -2964,9 +3071,10 @@ cmd_autopilot() {
         worktree) cmd_autopilot_worktree "${@:2}" ;;
         stand) cmd_autopilot_stand "${@:2}" ;;
         acceptance) cmd_autopilot_acceptance "${@:2}" ;;
+        first) cmd_autopilot_first "${@:2}" ;;
         accept) cmd_autopilot_accept "${@:2}" ;;
         resume) cmd_autopilot_resume "${@:2}" ;;
-        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package> <body-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | summary <mvp-issue> | block <issue> <reason-file|-> | automation [--check]; the acceptance: autopilot worktree <mvp-issue> [--remove] | stand check <app-file> [--wait <seconds>] | stand save <app-file> | acceptance <mvp-issue> [fixes|ready|stop <text-file|->] | accept <mvp-issue> | resume <mvp-issue>" ;;
+        *) die "usage: agent-queue autopilot task <issue> | decide <issue> <question|package> <body-file|-> | defer <issue> [minutes] | limits <mvp-issue>; the driver: autopilot has-work | state [<mvp-issue>] | lease acquire|release <owner> <mvp-issue> | step start|end <owner> <mvp-issue> <step> [text-file|-] | summary <mvp-issue> | block <issue> <reason-file|-> | automation [--check]; the first scenario: autopilot first <mvp-issue> [stand [--wait <seconds>] [--minutes <minutes>] | stop [--wait <seconds>] | shown <text-file|-> (--shot <image> <caption>)... | --no-shots <reason>]; the acceptance: autopilot worktree <mvp-issue> [--remove] | stand check <app-file> [--wait <seconds>] | stand save <app-file> | acceptance <mvp-issue> [fixes|ready|stop <text-file|->] | accept <mvp-issue> | resume <mvp-issue>" ;;
     esac
 }
 
@@ -3753,8 +3861,15 @@ merge_cleanup() {
 # The config and the GitHub user are read (under the startup trap): from here on each command's own trap.
 case "$command" in
     setup-labels | enqueue | enqueue-plan | list | has-work | claim | owner | confirm | starter | block | release | self-check | merge | finish) init_github ;;
-    # The lease, the automation's command and its check, the worktree of the acceptance and the stand check need no GitHub.
-    autopilot) case "$subcommand" in lease | automation | worktree | stand) ;; *) init_github ;; esac ;;
+    # The lease, the automation's command and its check, the worktree of the acceptance, the stand check and the stand
+    # of the show of the first scenario need no GitHub.
+    autopilot)
+        case "$subcommand" in
+            lease | automation | worktree | stand) ;;
+            first) case "${4:-}" in stand | stop) ;; *) init_github ;; esac ;;
+            *) init_github ;;
+        esac
+        ;;
 esac
 case "$command" in
     has-work) trap has_work_failed EXIT ;;

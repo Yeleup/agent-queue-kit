@@ -779,6 +779,91 @@ CODE=0
 PATH="$T/jqfail:$PATH" bash "$AQ" has-work >/dev/null 2>&1 || CODE=$?
 same 2 "$CODE" "jq fails counting the tasks of the MVP: has-work exits 2"
 
+echo "# the first scenario: its tasks go first, the others wait for the owner's answer to its show"
+# first_world: limits_world with the checklist of #41 — #60 auth and #61 catalog, the first scenario that #61 ends, #62
+# orders and #63 payment outside it — and its block «Первый сценарий»; #64 is a task of #41 outside its checklist.
+first_world() {
+    limits_world
+    jq 'map(if .number == 41 then .body |= (sub("- \\[ \\] #42 Задача 42 <!-- agent-queue:item key=auth -->";
+            "- [ ] #60 Вход <!-- agent-queue:item key=auth -->\n- [ ] #61 Каталог <!-- agent-queue:item key=catalog -->\n### Этап 2\n- [ ] #62 Заказы <!-- agent-queue:item key=orders -->\n- [ ] #63 Оплата <!-- agent-queue:item key=payment -->")
+        | sub("## Пределы автопилота"; "## Первый сценарий\n\n<!-- agent-queue:first-scenario end=catalog keys=auth,catalog -->\nЗадачи первого сценария: `auth`, `catalog`.\n\n## Пределы автопилота"))
+        else . end)' "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+    only_open 60 61 62 63 64
+}
+SHOWN='🤖 Первый сценарий готов — посмотрите (шаг «первый сценарий»): задача #61 влита.'
+ANSWER='🤖 Первый сценарий: ответ владельца получен (`agent-queue autopilot resume`): задачи вне первого сценария идут в работу.'
+first_world
+run_aq list
+check "list: the tasks outside the first scenario held:first_scenario, its own tasks not (exit $CODE)" \
+    eval 'contains "$OUT" $'"'"'#62\tagent\theld:first_scenario\t'"'"' && contains "$OUT" $'"'"'#63\tagent\theld:first_scenario\t'"'"' && contains "$OUT" $'"'"'#64\tagent\theld:first_scenario\t'"'"' && ! grep -q $'"'"'^#6[01]\t.*held:'"'"' <<<"$OUT"'
+has_work 0 "the tasks of the first scenario are work"
+run_aq claim orca:term_a
+same "0 60" "$CODE $(jq -r .number <<<"$OUT")" "claim takes #60 of the first scenario"
+run_aq claim orca:term_b
+same "0 61" "$CODE $(jq -r .number <<<"$OUT")" "… then #61, its end"
+: >"$FAKE/calls"
+run_aq claim orca:term_c
+check "a third claim, in_progress 3 not reached: nothing taken, the first scenario named, nothing written (exit $CODE)" \
+    eval '[ "$CODE" = 3 ] && [ -z "$(writes)" ] && contains "$ERR" "Issue #62 is not taken: MVP #41" && contains "$ERR" "first scenario"'
+run_aq claim orca:term_c 62
+check "claim 62: exit 1, nothing written (exit $CODE)" eval '[ "$CODE" = 1 ] && contains "$ERR" "Issue #62 is not claimable" && [ -z "$(writes)" ]'
+has_work 1 "only tasks outside the first scenario queued: no work"
+check "has-work says why (held:first_scenario)" contains "$(cat "$T/hw.err")" "held:first_scenario"
+run_aq autopilot limits 41
+same '{"end":"catalog","keys":["auth","catalog"],"numbers":[60,61],"end_number":61,"problem":null,"shown":false,"answered":false,"holds":true} []' \
+    "$(jq -c '.first_scenario, .held' <<<"$OUT" | paste -sd ' ')" "autopilot limits: the first scenario holds (held — the limits — holds nothing)"
+echo "# the end task merged while a claim runs: the hold stays until the owner's answer, never until the merge"
+set_field 61 '.state = "CLOSED" | .closedAt = "2026-01-05T10:00:00Z"'
+set_labels 61 agent
+run_aq claim orca:term_c
+check "#61 closed, no show yet: nothing taken (exit $CODE)" eval '[ "$CODE" = 3 ] && [ -z "$(writes)" ]'
+add_comment 41 owner "$SHOWN"
+run_aq claim orca:term_c 63
+check "the show posted, no answer: claim 63 refused, the answer named (exit $CODE)" \
+    eval '[ "$CODE" = 1 ] && [ -z "$(writes)" ]'
+run_aq list
+check "list: still held:first_scenario" contains "$OUT" $'#63\tagent\theld:first_scenario\t'
+has_work 1 "… and no work"
+check "… has-work names the answer: agent-queue autopilot resume 41" contains "$(cat "$T/hw.err")" "agent-queue autopilot resume 41"
+add_comment 41 stranger "$ANSWER"
+add_comment 41 owner "Текст. $ANSWER"
+has_work 1 "a stranger's answer and an answer not at the start do not count: no work"
+add_comment 41 owner "$ANSWER"
+has_work 0 "the owner's answer: the tasks outside the first scenario are work"
+run_aq claim orca:term_c
+same "0 62" "$CODE $(jq -r .number <<<"$OUT")" "claim takes #62 after the answer"
+run_aq autopilot limits 41
+same 'false []' "$(jq -c '.first_scenario.holds, .held' <<<"$OUT" | paste -sd ' ')" "autopilot limits: nothing held any more"
+echo "# a stale task outside the first scenario is taken over; without agent:autopilot nothing is held; a broken block holds all"
+first_world
+set_labels 62 agent,agent:in-progress
+run_aq claim orca:term_d 62
+same "0 62 true" "$CODE $(jq -r '"\(.number) \(.stale)"' <<<"$OUT")" "a stale #62 (no word for 3 hours) is taken over: a takeover is no new take"
+first_world
+set_labels 41 agent:mvp
+run_aq claim orca:term_d 63
+same "0 63" "$CODE $(jq -r .number <<<"$OUT")" "without agent:autopilot: #63 claimed as before"
+first_world
+set_field 41 '.body |= sub("Задачи первого сценария"; "<!-- agent-queue:first-scenario end=auth keys=auth -->\nЗадачи первого сценария")'
+run_aq claim orca:term_d 60
+check "the marker twice: even #60 of the first scenario is held (exit $CODE)" eval '[ "$CODE" = 1 ] && [ -z "$(writes)" ]'
+run_aq autopilot limits 41
+check "autopilot limits names the problem" eval '[ "$(jq -r .first_scenario.holds <<<"$OUT")" = true ] && contains "$(jq -r .first_scenario.problem <<<"$OUT")" "2 times"'
+run_aq list
+check "list: #60 held:first_scenario too" contains "$OUT" $'#60\tagent\theld:first_scenario\t'
+first_world
+set_field 41 '.body |= sub("end=catalog keys=auth,catalog"; "end=catalog keys=auth")'
+run_aq autopilot limits 41
+check "an end key not among the keys: a problem, all held" \
+    eval '[ "$(jq -r .first_scenario.holds <<<"$OUT")" = true ] && contains "$(jq -r .first_scenario.problem <<<"$OUT")" "end=catalog"'
+printf '^api repos/acme/shop/issues/41/comments' >"$FAKE/fail"
+first_world
+printf '^api repos/acme/shop/issues/41/comments' >"$FAKE/fail"
+has_work 2 "the comments of #41 not read: has-work exits 2, never «held» or «not held»"
+run_aq claim orca:term_a 62
+check "… claim 62: exit 1, nothing written" eval '[ "$CODE" = 1 ] && [ -z "$(writes)" ]'
+rm -f "$FAKE/fail"
+
 echo "# autopilot limits <E>: the limits and the counts, read only"
 limits_world
 only_open 60 61 62
@@ -791,7 +876,7 @@ set_limits 1 2 1
 : >"$FAKE/calls"
 run_aq autopilot limits 41
 check "exit 0, one JSON object (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && [ "$(jq -s length <<<"$OUT")" = 1 ]'
-same '{"mvp":41,"autopilot":true,"reason":null,"blocked":false,"limits":{"in_progress":1,"per_day":2,"total":1},"problem":null,"counts":{"in_progress":1,"per_day":2,"total":1},"tasks_in_progress":[60],"tasks_taken":[60,62],"last_closed":"2026-01-05T10:00:00Z","last_merged":null,"reached":["in_progress","per_day","total"],"held":["in_progress","per_day"]}' \
+same '{"mvp":41,"autopilot":true,"reason":null,"blocked":false,"limits":{"in_progress":1,"per_day":2,"total":1},"problem":null,"counts":{"in_progress":1,"per_day":2,"total":1},"tasks_in_progress":[60],"tasks_taken":[60,62],"last_closed":"2026-01-05T10:00:00Z","last_merged":null,"reached":["in_progress","per_day","total"],"held":["in_progress","per_day"],"first_scenario":null}' \
     "$(jq -c 'del(.title, .state, .created_at)' <<<"$OUT")" \
     "the limits of #41, its counts (the checklist has one item), the tasks behind them, its last close — closed without a merge: no last merge; total never holds a claim"
 same "MVP: Задача 41|open|2026-01-01T00:00:01Z" "$(jq -r '"\(.title)|\(.state)|\(.created_at)"' <<<"$OUT" | sed 's/^Задача 41/MVP: Задача 41/')" \
