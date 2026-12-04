@@ -483,6 +483,40 @@ plan box-criterion '.tasks[2].acceptance = ["[x] Тест: каталог пок
 refused "a criterion that self-check would read otherwise (a checkbox mark)" "self-check would not read its «Критерии приёмки» as the acceptance of the plan" "$T/plans/box-criterion.json"
 same 3 "$(count_issues)" "nothing was created by any refused plan"
 
+echo "# the first scenario: the marks of the plan, the block «Первый сценарий» of the MVP issue, the refusals"
+world
+# catalog and orders: the first scenario, orders its end (it waits for catalog).
+plan first '.tasks |= map(if .key == "catalog" then .first_scenario = true elif .key == "orders" then .first_scenario = "end" else . end)'
+plan first-two-ends '.tasks |= map(if .key == "catalog" or .key == "orders" then .first_scenario = "end" else . end)'
+refused "two tasks marked end" "first_scenario: 2 tasks are marked \"end\" («catalog», «orders»)" "$T/plans/first-two-ends.json"
+plan first-no-end '.tasks |= map(if .key == "catalog" or .key == "orders" then .first_scenario = true else . end)'
+refused "no task marked end" "first_scenario: no task is marked \"end\"" "$T/plans/first-no-end.json"
+plan first-outside '.tasks |= map(if .key == "auth" then .first_scenario = true elif .key == "orders-list" then .first_scenario = "end" else . end)'
+refused "the first scenario waits for a task outside it" "task «orders-list» of the first scenario depends on «orders», which is not in it" "$T/plans/first-outside.json"
+plan first-apart '.tasks |= map(if .key == "auth" then .first_scenario = true elif .key == "catalog" then .first_scenario = "end" else . end)'
+refused "a task of the first scenario the end does not wait for" "task «auth» of the first scenario is no dependency of «catalog»" "$T/plans/first-apart.json"
+plan first-all '.tasks |= map(.first_scenario = (if .key == "orders-list" then "end" else true end))'
+refused "every task in the first scenario" "every task of the plan is in the first scenario" "$T/plans/first-all.json"
+plan first-value '.tasks[2].first_scenario = "yes"'
+refused "a value other than true or \"end\"" "tasks[2] «catalog»: first_scenario: true (a task of the first scenario) or \"end\"" "$T/plans/first-value.json"
+same 3 "$(count_issues)" "nothing was created by any refused plan"
+run_aq enqueue-plan --autopilot "$T/plans/first.json"
+check "a plan with the first scenario: exit 0 (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
+FIRST="$(body_of 41 | sed -n '/^## Первый сценарий$/,/^## Пределы автопилота$/p')"
+check "the MVP issue has the block «Первый сценарий» between the checklist and the limits" \
+    eval 'body_of 41 | grep -n "^<!-- /agent-queue:checklist -->$\|^## Первый сценарий$\|^## Пределы автопилота$" | cut -d: -f2- | paste -sd "|" | grep -qxF "<!-- /agent-queue:checklist -->|## Первый сценарий|## Пределы автопилота"'
+check "… its marker: the end and the keys in plan order" grep -qxF '<!-- agent-queue:first-scenario end=orders keys=catalog,orders -->' <<<"$FIRST"
+for want in "Задачи первого сценария: \`catalog\`, \`orders\`." "Когда влита задача \`orders\`" "«🤖 Первый сценарий готов»" "\`agent:blocked\`" \
+    "Задачи вне первого сценария до ответа владельца в работу не берутся" "\`agent-queue autopilot resume\`"; do
+    check "… it says «$want»" contains "$FIRST" "$want"
+done
+check "the tasks carry no mark of the first scenario" eval '! jq -r ".[] | select(.number > 41) | .body" "$FAKE/issues.json" | grep -q "first-scenario\|first_scenario"'
+plan first-more '{tasks: [{key: "bouquet-note", title: "Подпись к букету", what: "Поле подписи.", acceptance: ["Тест: подпись"], stage: 2, first_scenario: true}]}'
+refused "--mvp with a mark of the first scenario" "the first scenario is marked only in the plan of a new MVP" --mvp 41 "$T/plans/first-more.json"
+world
+run_aq enqueue-plan --autopilot "$PLAN"
+check "a plan without the marks: no block «Первый сценарий» (exit $CODE)" eval '[ "$CODE" = 0 ] && ! body_of 41 | grep -q "Первый сценарий\|first-scenario"'
+
 echo "# a task of a plan, from enqueue-plan to the agent's self-check: its criteria are its points (#54, review round 1)"
 plan code-criterion '.tasks[2].acceptance = ["Тест: `catalog:list --json` печатает `<details>` и `<!-- x -->` как текст", "Тест: каталог показывает букеты"]'
 world

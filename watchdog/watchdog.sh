@@ -27,8 +27,9 @@
 #                      counted from #E's creation when none was
 #   autopilot-limit-<E>    #E is open and not blocked and its limit per_day or total is reached
 #   autopilot-done-<E>     #E is closed or has agent:blocked while it still has agent:autopilot (the owner's acceptance,
-#                      `agent-queue autopilot accept`, removes the label before it closes #E, so it is silent; a ready
-#                      MVP — blocked for the owner's acceptance — notifies, and the text names accept)
+#                      `agent-queue autopilot accept`, removes the label before it closes #E, so it is silent; the show
+#                      of the first scenario and a ready MVP — #E blocked for the owner's answer or acceptance — notify,
+#                      and the text names both: the answer by `agent-queue autopilot resume` and accept)
 #   autopilot-driver-<E>   #E is open (blocked or not) and the driver's automation «<project>: автопилот» is missing or
 #                      disabled in `orca automations list` (read as `agent-queue doctor` reads it: the first automation
 #                      of that name, enabled only when Orca says so): nobody runs the driver — no summary, no
@@ -477,7 +478,7 @@ evaluate_autopilot() {
         if [ "$state" != OPEN ] || [ "$blocked" = yes ]; then
             if [ "$state" != OPEN ]; then what="закрыта"; else what="заблокирована (agent:blocked)"; fi
             signal "autopilot-done-$number" yes "MVP #$number: автопилот остановлен" \
-                "Задача «MVP» #$number «$title» $what, а метка agent:autopilot на ней стоит: задачи MVP больше не идут под автопилотом. Посмотрите последние комментарии #$number: «🤖 MVP готов к вашей приёмке» — посмотрите стенд и примите MVP (agent-queue autopilot accept $number) или напишите замечания; продолжить — открыть задачу и снять agent:blocked, закончить — снять agent:autopilot."
+                "Задача «MVP» #$number «$title» $what, а метка agent:autopilot на ней стоит: задачи MVP больше не идут под автопилотом. Посмотрите последние комментарии #$number: «🤖 Первый сценарий готов» — посмотрите стенд и скриншоты и ответьте в сессии Claude проекта («ок» — agent-queue autopilot resume $number; правки — задачами этого MVP); «🤖 MVP готов к вашей приёмке» — посмотрите стенд и примите MVP (agent-queue autopilot accept $number) или напишите замечания; продолжить — открыть задачу и снять agent:blocked, закончить — снять agent:autopilot."
             signal "autopilot-stalled-$number" no
             signal "autopilot-limit-$number" no
             continue

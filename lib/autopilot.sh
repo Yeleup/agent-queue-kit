@@ -13,16 +13,17 @@
 #                                     (scheduler precheck of the driver's automation); one read of GitHub when there is
 #                                     no such issue
 #   autopilot state [<mvp-issue>]     what the driver needs of the MVP issue #E, JSON {mvp, title, autopilot, reason,
-#                                     blocked, lease, unfinished, summary, tasks, acceptance, work}; without an
-#                                     issue a JSON array of the states of every open MVP issue of the owner with
-#                                     agent:mvp and agent:autopilot; changes nothing
+#                                     blocked, lease, unfinished, summary, tasks, first_scenario, acceptance, work};
+#                                     without an issue a JSON array of the states of every open MVP issue of the
+#                                     owner with agent:mvp and agent:autopilot; changes nothing
 #   autopilot lease acquire|release <owner> <mvp-issue>
 #                                     take, or renew, the lease of #E for the driver <owner> (a file in the git common
 #                                     dir, like the merge lock); exit 2 at once, without waiting, when another owner
 #                                     holds a lease renewed within DRIVER_LEASE_MINUTES; release it
 #   autopilot step start|end <owner> <mvp-issue> <step> [text-file|-]
 #                                     renew the lease and post the mark «🤖 Драйвер: начат|закончен шаг «<step>»
-#                                     (<owner>).» in #E, once (<step>: «сводка» or «приёмка <n>»); JSON
+#                                     (<owner>).» in #E, once (<step>: «сводка», «первый сценарий» or «приёмка
+#                                     <n>»); JSON
 #                                     {mvp, step, mark, posted}; exit 2 when another driver holds the lease, 4 (nothing
 #                                     posted) when start finds #E not under the autopilot or blocked, or end finds no
 #                                     started step
@@ -91,10 +92,35 @@
 #                                     accept: already, nothing changed; exit 4 when it may not be accepted (nothing
 #                                     changed), or when a task of #E was added or opened before the comment or the
 #                                     close (STOPPED: what was done stays, #E stays open)
-#   autopilot resume <mvp-issue>      the autopilot goes on after the owner's remarks were enqueued: agent:blocked
-#                                     removed from #E; JSON {mvp, unblocked}; exit 4 when #E is not under the
-#                                     autopilot, or its last acceptance outcome (ready or stop) names the current
-#                                     number of tasks — no task was added since
+#   autopilot first <mvp-issue>       the show of the first scenario of #E (docs/autopilot.md, «Показ первого
+#                                     сценария»): where it stands, JSON {mvp, title, autopilot, reason, blocked,
+#                                     first_scenario, step, started, ended, app, worktree, dir} — first_scenario (null
+#                                     without the block «Первый сценарий») with merged: the task that ends it closed by
+#                                     a merged pull request of agent/issue-<N> (null while it is open); changes nothing
+#   autopilot first <mvp-issue> stand [--wait <seconds>] [--minutes <minutes>]
+#   autopilot first <mvp-issue> stop [--wait <seconds>]
+#                                     the stand of the show in the driver's worktree, held in the background while the
+#                                     driver takes its screenshots in the tab of Orca it opens, and its end
+#                                     (lib/autopilot-first.sh)
+#   autopilot first <mvp-issue> shown <text-file|-> (--shot <image> <caption>)... | --no-shots <reason>
+#                                     the screenshots (1–2 images of <dir>/shots, the stand's) published as one Orca
+#                                     page, then «🤖 Первый сценарий готов — посмотрите …» with the driver's text, the
+#                                     link (or why there is none: the reason of --no-shots, or of the publish that
+#                                     failed) and the stand of autopilot.app posted once in #E, then agent:blocked;
+#                                     JSON {mvp, step, comment, shots, reason, blocked}. A show posted already (a
+#                                     driver that crashed before the label, or the owner removed it without an
+#                                     answer): no text read, nothing published or posted, agent:blocked set. Needs the
+#                                     step «первый сценарий» started and not ended, #E under the autopilot without
+#                                     agent:blocked (read again right before the comment and the label), its block
+#                                     readable, the task that ends the first scenario merged and no answer of the
+#                                     owner: exit 4 otherwise (nothing changed)
+#   autopilot resume <mvp-issue>      the autopilot goes on: after the show of the first scenario — the owner's answer
+#                                     «🤖 Первый сценарий: ответ владельца получен …» posted once (the tasks outside
+#                                     it are held until then), then agent:blocked removed; otherwise after the owner's
+#                                     remarks were enqueued: agent:blocked removed from #E; JSON {mvp, unblocked,
+#                                     first_scenario_answer: posted|present|null}; exit 4 when #E is not under the
+#                                     autopilot, or — no show to answer — its last acceptance outcome (ready or stop)
+#                                     names the current number of tasks: no task was added since
 #
 # Every command changes GitHub only under the conditions it names; a failure of gh, git or jq is an error (exit 1; 2 for
 # has-work), never «no work», «not due», «free» or «refused»: the output of every gh, git or jq call is taken in an
@@ -135,10 +161,11 @@ def step_marks($owner):
     [.[] | select(.user == $owner) | . as $c | ((.body // "") | split("\n")[0] | sub("\r$"; ""))
         | capture("^🤖 Драйвер: (?<kind>начат|закончен) шаг «(?<step>[^»]+)» \\((?<by>[^()\\s]+)\\)")
         | {kind: (if .kind == "начат" then "start" else "end" end), step, by, at: $c.created_at, i: $c.i}];
-# The steps this driver runs, by the name in their marks: the summary and the acceptance of <n> tasks. A mark of any
-# other step is no step of this driver: never unfinished, never work.
+# The steps this driver runs, by the name in their marks: the summary, the show of the first scenario and the
+# acceptance of <n> tasks. A mark of any other step is no step of this driver: never unfinished, never work.
 def step_kind:
-    if . == "сводка" then "summary" elif test("^приёмка [0-9]+$") then "acceptance" else null end;
+    if . == "сводка" then "summary" elif . == "первый сценарий" then "first_scenario"
+    elif test("^приёмка [0-9]+$") then "acceptance" else null end;
 def unfinished_steps:
     group_by(.step) | map(max_by(.i)) | map(select(.kind == "start")) | sort_by(.i)
     | map({step, by, at, kind: (.step | step_kind)} | select(.kind != null));
@@ -163,6 +190,23 @@ def driver_mvp_problem($n; $owner; $labels):
     mvp_reason($n; $owner; $labels)
     // (if ([.labels[]?.name] | index($labels.blocked)) != null
         then "the MVP issue #\($n) has \($labels.blocked): the driver waits for the owner" else null end);
+# Over [MVP issue #$n as `gh api` JSON, its comments, the open issues of the owner]: its first scenario (docs/autopilot.md,
+# «Показ первого сценария») — null without the block «Первый сценарий»; end_number — the task after which it works
+# whole (the checklist item of its key), end_closed — that task is no open issue any more (closed: merged or not, which
+# `autopilot first` reads); due — its show is work of the driver: the block readable, the task closed and no answer of
+# the owner yet (a show posted already, on an #E without agent:blocked, is set blocked again).
+def first_state($owner):
+    .[0] as $m | .[1] as $comments | .[2] as $open
+    | ($m.body | first_scenario_of) as $block
+    | if $block == null then null
+      else (((($m.body // "") | checklist_parse) // {items: []}).items) as $items
+        | ($comments | first_scenario_marks($owner)) as $marks
+        | ([$items[] | select(.key == $block.end and .number != null) | .number] | first) as $end_number
+        | ($end_number != null and ([$open[] | select(.number == $end_number)] == [])) as $end_closed
+        | {end: $block.end, end_number: $end_number, end_closed: $end_closed, problem: $block.problem,
+           shown: $marks.shown, answered: $marks.answered,
+           due: ($block.problem == null and $end_closed and ($marks.answered | not))}
+      end;
 # The last summary of #$n among its comments, null when none.
 def last_summary($owner; $prefix): [.[] | select(.user == $owner and ((.body // "") | startswith($prefix))) | .created_at] | max;
 # Over [MVP issue #$n as `gh api` JSON, its comments, the open issues of the owner (REST_ISSUE_JQ)]; $lease: {owner, age}
@@ -181,16 +225,19 @@ def driver_state($n; $owner; $labels; $now; $lease; $lease_seconds; $summary_sec
     | ($comments | last_summary($owner; $prefix)) as $last
     | ((($last // $m.created_at) | fromdateiso8601) + $summary_seconds) as $next
     | (if $count == null then null else "приёмка \($count)" end) as $acceptance
-    | ($all_closed and ([$marks[] | select(.step == $acceptance)] == [])) as $acceptance_due
+    | ([$m, $comments, $open] | first_state($owner)) as $first
+    | ($all_closed and ([$marks[] | select(.step == $acceptance)] == []) and ($first == null or $first.answered)) as $acceptance_due
     | {mvp: $n, title: $m.title, autopilot: ($reason == null), reason: $reason, blocked: $blocked,
        lease: (if $lease == null then null
                else {owner: $lease.owner, minutes: ($lease.age / 60 | floor), fresh: ($lease.age < $lease_seconds)} end),
        unfinished: $unfinished,
        summary: {due: ($now >= $next), last: $last, next: ($next | todate)},
        tasks: {count: $count, open: ($tasks | length), not_queued: $not_queued, all_closed: $all_closed},
+       first_scenario: $first,
        acceptance: {due: $acceptance_due, step: $acceptance},
        work: (if $reason != null or $blocked then []
               else [(if $unfinished != [] then "unfinished" else empty end), (if $now >= $next then "summary" else empty end),
+                    (if $first != null and $first.due then "first_scenario" else empty end),
                     (if $acceptance_due then "acceptance" else empty end)] end)};
 # Over [MVP issue #$n as `gh api` JSON, its comments, the open issues of the owner (REST_ISSUE_JQ)]: where its
 # acceptance stands. The step is «приёмка <n>», <n> the tasks of #E now (its checklist items); started/ended — its
@@ -542,8 +589,8 @@ cmd_autopilot_step() {
     esac
     driver_owner_ok "$owner"
     require_issue_number "$mvp"
-    [[ "$step" =~ ^(сводка|приёмка\ [0-9]+)$ ]] \
-        || die "step: «сводка» or «приёмка <n>» expected, got '$step'."
+    [[ "$step" =~ ^(сводка|первый\ сценарий|приёмка\ [0-9]+)$ ]] \
+        || die "step: «сводка», «первый сценарий» or «приёмка <n>» expected, got '$step'."
     [ -z "$source" ] || ap_text text "$source"
     # The lease first: a driver that lost it posts nothing.
     driver_lease "$owner" "$mvp"
@@ -1192,9 +1239,246 @@ cmd_autopilot_accept() {
         '{mvp: $mvp, step: $step, accepted: true, already: false, labels_removed: $removed, comment: $comment, closed: true}'
 }
 
+# --- the show of the first scenario (docs/autopilot.md, «Показ первого сценария») ---------------------------------
+
+FIRST_STEP="первый сценарий"
+# The first words of the show and of the owner's answer (the same as first_shown_prefix and first_answer_prefix of
+# LIMITS_JQ in lib/queue.sh, which the queue reads them by).
+FIRST_SHOWN_PREFIX='🤖 Первый сценарий готов — посмотрите'
+FIRST_ANSWER_PREFIX='🤖 Первый сценарий: ответ владельца получен'
+# The page of the screenshots: its images inside it (Orca publishes that one file), at most this many bytes.
+FIRST_PAGE_MAX=$((3 * 1024 * 1024))
+
+# first_dir <E>: the files of the stand of the show of #E (lib/autopilot-first.sh): ready.json, result.json, shots/, the
+# page of the screenshots page/index.html.
+first_dir() { printf '%s/autopilot/first-%s\n' "$CACHE_DIR" "$1"; }
+
+# first_state_of <E> <issue JSON>: the answer of `autopilot first <E>`. driver_open_load first, in the shell of the
+# command. merged is read (gh pr list of agent/issue-<N>, as finish reads it) only once the task that ends the first
+# scenario is closed.
+first_state_of() {
+    local number="$1" json="$2" comments labels state end prs merged=null app
+    comments="$(driver_comments "$number")"
+    labels="$(limit_labels)"
+    state="$(printf '%s\n' "$json" "$comments" "$DRIVER_OPEN" \
+        | driver_jq -c -s --argjson n "$number" --arg owner "$OWNER" --argjson labels "$labels" --arg step "$FIRST_STEP" '
+            (.[1] | numbered | step_marks($owner) | map(select(.step == $step)) | max_by(.i) | .kind // null) as $mark
+            | (.[0] | mvp_reason($n; $owner; $labels)) as $reason
+            | {mvp: $n, title: .[0].title, autopilot: ($reason == null), reason: $reason,
+               blocked: (([.[0].labels[]?.name] | index($labels.blocked)) != null),
+               first_scenario: first_state($owner), step: $step, started: ($mark == "start"), ended: ($mark == "end")}')"
+    end="$(jq -r 'if .first_scenario != null and .first_scenario.end_closed then .first_scenario.end_number else "" end' <<<"$state")"
+    if [ -n "$end" ]; then
+        prs="$(gh pr list -R "$REPO" --head "$(branch_for "$end")" --state merged --limit 20 --json number,state)" \
+            || die "Could not read the pull requests of #$end (gh pr list failed)."
+        merged="$(jq -r 'any(.[]; .state == "MERGED")' <<<"$prs")" || die "Could not read the pull requests of #$end (jq failed)."
+    fi
+    app="$(jq -c '.autopilot.app' <<<"$AQ_RESOLVED")"
+    jq -c --argjson merged "$merged" --argjson app "$app" --arg worktree "$(accept_worktree "$number")" --arg dir "$(first_dir "$number")" \
+        'if .first_scenario != null then .first_scenario.merged = $merged else . end | . + {app: $app, worktree: $worktree, dir: $dir}' <<<"$state"
+}
+
+# first_publish <E> <title> <images and captions…>: the screenshots as one self-contained page (the images as data: URIs,
+# <dir>/page/index.html) published by the Orca CLI — `artifacts update` of that path, `artifacts share` when Orca has
+# not shared it yet — into LINK; when it cannot be (the page too large, no Orca CLI, Orca refusing or not answering),
+# LINK is empty and SHOTS_REASON says why, in Russian, for the comment. The images are checked before: SHOTS_REASON
+# never names a file of the machine.
+LINK=""
+SHOTS_REASON=""
+first_publish() {
+    local mvp="$1" title="$2" dir page out err status cli images='[]' file caption kind size
+    shift 2
+    LINK="" SHOTS_REASON=""
+    dir="$(first_dir "$mvp")/page"
+    page="$dir/index.html"
+    mkdir -p "$dir" || die "Could not create $dir."
+    while [ "$#" -gt 0 ]; do
+        file="$1" caption="$2"
+        shift 2
+        kind="$(head -c 4 -- "$file" | od -An -tx1 | tr -d ' \n')" || die "Could not read $file."
+        case "$kind" in
+            89504e47) kind=png ;;
+            ffd8ff*) kind=jpeg ;;
+            *) die "$file is neither a PNG nor a JPEG image." ;;
+        esac
+        images="$(base64 -w0 -- "$file" | jq -c -R -s --argjson images "$images" --arg kind "$kind" --arg caption "$caption" \
+            '$images + [{src: "data:image/\($kind);base64,\(.)", caption: $caption}]')" \
+            || die "Could not read the screenshot $file."
+    done
+    jq -r -n --argjson images "$images" --arg title "$title" --argjson mvp "$mvp" '
+        "<!doctype html>\n<html lang=\"ru\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        + "<title>Первый сценарий — \($title | @html)</title>\n"
+        + "<style>body{margin:0;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7f9;color:#1f2328}"
+        + "main{max-width:1480px;margin:0 auto;padding:24px}h1{font-size:22px;margin:0 0 4px}p{margin:0 0 20px;color:#57606a}"
+        + "figure{margin:0 0 28px;background:#fff;border:1px solid #d0d7de;border-radius:8px;overflow:hidden}"
+        + "img{display:block;width:100%;height:auto}figcaption{padding:10px 14px;font-weight:600}</style>\n</head>\n<body>\n<main>\n"
+        + "<h1>Первый сценарий — \($title | @html)</h1>\n"
+        + "<p>Задача «MVP» #\($mvp). Скриншоты сняты на стенде приёмки: данные на них вымышленные.</p>\n"
+        + ([$images | to_entries[] | "<figure><img src=\"\(.value.src)\" alt=\"\(.value.caption | @html)\"><figcaption>Скриншот \(.key + 1): \(.value.caption | @html)</figcaption></figure>"] | join("\n"))
+        + "\n</main>\n</body>\n</html>"' >"$page" || die "Could not write $page."
+    size="$(wc -c <"$page")" || die "Could not read $page."
+    if [ "$size" -gt "$FIRST_PAGE_MAX" ]; then
+        SHOTS_REASON="страница со скриншотами — $size байт, больше $FIRST_PAGE_MAX: снимки слишком большие (JPEG, одно окно браузера)"
+        return 0
+    fi
+    cli="${ORCA_CLI_COMMAND:-orca-ide}"
+    if ! command -v -- "$cli" >/dev/null 2>&1; then
+        SHOTS_REASON="нет CLI Orca ($cli), страница не опубликована"
+        return 0
+    fi
+    status=0
+    out="$(timeout 120 "$cli" artifacts update "$page" --json 2>&1)" || status=$?
+    if [ "$status" -ne 0 ] && grep -qF 'has not been shared from the active Orca profile' <<<"$out"; then
+        status=0
+        out="$(timeout 120 "$cli" artifacts share "$page" --json 2>&1)" || status=$?
+    fi
+    if [ "$status" -eq 0 ]; then
+        LINK="$(jq -rs 'map(objects | select(.ok == true) | .result.shareUrl // .result.artifact.shareUrl // empty | strings) | first // empty' <<<"$out" 2>/dev/null)" \
+            || LINK=""
+        [[ "$LINK" =~ ^https://[^[:space:]\)]+$ ]] || LINK=""
+    fi
+    if [ -z "$LINK" ]; then
+        err="$(jq -rs 'map(objects | .error | objects | "\(.code // "error"): \(.message // "")") | first // empty' <<<"$out" 2>/dev/null)" \
+            || err=""
+        [ -n "$err" ] || [ "$status" -eq 0 ] || err="$(grep -m 1 -v '^[[:space:]]*$' <<<"$out")" || err=""
+        [ "$status" -ne 124 ] || err="Orca не ответила за 120 с"
+        [ -n "$err" ] || err="код $status, ссылки в ответе нет"
+        # No path of this machine goes to GitHub.
+        err="${err//"$page"/'<страница>'}"
+        err="${err//"$HOME"/'~'}"
+        SHOTS_REASON="Orca не опубликовала страницу со скриншотами ($(head -n 1 <<<"$err" | cut -c1-300))"
+    fi
+}
+
+# first_post <E> <text>: #E read again (driver_require_mvp: under the autopilot, not blocked), then the text as a comment
+# of #E unless the show is there already; COMMENTED := posted|present. In the shell of the command.
+first_post() {
+    local json comments present tmp
+    json="$(issue_rest "$1")"
+    [ -n "$json" ] || die "#$1 is not an issue of $REPO (any more): nothing more was changed."
+    driver_require_mvp "$1" "$json"
+    comments="$(driver_comments "$1")"
+    present="$(jq -r --arg owner "$OWNER" --arg prefix "$FIRST_SHOWN_PREFIX" \
+        'any(.[]; .user == $owner and ((.body // "") | startswith($prefix)))' <<<"$comments")"
+    if [ "$present" = true ]; then
+        COMMENTED=present
+        return 0
+    fi
+    tmp="$(mktemp)"
+    printf '%s\n' "$2" >"$tmp"
+    gh issue comment "$1" -R "$REPO" --body-file "$tmp" >/dev/null
+    rm -f "$tmp"
+    COMMENTED=posted
+}
+
+# first_shown <E> <text-file|-> (--shot <image> <caption>)… | --no-shots <reason>: the show (cmd_autopilot_first).
+first_shown() {
+    local usage="usage: agent-queue autopilot first <mvp-issue> shown <text-file|-> (--shot <image> <caption>)... | --no-shots <reason>"
+    local mvp="$1" source="${2:-}" json state shown text stand body end shots_dir real reason="" link="" title shots_line
+    local -a shots=()
+    [ "$#" -ge 2 ] || die "$usage"
+    shift 2
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --shot)
+                [ "$#" -ge 3 ] && [ -n "$2" ] || die "--shot needs an image and its caption. $usage"
+                [[ "$3" =~ [^[:space:]] ]] && [ "${#3}" -le 120 ] && [[ "$3" != *$'\n'* ]] \
+                    || die "--shot: the caption is one line of at most 120 characters. $usage"
+                shots+=("$2" "$3")
+                shift 3
+                ;;
+            --no-shots)
+                [ "$#" -ge 2 ] && [[ "$2" =~ [^[:space:]] ]] && [ "${#2}" -le 500 ] && [[ "$2" != *$'\n'* ]] \
+                    || die "--no-shots needs the reason, one line of at most 500 characters. $usage"
+                [ -z "$reason" ] || die "--no-shots is given twice. $usage"
+                reason="$2"
+                shift 2
+                ;;
+            *) die "$usage" ;;
+        esac
+    done
+    # None of them: only a show posted already (a resumed driver), checked below.
+    if [ "${#shots[@]}" -gt 4 ] || { [ "${#shots[@]}" -gt 0 ] && [ -n "$reason" ]; }; then
+        die "one or two --shot, or --no-shots with the reason. $usage"
+    fi
+    json="$(issue_rest "$mvp")"
+    [ -n "$json" ] || die "#$mvp is not an issue of $REPO."
+    driver_require_mvp "$mvp" "$json"
+    driver_open_load
+    state="$(first_state_of "$mvp" "$json")"
+    accept_require "$state" "shown" '.first_scenario != null' "#$mvp has no block «Первый сценарий»: its plan marks no first scenario, there is nothing to show."
+    accept_require "$state" "shown" '.first_scenario.problem == null' "the block «Первый сценарий» of #$mvp cannot be read ($(jq -r '.first_scenario.problem' <<<"$state"))."
+    accept_require "$state" "shown" '.started' "no step «$FIRST_STEP» is running in #$mvp (its start without an end): autopilot step start first."
+    end="$(jq -r '.first_scenario.end_number // "?"' <<<"$state")"
+    accept_require "$state" "shown" '.first_scenario.end_closed' "the task #$end that ends the first scenario is not closed: there is nothing to show yet."
+    accept_require "$state" "shown" '.first_scenario.merged == true' "the task #$end that ends the first scenario was closed without a merged pull request of $(branch_for "$end"): the stand would not show it — block #$mvp with that reason: the owner reopens #$end (the queue does it again)."
+    accept_require "$state" "shown" '.first_scenario.answered | not' "the owner has answered the show of #$mvp already: the autopilot goes on."
+    shown="$(jq -r '.first_scenario.shown' <<<"$state")"
+    if [ "$shown" = true ]; then
+        log "The show of the first scenario is in #$mvp already: the text and the screenshots are not read, only $LABEL_BLOCKED is set."
+        COMMENTED=present
+    else
+        accept_require "$state" "shown" '.app != null' "the project's config has no autopilot.app: the owner gets no stand to look at — block #$mvp with that reason (autopilot block)."
+        [ "${#shots[@]}" -gt 0 ] || [ -n "$reason" ] || die "one or two --shot, or --no-shots with the reason: the show of #$mvp is not posted yet. $usage"
+        ap_text text "$source"
+        if [ -z "$reason" ]; then
+            shots_dir="$(realpath -e -- "$(first_dir "$mvp")/shots" 2>/dev/null)" \
+                || die "No screenshots of the stand of the show of #$mvp ($(first_dir "$mvp")/shots): take them with the stand of autopilot first $mvp stand."
+            set -- "${shots[@]}"
+            while [ "$#" -gt 0 ]; do
+                [ -f "$1" ] && [ ! -L "$1" ] || die "$1 is not a regular file."
+                real="$(realpath -e -- "$1")" || die "Cannot resolve $1."
+                [ "${real%/*}" = "$shots_dir" ] \
+                    || die "$1 is not in $shots_dir: only the screenshots of the stand of the show go out (its data is invented), never another image."
+                shift 2
+            done
+            title="$(jq -r '.title' <<<"$state")"
+            first_publish "$mvp" "$title" "${shots[@]}"
+            link="$LINK"
+            reason="$SHOTS_REASON"
+        fi
+        stand="$(accept_stand_text)"
+        if [ -n "$link" ]; then
+            shots_line="**Скриншоты:** $link — страница Orca, снята на стенде с вымышленными данными."
+        else
+            shots_line="**Скриншотов нет:** $reason."
+        fi
+        body="$(printf '%s (шаг «%s»): задача #%s влита, главный сценарий MVP работает целиком.\n\n%s\n\nОстальные задачи MVP ждут вашего ответа: до него очередь их в работу не берёт.\n\n%s\n\n%s\n\n**Ответ** — в сессии Claude этого проекта в Orca: «ок» — сессия запустит `agent-queue autopilot resume %s` (можно и самим), автопилот пойдёт дальше без остановок до приёмки; правки — сессия поставит их задачами этого MVP (`agent-queue enqueue-plan --mvp %s`) и вернёт автопилот (`agent-queue autopilot resume %s`), второй остановки после них нет. Комментарии здесь драйвер не читает.' \
+            "$FIRST_SHOWN_PREFIX" "$FIRST_STEP" "$end" "$text" "$shots_line" "$stand" "$mvp" "$mvp" "$mvp")"
+        first_post "$mvp" "$body"
+    fi
+    accept_block "$mvp" "$FIRST_STEP"
+    log "The first scenario of MVP #$mvp is shown: #$mvp blocked, its tasks outside the first scenario wait for the owner's answer (agent-queue autopilot resume $mvp)."
+    jq -cn --argjson mvp "$mvp" --arg step "$FIRST_STEP" --arg comment "$COMMENTED" --arg link "$link" --arg reason "$reason" \
+        '{mvp: $mvp, step: $step, comment: $comment, shots: (if $link == "" then null else $link end),
+          reason: (if $reason == "" then null else $reason end), blocked: true}'
+}
+
+cmd_autopilot_first() {
+    local usage="usage: agent-queue autopilot first <mvp-issue> [stand [--wait <seconds>] [--minutes <minutes>] | stop [--wait <seconds>] | shown <text-file|-> (--shot <image> <caption>)... | --no-shots <reason>]"
+    local mvp="${1:-}" action="${2:-}" json script="$DRIVER_KIT/lib/autopilot-first.sh"
+    [ "$#" -ge 1 ] || die "$usage"
+    require_issue_number "$mvp"
+    case "$action" in
+        '')
+            [ "$#" -eq 1 ] || die "$usage"
+            json="$(issue_rest "$mvp")"
+            [ -n "$json" ] || die "#$mvp is not an issue of $REPO."
+            driver_open_load
+            first_state_of "$mvp" "$json"
+            ;;
+        stand | stop)
+            [ -f "$script" ] && [ -r "$script" ] || die "$script is missing or unreadable: the kit copy is incomplete."
+            exec "$BASH" "$script" "$action" "$mvp" "${@:3}"
+            ;;
+        shown) first_shown "$mvp" "${@:3}" ;;
+        *) die "$usage" ;;
+    esac
+}
+
 cmd_autopilot_resume() {
     local usage="usage: agent-queue autopilot resume <mvp-issue>"
-    local mvp="${1:-}" json labels reason blocked comments last n
+    local mvp="${1:-}" json labels reason blocked comments last n first answer="" tmp
     [ "$#" -eq 1 ] || die "$usage"
     require_issue_number "$mvp"
     json="$(issue_rest "$mvp")"
@@ -1205,20 +1489,41 @@ cmd_autopilot_resume() {
         log "REFUSED: $reason: there is no autopilot to resume. Nothing was changed."
         answer 4
     fi
+    comments="$(driver_comments "$mvp")"
+    # The show of the first scenario waiting for the owner: this resume is the answer, posted once before the label goes.
+    first="$(printf '%s\n' "$json" "$comments" | driver_jq -r -s --arg owner "$OWNER" '(.[0].body | first_scenario_of) as $b
+        | if $b == null then "none" else (.[1] | first_scenario_marks($owner)) as $m
+            | if $m.answered then "answered" elif $m.shown then "shown" else "none" end end')"
+    if [ "$first" = shown ]; then
+        tmp="$(mktemp)"
+        printf '%s (`agent-queue autopilot resume`): задачи вне первого сценария идут в работу, автопилот идёт дальше без остановок до приёмки.\n' \
+            "$FIRST_ANSWER_PREFIX" >"$tmp"
+        gh issue comment "$mvp" -R "$REPO" --body-file "$tmp" >/dev/null
+        rm -f "$tmp"
+        answer=posted
+        log "#$mvp: the owner's answer to the show of the first scenario is recorded — its tasks outside it go into the queue."
+    elif [ "$first" = answered ]; then
+        answer=present
+    fi
     blocked="$(jq -r --arg b "$LABEL_BLOCKED" '[.labels[]?.name] | index($b) != null' <<<"$json")"
     if [ "$blocked" != true ]; then
-        log "#$mvp has no $LABEL_BLOCKED: the autopilot runs already, nothing is changed."
-        jq -cn --argjson mvp "$mvp" '{mvp: $mvp, unblocked: false}'
+        log "#$mvp has no $LABEL_BLOCKED: the autopilot runs already, nothing more is changed."
+        jq -cn --argjson mvp "$mvp" --arg answer "$answer" '{mvp: $mvp, unblocked: false, first_scenario_answer: (if $answer == "" then null else $answer end)}'
         return 0
     fi
-    comments="$(driver_comments "$mvp")"
-    last="$(driver_jq -r --arg owner "$OWNER" 'numbered | acceptance_marks($owner) | map(select(.kind == "ready" or .kind == "stopped")) | last | .n // empty' <<<"$comments")"
-    n="$(jq -r '.body // ""' <<<"$json" | driver_jq -R -s -r '(checklist_parse // {items: []}).items | map(.key) | unique | length')"
-    if [ -n "$last" ] && [ "$last" = "$n" ]; then
-        log "REFUSED: the last outcome of the acceptance of #$mvp is of its current $n tasks: no task was added since. Enqueue the owner's remarks first (agent-queue enqueue-plan --mvp $mvp <plan>), then resume. Nothing was changed."
-        answer 4
+    if [ "$answer" != posted ]; then
+        last="$(driver_jq -r --arg owner "$OWNER" 'numbered | acceptance_marks($owner) | map(select(.kind == "ready" or .kind == "stopped")) | last | .n // empty' <<<"$comments")"
+        n="$(jq -r '.body // ""' <<<"$json" | driver_jq -R -s -r '(checklist_parse // {items: []}).items | map(.key) | unique | length')"
+        if [ -n "$last" ] && [ "$last" = "$n" ]; then
+            log "REFUSED: the last outcome of the acceptance of #$mvp is of its current $n tasks: no task was added since. Enqueue the owner's remarks first (agent-queue enqueue-plan --mvp $mvp <plan>), then resume. Nothing was changed."
+            answer 4
+        fi
     fi
     gh issue edit "$mvp" -R "$REPO" --remove-label "$LABEL_BLOCKED" >/dev/null
-    log "#$mvp: $LABEL_BLOCKED removed — the autopilot goes on; the driver runs the acceptance again once the new tasks are closed."
-    jq -cn --argjson mvp "$mvp" '{mvp: $mvp, unblocked: true}'
+    if [ "$answer" = posted ]; then
+        log "#$mvp: $LABEL_BLOCKED removed — the autopilot goes on without another stop until the acceptance."
+    else
+        log "#$mvp: $LABEL_BLOCKED removed — the autopilot goes on; the driver runs the acceptance again once the new tasks are closed."
+    fi
+    jq -cn --argjson mvp "$mvp" --arg answer "$answer" '{mvp: $mvp, unblocked: true, first_scenario_answer: (if $answer == "" then null else $answer end)}'
 }

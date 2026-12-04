@@ -259,6 +259,7 @@ agent-queue — очередь агентов проекта (README.md кита
               autopilot defer <issue> [minutes]                (агент задачи под автопилотом)
               autopilot limits <E> | autopilot has-work | autopilot state [<E>] | autopilot automation [--check]
               autopilot lease|step|summary|block …             (драйвер автопилота)
+              autopilot first <E> [stand|stop|shown …]         (показ первого сценария MVP владельцу)
               autopilot worktree|acceptance … | autopilot accept <E> | autopilot resume <E>   (приёмка MVP)
               autopilot stand check|save <app-file> …          (стенд приёмки до записи в конфиг, навык старта)
   agent-queue install | init | update-automations | doctor [--all]

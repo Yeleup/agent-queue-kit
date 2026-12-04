@@ -41,6 +41,8 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" FAKE="$T/fake" AGENT_QUEUE_CACHE_DIR="$T/cache"
 mkdir -p "$HOME" "$T/bin" "$FAKE"
+# The Orca CLI of the checks is the fake below, never the Orca of the terminal the checks run in.
+export ORCA_CLI_COMMAND="$T/bin/orca-fake"
 
 # --- the fake gh -----------------------------------------------------------------------------------------------------
 cat >"$T/bin/gh" <<'EOF'
@@ -167,7 +169,7 @@ case "$sub" in
         ;;
     "pr list")
         jq -c --arg head "$head" --arg state "$state" \
-            '[.[] | select(.pr and (.head // "") == $head and ($state == "all" or (.state | ascii_downcase) == $state)) | {number}]' \
+            '[.[] | select(.pr and (.head // "") == $head and ($state == "all" or (.state | ascii_downcase) == $state)) | {number, state}]' \
             "$FAKE/issues.json" | emit
         ;;
     *)
@@ -399,7 +401,7 @@ check "state: exit 0 (exit $CODE, $ERR)" [ "$CODE" = 0 ]
 same '{"autopilot":true,"blocked":false,"lease":{"owner":"orca:term_a","minutes":10,"fresh":true},"unfinished":[{"step":"сводка","by":"orca:term_a","kind":"summary"}],"due":true,"tasks":{"count":5,"open":4,"not_queued":0,"all_closed":false},"acceptance":{"due":false,"step":"приёмка 5"},"work":["unfinished","summary"]}' \
     "$(jq -c '{autopilot, blocked, lease, unfinished: [.unfinished[] | del(.at)], due: .summary.due, tasks, acceptance, work}' <<<"$OUT")" \
     "state: the lease, the unfinished summary, the summary due, the tasks and the acceptance"
-same '["mvp","title","autopilot","reason","blocked","lease","unfinished","summary","tasks","acceptance","work"]' "$(jq -c keys_unsorted <<<"$OUT")" \
+same '["mvp","title","autopilot","reason","blocked","lease","unfinished","summary","tasks","first_scenario","acceptance","work"]' "$(jq -c keys_unsorted <<<"$OUT")" \
     "state: its fields"
 check "state changes nothing" [ -z "$(writes)" ]
 run_aq autopilot state
@@ -994,6 +996,206 @@ run_aq autopilot accept 41
 wait "$holder"
 same "0 CLOSED after" "$CODE $(state_of 41) $(paste -sd ' ' "$T/edit-order")" \
     "accept while an enqueue-plan holds its lock: it waits, then accepts (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+rm -f "$COMMON/agent-autopilot-41.lock"
+
+echo "# the first scenario: its show once the task that ends it is merged, the owner's answer, no second stop"
+# The fake Orca CLI of the page of the screenshots: $FAKE/orca-mode — share (the page not shared yet: update refuses,
+# share gives the link), update (it gives the link at once), fail (every call an error), hang (no answer).
+cat >"$T/bin/orca-fake" <<'EOF'
+#!/usr/bin/env bash
+printf 'orca %s\n' "$*" >>"$FAKE/orca-calls"
+mode="$(cat "$FAKE/orca-mode" 2>/dev/null || echo share)"
+case "$mode $1 $2" in
+    "share artifacts update")
+        echo '{"ok":false,"error":{"code":"artifact_not_shared","message":"'"$3"' has not been shared from the active Orca profile"}}'
+        exit 1
+        ;;
+    "share artifacts share" | "update artifacts update")
+        echo '{"ok":true,"result":{"shareUrl":"https://share.orca.dev/a/first41","artifact":{"slug":"first41","expiresAt":"2027-01-03T00:00:00Z"}}}'
+        ;;
+    "fail "*)
+        echo '{"ok":false,"error":{"code":"artifact_sharing_disabled","message":"publishing of '"$HOME"'/x is off"}}'
+        exit 1
+        ;;
+    *) echo "fake orca: unexpected $*" >&2; exit 99 ;;
+esac
+EOF
+chmod +x "$T/bin/orca-fake"
+FIRST_SECTION='## Первый сценарий
+
+<!-- agent-queue:first-scenario end=catalog keys=auth,catalog -->
+Задачи первого сценария: `auth`, `catalog`.
+
+'
+SHOTS="$T/cache/autopilot/first-41/shots"
+# first_world: world with the block «Первый сценарий» in #41 (auth #42, catalog #43 — the end), a summary posted an
+# hour ago (none due) and the stand of the acceptance in the config.
+first_world() {
+    world
+    jq --arg block "$FIRST_SECTION" 'map(if .number == 41 then .body |= sub("## Пределы автопилота"; $block + "## Пределы автопилота") else . end)' \
+        "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+    add_comment 41 owner '🤖 Сводка автопилота MVP #41 — сегодня' "$(ago 1)"
+    printf '%s\n' "$APP_CONFIG" >"$T/shop/.agent-queue/config.json"
+    rm -rf "$T/cache/autopilot/first-41" "$FAKE/orca-calls" "$FAKE/orca-mode"
+    idle_driver
+    : >"$FAKE/calls"
+}
+# merged_pr <task>: a merged pull request of agent/issue-<task>.
+merged_pr() {
+    jq --argjson n "$1" '. + [{number: (([.[].number] | max) + 1), title: "PR", body: "Closes #\($n)", state: "MERGED", labels: [],
+        author: {login: "owner"}, comments: [], createdAt: "2026-01-01T00:00:00Z", pr: true, head: "agent/issue-\($n)"}]' \
+        "$FAKE/issues.json" >"$FAKE/i.tmp" && mv "$FAKE/i.tmp" "$FAKE/issues.json"
+}
+# shot <name>: a JPEG of the stand in the shots directory (its first bytes are those of a JPEG).
+shot() { mkdir -p "$SHOTS" && printf '\xff\xd8\xff\xe0fake jpeg of %s' "$1" >"$SHOTS/$1"; }
+first_world
+run_aq autopilot state 41
+same '{"end":"catalog","end_number":43,"end_closed":false,"problem":null,"shown":false,"answered":false,"due":false} []' \
+    "$(jq -c '.first_scenario, .work' <<<"$OUT" | paste -sd ' ')" "state: the first scenario of #41, its end #43 open, no work (exit $CODE)"
+set_field 43 '.state = "CLOSED"'
+run_aq autopilot state 41
+same 'true true ["first_scenario"]' "$(jq -c '.first_scenario.end_closed, .first_scenario.due, .work' <<<"$OUT" | paste -sd ' ')" \
+    "the end #43 closed: the show is the driver's work"
+run_aq autopilot has-work
+check "has-work: the show is work (exit $CODE, $ERR)" eval '[ "$CODE" = 0 ] && contains "$ERR" first_scenario'
+: >"$FAKE/calls"
+run_aq autopilot first 41
+same '0 false первый сценарий false false' "$CODE $(jq -r '"\(.first_scenario.merged) \(.step) \(.started) \(.ended)"' <<<"$OUT")" \
+    "first: #43 closed without a merged pull request — merged false, the step not started"
+same "$T/cache/autopilot/acceptance-41 $T/cache/autopilot/first-41 http://127.0.0.1:8080" \
+    "$(jq -r '"\(.worktree) \(.dir) \(.app.url)"' <<<"$OUT")" "first: the driver's worktree, the directory of the show, the stand of the config"
+check "first changes nothing" [ -z "$(writes)" ]
+run_aq autopilot step start orca:term_a 41 'первый сценарий'
+same "0 start" "$CODE $(jq -r .mark <<<"$OUT")" "the step «первый сценарий» starts"
+run_aq autopilot state 41
+same '[{"step":"первый сценарий","kind":"first_scenario"}]' "$(jq -c '[.unfinished[] | {step, kind}]' <<<"$OUT")" "… and is a step of the driver, unfinished"
+before="$(comments_of 41)"
+run_aq autopilot first 41 shown - --no-shots "нет" <<<"Текст."
+check "shown, #43 closed without a merge: exit 4, nothing posted, the owner reopens it ($ERR)" \
+    eval '[ "$CODE" = 4 ] && [ "$(comments_of 41)" = "$before" ] && contains "$ERR" "reopens #43"'
+merged_pr 43
+run_aq autopilot first 41
+same 'true true' "$(jq -r '"\(.first_scenario.merged) \(.started)"' <<<"$OUT")" "first: the pull request of #43 merged, the step running"
+for args in "" "--no-shots" "--shot" "--shot $SHOTS/a.jpg" "--no-shots x --shot $SHOTS/a.jpg x" "--shot a x --shot b y --shot c z"; do
+    # shellcheck disable=SC2086 # the words of the case
+    run_aq autopilot first 41 shown - $args <<<"Текст."
+    same 1 "$CODE" "shown $args: a usage error, exit 1"
+done
+same "$before" "$(comments_of 41)" "… nothing posted"
+printf '%s\n' "$CONFIG" >"$T/shop/.agent-queue/config.json"
+run_aq autopilot first 41 shown - --no-shots "стенд" <<<"Текст."
+check "shown without autopilot.app: exit 4, nothing posted" eval '[ "$CODE" = 4 ] && [ "$(comments_of 41)" = "$before" ]'
+printf '%s\n' "$APP_CONFIG" >"$T/shop/.agent-queue/config.json"
+mkdir -p "$SHOTS"
+printf 'not an image' >"$SHOTS/note.jpg"
+printf '\xff\xd8\xff\xe0jpeg' >"$T/elsewhere.jpg"
+ln -sf "$T/elsewhere.jpg" "$SHOTS/link.jpg"
+for bad in "$SHOTS/note.jpg" "$T/elsewhere.jpg" "$SHOTS/link.jpg" "$SHOTS/missing.jpg"; do
+    run_aq autopilot first 41 shown - --shot "$bad" "Каталог" <<<"Текст."
+    check "shown with ${bad#"$T"/}: exit 1, nothing published or posted ($(tail -n 1 <<<"$ERR"))" \
+        eval '[ "$CODE" = 1 ] && [ "$(comments_of 41)" = "$before" ] && [ ! -s "$FAKE/orca-calls" ]'
+done
+rm -f "$SHOTS/note.jpg" "$SHOTS/link.jpg"
+shot catalog.jpg
+shot order.jpg
+: >"$FAKE/calls"
+run_aq autopilot first 41 shown - --shot "$SHOTS/catalog.jpg" "Каталог" --shot "$SHOTS/order.jpg" "Заказ оформлен" <<<"«Покупатель выбирает букет и оформляет заказ» работает целиком."
+same '0 {"mvp":41,"step":"первый сценарий","comment":"posted","shots":"https://share.orca.dev/a/first41","reason":null,"blocked":true}' "$CODE $OUT" \
+    "shown: the page published, the show posted, #41 blocked (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+SHOW="$(last_comment 41)"
+for want in "🤖 Первый сценарий готов — посмотрите (шаг «первый сценарий»): задача #43 влита" "«Покупатель выбирает букет и оформляет заказ» работает целиком." \
+    "Остальные задачи MVP ждут вашего ответа" "**Скриншоты:** https://share.orca.dev/a/first41 — страница Orca" "вымышленными данными" \
+    "адрес http://127.0.0.1:8080" $'```bash\nprintf ready >prepared.txt\n\nmake up\n```' $'```bash\nmake down\n```' \
+    "**Ответ** — в сессии Claude этого проекта в Orca" "agent-queue autopilot resume 41" "agent-queue enqueue-plan --mvp 41" \
+    "второй остановки после них нет" "Комментарии здесь драйвер не читает"; do
+    check "the show says «${want//$'\n'/ }»" contains "$SHOW" "$want"
+done
+check "the show names no path of this machine" eval '! contains "$SHOW" "$T"'
+same "agent:autopilot,agent:blocked,agent:mvp" "$(sorted_labels 41)" "#41 blocked for the owner"
+check "Orca: update of the page first, then share (it was not shared yet)" \
+    eval '[ "$(cut -d" " -f2,3 "$FAKE/orca-calls" | paste -sd ,)" = "artifacts update,artifacts share" ]'
+# shellcheck disable=SC2034 # read in eval
+PAGE="$T/cache/autopilot/first-41/page/index.html"
+check "the page: both screenshots inside it as data: URIs, their captions, the invented data said" \
+    eval '[ "$(grep -o "data:image/jpeg;base64," "$PAGE" | wc -l)" = 2 ] && grep -q "Скриншот 2: Заказ оформлен" "$PAGE" && grep -q "данные на них вымышленные" "$PAGE"'
+before="$(comments_of 41)"
+run_aq autopilot first 41 shown - --no-shots "x" <<<"Другой текст."
+same "4 $before" "$CODE $(comments_of 41)" "shown again on a blocked #41: exit 4, no second show"
+run_aq autopilot step end orca:term_a 41 'первый сценарий' - <<<"Показан первый сценарий."
+idle_driver
+run_aq autopilot has-work
+same 1 "$CODE" "#41 waits for the owner's answer: no work"
+run_aq autopilot limits 41
+same '{"numbers":[42,43],"end_number":43,"shown":true,"answered":false,"holds":true}' \
+    "$(jq -c '.first_scenario | {numbers, end_number, shown, answered, holds}' <<<"$OUT")" "limits: the tasks outside the first scenario are held"
+echo "# the owner removed agent:blocked without an answer: the show is set blocked again, nothing posted twice"
+set_labels 41 agent:mvp,agent:autopilot
+run_aq autopilot state 41
+same '["first_scenario"]' "$(jq -c .work <<<"$OUT")" "unblocked without an answer: the show is due again"
+run_aq autopilot step start orca:term_a 41 'первый сценарий'
+: >"$FAKE/orca-calls"
+run_aq autopilot first 41 shown - </dev/null
+same '0 present null agent:autopilot,agent:blocked,agent:mvp' "$CODE $(jq -r .comment <<<"$OUT") $(jq -r .shots <<<"$OUT") $(sorted_labels 41)" \
+    "shown again without a text: the show is there, #41 blocked again, nothing posted"
+same 1 "$(jq -r '[.[] | select(.number == 41) | .comments[] | select(.body | startswith("🤖 Первый сценарий готов"))] | length' "$FAKE/issues.json")" \
+    "… one show only"
+check "… nothing published" [ ! -s "$FAKE/orca-calls" ]
+run_aq autopilot step end orca:term_a 41 'первый сценарий'
+idle_driver
+echo "# resume: the owner's answer, posted once; the tasks outside the first scenario go; no second stop"
+run_aq autopilot resume 41
+same '0 {"mvp":41,"unblocked":true,"first_scenario_answer":"posted"} agent:autopilot,agent:mvp' "$CODE $OUT $(sorted_labels 41)" \
+    "resume after the show: the answer, agent:blocked removed (exit $CODE${ERR:+, $(tail -n 1 <<<"$ERR")})"
+check "the answer comment" contains "$(last_comment 41)" "🤖 Первый сценарий: ответ владельца получен"
+run_aq autopilot resume 41
+same '0 {"mvp":41,"unblocked":false,"first_scenario_answer":"present"}' "$CODE $OUT" "resume again: nothing posted, nothing changed"
+run_aq autopilot state 41
+same 'true false []' "$(jq -c '.first_scenario.answered, .first_scenario.due, .work' <<<"$OUT" | paste -sd ' ')" "answered: no show is due again"
+run_aq autopilot limits 41
+same false "$(jq -c .first_scenario.holds <<<"$OUT")" "answered: nothing is held by the first scenario"
+printf '{"tasks": [{"key": "owner-bouquet", "title": "Подпись к букету", "what": "Поле подписи.", "acceptance": ["Тест: подпись"], "stage": 2}]}\n' >"$T/remarks-first.json"
+run_aq enqueue-plan --mvp 41 "$T/remarks-first.json"
+same 0 "$CODE" "remarks to the first scenario are tasks of the same MVP"
+run_aq autopilot state 41
+same 'false []' "$(jq -c '.first_scenario.due, .work' <<<"$OUT" | paste -sd ' ')" "… and bring no second show"
+echo "# the acceptance waits for the answer to the show"
+first_world
+for n in 43 44 45 46; do set_field "$n" '.state = "CLOSED"'; done
+merged_pr 43
+run_aq autopilot state 41
+same 'false ["first_scenario"]' "$(jq -c '.acceptance.due, .work' <<<"$OUT" | paste -sd ' ')" "every task closed, no answer yet: the show, not the acceptance"
+add_comment 41 owner '🤖 Первый сценарий готов — посмотрите (шаг «первый сценарий»): задача #43 влита.'
+add_comment 41 owner '🤖 Первый сценарий: ответ владельца получен (`agent-queue autopilot resume`).'
+run_aq autopilot state 41
+same 'true ["acceptance"]' "$(jq -c '.acceptance.due, .work' <<<"$OUT" | paste -sd ' ')" "answered: the acceptance is due"
+echo "# the page cannot be published: the show comes all the same, with the reason"
+first_world
+set_field 43 '.state = "CLOSED"'
+merged_pr 43
+run_aq autopilot step start orca:term_a 41 'первый сценарий'
+shot catalog.jpg
+printf 'fail' >"$FAKE/orca-mode"
+run_aq autopilot first 41 shown - --shot "$SHOTS/catalog.jpg" "Каталог" <<<"Сценарий работает."
+same '0 posted null' "$CODE $(jq -r .comment <<<"$OUT") $(jq -r .shots <<<"$OUT")" "Orca refuses the page: the show posted without the link"
+printf '%s\n' "$(last_comment 41)" >"$T/last-show"
+check "… the reason in the show, Orca's code named, no path of this machine" \
+    eval 'contains "$(last_comment 41)" "**Скриншотов нет:** Orca не опубликовала страницу со скриншотами (artifact_sharing_disabled" && ! contains "$(last_comment 41)" "$HOME"'
+first_world
+set_field 43 '.state = "CLOSED"'
+merged_pr 43
+run_aq autopilot step start orca:term_a 41 'первый сценарий'
+run_aq autopilot first 41 shown - --no-shots "Orca не открыла браузер: нет окна" <<<"Сценарий работает."
+same '0 null Orca не открыла браузер: нет окна' "$CODE $(jq -r .shots <<<"$OUT") $(jq -r .reason <<<"$OUT")" "--no-shots: the show with its reason"
+check "… «Скриншотов нет» and the reason in the show" contains "$(last_comment 41)" "**Скриншотов нет:** Orca не открыла браузер: нет окна."
+echo "# an MVP without the block «Первый сценарий» runs as before"
+world
+for n in 43 44 45 46; do set_field "$n" '.state = "CLOSED"'; done
+add_comment 41 owner '🤖 Сводка автопилота MVP #41 — сегодня' "$(ago 1)"
+run_aq autopilot state 41
+same 'null ["acceptance"]' "$(jq -c '.first_scenario, .work' <<<"$OUT" | paste -sd ' ')" "no block: no show, the acceptance as before"
+run_aq autopilot step start orca:term_a 41 'первый сценарий'
+run_aq autopilot first 41 shown - --no-shots "x" <<<"Текст."
+same 4 "$CODE" "shown without the block: exit 4"
 rm -f "$COMMON/agent-autopilot-41.lock"
 
 finish

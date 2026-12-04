@@ -1,5 +1,5 @@
 <!-- agent-queue:begin (agent-queue rules writes this block; edit templates/agent-queue.md of the kit or the config) -->
-<!-- agent-queue rule v11 -->
+<!-- agent-queue rule v12 -->
 # Agent Task Queue
 
 Code changes are done through a queue of GitHub issues (label `agent`). One agent — a Claude session that follows the `agent-queue` skill — does each task from the claim to the merge, alone: the PR is merged when the full tests of its commit are green and the agent's self-check has every point of the task's «Готово, когда» met; there is no code review.
@@ -52,7 +52,11 @@ The start skill `agent-queue-start` takes a new project to its MVP: it asks the 
 
 ## Acceptance of an MVP
 
-The autopilot of an MVP ends with the owner's acceptance. Once the Codex acceptance passed, its driver posts «🤖 MVP готов к вашей приёмке» with the stand to look at in the open «MVP» issue #E (label `agent:mvp`: `gh issue list --repo Yeleup/agent-queue-kit --label agent:mvp --state open`) and blocks #E until the owner decides.
+The autopilot of an MVP stops for the owner once on its way — after its first scenario — and ends with the owner's acceptance.
+
+- The first scenario: once the task that ends it is merged (the section «Первый сценарий» of the open «MVP» issue #E), the driver posts «🤖 Первый сценарий готов — посмотрите» in #E — the stand to look at and the link to 1–2 screenshots — and blocks #E; the tasks of #E outside the first scenario wait for the owner's answer. The answer comes in this session, never as a comment in GitHub: the driver does not read them. The owner says «ок» (or otherwise clearly approves what was shown): run `agent-queue autopilot resume <E>` — it records the answer and removes `agent:blocked`; the autopilot goes on without another stop until the acceptance. The owner's remarks to it are tasks of the same MVP, as the remarks below: `agent-queue enqueue-plan --mvp <E> <file>`, then `agent-queue autopilot resume <E>` — no second show after them.
+
+At the end, once the Codex acceptance passed, its driver posts «🤖 MVP готов к вашей приёмке» with the stand to look at in the open «MVP» issue #E (label `agent:mvp`: `gh issue list --repo Yeleup/agent-queue-kit --label agent:mvp --state open`) and blocks #E until the owner decides.
 
 - The owner says «принимаю» (or otherwise clearly accepts the MVP): run `agent-queue autopilot accept <E>` — it removes `agent:autopilot` and closes #E; the project then lives on with the ordinary queue. Exit 4: tell the owner why (its stderr — no «готов» for the current tasks, a task still open) and change nothing.
 - The owner's remarks to the ready MVP, or after «🤖 Приёмка MVP не прошла за 2 раунда»: they are tasks of the same MVP, never issues of `agent-queue enqueue`, and get no picture («Picture of a task» is not for an MVP). Settle them with the owner as above, write them to a plan file with `tasks` only in a temporary directory (`agent-queue enqueue-plan --help`: new keys, `title`, `what`, `acceptance` checked by tests, `stage`; the rules for the issue body above hold for the texts), run `agent-queue enqueue-plan --mvp <E> <file>`, then `agent-queue autopilot resume <E>`: it removes `agent:blocked`, the autopilot goes on, and once the new tasks are closed the Codex acceptance runs again, then the owner's. Reply with the issue links. Exit 4 of `enqueue-plan` naming the limit `total`: ask the owner to raise `total` in the block «Пределы автопилота» of #E, then run it again.
