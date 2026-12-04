@@ -21,7 +21,9 @@
 # entry rule renders for the three projects of the design without a placeholder or an old path to queue.sh; v10: one
 # agent, merged by its tests and its self-check, no «Reviewing a queue task», «сразу» only for a Claude session in an
 # Orca terminal, which claims the task and starts its one task agent, as the automation does; the picture of every task (v8) approved before enqueue; the start skill and a new project (v5), the
-# acceptance of an MVP, the Codex review of documents with Fable after round 3. The kit's own CLAUDE.md and AGENTS.md
+# acceptance of an MVP, the Codex review of documents; v11: the picture shown without a review — the user's story first,
+# 2–3 clickable variants only for something new, a short picture —, approved, then a short Codex review of the task's
+# text against it; at most 2 rounds of any review, no Fable. The kit's own CLAUDE.md and AGENTS.md
 # hold the rule rendered with the kit's config; rules --check compares; the files mode writes only its own block. No
 # version of Fable in the kit's texts. The adapter's blocks, run as written with a fake orca first in PATH answering in
 # the shapes of Orca 1.4.250: the issue's worktrees by Orca's link and by their path with their agents (any agent
@@ -1097,7 +1099,7 @@ for name in SATU_RULE SALA_RULE ESEP_RULE; do
     rule="${!name}"
     check "$name: no placeholder left" not contains "$rule" "{{"
     check "$name: no old path to queue.sh" not contains "$rule" "implement-review"
-    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v10 -->" ]
+    check "$name: starts with the version line" [ "$(head -n 1 <<<"$rule")" = "<!-- agent-queue rule v11 -->" ]
     check "$name: names agent-queue enqueue" contains "$rule" '`agent-queue enqueue "<short Russian title>" <file>`'
     check "$name: sends a change of the queue itself to the kit's queue" \
         eval 'contains "$rule" "\`agent-queue enqueue --kit \"<short Russian title>\" <file>\`" && contains "$rule" "\`agent-queue list --kit\`"'
@@ -1116,7 +1118,7 @@ for want in 'Code changes are done through a queue of GitHub issues (label `agen
     'The sessions of a queue task — the session the Orca automation starts and an entry session that takes a task «сразу» (each does step 1 of the skill: it claims the task and starts its one agent), and that task agent in the task'"'"'s worktree — follow the `agent-queue` skill instead.' \
     'Reply with the issue link; the agent the Orca automation starts picks it up on its own.' \
     'the agent of the task checks its work by them point by point (its self-check), and its PR is not merged without that.' \
-    '- If the user says «сразу» (now): enqueue it once its picture is approved. Then, only in an Orca terminal (`ORCA_TERMINAL_HANDLE` is set), a Claude entry session does step 1 of the `agent-queue` skill for that issue, whole and in its order, as the Orca automation does: first `agent-queue worktree-setup --check` (without the key `worktree_setup` in `.agent-queue/config.json` it claims nothing and tells the user why), then the claim of that very issue (`agent-queue claim "orca:$ORCA_TERMINAL_HANDLE" <number>`), and the start of its one task agent: Orca makes the task'"'"'s worktree together with that agent, and that agent alone does the task, from the claim to the merge; this session does nothing of the task itself.' \
+    '- If the user says «сразу» (now): enqueue it once its picture is approved and its text reviewed («Picture of a task»). Then, only in an Orca terminal (`ORCA_TERMINAL_HANDLE` is set), a Claude entry session does step 1 of the `agent-queue` skill for that issue, whole and in its order, as the Orca automation does: first `agent-queue worktree-setup --check` (without the key `worktree_setup` in `.agent-queue/config.json` it claims nothing and tells the user why), then the claim of that very issue (`agent-queue claim "orca:$ORCA_TERMINAL_HANDLE" <number>`), and the start of its one task agent: Orca makes the task'"'"'s worktree together with that agent, and that agent alone does the task, from the claim to the merge; this session does nothing of the task itself.' \
     'Write it in the simple format the agent reads: the heading `## Готово, когда` at the start of a line; each point a list item at the start of a line (`- …`), a long point going on in the next lines with no blank line between; no code block and no HTML in the section (inline code in backticks is text).' \
     'A Codex session claims nothing, and neither does a session outside an Orca terminal: it says that the task is enqueued and the Orca automation takes it in queue order.'; do
     check "the rule v10 says «$want»" contains "$SALA_RULE" "$want"
@@ -1124,8 +1126,8 @@ done
 for gone in "coordinate it per the \`agent-queue\` skill" "a coordinator picks it up" "the implementer and the reviewer see"; do
     check "the rule v10 no longer says «$gone»" not contains "$SALA_RULE" "$gone"
 done
-check "the kit's CLAUDE.md and AGENTS.md hold the rule v10 without «Reviewing a queue task»" \
-    eval '[ "$(grep -lxF "<!-- agent-queue rule v10 -->" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] && [ "$(grep -lF "## Reviewing a queue task" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 0 ]'
+check "the kit's CLAUDE.md and AGENTS.md hold the rule v11 without «Reviewing a queue task»" \
+    eval '[ "$(grep -lxF "<!-- agent-queue rule v11 -->" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] && [ "$(grep -lF "## Reviewing a queue task" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 0 ]'
 
 echo "# the entry rule: the start skill and a new project (v5)"
 start_section() { awk '/^## Start of an MVP$/ { f = 1; next } /^## / { f = 0 } f' <<<"$1"; }
@@ -1158,7 +1160,7 @@ check "docs/autopilot.md, «Правило входа»: filled (no stub of task
     eval 'not contains "$AUTOPILOT_RULE" "Заполнит задача 3" && contains "$AUTOPILOT_RULE" "gh issue list --repo <repo> --label agent --state all --limit 1 --json number --jq length" &&
         contains "$AUTOPILOT_RULE" "/agent-queue-start" && contains "$AUTOPILOT_RULE" "советует открыть проект в Claude"'
 
-echo "# the entry rule: a Codex review of documents for the user (v3), mock-ups in a browser and Fable after round 3 (v4), Orca's browser (v6)"
+echo "# the entry rule: a Codex review of documents for the user (v3), mock-ups in a browser (v4), Orca's browser (v6), at most 2 rounds and no Fable (v11)"
 for want in "## Codex review of a document for the user" \
     "a Claude Docs document, an artifact page, a Claude Design canvas, a file with a plan, specification, mock-up or diagram — Codex reviews it, synchronously in this session, not through an issue, a PR or the queue" \
     "A short plan of a few points in the chat answer goes without review." \
@@ -1167,18 +1169,11 @@ for want in "## Codex review of a document for the user" \
     "a temporary directory, never into the repository" "exported to markdown and its diagrams to images" \
     "quoted verbatim" "never your own assessment of the document" 'Bash `timeout: 600000`' \
     "Codex checks only them, the rest is context" \
-    "At most 3 rounds, then Fable's answer (next point) and at most 3 more; Codex reviews every round the same way." \
-    'After the third `VERDICT: changes` ask the strongest Claude model with effort `max`, once, about the remaining findings. Currently that is Fable:' \
-    'in Claude Code a new sub-agent (Agent tool with `model: fable` and `effort: max`), never a fork of this session; a name without a version means the latest Fable model.' \
-    'It gets the `--request` file, the document and the other inputs Codex got (the markdown export, the images, the `--pages` directory), every Codex report and your answers to the findings — never your own assessment of the document.' \
-    "For every finding it answers «fix it — and how» or «do not fix — and why»; it changes and publishes nothing." \
-    "This session runs rounds 4–6 like rounds 1–3: first per Fable's answer, then on its own." \
-    "When Codex repeats a finding Fable answered, your answer to it (\`--answers\`) gives Fable's reasoning itself: Codex sees only the files \`agent-queue review-doc\` passes." \
-    "Fable is not asked again, not even about new findings of rounds 4–6." \
-    "A Codex session cannot ask Fable: after round 3 the user decides" \
-    "The same when Fable cannot be asked or its run fails, with the note «Fable не отвечал: <причина>» in the summary." \
-    "in which round Codex approved, what was fixed, whether Fable was asked and what it decided" \
-    "Not approved after round 6 (round 3 without Fable): what was fixed, which findings remain and why you disagree, and Fable's position on the findings it answered; the user decides." \
+    "At most 2 rounds; Codex reviews every round the same way." \
+    "After the second \`VERDICT: changes\` the document goes to the user with the findings that remain and your answer to each — how you would fix it, or why you disagree —; the user decides." \
+    "A task waits for that decision: nothing is enqueued before it." \
+    "With the document the user gets a short summary: in which round Codex approved and what was fixed; without approval after round 2, the findings that remain with your answers, as above." \
+    "The picture of a task is shown without review: Codex compares the task's text with it after the user's «Утверждаю» («Picture of a task»), in the rounds below." \
     "«Codex не проверял: <причина>», never silently without review" \
     "An artifact page or a Claude Design canvas Codex views and clicks through itself, in Orca's built-in browser" \
     "save the files of the whole artifact — not only the changed ones: a screen missing from them does not load — to a temporary directory" \
@@ -1187,10 +1182,11 @@ for want in "## Codex review of a document for the user" \
     "No screenshots by hand; Claude Docs diagrams stay images." 'On a next round `--changed <file>` names the changed screens too.'; do
     check "the rule says «$want»" contains "$SALA_RULE" "$want"
 done
-for gone in "At most 3 rounds." "Not approved after round 3:"; do
-    check "the rule no longer says «$gone»: the review goes on after round 3" not contains "$SALA_RULE" "$gone"
-done
 review_section() { awk '/^## Codex review of a document/ { f = 1 } f' <<<"$1"; }
+for gone in "At most 3 rounds" "round 3" "rounds 4–6" "round 6" "the third \`VERDICT: changes\`" "Fable" "fable" "strongest Claude model"; do
+    check "the review section no longer says «$gone»: at most 2 rounds, no Fable (v11)" not contains "$(review_section "$SALA_RULE")" "$gone"
+done
+check "the rule names no Fable at all (v11)" not contains "$SALA_RULE" "Fable"
 check "the review section is the same in the three projects" \
     eval '[ "$(review_section "$SATU_RULE")" = "$(review_section "$SALA_RULE")" ] && [ "$(review_section "$ESEP_RULE")" = "$(review_section "$SALA_RULE")" ]'
 check "the sections in order: the picture of a task, the start of an MVP, its acceptance, the review of documents — no «Reviewing a queue task» (v10)" \
@@ -1224,15 +1220,15 @@ check "the rule has no section «Mock-up of a design task» and no mock-up only 
     eval 'not contains "$SALA_RULE" "## Mock-up of a design task" && not contains "$SALA_RULE" "A task about the design is enqueued only after" && not contains "$SALA_RULE" "«без макета» (the task is enqueued without one)" && not contains "$SALA_RULE" "Макет: утверждаю?"'
 for want in "- Every task is enqueued only after the user approved its picture: «Picture of a task» below." \
     "- Every issue body of \`agent-queue enqueue\` and \`agent-queue enqueue --kit\` has a section \`## Готово, когда\`: checkable points, the same as on the picture — also for a task without one («без картины»): the agent of the task checks its work by them point by point (its self-check), and its PR is not merged without that." \
-    "If the user says «сразу» (now): enqueue it once its picture is approved."; do
+    "If the user says «сразу» (now): enqueue it once its picture is approved and its text reviewed («Picture of a task»)."; do
     check "the rule's first section says «$want»" contains "$SALA_RULE" "$want"
 done
 for want in "Every task an entry session enqueues — with \`agent-queue enqueue\` or \`agent-queue enqueue --kit\` — is enqueued only after the user approved its picture" \
     "The user may always say «без картины» (the task is enqueued without one; its section \`## Готово, когда\` stays)." \
     "Where: before \`agent-queue enqueue\` and \`agent-queue enqueue --kit\`, «сразу» included." \
-    "Not with «сделай сам» or «без очереди»: the session makes the change as before — «покажи картину» there gets the picture made, reviewed and shown as below up to «Утверждаю», and nothing is enqueued." \
+    "Not with «сделай сам» or «без очереди»: the session makes the change as before — «покажи картину» there gets the picture made and shown as below up to «Утверждаю», without a review (there is no task text to compare it with), and nothing is enqueued." \
     "Never for the user's remarks to an MVP (\`agent-queue enqueue-plan --mvp\`, «Acceptance of an MVP») and never in the start skill \`agent-queue-start\`: an MVP has its own design board and plan." \
-    "What it shows: what changes for the user — «было → станет»; for a change without screens, a scheme of the steps (who or what does what, in which order); for a change of screens, the mock-up of the screens and states the request changes, each at the widths 390 and 1440" \
+    "What it shows: what changes for the user — «было → станет»; for a change without screens, a scheme of the steps (who or what does what, in which order); for a change of screens, the 3–5 main screens the request changes or adds (of each variant, when there are several), each at the widths 390 and 1440" \
     "«Не делаем»; «Готово, когда» — checkable points; the user's decisions and, apart from them, the session's own proposals." \
     "Invented data only — the link is public: nothing from the databases, logs, coordinator caches or production servers of the projects, no screenshots of the running app." \
     "a temporary directory of its own for each picture, outside every checkout (\`mktemp -d\`), holding only the page \`<dir>/index.html\`" \
@@ -1241,21 +1237,33 @@ for want in "Every task an entry session enqueues — with \`agent-queue enqueue
     "Several related tasks may share one page: each task a section of its own, with its own «Готово, когда» and its own «Утверждаю»; a change to one of them after another one's «Утверждаю» is a new, separate publication, never an \`update\` of the approved one." \
     "The text of the task matches the picture: its section \`## Готово, когда\` holds the same points as the picture (on a shared page, as the task's own section)." \
     "The section is required in every task of \`agent-queue enqueue\` and \`agent-queue enqueue --kit\`, with a picture and without one («без картины»): the agent checks its work by it." \
-    "Codex reviews it as «Codex review of a document for the user» says, with \`agent-queue review-doc --request <file> --pages <dir> <draft>\`" \
-    "the \`--request\` file with the user's request and decisions quoted verbatim, the picture's directory as it is (no \`Artifact read\` export: the file is local already) and the draft of the issue body as the document: Codex checks the picture against the user's request and against the draft." \
-    "The user is shown the version the last review saw, unchanged, with the summary of the review." \
-    "Showing: \`$O_LINE\`, never a bare \`orca\` (on Linux outside an Orca terminal that is GNOME's screen reader)." \
+    "- The order: the user's story → the picture → its showing, without a Codex review → the user's remarks, each a new version shown again without a review → «Утверждаю» → a short Codex review of the task's text against the approved picture → the task in the queue." \
+    "The session that talks with the user — Claude or Codex — makes the picture itself; the reviewer is a separate Codex run." \
+    "- The user's story: before the picture of a task that adds a new screen, function or scenario, ask the user to tell it in their own words — what they open, see, press and get («открыл → вижу → нажал → получил») — and for examples: similar sites, apps, screenshots." \
+    "Ask again only what is unclear: the variants of the picture come from the story, not from the session's questions." \
+    "Screenshots the user sends are only a sample: the screens of the picture are drawn anew, and the screenshots themselves never go into the page." \
+    "- Short: errors, empty screens and rare states are no frames of the picture — they go into the text of the task as a list." \
+    "A task that adds a new screen, function or scenario: the first showing has 2–3 variants, clearly different in scenario and look, and in each the main scenario goes by clicks, screen after screen, as the user will go it; the user picks one or says what to take from each, and the next version shows what was chosen — the version the user approves." \
+    "A bug fix or a small change: one variant «было → станет» — there is nothing to choose from." \
+    "- Review, after «Утверждаю»: Codex compares the draft of the issue body and its «Готово, когда» with the approved picture, as «Codex review of a document for the user» says — at most 2 rounds —, with \`agent-queue review-doc --request <file> --pages <dir> <draft>\`" \
+    "the \`--request\` file with the user's request and decisions quoted verbatim, the directory of the approved version as it is (no \`Artifact read\` export: the file is local already) and the draft of the issue body as the document." \
+    "- Fixes of the review go into the draft. A fix that changes what the picture shows makes a new version: a directory of its own and a new, separate publication (\`\"\$O\" artifacts share\`), with the list of its changes since the approved version at its top, shown as above with the question «Картина: утверждаю?» again; the approved publication never changes, no \`update\` of it." \
+    "The next round compares the draft with the version approved last. After the second \`VERDICT: changes\` the user decides, as «Codex review of a document for the user» says: nothing is enqueued before that decision." \
+    "- After «Утверждаю» and the review — approved, or the user's decision after its second round: \`agent-queue enqueue\`" \
+    "\`- Срок: <expiry>\` (only when there is one), of the version the user approved last, and what the picture shows for this task" \
+    "Showing, without a review before it: \`$O_LINE\`, never a bare \`orca\` (on Linux outside an Orca terminal that is GNOME's screen reader)." \
     'The first version: `"$O" artifacts share <dir>/index.html --json`' \
     "Orca's answer gives the link (\`result.shareUrl\`), the artifact id (\`result.artifact.slug\`) and the link's expiry (\`result.artifact.expiresAt\`, when not null)." \
-    'A next version of the same picture: `"$O" artifacts update <dir>/index.html --json` — the same path keeps the link; an update moves the expiry, so take it from that answer.' \
-    "Give the user the link and its expiry, if any, then AskUserQuestion «Картина: утверждаю?» with «Утверждаю» and «Есть правки» — on a shared page, a question for each task. Remarks: a new version, its review, a new showing." \
+    'A next version of the same picture before «Утверждаю»: `"$O" artifacts update <dir>/index.html --json` — the same path keeps the link; an update moves the expiry, so take it from that answer.' \
+    "Give the user the link and its expiry, if any, then AskUserQuestion «Картина: утверждаю?» with «Утверждаю» and «Есть правки» — on a shared page, a question for each task. Remarks: a new version and a new showing, without a review." \
     "Publishing fails — \`artifact_sharing_disabled\` (publishing is off: only the user turns it on, Orca Settings → Artifacts), Orca does not answer, any other error of \`artifacts\`: tell the user the reason and enqueue nothing until the user says «без картины» or removes the cause." \
-    "After «Утверждаю»: \`agent-queue enqueue\` (\`agent-queue enqueue --kit\`) with a section \`## Утверждённая картина\` in the issue body — \`- Ссылка: <link>\`, \`- id: <id>\`, \`- Срок: <expiry>\` (only when there is one) and what the picture shows for this task: its section of the page, the screens and states —, as plain text and list items, without code blocks and HTML." \
+    "with a section \`## Утверждённая картина\` in the issue body — \`- Ссылка: <link>\`, \`- id: <id>\`," \
+    "what the picture shows for this task: its section of the page, the screens and states —, as plain text and list items, without code blocks and HTML." \
     "The approved publication never changes again, no \`update\` of it: the agent of the task works by the very version the user approved and compares its result with it; another version is another picture and another «Утверждаю»." \
     "The kit never deletes the approved picture, merged or not: its link stays until the user deletes it in Orca's artifacts panel (the id is in the task) — Orca itself closes it at its expiry (\`- Срок:\`, 30 days after the last \`share\` or \`update\`)." \
     "The agent of a task that finds the approved picture gone or expired blocks the task (\`agent:blocked\`): show it again as above and post its new section \`## Утверждённая картина\` as a comment of that issue" \
     "(\`gh issue comment <N> --repo Yeleup/sala --body-file <file>\`, for a task of \`agent-queue enqueue --kit\` \`--repo\` of the repository in its link — the kit's; the newest section counts), or the user answers «без картины» there — a comment of just these words (letter case free, at most a full stop after them; anything more is no answer); then the label comes off." \
-    "With the draft as the document, \`review-doc\` itself asks Codex to compare the picture's section of this task with it, the «Готово, когда» points both ways; the draft's first line names that section as its heading reads on the page (\`Раздел картины: «<heading>»\`), so that on a shared page Codex compares the right one." \
+    "The draft's first line names the picture's section of this task as its heading reads on the page (\`Раздел картины: «<heading>»\`): with it \`review-doc\` itself asks Codex to compare that section with the draft — the scope, «Не делаем» and the «Готово, когда» points both ways, on a shared page the right section — and to add no screen, state or scenario the picture does not show." \
     "For a task of \`agent-queue enqueue --kit\` from another project, run \`review-doc\` in the kit's main checkout — the path in \`~/.config/agent-queue-kit/projects\` whose \`.agent-queue/config.json\` names the project \`agent-queue-kit\` (\`cd\` there, the inputs by absolute paths): Codex checks against the code of the repository it runs in."; do
     check "the picture section says «$want»" contains "$PICTURE_RULE" "$want"
 done
@@ -1264,8 +1272,8 @@ check "the acceptance section says that the owner's remarks to an MVP get no pic
 mapfile -t RULE_ORCA < <(grep -oE '[^ (`]+ artifacts (share|update|unshare|list|delete)' <<<"$SALA_RULE")
 check "the rule runs artifacts share and update only, each as \"\$O\" (${RULE_ORCA[*]})" \
     eval '[ -z "$(printf "%s\n" "${RULE_ORCA[@]}" | grep -v "^\"\$O\" artifacts ")" ] && [ "$(printf "%s\n" "${RULE_ORCA[@]}" | sed "s/.* //" | sort -u | paste -sd " ")" = "share update" ]'
-check "«сделай сам» and «без очереди» with «покажи картину»: the picture shown, nothing enqueued, the link left to the owner (no unshare by the session)" \
-    eval 'contains "$PICTURE_RULE" "«покажи картину» there gets the picture made, reviewed and shown as below up to «Утверждаю», and nothing is enqueued." && not contains "$PICTURE_RULE" "takes the link down"'
+check "«сделай сам» and «без очереди» with «покажи картину»: the picture shown without a review, nothing enqueued, the link left to the owner (no unshare by the session)" \
+    eval 'contains "$PICTURE_RULE" "«покажи картину» there gets the picture made and shown as below up to «Утверждаю», without a review (there is no task text to compare it with), and nothing is enqueued." && not contains "$PICTURE_RULE" "takes the link down"'
 check "the kit never deletes the approved picture: no coordinator deletes it after the merge, the user alone deletes its link in Orca's artifacts panel" \
     eval 'not contains "$SALA_RULE" "deletes the artifact" && not contains "$SALA_RULE" "right after the merge" && not contains "$SALA_RULE" "mockups/" &&
         contains "$PICTURE_RULE" "its link stays until the user deletes it in Orca'"'"'s artifacts panel"'
@@ -1295,13 +1303,13 @@ cd "$K"
 run_aq rules --check
 check "rules --check in a copy of the kit's CLAUDE.md, AGENTS.md and config: exit 0, both ок (exit $CODE: $OUT $ERR)" \
     eval '[ "$CODE" = 0 ] && [ "$(grep -c "^ок" <<<"$OUT")" = 2 ]'
-check "the kit's rule is v10" eval 'grep -qx "<!-- agent-queue rule v10 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v10 -->" "$KIT_ROOT/AGENTS.md"'
+check "the kit's rule is v11" eval 'grep -qx "<!-- agent-queue rule v11 -->" "$KIT_ROOT/CLAUDE.md" && grep -qx "<!-- agent-queue rule v11 -->" "$KIT_ROOT/AGENTS.md"'
 check "the kit's CLAUDE.md and AGENTS.md offer the start skill by a check of the kit's own repository" \
     eval '[ "$(grep -lF "\`gh issue list --repo Yeleup/agent-queue-kit --label agent --state all --limit 1 --json number --jq length\` prints \`0\`" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
         [ "$(grep -lF "\`/agent-queue-start\` starts it in any project" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
-check "the kit's CLAUDE.md and AGENTS.md ask Fable after round 3 and allow 6 rounds" \
-    eval '[ "$(grep -lF "After the third \`VERDICT: changes\` ask the strongest Claude model with effort \`max\`, once, about the remaining findings. Currently that is Fable:" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
-        [ "$(grep -lF "Not approved after round 6" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ]'
+check "the kit's CLAUDE.md and AGENTS.md allow at most 2 rounds of a review and ask no Fable" \
+    eval '[ "$(grep -lF "At most 2 rounds; Codex reviews every round the same way." "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 2 ] &&
+        [ "$(grep -lF "Fable" "$KIT_ROOT/CLAUDE.md" "$KIT_ROOT/AGENTS.md" | wc -l)" = 0 ]'
 
 echo "# no version of Fable in the kit's rules, skills, lib and docs: the strongest Claude model, currently Fable (23.11.2026)"
 # The one dated record of docs/autopilot.md: what the check of 02.11.2026 saw that day, not a rule.
