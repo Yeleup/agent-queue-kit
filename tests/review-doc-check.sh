@@ -770,16 +770,19 @@ for want in "A page artifact: index.html at file://$RUN/pages/index.html — vie
     "$(cat "$T/in/changed.md")" "$(cat "$T/in/previous.md")" "$(cat "$T/in/answers.md")" "Check every previous finding"; do
     check "the prompt has «${want//$'\n'/ }»" contains "$PROMPT_TEXT" "$want"
 done
-# With a document, the --pages prompt asks to compare the page's section of a queue task with its draft — in the
-# command's own text, before the quotation: between the markers of the request only the owner's words.
+# With a document whose first line names no section of a picture, the --pages prompt is the review of a mock-up before
+# the owner sees it; it asks a draft of a queue task for that line — in the command's own text, before the quotation:
+# between the markers of the request only the owner's words.
 REQUEST_BLOCK="$(sed -n '/^===== BEGIN THE OWNER'"'"'S REQUEST AND DECISIONS (verbatim) =====$/,/^===== END THE OWNER'"'"'S REQUEST AND DECISIONS (verbatim) =====$/p' <<<"$PROMPT_TEXT" | sed '1d;$d')"
 # shellcheck disable=SC2034 # read by the check below (eval)
-PICTURE_ASK="When THE DOCUMENT is the draft text of a queue task and the page is its picture (the entry rule's «Picture of a task»),
-compare the page's section of that task with the draft: the scope, «Не делаем» and the «Готово, когда» points both ways —
-a point missing on one side or said otherwise there is a finding. That task's section is the one the draft's first line
-names; on a page of several tasks, a draft whose first line names none of its sections is a finding."
-check "--pages with a document: the prompt asks to compare the picture's section of the task with the draft, «Готово, когда» both ways, before the quotation of the request" \
-    eval 'contains "$PROMPT_TEXT" "$PICTURE_ASK" && [ "$(grep -bF -- "compare the page'"'"'s section of that task" <<<"$PROMPT_TEXT" | head -n 1 | cut -d: -f1)" -lt "$(grep -bF -- "===== BEGIN THE OWNER" <<<"$PROMPT_TEXT" | head -n 1 | cut -d: -f1)" ]'
+DRAFT_LINE_ASK="When THE DOCUMENT is the draft text of a queue task and the page is its picture (the entry rule's «Picture of a task»),
+the draft's first line must name the picture's section of that task as its heading reads on the page — \`Раздел картины:
+«<heading>»\` —: a draft without that line is a finding of severity high, as only that line makes this review the
+comparison of the draft with its approved picture."
+check "--pages with a document that names no section: the review of a mock-up, which asks a draft for its first line, before the quotation of the request" \
+    eval 'contains "$PROMPT_TEXT" "$DRAFT_LINE_ASK" && contains "$PROMPT_TEXT" "Review a mock-up before it is shown to the owner of this project for a decision" &&
+        contains "$PROMPT_TEXT" "when nothing must be fixed before the owner sees the mock-up" && not contains "$PROMPT_TEXT" "has already approved" &&
+        [ "$(grep -bF -- "the draft'"'"'s first line must name" <<<"$PROMPT_TEXT" | head -n 1 | cut -d: -f1)" -lt "$(grep -bF -- "===== BEGIN THE OWNER" <<<"$PROMPT_TEXT" | head -n 1 | cut -d: -f1)" ]'
 check "between the markers of the request only the owner's words, as in the request file" [ "$REQUEST_BLOCK" = "$(cat "$T/in/request.md")" ]
 check "no canvas words for a page artifact" \
     eval 'contains "$PROMPT_TEXT" "A page artifact:" && not contains "$PROMPT_TEXT" "canvas.json" && not contains "$PROMPT_TEXT" "support.js"'
@@ -787,9 +790,11 @@ check "from a worktree: both checkouts are clean while codex runs" clean_during
 check "reviewed, and the page exported is unchanged" eval '[ "$CODE" = 4 ] && [ "$(fingerprint "$PAGE")" = "$PAGE_PRINT" ]'
 check "after exit 4: every tab of the run closed, its profile deleted, nothing left" eval 'orca_left && tmp_clean'
 
-echo "# --pages with the draft of a task on a shared page: the draft's first line names the chosen card"
+echo "# --pages with the draft of a task on a shared page: the draft's first line names the chosen card; the picture is approved"
 # Two cards, A and B, with the same first point; A has a second one. The draft of A misses it: only the first line,
 # which names card A, tells it from a correct draft of B — the prompt carries that line and says it chooses the section.
+# That line makes the prompt the short review after the owner's «Утверждаю» (the entry rule's «Picture of a task»): the
+# draft against the picture the owner has approved, no new screen, state or scenario, the picture's look no finding.
 mkdir -p "$T/in/shared"
 printf '<!doctype html><title>Картина</title><section><h2>Задача A</h2><ul><li>Кнопка видна</li><li>Кнопка работает</li></ul></section><section><h2>Задача B</h2><ul><li>Кнопка видна</li></ul></section>\n' \
     >"$T/in/shared/index.html"
@@ -801,8 +806,67 @@ prompt
 check "exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
 check "the prompt has the draft whole, its first line naming card A, as THE DOCUMENT" \
     eval 'contains "$PROMPT_TEXT" "THE DOCUMENT (draft.md)" && contains "$PROMPT_TEXT" "$(cat "$T/in/draft.md")"'
-check "the prompt says the draft's first line names the section to compare, and a draft naming none on a shared page is a finding" \
-    contains "$PROMPT_TEXT" "$PICTURE_ASK"
+PICTURE_COMPARE="- discrepancies between the draft and the picture's section of this task: the scope, the steps, the screens and states,
+  «Не делаем» and the «Готово, когда» points both ways — a point missing on one side or said otherwise there is a
+  finding. That task's section is the one the draft's first line names; on a page of several tasks, a draft whose first
+  line names none of its sections is a finding;"
+PICTURE_NOTHING_NEW="The owner has approved the picture as it is. Never ask for a screen, state or scenario it does not show — neither on the
+picture nor in the draft. A screen or scenario that the draft has and the picture does not show is a finding whose fix
+takes it out of the draft, never one that adds it to the picture; errors, empty screens and rare states belong in the
+draft as a list, not on the picture as frames, and are no finding there. The look of the picture — its layout, colours
+and invented data — is no finding. When the fix of a finding changes what the picture shows, say so in the finding: the
+owner then approves a new version of the picture."
+for want in "Review the draft text of a queue task against its picture, which the owner of this project has already approved (the
+entry rule's «Picture of a task»: the owner sees the picture without a review, and this review comes after the owner's
+«Утверждаю», before the task is enqueued)." \
+    "You view the approved picture, the screens of the artifact in Orca's built-in browser" \
+    "find the section of this task — the one the draft's first line names — and click through what it shows: its steps,
+  its variants and the main scenario of each, its screens and states;" \
+    "never approve a draft against a picture you have not viewed." \
+    "$PICTURE_COMPARE" "$PICTURE_NOTHING_NEW" \
+    "- contradictions of the draft with the owner's request and decisions, quoted verbatim below: they bind the draft;" \
+    "- discrepancies of the draft with the code and documentation of this repository;" \
+    "- unclear or ambiguous wording of the draft, and «Готово, когда» points that no one could check;" \
+    "$(printf 'VERDICT: approve\nwhen nothing must be fixed before the task is enqueued, and otherwise exactly\nVERDICT: changes')"; do
+    check "the draft against its approved picture: the prompt says «${want//$'\n'/ }»" contains "$PROMPT_TEXT" "$want"
+done
+for gone in "Review a mock-up before it is shown" "before the owner sees the mock-up" "- missing screens, states and steps;" \
+    "overlapping or clipped elements" "a layout that breaks at the phone width" "the draft's first line must name"; do
+    check "the draft against its approved picture: no «$gone» of the review of a mock-up before it is shown" not contains "$PROMPT_TEXT" "$gone"
+done
+check "the comparison and «nothing new» stand before the quotation of the request" \
+    eval '[ "$(grep -bF -- "Never ask for a screen, state or scenario" <<<"$PROMPT_TEXT" | head -n 1 | cut -d: -f1)" -lt "$(grep -bF -- "===== BEGIN THE OWNER" <<<"$PROMPT_TEXT" | head -n 1 | cut -d: -f1)" ]'
+check "codex viewed the approved picture in the tab of the run" eval 'codex_orca | grep -q " goto --page .* --url file://.*/pages/index.html"'
+check "everything of the run closed" eval 'orca_left && tmp_clean'
+
+echo "# --pages, a next round of the draft against its approved picture: CR LF and a byte order mark, --changed and --previous"
+printf '\357\273\277Раздел картины: «Задача A»  \r\n\r\n## Готово, когда\r\n\r\n- Кнопка видна\r\n- Кнопка работает\r\n' >"$T/in/draft-crlf.md"
+printf -- '- Готово, когда: добавлен пункт «Кнопка работает»\n' >"$T/in/draft-changed.md"
+mode browse
+fresh
+run_aq review-doc --request ../in/request.md --pages ../in/shared --changed ../in/draft-changed.md --previous ../in/previous.md \
+    --answers ../in/answers.md ../in/draft-crlf.md
+prompt
+check "exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
+for want in "against its picture, which the owner of this project has already approved" "$PICTURE_NOTHING_NEW" \
+    "The draft was reviewed before and then edited — and the picture too, when the owner has approved a new version of it
+since. Review only the changes named in CHANGED SCREENS, SECTIONS AND DIAGRAMS, every changed screen in the browser;" \
+    "$(cat "$T/in/draft-changed.md")" "$(cat "$T/in/previous.md")" "$(cat "$T/in/answers.md")" "Check every previous finding" \
+    "when nothing must be fixed before the task is enqueued"; do
+    check "a next round of the draft: the prompt says «${want//$'\n'/ }»" contains "$PROMPT_TEXT" "$want"
+done
+check "a next round of the draft: no «The mock-up was reviewed before»" not contains "$PROMPT_TEXT" "The mock-up was reviewed before"
+check "everything of the run closed" eval 'orca_left && tmp_clean'
+
+echo "# --pages with a draft whose section line is not its first line: the review of a mock-up, which asks for that line"
+printf '## Готово, когда\n\nРаздел картины: «Задача A»\n\n- Кнопка видна\n' >"$T/in/draft-late.md"
+mode browse
+fresh
+run_aq review-doc --request ../in/request.md --pages ../in/shared ../in/draft-late.md
+prompt
+check "exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
+check "a section line not first: the review of a mock-up before it is shown, which asks the draft for its first line" \
+    eval 'contains "$PROMPT_TEXT" "Review a mock-up before it is shown" && contains "$PROMPT_TEXT" "$DRAFT_LINE_ASK" && not contains "$PROMPT_TEXT" "has already approved"'
 check "everything of the run closed" eval 'orca_left && tmp_clean'
 
 echo "# --pages in an Orca terminal: ORCA_CLI_COMMAND is the Orca CLI"
@@ -810,7 +874,8 @@ mode browse
 fresh
 ORCA_CLI_COMMAND="$T/shim/orca" run_aq review-doc --request ../in/request.md --pages ../in/page
 prompt
-check "--pages without a document: no comparison with a draft asked" not contains "$PROMPT_TEXT" "compare the page's section of that task with the draft"
+check "--pages without a document: no comparison with a draft asked" \
+    eval 'not contains "$PROMPT_TEXT" "the draft'"'"'s first line" && not contains "$PROMPT_TEXT" "has already approved"'
 check "exit 0 (exit $CODE${ERR:+: $(head -n 1 <<<"$ERR")})" [ "$CODE" = 0 ]
 check "the prompt names ORCA_CLI_COMMAND as the Orca CLI" contains "$PROMPT_TEXT" "with the Orca CLI $T/shim/orca. This run"
 check "every Orca call went through ORCA_CLI_COMMAND — the command's and codex's —, none through orca-ide or the bare orca" \

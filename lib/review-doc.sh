@@ -14,9 +14,12 @@
 #                         markdown); options and files may come in any order, `--` ends the options; optional with
 #                         --pages and --dir, which then review the document that goes with the mock-up or the folder
 #                         too (with --dir, for example, the plan file made from the folder's plan; with --pages, for
-#                         example, the draft of a queue task whose picture the page is — the prompt then asks to compare
-#                         the page's section of that task — the one the draft's first line names — with it, its
-#                         «Готово, когда» points both ways)
+#                         example, the draft of a queue task whose picture the page is, after the owner's «Утверждаю»:
+#                         a document whose first line is `Раздел картины: «<heading>»` makes the prompt one of the draft
+#                         against the picture the owner has already approved — compare the page's section of that task,
+#                         the one the line names, with the draft, its «Готово, когда» points both ways, and never ask
+#                         for a screen, state or scenario the picture does not show —; another document with --pages
+#                         gets the review of a mock-up, which asks for that first line when the document is a draft)
 #   image...              the document's diagrams as they rendered: png, jpg, jpeg, gif or webp, attached in this order
 #   --request <file>      required: the owner's request and decisions, quoted verbatim; the author's own assessment of
 #                         the document is never passed to Codex
@@ -51,7 +54,11 @@
 # 2.<ext>, … (codex splits an -i value at commas); the prompt names the original files in the same order. The prompt
 # asks for contradictions with the owner's decisions, discrepancies with the code and documentation, missing steps,
 # unclear wording and, on the images, overlapping elements and unreadable labels; every finding with its severity; the
-# last line exactly «VERDICT: approve» or «VERDICT: changes».
+# last line exactly «VERDICT: approve» or «VERDICT: changes». The draft of a queue task with --pages (<document> above)
+# is reviewed against its approved picture instead: the discrepancies between the draft and the picture's section of
+# the task, the owner's decisions, the code and documentation, unclear wording and points no one could check; no new
+# screen, state or scenario, and the picture's look is no finding; approve when nothing must be fixed before the task is
+# enqueued.
 #
 # With --pages the directory is copied into the temporary directory (the author's directory is never changed) and the
 # copy is checked again: only files and directories. In a canvas project/ and every directory of it with a .dc.html
@@ -209,6 +216,19 @@ for image in "${IMAGES[@]}"; do
     ext="$(check_image "$image")" || exit 1
     EXTENSIONS+=("$ext")
 done
+
+# PICTURE: the review of the draft of a queue task against its picture the owner has already approved (the entry rule's
+# «Picture of a task»: the picture is shown without review, and Codex compares the task's text with it only after
+# «Утверждаю») — --pages with a document whose first line names the picture's section of the task, `Раздел картины:
+# «<heading>»` (a CR at its end, a UTF-8 byte order mark before it and blanks after it aside).
+PICTURE=""
+if [ -n "$PAGES" ] && [ -n "$DOCUMENT" ]; then
+    first="$(head -n 1 -- "$DOCUMENT")" || die "cannot read the document $DOCUMENT."
+    first="${first%$'\r'}"
+    first="${first#$'\357\273\277'}"
+    picture_line='^Раздел картины: «.+»[[:space:]]*$'
+    [[ ! "$first" =~ $picture_line ]] || PICTURE=yes
+fi
 
 # The command creates nothing in any checkout of the clone (the main one and its worktrees), neither the --output report
 # nor its temporary files, which stay there for the whole Codex run; both are checked before a file is written. The
@@ -473,7 +493,30 @@ Look for:
 EOF
 elif [ -n "$PAGES" ]; then
     {
-        cat <<'EOF'
+        if [ -n "$PICTURE" ]; then
+            cat <<'EOF'
+Review the draft text of a queue task against its picture, which the owner of this project has already approved (the
+entry rule's «Picture of a task»: the owner sees the picture without a review, and this review comes after the owner's
+«Утверждаю», before the task is enqueued). THE DOCUMENT below is the draft; the approved picture is the screens of an
+artifact, which you view in Orca's browser. You are a separate reviewer with a clean context; this review is your whole
+task. The working directory is the main checkout of the project, read-only: read its code and documentation to check
+the draft against them, and change nothing. The rules of the repository's AGENTS.md for entry sessions (the queue for
+changes, the review of documents) are not for you: do not enqueue anything and do not start another review.
+EOF
+            printf '\n'
+            browser_prompt "the approved picture, the screens of the artifact"
+            cat <<'EOF'
+The screens are files of the copy of the artifact, opened as file:// URLs. For each screen of THE SCREENS below:
+- open it with goto at its URL and look at it (screenshot, snapshot);
+- find the section of this task — the one the draft's first line names — and click through what it shows: its steps,
+  its variants and the main scenario of each, its screens and states;
+- view it at its size (viewport), and also at the phone width 390 when the section shows screens at that width;
+- compare what the section shows with the draft and with its source in the copy below.
+A screen you have to review and could not open or view is a finding of severity high, and then your verdict is
+changes: never approve a draft against a picture you have not viewed.
+EOF
+        else
+            cat <<'EOF'
 Review a mock-up before it is shown to the owner of this project for a decision: the screens of an artifact, which you
 view in Orca's browser, and the document that goes with it when there is one. You are a separate reviewer with a clean
 context; this review is your whole task. The working directory is the main checkout of the project, read-only: read its
@@ -481,9 +524,9 @@ code and documentation to check the mock-up against them, and change nothing. Th
 for entry sessions (the queue for changes, the review of documents) are not for you: do not enqueue anything and do not
 start another review.
 EOF
-        printf '\n'
-        browser_prompt "the mock-up itself, the screens of the artifact"
-        cat <<'EOF'
+            printf '\n'
+            browser_prompt "the mock-up itself, the screens of the artifact"
+            cat <<'EOF'
 The screens are files of the copy of the artifact, opened as file:// URLs. For each screen of THE SCREENS below:
 - open it with goto at its URL and look at it (screenshot, snapshot);
 - click through its states and transitions: buttons, tabs, menus, fields, links to other screens;
@@ -493,6 +536,7 @@ The screens are files of the copy of the artifact, opened as file:// URLs. For e
 A screen you have to review and could not open or view is a finding of severity high, and then your verdict is
 changes: never approve a screen you have not viewed.
 EOF
+        fi
         printf '\nThe copy of the artifact'"'"'s files is in %s: read them as the sources of the screens, and\n' "$COPY"
         printf 'change nothing there.\n'
         if [ "$KIND" = canvas ]; then
@@ -512,6 +556,28 @@ EOF
         cat <<'EOF'
 URLs that start with /_blob/ are files uploaded to the artifact, which the copy does not have: an image or font that
 does not load from /_blob/ is not a finding; name the screens that use them.
+EOF
+        if [ -n "$PICTURE" ]; then
+            cat <<'EOF'
+
+Look for:
+- discrepancies between the draft and the picture's section of this task: the scope, the steps, the screens and states,
+  «Не делаем» and the «Готово, когда» points both ways — a point missing on one side or said otherwise there is a
+  finding. That task's section is the one the draft's first line names; on a page of several tasks, a draft whose first
+  line names none of its sections is a finding;
+- contradictions of the draft with the owner's request and decisions, quoted verbatim below: they bind the draft;
+- discrepancies of the draft with the code and documentation of this repository;
+- unclear or ambiguous wording of the draft, and «Готово, когда» points that no one could check;
+- in the browser: screens and files of the copy that do not load (a file missing from the artifact).
+The owner has approved the picture as it is. Never ask for a screen, state or scenario it does not show — neither on the
+picture nor in the draft. A screen or scenario that the draft has and the picture does not show is a finding whose fix
+takes it out of the draft, never one that adds it to the picture; errors, empty screens and rare states belong in the
+draft as a list, not on the picture as frames, and are no finding there. The look of the picture — its layout, colours
+and invented data — is no finding. When the fix of a finding changes what the picture shows, say so in the finding: the
+owner then approves a new version of the picture.
+EOF
+        else
+            cat <<'EOF'
 
 Look for:
 - contradictions with the owner's request and decisions, quoted verbatim below: they bind the mock-up;
@@ -523,12 +589,13 @@ Look for:
   that does not load is a file missing from the artifact), errors in the console;
 - on the diagram images of the document: overlapping elements and unreadable labels.
 EOF
-        if [ -n "$DOCUMENT" ]; then
+        fi
+        if [ -n "$DOCUMENT" ] && [ -z "$PICTURE" ]; then
             cat <<'EOF'
 When THE DOCUMENT is the draft text of a queue task and the page is its picture (the entry rule's «Picture of a task»),
-compare the page's section of that task with the draft: the scope, «Не делаем» and the «Готово, когда» points both ways —
-a point missing on one side or said otherwise there is a finding. That task's section is the one the draft's first line
-names; on a page of several tasks, a draft whose first line names none of its sections is a finding.
+the draft's first line must name the picture's section of that task as its heading reads on the page — `Раздел картины:
+«<heading>»` —: a draft without that line is a finding of severity high, as only that line makes this review the
+comparison of the draft with its approved picture.
 EOF
         fi
     } >"$PROMPT"
@@ -594,6 +661,13 @@ The document was reviewed before and then edited. Review only the changed sectio
 SECTIONS AND DIAGRAMS; read the rest of the document as context and report a problem there only when a change makes it
 wrong.
 EOF
+elif [ -n "$CHANGED" ] && [ -n "$PICTURE" ]; then
+    cat >>"$PROMPT" <<'EOF'
+
+The draft was reviewed before and then edited — and the picture too, when the owner has approved a new version of it
+since. Review only the changes named in CHANGED SCREENS, SECTIONS AND DIAGRAMS, every changed screen in the browser;
+view the other screens and read the rest as context, and report a problem there only when a change makes it wrong.
+EOF
 elif [ -n "$CHANGED" ] && [ -n "$PAGES" ]; then
     cat >>"$PROMPT" <<'EOF'
 
@@ -630,6 +704,17 @@ Report every finding with its severity (high, medium or low), where it is (the s
 suggested fix. Write in the language of the document. The last line of your answer is exactly
 VERDICT: approve
 when nothing must be fixed before the owner sees the document, and otherwise exactly
+VERDICT: changes
+as plain text, without any other mark.
+EOF
+elif [ -n "$PICTURE" ]; then
+    cat >>"$PROMPT" <<'EOF'
+
+Report every finding with its severity (high, medium or low), where it is (the section of the draft, the screen and its
+state), the problem and a suggested fix. Write in the language of the owner's request. The last line of your answer is
+exactly
+VERDICT: approve
+when nothing must be fixed before the task is enqueued, and otherwise exactly
 VERDICT: changes
 as plain text, without any other mark.
 EOF
