@@ -135,6 +135,10 @@ fi
 echo "# orca plugin test"
 orca plugin test "$P" --json
 same "0 true 0" "$CODE $(f .ok) $(f .result.code)" "test: every test of plugin/ passes ($(err))"
+# A failure names its tests: each block «not ok» of the TAP on stderr, up to its end «...» (at most 40 lines a block).
+if [ "$CODE" != 0 ]; then
+    tr -d '\r' <"$T/err" | awk '/^ *not ok /{p=1; n=0} p{print "#   " $0; n++; if ($0 ~ /^ *\.\.\.$/ || n >= 40) p=0}' | head -n 200
+fi
 same '["plugin/check.test.ts","plugin/config.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/tools.test.ts","plugin/worker.test.ts"]' \
     "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: every test file of plugin/ ran"
 # A worker that always shows the Russian tooltip: its test of the English setting fails, and so does the step.
