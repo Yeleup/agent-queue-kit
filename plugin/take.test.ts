@@ -836,3 +836,16 @@ test('the comment of a kit task\'s answer is not written twice when taking agent
   await answer(c, 'ДД.ММ.ГГГГ', 41)
   assert.deepEqual([bodies(gh, 41).filter((b) => b === 'ДД.ММ.ГГГГ').length, labels(gh, 41)], [1, [Q]])
 })
+
+test('«Открыть агента» of a task that waits shows the workspace of the task with its agent\'s chat; a chat gone — the workspace', async () => {
+  const { c, agent } = await asking()
+  assert.equal(await c.runs.openAgent('p1', 44), true)
+  assert.deepEqual(c.o.callsOf('terminal.focus'), [{ terminalId: agent.terminalId }])
+  assert.deepEqual(c.o.callsOf('workspace.open'), [])
+  // Its terminal is gone (the agent stopped): Orca shows the task's workspace.
+  c.o.stopAgent(agent.terminalId)
+  assert.equal(await c.runs.openAgent('p1', 44), true)
+  assert.deepEqual(c.o.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }])
+  // A task this computer does not run has no agent here to show.
+  assert.equal(await c.runs.openAgent('p1', 41), false)
+})

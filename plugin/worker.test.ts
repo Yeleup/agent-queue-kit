@@ -549,6 +549,9 @@ test('an agent of a task asks: the task goes to «Ждёт тебя» with its q
   assert.deepEqual(notices(o.callsOf('notifications.show')), [['#44 Письмо о доставке ждёт твоего ответа', 'Проект my-shop: ответ — в панели Agent Queue.']])
   const view = await running.request('queue.task', { projectId: 'p1', number: 44 })
   assert.deepEqual([view?.status, view?.waiting?.question, view?.waiting?.route], ['waiting', { text: 'Какой текст письма о доставке:\nкороткий или с составом заказа?', from: 'agent' }, 'chat'])
+  // «Открыть агента»: Orca shows the task's workspace with the agent's chat.
+  assert.deepEqual(await running.request('queue.openAgent', { projectId: 'p1', number: 44 }), { opened: true })
+  assert.deepEqual(o.callsOf('terminal.focus'), [{ terminalId: agent.terminalId }])
   const outcome = await running.request('queue.answer', { projectId: 'p1', number: 44, text: 'Короткий, с номером заказа' })
   assert.equal(outcome.done, true)
   assert.deepEqual(o.callsOf('terminal.sendText'), [{ terminalId: agent.terminalId, text: 'Короткий, с номером заказа', enter: true }])

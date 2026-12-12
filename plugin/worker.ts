@@ -308,8 +308,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   /** A notification of Orca for each task of the project that went to «Ждёт тебя» since its last read — not one whose
-   *  answer from the panel is on its way (a 🤖 comment of its launch is no new question). */
-  const notify = async (project: ProjectRef, queue: QueueView) => {
+   *  answer from the panel is on its way (a 🤖 comment of its launch is no new question). One read after another: two
+   *  reads at once (the panel's and the minute's) never notify a task twice. */
+  let notifying: Promise<void> = Promise.resolve()
+  const notify = (project: ProjectRef, queue: QueueView): Promise<void> => (notifying = notifying.then(() => notifyNow(project, queue)))
+  const notifyNow = async (project: ProjectRef, queue: QueueView) => {
     try {
       const kept = await orca.storage.get(notifiedKey(project.id))
       const before = kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? (kept as Record<string, number>) : null
