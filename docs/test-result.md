@@ -99,21 +99,29 @@ test:
 ## Проект не на PHP
 
 Шаги называются как удобно, а `TEST_RESULT_STEPS` перечисляет обязательные. Так записывает свои проверки сам кит
-(`tests/full.sh`, `tests.full` его очереди): один шаг `kit` — `tests/run.sh`, полный прогон — без аргументов, итог — в
-`<cache_dir>/test-results` из `agent-queue config test_results_dir`:
+(`tests/full.sh`, `tests.full` его очереди): два шага — `kit` (`tests/run.sh`, проверки bash-кита) и `plugin`
+(`tests/plugin.sh`, тесты плагина Orca с её CLI, с #74), полный прогон — без аргументов и с обоими шагами, итог — в
+`<cache_dir>/test-results` из `agent-queue config test_results_dir`. Упавший шаг не останавливает следующий; код
+прогона — код первого упавшего:
 
 ```bash
 run="$(mktemp -u -t kit-test-run.XXXXXXXX)"
 status=0
+failed() { [ "$status" -ne 0 ] || status="$1"; }
 bash reference/test-result.sh start "$run" "$TEST_RESULT_DIR"
-bash reference/test-result.sh step "$run" kit bash tests/run.sh "$@" || status=$?
-TEST_RESULT_STEPS=kit TEST_RESULT_FULL_ARGS="" TEST_RESULT_ARGS="$*" bash reference/test-result.sh finish "$run" "$status"
+bash reference/test-result.sh step "$run" kit bash tests/run.sh "$@" || failed $?
+bash reference/test-result.sh step "$run" plugin bash tests/plugin.sh || failed $?
+TEST_RESULT_STEPS="kit plugin" TEST_RESULT_FULL_ARGS="" TEST_RESULT_ARGS="$*" bash reference/test-result.sh finish "$run" "$status"
 exit "$status"
 ```
 
+С аргументами (`tests/full.sh <слово>…`) прогон отфильтрованный: шаг `plugin` идёт, только когда его имя содержит
+слово, как `tests/run.sh` выбирает сценарии. Без записи итога (`TEST_RESULT_DIR=` или чекаут без конфига очереди) шаги
+те же и код выхода тот же.
+
 `TEST_RESULT_STEPS`, `TEST_RESULT_FULL_ARGS` и `TEST_RESULT_ARGS` читает только `finish`. Кит задаёт их одному этому вызову:
 экспортированные, они дошли бы до его сценариев, которые сами гоняют запись. Сводка такого шага — последняя непустая
-строка его вывода («все проверки прошли»): шаг без вывода зелёным не бывает.
+строка его вывода («все проверки прошли», у `plugin` — «N passed, 0 failed»): шаг без вывода зелёным не бывает.
 
 ## Ветка старше записи
 

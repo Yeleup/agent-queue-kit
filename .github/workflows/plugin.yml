@@ -1,0 +1,68 @@
+# The tests of the Orca plugin «Agent Queue» (tests/plugin.sh: orca plugin validate, the manifest, the type check,
+# orca plugin test and check) on Linux, macOS and Windows, with the Orca CLI of a fixed Orca release. The bash kit's
+# own checks (tests/run.sh) need Linux and run on the queue's machine only (tests/full.sh).
+name: plugin
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The Orca release whose CLI runs the tests: the version the plugin was checked with.
+  ORCA_VERSION: 1.4.307
+
+jobs:
+  plugin:
+    name: plugin (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The files exactly as committed, LF line endings on Windows too (bash scripts, the plugin's content).
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - name: Orca CLI ${{ env.ORCA_VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/orca"
+          mkdir -p "$dir"
+          cd "$dir"
+          case "$RUNNER_OS" in
+            Linux)
+              gh release download "v$ORCA_VERSION" --repo stablyai/orca --pattern "orca-ide_${ORCA_VERSION}_amd64.deb" --output orca.deb
+              dpkg-deb -x orca.deb app ;;
+            macOS)
+              asset="Orca-$ORCA_VERSION-mac.zip"
+              [ "$(uname -m)" != arm64 ] || asset="Orca-$ORCA_VERSION-arm64-mac.zip"
+              gh release download "v$ORCA_VERSION" --repo stablyai/orca --pattern "$asset" --output orca.zip
+              ditto -x -k orca.zip app ;;
+            Windows)
+              gh release download "v$ORCA_VERSION" --repo stablyai/orca --pattern orca-windows-setup.exe --output setup.exe
+              7z x -y -osetup setup.exe >/dev/null
+              7z x -y -oapp "$(find setup -name 'app-64.7z' | head -n 1)" >/dev/null ;;
+          esac
+          find app -path '*/resources/bin/*' -o -path '*/Resources/bin/*' | sort
+          cli=""
+          for name in orca-ide orca-ide.cmd orca.cmd orca; do
+            cli="$(find app \( -path '*/resources/bin/*' -o -path '*/Resources/bin/*' \) -name "$name" -type f | head -n 1)"
+            [ -z "$cli" ] || break
+          done
+          [ -n "$cli" ] || { echo "no Orca CLI in the release package" >&2; exit 1; }
+          cli="$(cd "$(dirname "$cli")" && pwd)/$(basename "$cli")"
+          "$cli" --version
+          echo "ORCA_CLI_COMMAND=$cli" >>"$GITHUB_ENV"
+      - name: tests/plugin.sh
+        run: bash tests/plugin.sh
