@@ -15,8 +15,10 @@
 // — their agents are followed through `agent.status.changed`, one that is gone is started again with its session — and,
 // while the project may take new tasks (a project of the plugin by the config of its base branch, its queue switched on
 // here), the next task is claimed and an Orca workspace made for it with the project's agent; the hook
-// workspace.create.before names the branch of that workspace. The panel's screen of a task (A3) asks for it with
-// `queue.task`, «Остановить» is `queue.stop`, «Открыть агента» `queue.openAgent`.
+// workspace.create.before names the branch of that workspace. When an agent hands its task in, the worker runs its full
+// tests, checks the report, merges the PR and runs the steps after the merge (plugin/deliver.ts); the terminals of the
+// tests and of those steps are read every few seconds (REFRESH.tickMs). The panel's screen of a task (A3) asks for it
+// with `queue.task`, «Остановить» is `queue.stop`, «Открыть агента» `queue.openAgent`.
 //
 // It also serves the MCP server «agent-queue» that Orca offers to the agents it launches (`contributes.mcpServers`: the
 // address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
@@ -56,8 +58,9 @@ export const running: { server: McpServer | null; watch: FallbackWatch | null } 
  *  own here before they mount the worker. */
 export const deps: { sys: Sys | null; now: () => number; fetch: Fetcher | null } = { sys: null, now: () => Date.now(), fetch: null }
 
-/** How often the queues are read again, and how long after an agent event (the events of one change come in bursts). */
-export const REFRESH = { everyMs: 60_000, afterEventMs: 3_000 }
+/** How often the queues are read again, how long after an agent event (the events of one change come in bursts), and
+ *  how often the terminals of the tasks' tests and of their steps after the merge are read. */
+export const REFRESH = { everyMs: 60_000, afterEventMs: 3_000, tickMs: 5_000 }
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -214,7 +217,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const runs = new Runs(orca, sys, {
     now: () => deps.now(),
     fetch: deps.fetch ?? ((url) => fetch(url, { signal: AbortSignal.timeout(30_000) })),
-    changed: (view) => orca.panels.post('queue.task.changed', view)
+    changed: (view) => orca.panels.post('queue.task.changed', view),
+    language: () => settingLanguage(orca)
   })
   /** The open issues of each project's last read, and the states of their other numbers: what a round takes from. */
   const lastRead = new Map<string, { issues: GhIssue[]; states: Record<number, string>; login: string }>()
@@ -229,10 +233,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
   let active = true
   let timer: ReturnType<typeof setInterval> | null = null
+  let ticker: ReturnType<typeof setInterval> | null = null
   let soon: ReturnType<typeof setTimeout> | null = null
   stop = () => {
     active = false
     if (timer !== null) clearInterval(timer)
+    if (ticker !== null) clearInterval(ticker)
     if (soon !== null) clearTimeout(soon)
   }
 
@@ -485,9 +491,23 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   await serveMcp(orca)
 
-  // The queues now, then once a minute.
+  // The queues now, then once a minute; the terminals of the tasks' tests and steps after the merge every few seconds,
+  // one reading at a time.
   void refreshAll()
   timer = background(setInterval(() => void refreshAll(), REFRESH.everyMs))
+  let ticking = false
+  ticker = background(
+    setInterval(() => {
+      if (ticking || !active) return
+      ticking = true
+      void runs
+        .tick()
+        .catch((error) => orca.log(`the tasks' terminals were not read: ${reason(error)}`))
+        .finally(() => {
+          ticking = false
+        })
+    }, REFRESH.tickMs)
+  )
 }
 
 /** A timer that never keeps Node alive by itself (the worker's process lives as long as Orca keeps the plugin on; a

@@ -756,12 +756,19 @@ function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now
       if (step.state === 'done')
         return { label: t.taskCodeDone, detail: [step.commits != null ? commitsText(lang, step.commits) : '', time].filter(Boolean).join(' · ') }
       return { label: t.taskCode, detail: step.state === 'active' ? (step.preparing ? t.taskPreparing : going) : '' }
-    case 'tests':
-      return { label: view.report?.fresh ? `${t.taskTests} · ${view.report.sha.slice(0, 7)}` : t.taskTests, detail: step.state === 'active' ? going : '' }
+    case 'tests': {
+      const sha = step.sha ?? null
+      const label = sha ? fill(t.taskTestsOn, { sha: sha.slice(0, 7) }) : t.taskTests
+      if (step.state === 'active') return { label, detail: step.at !== null ? fill(t.taskTestsGoing, { time: durationText(lang, step.at, now) }) : '' }
+      return { label, detail: step.state === 'done' ? time : '' }
+    }
     case 'review':
-      return { label: t.taskReview, detail: step.state === 'active' ? going : '' }
-    case 'merge':
-      return { label: t.taskMerge, detail: step.state === 'active' ? going : '' }
+      return { label: t.taskReview, detail: step.state === 'active' ? going : step.state === 'done' ? time : '' }
+    case 'merge': {
+      const pr = step.pr != null ? fill(t.taskPr, { pr: step.pr }) : ''
+      if (step.state === 'active') return { label: t.taskMerge, detail: [pr, going].filter(Boolean).join(' · ') }
+      return { label: t.taskMerge, detail: step.state === 'done' ? [pr, time].filter(Boolean).join(' · ') : '' }
+    }
   }
 }
 
@@ -798,9 +805,10 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
         )}
       </Stack>
     )
-  const status = view.status === 'working' ? t.taskWorking : view.status === 'waiting' ? t.taskWaiting : t.taskQueued
-  const tone = view.status === 'working' ? 'success' : view.status === 'waiting' ? 'warning' : 'neutral'
-  const live = view.mine && (view.state === 'launched' || view.state === 'claimed')
+  const status =
+    view.status === 'working' ? t.taskWorking : view.status === 'waiting' ? t.taskWaiting : view.status === 'merged' ? t.taskMerged : t.taskQueued
+  const tone = view.status === 'working' || view.status === 'merged' ? 'success' : view.status === 'waiting' ? 'warning' : 'neutral'
+  const live = view.mine && (view.state === 'launched' || view.state === 'claimed' || view.state === 'testing')
   return (
     <Stack gap="md">
       {back}
@@ -850,6 +858,11 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
               {view.report.points.map((point, i) => (
                 <Checkbox key={String(i)} label={point.text} checked={point.met === true} disabled />
               ))}
+              <Checkbox
+                label={t.reportTests}
+                checked={view.tests?.state === 'passed' && view.tests.sha === view.report.sha}
+                disabled
+              />
               {view.report.fresh ? null : (
                 <Text tone="warning" size="sm">
                   {fill(t.reportStale, { sha: view.report.sha.slice(0, 7) })}

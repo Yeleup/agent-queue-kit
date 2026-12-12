@@ -45,13 +45,17 @@
 // automation do it. The steps of screen A3 follow the agent's events (`agent.status.changed` of its session or
 // terminal) and the report of its self-check: the file `agent-queue/report.json` of the workspace's git directory (`git
 // rev-parse --git-path`), in the format of the kit's self-check file; a report whose `sha` is not the head of the
-// branch is stale. The tests, the check against «Готово, когда» and the merge (steps 4–6) are task 5.
+// branch is stale. When the agent's turn ends «done» with a fresh report, the tests, the check against «Готово, когда»
+// and the merge (steps 4–6) follow: plugin/deliver.ts; `tick` follows the terminals of the tests and of the steps after
+// the merge every few seconds.
 //
 // «Остановить» closes the agent's terminal, takes agent:in-progress off, puts agent:blocked on and says in the issue who
 // stopped it and when; the task stays stopped after a restart, until its owner takes the label off.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { isAbsolute, join, resolve } from 'node:path'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, deferredUntil, depsOf, stepOf, type GhIssue, type TakeConfig } from './queue.ts'
+import { ATTEMPTS_DIR, Delivery, REPORT_FILE, type AfterRun, type MergeRun, type TestsRun } from './deliver.ts'
+import { DEFAULT_LANGUAGE, type Language } from './i18n.ts'
 import { STEPS, type ProjectRef, type RunState, type StepView, type TaskView } from './protocol.ts'
 import { readThread, type Picture } from './sections.ts'
 import type { RunResult, Sys } from './sys.ts'
@@ -63,7 +67,7 @@ export type Host = Pick<OrcaWorkerApi, 'host' | 'storage' | 'log'>
 export type Fetcher = (url: string) => Promise<{ status: number; text(): Promise<string> }>
 
 /** The path of the report in the git directory of a task's workspace (`git rev-parse --git-path`). */
-export const REPORT_PATH = 'agent-queue/report.json'
+export const REPORT_PATH = REPORT_FILE
 
 /** Limits: tries of a launch Orca could not answer, starts again of an agent that keeps stopping, the wait for an agent
  *  Orca starts after the setup, and how long an agent must be missing before it is started again. */
@@ -130,6 +134,40 @@ export type Run = {
   state: RunState
   reason: string | null
   stopped: { at: number; by: string } | null
+  // Steps 4–6 (plugin/deliver.ts); a run an older version kept gets them empty when it is read (`filled`).
+  /** The turns of the agent that ended «done» (a hand-in is taken once per turn, and for a report written anew). */
+  turns: number
+  /** The last hand-in taken: its commit, the digest of its report and the turn. */
+  handed: { sha: string; digest: string; turn: number } | null
+  /** Returns to the agent (tests red, a point not met, work not committed or pushed) and requests to update the branch. */
+  returns: number
+  updates: number
+  tests: TestsRun | null
+  /** The review of the report against «Готово, когда» that passed, for the commit. */
+  reviewed: { sha: string; at: number } | null
+  merge: MergeRun | null
+  after: AfterRun | null
+}
+
+/** A run as the storage keeps it, with the fields of steps 4–6 an older version did not keep filled in. */
+function filled(run: Run): Run {
+  const kept = run as Partial<Run>
+  return {
+    ...run,
+    turns: kept.turns ?? 0,
+    handed: kept.handed ?? null,
+    returns: kept.returns ?? 0,
+    updates: kept.updates ?? 0,
+    tests: kept.tests ?? null,
+    reviewed: kept.reviewed ?? null,
+    merge: kept.merge ?? null,
+    after: kept.after ?? null
+  }
+}
+
+/** A turn of the agent ends when its state becomes «done». */
+function turned(run: Run, state: Run['agentState']): void {
+  if (state === 'done' && run.agentState !== 'done') run.turns += 1
 }
 
 // --- which tasks ------------------------------------------------------------------------------------------------------
@@ -425,7 +463,7 @@ export function assignment(input: {
     '## What to hand in',
     '',
     `1. The change, committed on the branch \`${input.branch}\` and pushed: \`git push origin HEAD:${input.branch}\` — never to \`${input.base}\`, and with \`--force-with-lease\` only after a rebase onto \`origin/${input.base}\`. ${input.resumed ? `The branch \`${input.branch}\` is on origin already (an earlier attempt): start from it — \`git fetch origin ${input.branch} && git reset --hard FETCH_HEAD\` — and go on from there.` : `Start from \`origin/${input.base}\`.`}`,
-    `2. The report of your self-check: the file whose path \`git rev-parse --path-format=absolute --git-path ${REPORT_PATH}\` prints in this workspace (in the git directory: never commit it). Its format is the kit's self-check file (\`agent-queue self-check\`): the JSON below, with \`sha\` — all 40 hex digits of the commit of the branch the report is about, the head of the branch after your last commit —, and for every point \`met\` (true only when you checked it) and \`evidence\` (how: the test that proves it, the command and what it showed, what you viewed); the texts of the points and their order unchanged. With a picture, \`picture.met\` and \`picture.evidence\`: what you viewed and compared; its other fields as they are. A report whose \`sha\` is not the head of the branch is stale: write it anew after every commit.`,
+    `2. The report of your self-check: the file whose path \`git rev-parse --path-format=absolute --git-path ${REPORT_PATH}\` prints in this workspace (in the git directory: never commit it). Its format is the kit's self-check file (\`agent-queue self-check\`): the JSON below, with \`sha\` — all 40 hex digits of the commit of the branch the report is about, the head of the branch after your last commit —, and for every point \`met\` (true only when you checked it) and \`evidence\` (how: the test that proves it, the command and what it showed, what you viewed); the texts of the points and their order unchanged. With a picture, \`picture.met\` and \`picture.evidence\`: what you viewed and compared; its other fields as they are. A report whose \`sha\` is not the head of the branch is stale: write it anew after every commit. A report belongs to one attempt: when the plugin gives the task back to you, it moves the report it took to ${ATTEMPTS_DIR}/ beside it, and you write a new one.`,
     '3. Never open or merge a pull request, change the labels of the issue or run the queue\'s commands (`agent-queue`): the plugin does that.',
     '',
     '```json',
@@ -474,7 +512,12 @@ export type RunsOptions = {
   /** A task's view changed: the worker posts it to the open panels. */
   changed(view: TaskView): void
   wait?: (ms: number) => Promise<void>
+  /** The language of the setting, for the titles of the plugin's terminals and its notifications (default ru). */
+  language?: () => Promise<Language>
 }
+
+/** How long a run merged by this computer stays for the panel (screen A3) after its end. */
+export const MERGED_KEPT_MS = 24 * 3600_000
 
 /** What a round of a project knows: its open issues of the queue and the states of their other numbers. */
 export type ProjectRead = { issues: GhIssue[]; states: Record<number, string>; login: string }
@@ -495,12 +538,28 @@ export class Runs {
    *  workspace.create.before gives them to Orca. */
   private readonly creating = new Map<string, string>()
   private readonly locks = new Map<string, Promise<unknown>>()
+  private readonly delivery: Delivery
 
   constructor(
     private readonly orca: Host,
     private readonly sys: Sys,
     private readonly options: RunsOptions
-  ) {}
+  ) {
+    this.delivery = new Delivery({
+      orca,
+      sys,
+      now: () => options.now(),
+      wait: (ms) => this.wait(ms),
+      language: options.language ?? (async () => DEFAULT_LANGUAGE),
+      save: (run) => this.save(run),
+      block: (run, text) => this.block(run, text),
+      thread: (run) => readIssue(sys, run.main, run.repo, run.number),
+      leader: (thread) => ownership(thread).owner,
+      prompt: (run) => promptOf(run.number, run.task ?? ''),
+      readReport: (run) => this.report(run),
+      forget: (run) => this.orca.storage.delete(runKey(run.projectId, run.number))
+    })
+  }
 
   private wait(ms: number): Promise<void> {
     return (this.options.wait ?? ((t: number) => new Promise<void>((r) => setTimeout(r, t))))(ms)
@@ -525,14 +584,14 @@ export class Runs {
     for (const key of await this.orca.storage.keys()) {
       if (!key.startsWith('run:')) continue
       const run = (await this.orca.storage.get(key)) as Run | null
-      if (run && typeof run === 'object' && typeof run.number === 'number') out.push(run)
+      if (run && typeof run === 'object' && typeof run.number === 'number') out.push(filled(run))
     }
     return out.sort((a, b) => a.number - b.number)
   }
 
   async get(projectId: string, number: number): Promise<Run | null> {
     const run = (await this.orca.storage.get(runKey(projectId, number))) as Run | null
-    return run && typeof run === 'object' ? run : null
+    return run && typeof run === 'object' ? filled(run) : null
   }
 
   private async save(run: Run, issue: GhIssue | Thread | null = null): Promise<void> {
@@ -589,13 +648,21 @@ export class Runs {
   private async keep(number: number, project: ProjectRef, issue: GhIssue | null): Promise<void> {
     const run = await this.get(project.id, number)
     if (!run) return
+    // Merged by this computer: the steps after the merge go on; the run stays a day for the panel.
+    if (run.state === 'merged') {
+      if (!run.after) await this.delivery.close(run)
+      else if (run.after.endedAt !== null && this.options.now() - run.after.endedAt > MERGED_KEPT_MS) await this.orca.storage.delete(runKey(run.projectId, run.number))
+      return
+    }
+    // A merge under way when the issue closed (by its `Closes #N`) is finished; any other closed task is forgotten.
+    if (run.state === 'merging') return this.delivery.merge(run)
     if (issue === null) {
       await this.orca.storage.delete(runKey(run.projectId, run.number))
       return
     }
     const labels = new Set(issue.labels.map((l) => l.name))
     if (labels.has(LABEL_BLOCKED)) {
-      if (run.state === 'launched' || run.state === 'claimed') {
+      if (run.state === 'launched' || run.state === 'claimed' || run.state === 'testing') {
         run.state = 'blocked'
         await this.save(run, issue)
       }
@@ -605,6 +672,25 @@ export class Runs {
     if (ownership(issueThread(issue)).owner !== run.owner) return // another claim leads it now
     if (run.state === 'claimed') await this.launch(run, null)
     else if (run.state === 'launched') await this.alive(run, issue)
+    else if (run.state === 'testing') await this.delivery.tick(run)
+  }
+
+  /**
+   * Follows the terminals of the tasks this computer runs — their full tests, the steps after their merge — every few
+   * seconds (the worker's timer): an outcome moves the task on at once (the check, the merge, the next step).
+   */
+  async tick(): Promise<void> {
+    for (const run of await this.all()) {
+      if (run.state !== 'testing' && !(run.state === 'merged' && run.after && run.after.endedAt === null)) continue
+      try {
+        await this.locked(run.projectId, run.number, async () => {
+          const now = await this.get(run.projectId, run.number)
+          if (now) await this.delivery.tick(now)
+        })
+      } catch (error) {
+        this.orca.log(`the task #${run.number} was not followed: ${reason(error)}`)
+      }
+    }
   }
 
   /** Claims one task and starts its agent; false when another computer claimed it first. */
@@ -651,7 +737,15 @@ export class Runs {
       report: null,
       state: 'claimed',
       reason: null,
-      stopped: null
+      stopped: null,
+      turns: 0,
+      handed: null,
+      returns: 0,
+      updates: 0,
+      tests: null,
+      reviewed: null,
+      merge: null,
+      after: null
     }
     await this.save(run, claim.thread)
     await this.launch(run, { thread: claim.thread, resumed: claim.resumed })
@@ -822,6 +916,7 @@ export class Runs {
       (run.sessionId === null ? agents.filter((a) => a.agent === run.agent).at(0) : undefined)
     await this.report(run)
     if (row) {
+      turned(run, row.state)
       Object.assign(run, {
         terminalId: row.terminalId ?? run.terminalId,
         sessionId: row.sessionId ?? run.sessionId,
@@ -830,6 +925,7 @@ export class Runs {
         missingSince: null,
         restarts: 0
       })
+      if (await this.delivery.handIn(run)) return
       return this.save(run, issue)
     }
     if (!run.seen) {
@@ -861,25 +957,26 @@ export class Runs {
     await this.save(run, issue)
   }
 
-  /** Reads the report of the agent's self-check in the task's workspace: fresh when its commit is the head of the branch. */
-  private async report(run: Run): Promise<void> {
-    if (!run.path) return
+  /** Reads the report of the agent's self-check in the task's workspace into the run — fresh when its commit is the
+   *  head of the branch —; its text and value, or null when there is none to read. */
+  private async report(run: Run): Promise<{ text: string; value: unknown } | null> {
+    if (!run.path) return null
     const git = (args: string[]) => this.sys.run('git', args, { cwd: run.path as string, timeoutMs: 30_000 })
     const where = await git(['rev-parse', '--path-format=absolute', '--git-path', REPORT_PATH])
-    if (where.code !== 0) return
+    if (where.code !== 0) return null
     const path = where.stdout.trim()
     const text = await this.sys.readText(isAbsolute(path) ? path : resolve(run.path, path))
     if (text === null) {
       run.report = null
-      return
+      return null
     }
     let data: { issue?: unknown; sha?: unknown; points?: { text?: unknown; met?: unknown }[] }
     try {
       data = JSON.parse(text) as typeof data
     } catch {
-      return
+      return null
     }
-    if (typeof data.sha !== 'string' || !Array.isArray(data.points)) return
+    if (typeof data.sha !== 'string' || !Array.isArray(data.points)) return null
     const head = (await git(['rev-parse', 'HEAD'])).stdout.trim()
     const count = await git(['rev-list', '--count', `origin/${run.base}..HEAD`])
     const fresh = data.sha === head && data.issue === run.number
@@ -891,6 +988,7 @@ export class Runs {
       at: before && before.sha === data.sha && before.fresh === fresh ? before.at : this.options.now(),
       points: data.points.map((p) => ({ text: String(p.text ?? ''), met: typeof p.met === 'boolean' ? p.met : null }))
     }
+    return { text, value: data }
   }
 
   // --- events and requests ---------------------------------------------------------------------------------------------
@@ -906,6 +1004,7 @@ export class Runs {
     await this.locked(run.projectId, run.number, async () => {
       const now = await this.get(run.projectId, run.number)
       if (!now || now.state !== 'launched') return
+      turned(now, event.state)
       Object.assign(now, {
         agentState: event.state,
         sessionId: event.sessionId ?? now.sessionId,
@@ -914,6 +1013,7 @@ export class Runs {
         missingSince: null
       })
       await this.report(now)
+      if (await this.delivery.handIn(now)) return
       await this.save(now)
     })
   }
@@ -943,6 +1043,10 @@ export class Runs {
             closed = `${code(error)}: ${reason(error)}`
           }
         }
+      }
+      // Full tests going on stop too (their terminal is the plugin's own).
+      if (run.state === 'testing' && run.tests && run.tests.outcome === null) {
+        await this.orca.host.call('terminal.close', { terminalId: run.tests.terminalId }).catch(() => undefined)
       }
       const first = run.state !== 'stopped'
       run.state = 'stopped'
@@ -1013,6 +1117,7 @@ export class Runs {
         ...(i === 0 && reading.picture === null ? { noPicture: true } : {})
       })),
       report: null,
+      tests: null,
       picture: reading.picture?.link ?? null,
       reason: null,
       stopped: null
@@ -1023,28 +1128,44 @@ export class Runs {
   viewOf(run: Run, issue: GhIssue | Thread | null): TaskView {
     const labels = issue === null ? null : new Set(issue.labels.map((l) => (typeof l === 'string' ? l : l.name)))
     const status: TaskView['status'] =
-      labels === null
-        ? run.state === 'blocked' || run.state === 'stopped'
-          ? 'waiting'
-          : 'working'
-        : labels.has(LABEL_BLOCKED)
-          ? 'waiting'
-          : labels.has(LABEL_ACTIVE)
-            ? 'working'
-            : 'queued'
+      run.state === 'merged'
+        ? 'merged'
+        : labels === null
+          ? run.state === 'blocked' || run.state === 'stopped'
+            ? 'waiting'
+            : 'working'
+          : labels.has(LABEL_BLOCKED)
+            ? 'waiting'
+            : labels.has(LABEL_ACTIVE)
+              ? 'working'
+              : 'queued'
     const launched = run.createdAt !== null
     const fresh = run.report?.fresh === true
+    const handed = run.state === 'testing' || run.state === 'merging' || run.state === 'merged'
+    const tests = run.tests
+    const merge = run.merge
+    const reviewed = merge !== null && run.reviewed?.sha === merge.sha ? run.reviewed : null
     const steps: StepView[] = [
       { step: 'picture', state: 'done', at: run.pictureAt, ...(run.picture === null ? { noPicture: true } : {}) },
       launched
         ? { step: 'taken', state: 'done', at: run.createdAt }
         : { step: 'taken', state: run.state === 'claimed' ? 'active' : 'pending', at: run.claimedAt, preparing: run.requestedAt !== null },
-      fresh
+      fresh || handed
         ? { step: 'code', state: 'done', at: run.report?.at ?? null, commits: run.report?.commits ?? null }
         : { step: 'code', state: launched && run.state === 'launched' ? 'active' : 'pending', at: launched ? run.createdAt : null, preparing: launched && !run.seen },
-      { step: 'tests', state: 'pending', at: null },
-      { step: 'review', state: 'pending', at: null },
-      { step: 'merge', state: 'pending', at: null }
+      run.state === 'testing' && tests
+        ? { step: 'tests', state: 'active', at: tests.startedAt, sha: tests.sha }
+        : (run.state === 'merging' || run.state === 'merged') && tests
+          ? { step: 'tests', state: 'done', at: tests.endedAt, sha: tests.sha }
+          : { step: 'tests', state: 'pending', at: null, sha: fresh ? (run.report?.sha ?? null) : null },
+      run.state === 'merged' || (run.state === 'merging' && reviewed)
+        ? { step: 'review', state: 'done', at: reviewed?.at ?? null }
+        : { step: 'review', state: run.state === 'merging' ? 'active' : 'pending', at: run.state === 'merging' ? (merge?.startedAt ?? null) : null },
+      run.state === 'merged'
+        ? { step: 'merge', state: 'done', at: merge?.at ?? null, pr: merge?.pr ?? null }
+        : run.state === 'merging' && reviewed
+          ? { step: 'merge', state: 'active', at: reviewed.at, pr: merge?.pr ?? null }
+          : { step: 'merge', state: 'pending', at: null }
     ]
     return {
       projectId: run.projectId,
@@ -1059,6 +1180,7 @@ export class Runs {
       state: run.state,
       steps,
       report: run.report ? { fresh: run.report.fresh, sha: run.report.sha, points: run.report.points } : null,
+      tests: tests ? { sha: tests.sha, state: tests.outcome ?? 'running', at: tests.endedAt ?? tests.startedAt } : null,
       picture: run.picture,
       reason: run.reason,
       stopped: run.stopped

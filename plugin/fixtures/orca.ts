@@ -3,10 +3,18 @@
 // workspace on the branch the plugin's hook names (`branch`, the stand-in of workspace.create.before) and starts its
 // agent, or fails as a setup Orca could not run; an agent can stop (`stopAgent`) and be resumed with its session. The
 // names, paths and ids are invented. Orca never loads this file: no entry of orca-plugin.json imports it.
+//
+// For the steps after the hand-in (plugin/deliver.ts, plugin/deliver.test.ts) it also keeps the terminals the plugin
+// opens (`terminal.create`): a new one shows a prompt; a command typed into it with the mark of plugin/check.ts ends
+// as `outcome` decides — passed, failed, or still running until `finish` — and `orca worktree rm --worktree
+// 'path:<path>'` removes that workspace, as Orca would. Text typed into an agent's terminal is a message to the agent
+// (`messages`); notifications are kept in `notifications`.
 import type { Host } from '../take.ts'
 
 export type FakeWorkspace = { id: string; kind: 'worktree'; name: string; projectId: string; path: string; branch: string | null; hostId: string }
 export type FakeAgent = { terminalId: string; agent: string; state: 'working' | 'blocked' | 'waiting' | 'done'; sessionId: string | null; workspaceId: string }
+/** A terminal the plugin opened: its output lines, the commands typed, and the mark of a command still running. */
+export type FakeTerminal = { id: string; workspaceId: string; title: string; lines: string[]; sent: string[]; running: string | null; closed: boolean }
 
 export type FakeOrca = {
   orca: Host
@@ -24,8 +32,18 @@ export type FakeOrca = {
   /** Closing a terminal is refused unless its workspace is the focused one. */
   closeOnlyFocused: boolean
   focused: string | null
+  terminals: FakeTerminal[]
+  /** How a command typed into a plugin's terminal ends: passed, failed, or null — running until `finish`. */
+  outcome: (text: string, terminal: FakeTerminal) => 'pass' | 'fail' | null
+  /** Text typed into an agent's terminal. */
+  messages: { terminalId: string; text: string }[]
+  notifications: { title: string; body?: string }[]
   callsOf(method: string): Record<string, unknown>[]
   stopAgent(terminalId: string): void
+  /** The command running in a terminal ends. */
+  finish(terminalId: string, outcome: 'pass' | 'fail'): void
+  /** The plugin's terminal with this title (the last one). */
+  terminal(title: string): FakeTerminal | undefined
 }
 
 const hostError = (code: string, message: string, retryable = false) => Object.assign(new Error(message), { code, retryable })
@@ -40,7 +58,11 @@ export const ORCA_METHODS = [
   'agent.launch',
   'agent.resume',
   'terminal.close',
-  'terminal.focus'
+  'terminal.focus',
+  'terminal.create',
+  'terminal.read',
+  'terminal.sendText',
+  'notifications.show'
 ] as const
 
 export function fakeOrca(options: { root?: string; storage?: Map<string, unknown> } = {}): FakeOrca {
@@ -59,10 +81,29 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     agentLater: false,
     closeOnlyFocused: false,
     focused: null,
+    terminals: [],
+    outcome: () => 'pass',
+    messages: [],
+    notifications: [],
     callsOf: (method) => world.calls.filter((c) => c.method === method).map((c) => c.params),
     stopAgent(terminalId) {
       world.agents = world.agents.filter((a) => a.terminalId !== terminalId)
-    }
+    },
+    finish(terminalId, outcome) {
+      const t = world.terminals.find((x) => x.id === terminalId)
+      if (!t || t.running === null) throw new Error(`nothing runs in ${terminalId}`)
+      end(t, t.running, outcome)
+    },
+    terminal: (title) => world.terminals.filter((t) => t.title === title).at(-1)
+  }
+  let opened = 0
+  /** A command's end: Orca removes the workspace `orca worktree rm` names when it passes; the mark is printed. */
+  const end = (t: FakeTerminal, marker: string, outcome: 'pass' | 'fail') => {
+    const text = t.sent.at(-1) ?? ''
+    const removed = /orca worktree rm --worktree 'path:([^']+)'/.exec(text)?.[1]
+    if (removed && outcome === 'pass') world.workspaces = world.workspaces.filter((w) => w.path !== removed)
+    t.lines.push(`${marker}-${outcome}`, '$ ')
+    t.running = null
   }
   const start = (workspaceId: string, agent: string, sessionId: string | null = null): FakeAgent => {
     const a: FakeAgent = { terminalId: `term-${++terminals}`, agent, state: 'working', sessionId: sessionId ?? `session-${++sessions}`, workspaceId }
@@ -115,12 +156,50 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       return { terminalId: start(String(p.workspaceId), String(p.agent), String(p.sessionId)).terminalId, started: true }
     },
     'terminal.close': (p) => {
+      const own = world.terminals.find((x) => x.id === p.terminalId)
+      if (own) {
+        own.closed = true
+        return { closed: true }
+      }
       const a = world.agents.find((x) => x.terminalId === p.terminalId)
       if (world.closeOnlyFocused && a && a.workspaceId !== world.focused) throw hostError('action_failed', 'not a terminal of the focused workspace')
       world.stopAgent(String(p.terminalId))
       return { closed: true }
     },
-    'terminal.focus': (p) => ({ focused: world.agents.some((a) => a.terminalId === p.terminalId) })
+    'terminal.focus': (p) => ({ focused: world.agents.some((a) => a.terminalId === p.terminalId) }),
+    'terminal.create': (p) => {
+      if (!world.workspaces.some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
+      const t: FakeTerminal = { id: `pterm-${++opened}`, workspaceId: String(p.workspaceId), title: String(p.title ?? ''), lines: ['$ '], sent: [], running: null, closed: false }
+      world.terminals.push(t)
+      return { terminalId: t.id }
+    },
+    'terminal.read': (p) => {
+      const t = world.terminals.find((x) => x.id === p.terminalId)
+      if (!t || t.closed) throw hostError('invalid_params', 'no terminal has that id')
+      return { lines: t.lines.slice(-Number(p.maxLines ?? 400)), truncated: false }
+    },
+    'terminal.sendText': (p) => {
+      const text = String(p.text)
+      if (world.agents.some((a) => a.terminalId === p.terminalId)) {
+        world.messages.push({ terminalId: String(p.terminalId), text })
+        return { accepted: true }
+      }
+      const t = world.terminals.find((x) => x.id === p.terminalId)
+      if (!t || t.closed) throw hostError('invalid_params', 'no terminal has that id')
+      t.sent.push(text)
+      t.lines.push(`$ ${text}`)
+      const marker = /(aq-check-[a-z0-9]+)-/.exec(text)?.[1]
+      if (marker) {
+        t.running = marker
+        const outcome = world.outcome(text, t)
+        if (outcome) end(t, marker, outcome)
+      }
+      return { accepted: true }
+    },
+    'notifications.show': (p) => {
+      world.notifications.push({ title: String(p.title), ...(p.body === undefined ? {} : { body: String(p.body) }) })
+      return { delivered: true }
+    }
   }
   world.orca = {
     host: {

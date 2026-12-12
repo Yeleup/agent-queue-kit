@@ -73,6 +73,7 @@ export const quiet: Sys = {
   run: async () => ({ code: 1, stdout: '', stderr: 'not here' }),
   readText: async () => null,
   writeText: async () => undefined,
+  move: async () => false,
   which: async () => null
 }
 
@@ -218,6 +219,12 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
     },
     async writeText(path, text) {
       gh.files[path] = text
+    },
+    async move(from, to) {
+      if (!(from in gh.files)) return false
+      gh.files[to] = gh.files[from]
+      delete gh.files[from]
+      return true
     },
     async which() {
       return null

@@ -493,7 +493,9 @@ test('the agent events of its session and its report move the steps of screen A3
     points: [{ text: 'работает', met: true, evidence: 'тест' }],
     picture: null
   })
-  await c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state: 'done' })
+  // (An agent that waits for the person: its report is shown; a turn that ends «done» hands the task in —
+  // plugin/deliver.test.ts.)
+  await c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state: 'waiting' })
   let view = c.views.at(-1)!
   assert.deepEqual([view.steps[2].state, view.steps[2].commits, view.report], ['done', 3, { fresh: true, sha, points: [{ text: 'работает', met: true }] }])
   // A new commit after the report: the report is stale, the step goes on.

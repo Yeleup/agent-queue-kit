@@ -69,6 +69,7 @@ declare module 'node:fs/promises' {
   export function rename(from: string, to: string): Promise<void>
   export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>
   export function mkdtemp(prefix: string): Promise<string>
+  export function readdir(path: string): Promise<string[]>
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
   export function cp(from: string, to: string, options?: { recursive?: boolean; dereference?: boolean }): Promise<void>
   export function stat(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean; mode: number }>
