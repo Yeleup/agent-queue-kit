@@ -77,13 +77,43 @@ export type StepView = {
   pr?: number | null
 }
 
-/** The task the plugin runs on this computer, as far as it got: the states of plugin/take.ts. */
 /**
- * Where a task this computer runs is: claimed, its agent launched (it writes the code and the report), the plugin runs
- * the full tests of the commit handed in (`testing`), checks the report and merges the PR (`merging`), runs the steps
- * after the merge and cleans the workspace up (`merged`, until `done`); blocked or stopped for the owner.
+ * Where a task this computer runs is: claimed, its agent launched (it writes the code and the report), its agent waiting
+ * for a person (`waiting`: Orca's status `blocked` or `waiting` — the task is blocked until it is answered, screen A4),
+ * the plugin runs the full tests of the commit handed in (`testing`), checks the report and merges the PR (`merging`),
+ * runs the steps after the merge and cleans the workspace up (`merged`, until `done`); blocked or stopped for the owner.
  */
-export type RunState = 'claimed' | 'launched' | 'testing' | 'merging' | 'merged' | 'blocked' | 'stopped'
+export type RunState = 'claimed' | 'launched' | 'waiting' | 'testing' | 'merging' | 'merged' | 'blocked' | 'stopped'
+
+/**
+ * How an answer from the panel reaches a waiting task (screen A4): `chat` — into its agent's chat (the agent of this
+ * computer waits); `restart` — this computer starts the task's agent again (its session, or anew) with the answer;
+ * `queue` — a comment, and agent:blocked off: the task goes back to the queue, and the agent that takes it reads the
+ * answer in the thread (a task of the kit); `other` — another computer of the plugin leads it, `mvp` — the issue of an
+ * MVP (agent:mvp, answered in a Claude session): no answer from this panel.
+ */
+export type AnswerRoute = 'chat' | 'restart' | 'queue' | 'other' | 'mvp'
+
+/** An answer from the panel on its way: the step it is at (the comment in the issue, the agent, the labels) and the
+ *  last error, if any. */
+export type AnswerView = { text: string; stage: 'comment' | 'agent' | 'labels'; error: string | null }
+
+/** Screen A4: what a task waiting for its owner asks, and how an answer from the panel reaches it. */
+export type WaitingView = {
+  /** Since when it waits (ms): the question of its agent, or the newest 🤖 comment of the issue; null when not known. */
+  since: number | null
+  /** What it asks: the agent's last message in its terminal (`agent`), or the newest 🤖 comment of the issue — the
+   *  reason of the block (`issue`); null when neither was read. */
+  question: { text: string; from: 'agent' | 'issue' } | null
+  route: AnswerRoute
+  /** «Открыть агента» has the task's workspace to show. */
+  canOpen: boolean
+  /** An answer from the panel not through yet, or null. */
+  answer: AnswerView | null
+}
+
+/** What «Ответить агенту» did: `done` — the answer reached the task (or it waits no more), and the task's view now. */
+export type AnswerOutcome = { done: boolean; view: TaskView | null }
 
 /**
  * A task as screen A3 of the picture shows it. `mine` — this computer leads it (its plugin took it): then the steps
@@ -117,6 +147,8 @@ export type TaskView = {
   reason: string | null
   /** When and by whom «Остановить» stopped it. */
   stopped: { at: number; by: string } | null
+  /** Screen A4, while the task waits for its owner (status `waiting`). */
+  waiting?: WaitingView | null
 }
 
 /** Why the queue was not read: no config, gh missing or not logged in, GitHub or gh failed. */
@@ -218,6 +250,9 @@ declare module 'orca' {
     'queue.stop': { input: { projectId: string; number: number }; output: TaskView }
     /** «Открыть агента»: shows the terminal of the task's agent (its workspace) in Orca. */
     'queue.openAgent': { input: { projectId: string; number: number }; output: { opened: boolean } }
+    /** «Ответить агенту» (screen A4): the answer to a waiting task — a comment in its issue, its agent's chat, the
+     *  labels. */
+    'queue.answer': { input: { projectId: string; number: number; text: string }; output: AnswerOutcome }
   }
   interface PluginPanelEvents {
     /** A run of «Проверить запуском» started or ended. */

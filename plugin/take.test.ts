@@ -1,6 +1,7 @@
 // `orca plugin test` (tests/plugin.sh runs it): the plugin takes the tasks of a project itself (plugin/take.ts) — in the
 // kit's order, one computer per task, the workspace «#N <title>» on agent/issue-N with the project's agent and its
-// assignment, the task's state kept over a restart, «Остановить». GitHub, git and Orca are stand-ins
+// assignment, the task's state kept over a restart, «Остановить», «Ждёт тебя» — the question of an agent that waits for
+// a person and the answer from the panel or from its chat. GitHub, git and Orca are stand-ins
 // (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are invented.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
@@ -12,6 +13,8 @@ import {
   LIMITS,
   REPORT_PATH,
   Runs,
+  askText,
+  asks,
   attemptClaims,
   candidates,
   checkPicture,
@@ -148,7 +151,7 @@ test('who leads a task, as plugin/fixtures/ownership.json says — the examples 
   }
 })
 
-// --- one computer per task ---------------------------------------------------------------------------------------------
+// --- one computer per task -------------------------------------------------------------------------------------------
 
 test('two computers claim the same task at once: the first claim leads, the other is deleted — one owner', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
@@ -198,7 +201,7 @@ test('the claims of an earlier attempt do not count, and equal times go by the s
   assert.equal(ownership({ author: 'owner', comments: gh.thread(44).map((c) => ({ author: c.author.login, body: c.body })) }).pending, false)
 })
 
-// --- the workspace and the agent -----------------------------------------------------------------------------------------
+// --- the workspace and the agent -------------------------------------------------------------------------------------
 
 test('the plugin takes the next task by number while fewer are in progress than «Задач одновременно», one a round', async () => {
   const config = configOf('plugin', { plugin: { queue: 'plugin', agent: 'claude', max_in_progress: 2, github_language: 'ru' } })
@@ -401,7 +404,7 @@ test('Orca unavailable for a while: the workspace is asked for again, never twic
   assert.equal(c.o.callsOf('workspace.create').length, 2)
 })
 
-// --- a restart --------------------------------------------------------------------------------------------------------
+// --- a restart -------------------------------------------------------------------------------------------------------
 
 test('after a restart the task goes on from its step: its agent is found, a gone one is resumed with its session', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
@@ -469,7 +472,7 @@ test('an agent Orca has not started yet (its setup runs) is waited for; past the
   assert.ok(bodies(gh, 44).at(-1)!.includes('подготовка рабочего места (скрипт setup в `orca.yaml`) не закончилась или не прошла'))
 })
 
-// --- the agent's events and report ------------------------------------------------------------------------------------
+// --- the agent's events and report -----------------------------------------------------------------------------------
 
 test('the agent events of its session and its report move the steps of screen A3; a report of another commit is stale', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
@@ -505,7 +508,7 @@ test('the agent events of its session and its report move the steps of screen A3
   assert.deepEqual([view.steps[2].state, view.report?.fresh], ['active', false])
 })
 
-// --- «Остановить» --------------------------------------------------------------------------------------------------------
+// --- «Остановить» ----------------------------------------------------------------------------------------------------
 
 test('«Остановить»: the agent stops, the task is blocked, the issue says who stopped it and when; it stays stopped after a restart', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
@@ -575,4 +578,274 @@ test('a task taken over by another computer meanwhile is not stopped from here; 
   assert.equal(await round(c, gh), true)
   assert.deepEqual([c.o.agents.length, c.o.callsOf('agent.launch'), c.o.callsOf('workspace.create').length], [1, [], 1])
   assert.equal((await runOf(c, 44)).state, 'launched')
+})
+
+// --- «Ждёт тебя» -----------------------------------------------------------------------------------------------------
+
+const REPO = 'acme/my-shop'
+const QUESTION = ['Какой формат даты показывать в фильтре:', 'ДД.ММ.ГГГГ или ГГГГ-ММ-ДД?']
+
+/** A task #44 this computer runs, whose agent worked and now asks QUESTION in its terminal. */
+async function asking(options: { state?: 'waiting' | 'blocked' } = {}) {
+  const gh = github([issue(44, 'Фильтр по дате', [Q])])
+  const c = computer(gh)
+  await round(c, gh)
+  const agent = c.o.agents[0]
+  const event = (state: 'working' | 'waiting' | 'blocked' | 'done') => c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state })
+  await event('working')
+  c.o.ask(agent.terminalId, QUESTION, options.state ?? 'waiting')
+  await event(options.state ?? 'waiting')
+  return { gh, c, agent, event }
+}
+
+const answer = (c: Computer, text: string, number = 44) => c.runs.answer(PROJECT, { repo: REPO, number, text, login: 'owner' })
+/** The label changes of an issue, in order: «+label» or «-label». */
+const labelMoves = (gh: FakeGitHub, n: number) =>
+  gh.calls
+    .filter((a) => a[0] === 'issue' && a[1] === 'edit' && a[2] === String(n))
+    .flatMap((a) => [
+      ...(a.includes('--add-label') ? [`+${a[a.indexOf('--add-label') + 1]}`] : []),
+      ...(a.includes('--remove-label') ? [`-${a[a.indexOf('--remove-label') + 1]}`] : [])
+    ])
+
+test('an agent that waits for a person blocks its task with its question: the issue says only that it waits', async () => {
+  const { gh, c, agent } = await asking()
+  assert.deepEqual(labels(gh, 44), [Q, B].sort())
+  const run = await runOf(c, 44)
+  assert.equal(run.state, 'waiting')
+  // The question stays on this computer: the issue never gets what the agent's terminal shows.
+  assert.equal(bodies(gh, 44).at(-1), askText(run, 'waiting'))
+  assert.ok(!bodies(gh, 44).some((b) => b.includes('ДД.ММ.ГГГГ')))
+  const view = c.views.at(-1)!
+  assert.deepEqual(view.waiting, {
+    since: run.question!.at,
+    question: { text: QUESTION.join('\n'), from: 'agent' },
+    route: 'chat',
+    canOpen: true,
+    answer: null
+  })
+  // The agent asks again (another event of the same wait): no second comment.
+  const count = gh.thread(44).length
+  await c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state: 'waiting' })
+  assert.equal(gh.thread(44).length, count)
+})
+
+test('Orca status blocked asks at once; waiting asks only right after work or a turn, and never once the report was handed in', async () => {
+  const { gh } = await asking({ state: 'blocked' })
+  assert.deepEqual(labels(gh, 44), [Q, B].sort())
+  // An agent that has not worked yet (it starts, its prompt still to come) asks nothing.
+  const gh2 = github([issue(44, 'Фильтр по дате', [Q])])
+  const c2 = computer(gh2)
+  await round(c2, gh2)
+  const a2 = c2.o.agents[0]
+  await c2.runs.status({ workspaceId: 'ws-1', terminalId: a2.terminalId, sessionId: a2.sessionId!, state: 'waiting' })
+  assert.deepEqual(labels(gh2, 44), [Q, A].sort())
+  assert.equal(asks('waiting', null, { report: null }), false)
+  assert.equal(asks('waiting', 'working', { report: null }), true)
+  assert.equal(asks('blocked', null, { report: null }), true)
+  assert.equal(asks('done', 'working', { report: null }), false)
+  // Its turn ended «done» without a hand-in, and now it waits: it asks.
+  assert.equal(asks('waiting', 'done', { report: null }), true)
+  assert.equal(asks('waiting', 'waiting', { report: null }), false)
+  // The report of its self-check is about the head of the branch: the agent handed its work in, it asks nothing.
+  const handed = { report: { sha: 'a'.repeat(40), fresh: true, commits: 1, at: NOW, points: [] } }
+  assert.equal(asks('waiting', 'working', handed), false)
+  assert.equal(asks('blocked', 'working', handed), false)
+})
+
+test('an agent whose turn ended «done» without handing its work in, and that waits then, asks', async () => {
+  const gh = github([issue(44, 'Фильтр по дате', [Q])])
+  const c = computer(gh)
+  await round(c, gh)
+  const agent = c.o.agents[0]
+  const event = (state: 'working' | 'waiting' | 'done') => c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state })
+  await event('working')
+  // Its turn ends without a report: no hand-in, the task stays in work.
+  await event('done')
+  assert.equal((await runOf(c, 44)).state, 'launched')
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  // Then it waits for a person: its question blocks the task.
+  c.o.ask(agent.terminalId, QUESTION, 'waiting')
+  await event('waiting')
+  assert.equal((await runOf(c, 44)).state, 'waiting')
+  assert.deepEqual(labels(gh, 44), [Q, B].sort())
+})
+
+test('an agent waiting whose event was missed (the worker was off) is found by the next round and asks', async () => {
+  const gh = github([issue(44, 'Фильтр по дате', [Q])])
+  const c = computer(gh)
+  await round(c, gh)
+  await round(c, gh) // the agent is seen working
+  c.o.ask(c.o.agents[0].terminalId, QUESTION)
+  await round(c, gh)
+  assert.deepEqual(labels(gh, 44), [Q, B].sort())
+  assert.equal((await runOf(c, 44)).question?.text, QUESTION.join('\n'))
+})
+
+test('the answer from the panel: a comment in the issue, then the agent\'s chat, then agent:in-progress on and agent:blocked off', async () => {
+  const { gh, c, agent } = await asking()
+  const before = gh.thread(44).length
+  const outcome = await answer(c, 'ГГГГ-ММ-ДД, как в отчётах')
+  assert.equal(outcome.done, true)
+  assert.equal(gh.thread(44).length, before + 1)
+  assert.equal(bodies(gh, 44).at(-1), 'ГГГГ-ММ-ДД, как в отчётах')
+  assert.deepEqual(c.o.callsOf('terminal.sendText'), [{ terminalId: agent.terminalId, text: 'ГГГГ-ММ-ДД, как в отчётах', enter: true }])
+  // The task is never free to claim: agent:in-progress goes on before agent:blocked comes off.
+  assert.deepEqual(labelMoves(gh, 44).slice(-4), [`+${B}`, `-${A}`, `+${A}`, `-${B}`])
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  const run = await runOf(c, 44)
+  assert.deepEqual([run.state, run.answer, run.question], ['launched', null, null])
+  assert.equal(c.views.at(-1)?.status, 'working')
+})
+
+test('a step that fails is tried again from it: one comment, the answer typed once, the labels only after the agent has it', async () => {
+  const { gh, c, agent } = await asking()
+  // The comment fails: nothing typed, the labels stay.
+  gh.failNext(`api repos/${REPO}/issues/44/comments`, 1)
+  let outcome = await answer(c, 'Да, как в отчётах')
+  assert.deepEqual([outcome.done, outcome.view?.waiting?.answer?.stage, labels(gh, 44)], [false, 'comment', [Q, B].sort()])
+  assert.equal(c.o.callsOf('terminal.sendText').length, 0)
+  // Orca does not answer the typing: the comment is there, the labels stay.
+  c.o.typing = 'fails'
+  outcome = await answer(c, '')
+  assert.deepEqual([outcome.done, outcome.view?.waiting?.answer?.stage, labels(gh, 44)], [false, 'agent', [Q, B].sort()])
+  assert.match(outcome.view?.waiting?.answer?.error ?? '', /timeout/)
+  assert.equal(bodies(gh, 44).filter((b) => b === 'Да, как в отчётах').length, 1)
+  // It types now, but the terminal cannot be read and the agent does not work: not through yet.
+  c.o.typing = 'shows'
+  c.o.worksOnAnswer = false
+  c.o.readFails = true
+  outcome = await answer(c, '')
+  assert.deepEqual([outcome.done, labels(gh, 44)], [false, [Q, B].sort()])
+  assert.equal(c.o.callsOf('terminal.sendText').length, 2)
+  // The next press reads the terminal first: the answer is there after the question — not typed again.
+  c.o.readFails = false
+  outcome = await answer(c, '')
+  assert.equal(outcome.done, true)
+  assert.equal(c.o.callsOf('terminal.sendText').length, 2)
+  assert.equal(bodies(gh, 44).filter((b) => b === 'Да, как в отчётах').length, 1)
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  assert.deepEqual(c.o.screens.get(agent.terminalId)!.filter((l) => l.includes('Да, как в')).length, 1)
+})
+
+test('labels that fail after the agent got the answer are put right by the next round, without a second comment or typing', async () => {
+  const { gh, c } = await asking()
+  gh.failNext('issue edit 44', 1)
+  const outcome = await answer(c, 'Да')
+  assert.deepEqual([outcome.done, outcome.view?.waiting?.answer?.stage], [false, 'labels'])
+  await round(c, gh)
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  assert.deepEqual([bodies(gh, 44).filter((b) => b === 'Да').length, c.o.callsOf('terminal.sendText').length], [1, 1])
+})
+
+test('an answer typed into the agent\'s chat takes the task back to work, without a comment — by its event or by a round', async () => {
+  const { gh, c, agent, event } = await asking()
+  const count = gh.thread(44).length
+  agent.state = 'working'
+  await event('working')
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  assert.equal(gh.thread(44).length, count)
+  assert.deepEqual(labelMoves(gh, 44).slice(-2), [`+${A}`, `-${B}`])
+  assert.equal((await runOf(c, 44)).state, 'launched')
+  // Its event missed: the next round sees the agent working and does the same.
+  const again = await asking()
+  again.agent.state = 'working'
+  await round(again.c, again.gh)
+  assert.deepEqual(labels(again.gh, 44), [Q, A].sort())
+  assert.equal(c.o.callsOf('terminal.sendText').length, 0)
+})
+
+test('no live agent: the answer goes as a comment, the agent is resumed with its session and gets it in its chat', async () => {
+  const { gh, c, agent } = await asking()
+  c.o.stopAgent(agent.terminalId)
+  const outcome = await answer(c, 'Да')
+  assert.equal(outcome.done, true)
+  assert.deepEqual(c.o.callsOf('agent.resume'), [{ workspaceId: 'ws-1', agent: 'claude', sessionId: agent.sessionId }])
+  const resumed = c.o.agents[0]
+  assert.notEqual(resumed.terminalId, agent.terminalId)
+  assert.deepEqual(c.o.callsOf('terminal.sendText'), [{ terminalId: resumed.terminalId, text: 'Да', enter: true }])
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+})
+
+test('a task stopped by «Остановить» is answered the same way: a comment, its agent resumed with the answer, back to work', async () => {
+  const gh = github([issue(44, 'Фильтр по дате', [Q])])
+  const c = computer(gh)
+  await round(c, gh)
+  const agent = c.o.agents[0]
+  await c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state: 'working' })
+  await c.runs.stop('p1', 44, 'owner')
+  const stopped = await c.runs.view(PROJECT, gh.issues[0], 'Claude', 44)
+  assert.equal(stopped?.waiting?.route, 'restart')
+  assert.match(stopped?.waiting?.question?.text ?? '', /^Остановлено кнопкой «Остановить»/)
+  c.o.worksOnAnswer = false // a resumed session waits at its prompt until it is typed into
+  c.o.agents.length = 0
+  const outcome = await answer(c, 'Продолжай, формат ГГГГ-ММ-ДД')
+  assert.equal(outcome.done, true)
+  assert.equal(c.o.callsOf('agent.resume').length, 1)
+  assert.equal(c.o.callsOf('terminal.sendText').length, 1)
+  assert.deepEqual([labels(gh, 44), (await runOf(c, 44)).state, (await runOf(c, 44)).stopped], [[Q, A].sort(), 'launched', null])
+})
+
+test('its workspace gone: the task is launched anew with the answer in the agent\'s prompt and among the owner\'s comments', async () => {
+  const { gh, c } = await asking()
+  c.o.workspaces.length = 0
+  c.o.agents.length = 0
+  const outcome = await answer(c, 'Да, ГГГГ-ММ-ДД')
+  assert.equal(outcome.done, true)
+  const made = c.o.callsOf('workspace.create')
+  assert.equal(made.length, 2)
+  assert.match(String(made[1].prompt), / Ответ владельца на вопрос задачи: Да, ГГГГ-ММ-ДД$/)
+  assert.match(gh.files[`${MAIN}/.git/agent-queue/issue-44/task.md`] ?? '', /Да, ГГГГ-ММ-ДД/)
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+})
+
+test('a task of the kit is answered by a comment and agent:blocked off; an MVP and a task of another computer are not answered here', async () => {
+  const kit = '🤖 Нужен ответ: какой формат даты показывать? Ответьте в комментарии и снимите метку `agent:blocked` — задача вернётся в очередь.'
+  const gh = github([
+    issue(41, 'Фильтр по дате', [Q, B], { comments: [{ body: '🤖 Взял в работу (orca:term_5). Ветка: `agent/issue-41`.', at: '2026-12-12T09:00:00Z' }, { body: kit, at: '2026-12-12T09:30:00Z' }] }),
+    issue(42, 'План MVP', [Q, B, 'agent:mvp'], { comments: [{ body: '🤖 MVP готов к вашей приёмке.', at: '2026-12-12T09:00:00Z' }] }),
+    issue(43, 'Экспорт', [Q, B], { comments: [{ body: '🤖 Взял в работу (plugin:zzzz9999). Ветка: `agent/issue-43`.', at: '2026-12-12T09:00:00Z' }] })
+  ])
+  const c = computer(gh)
+  const view = await c.runs.view(PROJECT, gh.issues[0], 'Claude', 41)
+  assert.deepEqual(view?.waiting, {
+    since: Date.parse('2026-12-12T09:30:00Z'),
+    question: { text: kit.replace(/^🤖 /, ''), from: 'issue' },
+    route: 'queue',
+    canOpen: false,
+    answer: null
+  })
+  assert.deepEqual(await answer(c, 'ДД.ММ.ГГГГ', 41), { done: true, view: null })
+  assert.deepEqual([bodies(gh, 41).at(-1), labels(gh, 41)], ['ДД.ММ.ГГГГ', [Q]])
+  // A press again (the answer's request lost): it waits no more — nothing written twice.
+  await answer(c, 'ДД.ММ.ГГГГ', 41)
+  assert.equal(bodies(gh, 41).filter((b) => b === 'ДД.ММ.ГГГГ').length, 1)
+  assert.equal((await c.runs.view(PROJECT, gh.issues[1], 'Claude', 42))?.waiting?.route, 'mvp')
+  await assert.rejects(answer(c, 'ок', 42), /MVP/)
+  assert.equal((await c.runs.view(PROJECT, gh.issues[2], 'Claude', 43))?.waiting?.route, 'other')
+  await assert.rejects(answer(c, 'ок', 43), /led by plugin:zzzz9999/)
+  assert.deepEqual([labels(gh, 42), labels(gh, 43)], [[Q, B, 'agent:mvp'].sort(), [Q, B].sort()])
+})
+
+test('the comment of a kit task\'s answer is not written twice when taking agent:blocked off failed', async () => {
+  const gh = github([issue(41, 'Фильтр по дате', [Q, B], { comments: [{ body: '🤖 Нужен ответ: какой формат?', at: '2026-12-12T09:30:00Z' }] })])
+  const c = computer(gh)
+  gh.failNext('issue edit 41', 1)
+  await assert.rejects(answer(c, 'ДД.ММ.ГГГГ', 41))
+  assert.deepEqual(labels(gh, 41), [Q, B].sort())
+  await answer(c, 'ДД.ММ.ГГГГ', 41)
+  assert.deepEqual([bodies(gh, 41).filter((b) => b === 'ДД.ММ.ГГГГ').length, labels(gh, 41)], [1, [Q]])
+})
+
+test('«Открыть агента» of a task that waits shows the workspace of the task with its agent\'s chat; a chat gone — the workspace', async () => {
+  const { c, agent } = await asking()
+  assert.equal(await c.runs.openAgent('p1', 44), true)
+  assert.deepEqual(c.o.callsOf('terminal.focus'), [{ terminalId: agent.terminalId }])
+  assert.deepEqual(c.o.callsOf('workspace.open'), [])
+  // Its terminal is gone (the agent stopped): Orca shows the task's workspace.
+  c.o.stopAgent(agent.terminalId)
+  assert.equal(await c.runs.openAgent('p1', 44), true)
+  assert.deepEqual(c.o.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }])
+  // A task this computer does not run has no agent here to show.
+  assert.equal(await c.runs.openAgent('p1', 41), false)
 })

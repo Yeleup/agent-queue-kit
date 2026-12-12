@@ -20,6 +20,10 @@
 // tests and of those steps are read every few seconds (REFRESH.tickMs). The panel's screen of a task (A3) asks for it
 // with `queue.task`, «Остановить» is `queue.stop`, «Открыть агента» `queue.openAgent`.
 //
+// «Ждёт тебя» (screen A4): a task that went to «Ждёт тебя» since the project's last read — its agent waits for a
+// person, or a 🤖 comment blocked it — gets a notification of Orca, once per block (plugin/waiting.ts); «Ответить
+// агенту» is `queue.answer` (plugin/take.ts: the comment in the issue, the agent's chat, the labels).
+//
 // It also serves the MCP server «agent-queue» that Orca offers to the agents it launches (`contributes.mcpServers`: the
 // address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
 // by another copy of this plugin (another Orca process on this computer), that copy serves the agents —; starts Codex
@@ -33,6 +37,7 @@ import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, tex
 import { PROTOCOL_VERSIONS, startMcpServer, type McpServer } from './mcp.ts'
 import { describe, save } from './project.ts'
 import type { CheckState, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView } from './protocol.ts'
+import { notifiedKey, toNotify } from './waiting.ts'
 import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, type GhIssue } from './queue.ts'
 import { Reviews } from './review.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
@@ -218,7 +223,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     now: () => deps.now(),
     fetch: deps.fetch ?? ((url) => fetch(url, { signal: AbortSignal.timeout(30_000) })),
     changed: (view) => orca.panels.post('queue.task.changed', view),
-    language: () => settingLanguage(orca)
+    language: () => settingLanguage(orca),
+    asked: () => refreshSoon()
   })
   /** The open issues of each project's last read, and the states of their other numbers: what a round takes from. */
   const lastRead = new Map<string, { issues: GhIssue[]; states: Record<number, string>; login: string }>()
@@ -297,7 +303,32 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       ...read.groups
     }
     lastGood.set(project.id, queue)
+    await notify(project, queue)
     return { ok: true, queue }
+  }
+
+  /** A notification of Orca for each task of the project that went to «Ждёт тебя» since its last read — not one whose
+   *  answer from the panel is on its way (a 🤖 comment of its launch is no new question). One read after another: two
+   *  reads at once (the panel's and the minute's) never notify a task twice. */
+  let notifying: Promise<void> = Promise.resolve()
+  const notify = (project: ProjectRef, queue: QueueView): Promise<void> => (notifying = notifying.then(() => notifyNow(project, queue)))
+  const notifyNow = async (project: ProjectRef, queue: QueueView) => {
+    try {
+      const kept = await orca.storage.get(notifiedKey(project.id))
+      const before = kept !== null && typeof kept === 'object' && !Array.isArray(kept) ? (kept as Record<string, number>) : null
+      const { tasks, record } = toNotify(queue.waiting, before)
+      await orca.storage.set(notifiedKey(project.id), record)
+      if (tasks.length === 0) return
+      const t = texts(await settingLanguage(orca))
+      for (const task of tasks) {
+        if ((await runs.get(project.id, task.number))?.answer) continue
+        await orca.host
+          .call('notifications.show', { title: fill(t.waitingNotice, { number: task.number, title: task.title }), body: fill(t.waitingNoticeBody, { project: project.name }) })
+          .catch((error: unknown) => orca.log(`the notification of #${task.number} was not shown: ${reason(error)}`))
+      }
+    } catch (error) {
+      orca.log(`the notifications of ${project.name} were not shown: ${reason(error)}`)
+    }
   }
 
   /** Keeps an answer, tells the open panels, and recounts the status bar item from every connected project's queue. */
@@ -439,6 +470,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('queue.openAgent', async ({ projectId, number }) => {
     await projectById(orca, projectId)
     return { opened: await runs.openAgent(projectId, number) }
+  })
+
+  orca.panels.handle('queue.answer', async ({ projectId, number, text }) => {
+    const project = await projectById(orca, projectId)
+    const connected = await connection(sys, project)
+    if (connected.status !== 'kit' && connected.status !== 'plugin') {
+      throw Object.assign(new Error(`${project.name} is not connected to the queue`), { code: 'invalid_params' })
+    }
+    const who = await ghLogin(sys, project.path)
+    const outcome = await runs.answer(project, { repo: connected.repo, number, text, login: 'login' in who ? who.login : 'owner' })
+    refreshSoon()
+    return outcome
   })
 
   orca.panels.handle('queue.checkState', async ({ projectId }) => {

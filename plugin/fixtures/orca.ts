@@ -2,13 +2,17 @@
 // workspaces, the agents in them, the plugin's storage, and every host call in order. `workspace.create` makes a
 // workspace on the branch the plugin's hook names (`branch`, the stand-in of workspace.create.before) and starts its
 // agent, or fails as a setup Orca could not run; an agent can stop (`stopAgent`) and be resumed with its session. The
-// names, paths and ids are invented. Orca never loads this file: no entry of orca-plugin.json imports it.
+// names, paths, ids and texts are invented. Orca never loads this file: no entry of orca-plugin.json imports it.
 //
 // For the steps after the hand-in (plugin/deliver.ts, plugin/deliver.test.ts) it also keeps the terminals the plugin
 // opens (`terminal.create`): a new one shows a prompt; a command typed into it with the mark of plugin/check.ts ends
 // as `outcome` decides — passed, failed, or still running until `finish` — and `orca worktree rm --worktree
 // 'path:<path>'` removes that workspace, as Orca would. Text typed into an agent's terminal is a message to the agent
 // (`messages`); notifications are kept in `notifications`.
+//
+// For «Ждёт тебя» (plugin/take.ts, screen A4) an agent's terminal shows lines (`screens`; `ask` puts a question there
+// and makes the agent wait): `terminal.read` reads them, `terminal.sendText` types into it as `typing` says, and an
+// agent that gets an answer works again (`worksOnAnswer`).
 import type { Host } from '../take.ts'
 
 export type FakeWorkspace = { id: string; kind: 'worktree'; name: string; projectId: string; path: string; branch: string | null; hostId: string }
@@ -44,9 +48,24 @@ export type FakeOrca = {
   finish(terminalId: string, outcome: 'pass' | 'fail'): void
   /** The plugin's terminal with this title (the last one). */
   terminal(title: string): FakeTerminal | undefined
+  /** The lines each agent's terminal shows, by its id. */
+  screens: Map<string, string[]>
+  /** What typing into an agent's terminal does: shows the text there; takes it and shows nothing (an agent not ready);
+   *  is refused (`accepted` false); or fails as Orca did not answer. */
+  typing: 'shows' | 'lost' | 'refused' | 'fails'
+  /** An agent works again once an answer is typed into its terminal with Enter. */
+  worksOnAnswer: boolean
+  /** `terminal.read` of an agent's terminal fails. */
+  readFails: boolean
+  /** The agent of a terminal asks: its question is its newest lines, under them its empty input, and it waits. */
+  ask(terminalId: string, question: string[], state?: 'waiting' | 'blocked'): void
 }
 
 const hostError = (code: string, message: string, retryable = false) => Object.assign(new Error(message), { code, retryable })
+
+/** The frame of an agent's input box, as its terminal draws it. */
+const INPUT_TOP = `╭${'─'.repeat(42)}╮`
+const INPUT_BOTTOM = `╰${'─'.repeat(42)}╯`
 
 /** The host methods this stand-in answers, for a mockHost of orca/testing that hands them over (`results`). */
 export const ORCA_METHODS = [
@@ -85,6 +104,10 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     outcome: () => 'pass',
     messages: [],
     notifications: [],
+    screens: new Map(),
+    typing: 'shows',
+    worksOnAnswer: true,
+    readFails: false,
     callsOf: (method) => world.calls.filter((c) => c.method === method).map((c) => c.params),
     stopAgent(terminalId) {
       world.agents = world.agents.filter((a) => a.terminalId !== terminalId)
@@ -94,7 +117,13 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       if (!t || t.running === null) throw new Error(`nothing runs in ${terminalId}`)
       end(t, t.running, outcome)
     },
-    terminal: (title) => world.terminals.filter((t) => t.title === title).at(-1)
+    terminal: (title) => world.terminals.filter((t) => t.title === title).at(-1),
+    ask(terminalId, question, state = 'waiting') {
+      const a = world.agents.find((x) => x.terminalId === terminalId)
+      if (a) a.state = state
+      const lines = world.screens.get(terminalId) ?? []
+      world.screens.set(terminalId, [...lines, '', ...question.map((l, i) => (i === 0 ? `⏺ ${l}` : `  ${l}`)), '', INPUT_TOP, '│ >                                        │', INPUT_BOTTOM])
+    }
   }
   let opened = 0
   /** A command's end: Orca removes the workspace `orca worktree rm` names when it passes; the mark is printed. */
@@ -175,13 +204,33 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     },
     'terminal.read': (p) => {
       const t = world.terminals.find((x) => x.id === p.terminalId)
-      if (!t || t.closed) throw hostError('invalid_params', 'no terminal has that id')
-      return { lines: t.lines.slice(-Number(p.maxLines ?? 400)), truncated: false }
+      if (t) {
+        if (t.closed) throw hostError('invalid_params', 'no terminal has that id')
+        return { lines: t.lines.slice(-Number(p.maxLines ?? 400)), truncated: false }
+      }
+      // An agent's terminal: what it shows.
+      if (world.readFails) throw hostError('timeout', 'Orca gave up waiting', true)
+      const lines = world.screens.get(String(p.terminalId))
+      if (!lines && !world.agents.some((a) => a.terminalId === p.terminalId)) throw hostError('invalid_params', 'no terminal has that id')
+      const max = typeof p.maxLines === 'number' ? p.maxLines : 2000
+      const all = lines ?? []
+      return { lines: all.slice(-max), truncated: all.length > max }
     },
     'terminal.sendText': (p) => {
       const text = String(p.text)
-      if (world.agents.some((a) => a.terminalId === p.terminalId)) {
-        world.messages.push({ terminalId: String(p.terminalId), text })
+      const id = String(p.terminalId)
+      const a = world.agents.find((x) => x.terminalId === id)
+      if (a) {
+        if (world.typing === 'fails') throw hostError('timeout', 'Orca gave up waiting', true)
+        if (world.typing === 'refused') return { accepted: false }
+        world.messages.push({ terminalId: id, text })
+        if (world.typing === 'shows') {
+          // The text goes into the input box at the bottom, wrapped at 40 columns as a terminal would wrap it.
+          const lines = (world.screens.get(id) ?? []).filter((l) => l !== INPUT_TOP && l !== INPUT_BOTTOM && !l.startsWith('│ >'))
+          const wrapped = text.match(/.{1,40}/gu) ?? ['']
+          world.screens.set(id, [...lines, ...wrapped.map((part, i) => (i === 0 ? `> ${part}` : `  ${part}`)), INPUT_TOP, '│ >                                        │', INPUT_BOTTOM])
+          if (p.enter === true && world.worksOnAnswer) a.state = 'working'
+        }
         return { accepted: true }
       }
       const t = world.terminals.find((x) => x.id === p.terminalId)

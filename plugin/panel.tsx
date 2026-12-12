@@ -115,6 +115,11 @@ const taskFailure = atom<string | null>(null)
 /** The worker has no such open task (it was closed meanwhile). */
 const taskMissing = atom(false)
 const stopping = atom(false)
+/** Screen A4: the answer being written, and whether «Ответить агенту» is on its way. */
+const answerText = atom('')
+const answering = atom(false)
+/** How the open task was opened: «Шаги задачи» (A3) or a row of «Ждёт тебя» (A4). */
+const openedAs = atom<'steps' | 'answer'>('steps')
 
 const seenKey = (projectId: string) => `seen:${projectId}`
 const connected = (state: ProjectState | null) => state !== null && (state.status === 'kit' || state.status === 'plugin')
@@ -172,15 +177,17 @@ async function loadQueue(id: string): Promise<void> {
   }
 }
 
-/** Opens the screen of a task (A3), or reads it again. */
-async function loadTask(number: number): Promise<void> {
+/** Opens the screen of a task — its steps (A3), or its question and the answer (A4) —, or reads it again. */
+async function loadTask(number: number, as?: 'steps' | 'answer'): Promise<void> {
   const id = read(picked)
   if (!id) return
+  if (as) set(openedAs, as)
   if (read(opened) !== number) {
     set(opened, number)
     set(taskView, null)
     set(taskFailure, null)
     set(taskMissing, false)
+    set(answerText, '')
   }
   try {
     const view = await plugin.request('queue.task', { projectId: id, number }, { timeoutMs: 60_000 })
@@ -197,6 +204,37 @@ function closeTask(): void {
   set(taskView, null)
   set(taskFailure, null)
   set(taskMissing, false)
+  set(answerText, '')
+}
+
+/**
+ * «Ответить агенту» (A4): the worker writes the answer in the issue, brings it to the agent and takes the task back to
+ * work. Through — back to the queue (A2), where the task is in progress now; otherwise the task's screen shows how far
+ * the answer got. A press with an answer on its way goes on with it.
+ */
+async function sendAnswer(view: TaskView): Promise<void> {
+  if (read(answering)) return
+  const text = read(answerText).trim()
+  if (text === '' && !view.waiting?.answer) return
+  set(answering, true)
+  set(taskFailure, null)
+  const t = texts(read(language) ?? DEFAULT_LANGUAGE)
+  try {
+    const outcome = await plugin.request('queue.answer', { projectId: view.projectId, number: view.number, text }, { timeoutMs: 120_000 })
+    if (read(opened) !== view.number) return
+    set(answerText, '')
+    if (outcome.done) {
+      closeTask()
+      const id = read(picked)
+      if (id) void loadQueue(id)
+      return
+    }
+    if (outcome.view) set(taskView, outcome.view)
+  } catch (error) {
+    if (read(opened) === view.number) set(taskFailure, fill(t.answerFailed, { detail: errorText(error) }))
+  } finally {
+    set(answering, false)
+  }
 }
 
 async function stopTask(view: TaskView): Promise<void> {
@@ -664,10 +702,13 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
   else if (task.waits && task.waits.length > 0) line = fill(t.waitsFor, { deps: task.waits.join(', ') })
   else if (task.deferredUntil != null) line = fill(t.deferredTill, { time: clockText(task.deferredUntil) })
   else line = t.inQueue
-  // A task in progress opens its screen with its steps (A3).
+  // A task in progress opens its screen with its steps (A3); a task waiting for its owner the screen of its question
+  // and the answer (A4).
   const steps =
     kind === 'working' ? (
-      <IconButton icon="next" label={t.openTask} tooltip={t.openTask} variant="ghost" size="sm" onPress={() => loadTask(task.number)} />
+      <IconButton icon="next" label={t.openTask} tooltip={t.openTask} variant="ghost" size="sm" onPress={() => loadTask(task.number, 'steps')} />
+    ) : kind === 'waiting' ? (
+      <IconButton icon="next" label={t.answerOpen} tooltip={t.answerOpen} variant="ghost" size="sm" onPress={() => loadTask(task.number, 'answer')} />
     ) : null
   return (
     <Box border={fresh ? 'accent' : false} background={fresh ? 'muted' : 'none'} radius="md" paddingX="sm" paddingY="xs">
@@ -772,6 +813,16 @@ function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now
   }
 }
 
+/** The link back to the queue of the project (A2), at the top of the screen of a task. */
+function Back({ t, name }: { t: Texts; name: string }) {
+  return (
+    <Row gap="sm" align="center">
+      <Text muted>←</Text>
+      <Link onPress={() => closeTask()}>{fill(t.taskBack, { project: name })}</Link>
+    </Row>
+  )
+}
+
 /** The screen of a task (A3): its steps, the points of the agent's report and the buttons. */
 function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
   const number = read(opened) as number
@@ -779,12 +830,7 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
   const failed = read(taskFailure)
   const lang = read(language) ?? DEFAULT_LANGUAGE
   const now = read(clock)
-  const back = (
-    <Row gap="sm" align="center">
-      <Text muted>←</Text>
-      <Link onPress={() => closeTask()}>{fill(t.taskBack, { project: state.project.name })}</Link>
-    </Row>
-  )
+  const back = <Back t={t} name={state.project.name} />
   if (view === null)
     return (
       <Stack gap="md">
@@ -805,6 +851,9 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
         )}
       </Stack>
     )
+  // A task waiting for its owner shows its question (A4) — one just stopped on its screen of steps keeps that screen.
+  if (view.status === 'waiting' && view.waiting && (read(openedAs) === 'answer' || view.state !== 'stopped'))
+    return <WaitingScreen t={t} view={view} name={state.project.name} />
   const status =
     view.status === 'working' ? t.taskWorking : view.status === 'waiting' ? t.taskWaiting : view.status === 'merged' ? t.taskMerged : t.taskQueued
   const tone = view.status === 'working' || view.status === 'merged' ? 'success' : view.status === 'waiting' ? 'warning' : 'neutral'
@@ -904,6 +953,96 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
           {t.stop}
         </Button>
       </Row>
+    </Stack>
+  )
+}
+
+/** Lines of a text, each its own Text: the panel draws no line breaks inside one. */
+function Lines({ text, muted }: { text: string; muted?: boolean }) {
+  return (
+    <Stack gap="none">
+      {text.split('\n').map((line, i) => (
+        <Text key={String(i)} muted={muted}>
+          {line === '' ? ' ' : line}
+        </Text>
+      ))}
+    </Stack>
+  )
+}
+
+/** The screen of a task that waits for its owner (A4): what the agent asks, «Твой ответ», «Ответить агенту». */
+function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: string }) {
+  const waiting = view.waiting as NonNullable<TaskView['waiting']>
+  const lang = read(language) ?? DEFAULT_LANGUAGE
+  const now = read(clock)
+  const failed = read(taskFailure)
+  const busy = read(answering)
+  const text = read(answerText)
+  const since = waiting.since !== null ? ` · ${durationText(lang, waiting.since, now)}` : ''
+  const question = waiting.question
+  const onWay = waiting.answer
+  const answerable = waiting.route === 'chat' || waiting.route === 'restart' || waiting.route === 'queue'
+  const hint = waiting.route === 'chat' ? t.answerHintChat : waiting.route === 'restart' ? t.answerHintRestart : t.answerHintQueue
+  const stage = onWay === null ? '' : onWay.stage === 'comment' ? t.answerStageComment : onWay.stage === 'agent' ? t.answerStageAgent : t.answerStageLabels
+  return (
+    <Stack gap="md">
+      <Back t={t} name={name} />
+      <Stack gap="xs">
+        <Heading level={3}>{`#${view.number} ${view.title}`}</Heading>
+        <Row gap="sm" align="center" wrap>
+          <Badge tone="warning">{t.taskWaiting}</Badge>
+          <Text muted size="sm">{`${view.agent}${since}`}</Text>
+        </Row>
+      </Stack>
+      <Callout tone="warning" icon="bot" title={question?.from === 'issue' ? t.asksIssue : t.asksAgent}>
+        {question ? <Lines text={question.text} /> : <Text muted>{t.askUnread}</Text>}
+      </Callout>
+      {onWay ? (
+        onWay.error ? (
+          <Callout tone="danger" icon="error">
+            <Text>{fill(t.answerStuck, { detail: onWay.error })}</Text>
+          </Callout>
+        ) : (
+          <Callout tone="neutral" icon="info">
+            <Text>{fill(t.answerOnWay, { text: onWay.text, stage })}</Text>
+          </Callout>
+        )
+      ) : null}
+      {answerable ? (
+        <Stack gap="sm">
+          {onWay ? null : (
+            <Textarea label={t.yourAnswer} value={text} rows={4} disabled={busy} onChange={(value) => set(answerText, value)} />
+          )}
+          <Row gap="sm" wrap>
+            <Button variant="solid" tone="accent" icon="next" disabled={busy || (onWay === null && text.trim() === '')} onPress={() => sendAnswer(view)}>
+              {t.answerSend}
+            </Button>
+            <Button variant="outline" icon="agent" disabled={!waiting.canOpen} onPress={() => openAgent(view)}>
+              {t.openAgent}
+            </Button>
+          </Row>
+          {busy ? <Spinner label={t.answerSend} /> : null}
+          <Text muted size="sm">
+            {fill(hint, { number: view.number })}
+          </Text>
+        </Stack>
+      ) : (
+        <Stack gap="sm">
+          <Text muted size="sm">
+            {waiting.route === 'mvp' ? t.answerMvp : fill(t.answerOther, { owner: view.owner ?? '—' })}
+          </Text>
+          <Row gap="sm" wrap>
+            <Button variant="outline" icon="open-external" onPress={() => openLink(view.url)}>
+              {t.issue}
+            </Button>
+          </Row>
+        </Stack>
+      )}
+      {failed ? (
+        <Text tone="danger" size="sm">
+          {failed}
+        </Text>
+      ) : null}
     </Stack>
   )
 }
