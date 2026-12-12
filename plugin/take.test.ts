@@ -5,6 +5,7 @@
 // (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are invented.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
 import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
@@ -32,6 +33,8 @@ const Q = LABEL_QUEUED
 const A = LABEL_ACTIVE
 const B = LABEL_BLOCKED
 const MAIN = '/work/my-shop'
+// The file of a task's assignment as the plugin names it: path.join, so with \ on Windows.
+const taskFile = (n: number) => join(MAIN, '.git', 'agent-queue', `issue-${n}`, 'task.md')
 const PROJECT = { id: 'p1', name: 'my-shop', path: MAIN }
 const NOW = Date.parse('2026-12-12T10:30:00Z')
 const PIC = 'https://share.example.test/a/Pic111'
@@ -240,7 +243,7 @@ test('the workspace «#N <title>» on agent/issue-N with the project agent and t
   const owner = await c.runs.machine()
   assert.match(owner, /^plugin:[a-z0-9]{8}$/)
   // Orca made the workspace from origin/master with the agent, which it starts once the setup has run.
-  const file = `${MAIN}/.git/agent-queue/issue-44/task.md`
+  const file = taskFile(44)
   assert.deepEqual(c.o.callsOf('workspace.create'), [
     {
       projectId: 'p1',
@@ -305,7 +308,7 @@ test('a branch of an earlier attempt on origin: the claim and the assignment con
   const c = computer(gh)
   await round(c, gh)
   assert.ok(claimsOf(gh, 44)[0].includes('продолжаю с существующей ветки `agent/issue-44`'))
-  assert.ok(gh.files[`${MAIN}/.git/agent-queue/issue-44/task.md`].includes('git fetch origin agent/issue-44 && git reset --hard FETCH_HEAD'))
+  assert.ok(gh.files[taskFile(44)].includes('git fetch origin agent/issue-44 && git reset --hard FETCH_HEAD'))
 })
 
 test('the newest points and picture of the thread go into the assignment; «без картины» — no picture', async () => {
@@ -322,7 +325,7 @@ test('the newest points and picture of the thread go into the assignment; «бе
   const c = computer(gh, { fetch })
   assert.equal(await round(c, gh), true)
   assert.deepEqual(fetch.urls, [])
-  const task = gh.files[`${MAIN}/.git/agent-queue/issue-44/task.md`]
+  const task = gh.files[taskFile(44)]
   assert.ok(task.includes('- Письмо уходит после смены статуса.'))
   assert.ok(!task.includes('- Кнопка «Скачать CSV» скачивает файл.\n\n## The approved'))
   assert.ok(task.includes('The task has no approved picture in force'))
@@ -447,7 +450,7 @@ test('a task the kit abandoned, with no agent of it in Orca here: the plugin tak
   const run = await runOf(c, 50)
   assert.deepEqual([run.workspaceId, run.state, run.foreign, run.terminalId !== 'term-kit'], ['wt-50', 'launched', ['term-kit'], true])
   // The assignment keeps the work of the worktree: no reset, and the report anew.
-  const task = gh.files[`${MAIN}/.git/agent-queue/issue-50/task.md`]
+  const task = gh.files[taskFile(50)]
   assert.ok(task.includes('its local commits and its uncommitted changes are that attempt\'s work — keep them, never `git reset --hard`'), task)
   assert.ok(task.includes('`git merge --ff-only origin/agent/issue-50`'))
   assert.ok(!task.includes('git reset --hard FETCH_HEAD'))
@@ -904,7 +907,7 @@ test('its workspace gone: the task is launched anew with the answer in the agent
   const made = c.o.callsOf('workspace.create')
   assert.equal(made.length, 2)
   assert.match(String(made[1].prompt), / Ответ владельца на вопрос задачи: Да, ГГГГ-ММ-ДД$/)
-  assert.match(gh.files[`${MAIN}/.git/agent-queue/issue-44/task.md`] ?? '', /Да, ГГГГ-ММ-ДД/)
+  assert.match(gh.files[taskFile(44)] ?? '', /Да, ГГГГ-ММ-ДД/)
   assert.deepEqual(labels(gh, 44), [Q, A].sort())
 })
 
