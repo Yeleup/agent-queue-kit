@@ -1,0 +1,557 @@
+[
+  {
+    "name": "the config a new connection writes",
+    "config": {
+      "version": 1,
+      "project": "my-shop",
+      "repo": "acme/my-shop",
+      "base_branch": "main",
+      "tests": {
+        "full": "make test"
+      },
+      "data_rule": "The issue never contains data from the local database or real conversations (names, phone numbers, addresses, ids of real customers, tokens or keys).",
+      "automation": {
+        "name": "my-shop: очередь агентов",
+        "trigger": "*/5 * * * *"
+      },
+      "after_merge": [
+        {
+          "run": [
+            "make migrate"
+          ]
+        }
+      ],
+      "plugin": {
+        "agent": "claude",
+        "max_in_progress": null,
+        "github_language": "ru",
+        "queue": "plugin"
+      }
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "a project of the kit, edited by the form",
+    "config": {
+      "version": 1,
+      "project": "satu-plus",
+      "repo": "acme/satu-plus",
+      "cache_dir": "~/.cache/satu",
+      "tests": {
+        "full": "make test-worktree",
+        "filtered": "make test-worktree f=<Name>",
+        "recorder": "docker/test-result.sh"
+      },
+      "data_rule": "No real data.\nNever.",
+      "worktree_setup": {
+        "run": "make setup\nmake env"
+      },
+      "worktree_cleanup": {
+        "run": "make -C <main> prune",
+        "report_if": "^left",
+        "hint": "see\tthe log"
+      },
+      "rebase_ignore": [
+        "docs/changelog.md"
+      ],
+      "automation": {
+        "name": "satu-plus: очередь агентов",
+        "trigger": "*/5\t* * * 1-5"
+      },
+      "after_merge": [
+        {
+          "run": [
+            "make migrate"
+          ]
+        },
+        {
+          "if_changed": [
+            "package.json"
+          ],
+          "run": [
+            "npm ci"
+          ]
+        },
+        {
+          "note": "composer install",
+          "if_changed": [
+            "composer.lock"
+          ]
+        },
+        {
+          "run": [
+            "docker restart app"
+          ],
+          "if_running": "app"
+        }
+      ],
+      "entry_rule": "boost",
+      "worktree_dependencies": "own",
+      "autopilot": {
+        "app": {
+          "up": "make up",
+          "url": "http://127.0.0.1:8080/app",
+          "down": "make down"
+        }
+      },
+      "plugin": {
+        "agent": "codex",
+        "max_in_progress": 2,
+        "github_language": "en"
+      }
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "plugin: every value wrong, and an unknown key",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      },
+      "plugin": {
+        "agent": "Claude Code",
+        "max_in_progress": 0,
+        "github_language": "de",
+        "queue": "kit",
+        "colour": "blue"
+      }
+    },
+    "problems": [
+      "plugin.agent: the id of an Orca agent expected",
+      "plugin.max_in_progress: a whole number from 1, or null (no limit), expected",
+      "plugin.github_language: ru or en expected",
+      "plugin.queue: plugin expected"
+    ],
+    "warnings": [
+      "plugin.colour"
+    ]
+  },
+  {
+    "name": "plugin: a fraction, an empty agent",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      },
+      "plugin": {
+        "agent": "",
+        "max_in_progress": 2.5
+      }
+    },
+    "problems": [
+      "plugin.agent: the id of an Orca agent expected",
+      "plugin.max_in_progress: a whole number from 1, or null (no limit), expected"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "plugin: no object",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      },
+      "plugin": "claude"
+    },
+    "problems": [
+      "plugin: an object expected (the settings of the Orca plugin Agent Queue)"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "nothing required",
+    "config": {
+      "base_branch": "-x",
+      "after_merge": {}
+    },
+    "problems": [
+      "version: 1 expected",
+      "project: a name of [a-z0-9-] expected",
+      "repo: owner/name expected",
+      "base_branch: a branch name expected",
+      "tests: an object with full expected",
+      "data_rule: the rule on data that never goes to GitHub expected",
+      "automation: an object with name and trigger expected",
+      "after_merge: a list of steps expected"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "not an object",
+    "config": [
+      1,
+      2
+    ],
+    "problems": [
+      "not a JSON object"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "wrong types and patterns",
+    "config": {
+      "version": 2,
+      "project": "My Shop",
+      "repo": "acme",
+      "base_branch": "a b",
+      "cache_dir": "cache",
+      "history_dirs": [
+        "/a",
+        "b"
+      ],
+      "tests": {
+        "full": "",
+        "filtered": "make test",
+        "recorder": "../rec.sh"
+      },
+      "data_rule": 3,
+      "worktree_setup": {
+        "run": ""
+      },
+      "worktree_cleanup": {
+        "run": "x",
+        "report_if": "(",
+        "hint": ""
+      },
+      "rebase_ignore": [
+        "/abs"
+      ],
+      "automation": {
+        "name": "",
+        "trigger": "61 * * * *"
+      },
+      "entry_rule": "rule",
+      "worktree_dependencies": "none",
+      "autopilot": {
+        "app": {
+          "up": "u",
+          "url": "http://example.com:80",
+          "down": "",
+          "setup": ""
+        }
+      }
+    },
+    "problems": [
+      "version: 1 expected",
+      "project: a name of [a-z0-9-] expected",
+      "repo: owner/name expected",
+      "base_branch: a branch name expected",
+      "cache_dir: an absolute path or ~/… expected",
+      "history_dirs: a list of absolute paths or ~/… expected",
+      "tests.full: the full test command expected",
+      "tests.filtered: a command with <Name> expected",
+      "tests.recorder: a path in the repository expected",
+      "data_rule: the rule on data that never goes to GitHub expected",
+      "worktree_setup.run: the setup command of a task worktree expected (null for the whole key: no setup)",
+      "worktree_cleanup.report_if: a regular expression expected",
+      "worktree_cleanup.hint: a text expected",
+      "rebase_ignore: a list of paths in the repository expected",
+      "automation.name: a name expected",
+      "automation.trigger: a cron expression of 5 fields expected",
+      "entry_rule: boost or files expected",
+      "worktree_dependencies: own or shared expected",
+      "autopilot.app.url: the address of the stand, http://127.0.0.1:<port> or http://localhost:<port> (a path may follow), expected",
+      "autopilot.app.down: the command that stops the stand expected",
+      "autopilot.app.setup: a command expected"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "steps of after_merge",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "*/0 * * * *"
+      },
+      "after_merge": [
+        1,
+        {
+          "run": [
+            "a"
+          ],
+          "note": "b"
+        },
+        {
+          "run": []
+        },
+        {
+          "run": [
+            "a"
+          ],
+          "if_changed": [],
+          "if_running": "-x"
+        },
+        {
+          "note": "",
+          "if_changed": [
+            "../x"
+          ],
+          "if_running": "app"
+        },
+        {
+          "if_changed": [
+            "a"
+          ]
+        },
+        {
+          "run": [
+            "a"
+          ],
+          "when": "always"
+        }
+      ]
+    },
+    "problems": [
+      "automation.trigger: a cron expression of 5 fields expected",
+      "after_merge[0]: an object expected",
+      "after_merge[1]: run or note, not both",
+      "after_merge[2].run: a non-empty list of commands expected",
+      "after_merge[3].if_changed: a non-empty list of paths in the repository expected",
+      "after_merge[3].if_running: a container name expected",
+      "after_merge[4].note: a text expected",
+      "after_merge[4].if_changed: a non-empty list of paths in the repository expected",
+      "after_merge[4].if_running: only for a step with run",
+      "after_merge[5]: run or note expected"
+    ],
+    "warnings": [
+      "after_merge[6].when"
+    ]
+  },
+  {
+    "name": "control characters",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "base_branch": "main\n",
+      "tests": {
+        "full": "make\u0001test"
+      },
+      "data_rule": "one\rtwo",
+      "automation": {
+        "name": "n\t",
+        "trigger": "* * * *\n*"
+      },
+      "after_merge": [
+        {
+          "note": "a\u0000b"
+        }
+      ],
+      "extra": "x\u0000y",
+      "plugin": {
+        "agent": "claude\n"
+      }
+    },
+    "problems": [
+      "after_merge[0].note: a NUL character is not allowed",
+      "extra: a NUL character is not allowed",
+      "base_branch: a line break or control character is not allowed",
+      "tests.full: a control character other than a line break or tab is not allowed",
+      "data_rule: a control character other than a line break or tab is not allowed",
+      "automation.name: a line break or control character is not allowed",
+      "automation.trigger: a control character is not allowed",
+      "plugin.agent: a line break or control character is not allowed",
+      "base_branch: a branch name expected",
+      "automation.trigger: a cron expression of 5 fields expected",
+      "plugin.agent: the id of an Orca agent expected"
+    ],
+    "warnings": [
+      "extra"
+    ]
+  },
+  {
+    "name": "cron fields",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "0-59/15 0,12 1-31 1-12 0-7"
+      },
+      "worktree_setup": null
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "cron: a range backwards",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "5-1 * * * *"
+      },
+      "worktree_setup": [
+        1
+      ]
+    },
+    "problems": [
+      "worktree_setup: an object {\"run\": <the setup command of a task worktree>} or null (no setup) expected",
+      "automation.trigger: a cron expression of 5 fields expected"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "a branch git rejects",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "base_branch": "release..1",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      }
+    },
+    "problems": [
+      "base_branch: a branch name expected (git check-ref-format rejects «release..1»)"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "a branch ending in .lock",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "base_branch": "team/main.lock",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      }
+    },
+    "problems": [
+      "base_branch: a branch name expected (git check-ref-format rejects «team/main.lock»)"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "unknown keys everywhere",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t",
+        "quick": "q"
+      },
+      "data_rule": "d",
+      "worktree_setup": {
+        "run": "s",
+        "wait": true
+      },
+      "worktree_cleanup": {
+        "run": "c",
+        "when": "x"
+      },
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *",
+        "agent": "claude"
+      },
+      "autopilot": {
+        "app": {
+          "up": "u",
+          "url": "http://localhost:3000",
+          "down": "d",
+          "port": 3000
+        },
+        "mode": "x"
+      },
+      "after_merge": [
+        {
+          "note": "n",
+          "who": "me"
+        }
+      ],
+      "queue": "plugin"
+    },
+    "problems": [],
+    "warnings": [
+      "queue",
+      "tests.quick",
+      "worktree_setup.wait",
+      "worktree_cleanup.when",
+      "automation.agent",
+      "autopilot.mode",
+      "autopilot.app.port",
+      "after_merge[0].who"
+    ]
+  },
+  {
+    "name": "not JSON",
+    "text": "{\"version\": 1,}",
+    "problems": [
+      "not valid JSON (exactly one JSON value expected)"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "a NUL in a key",
+    "text": "{\"version\": 1, \"project\": \"p\", \"repo\": \"o/p\", \"tests\": {\"full\": \"t\"}, \"data_rule\": \"d\", \"automation\": {\"name\": \"n\", \"trigger\": \"* * * * *\"}, \"x\\u0000\": 1}",
+    "problems": [
+      "a NUL character is not allowed (in a key or a repeated member)"
+    ],
+    "warnings": [
+      "x\u0000"
+    ]
+  },
+  {
+    "name": "a NUL in a member a later one replaced",
+    "text": "{\"version\": 1, \"project\": \"p\", \"repo\": \"o/p\", \"tests\": {\"full\": \"t\"}, \"data_rule\": \"a\\u0000b\", \"data_rule\": \"d\", \"automation\": {\"name\": \"n\", \"trigger\": \"* * * * *\"}}",
+    "problems": [
+      "a NUL character is not allowed (in a key or a repeated member)"
+    ],
+    "warnings": []
+  }
+]

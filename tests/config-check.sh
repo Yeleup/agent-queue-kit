@@ -185,6 +185,32 @@ same "" "$(aq_config_check "$T/unknown.json")" "unknown keys: no problems"
 same "extra tests.extra after_merge[0].when" "$(aq_config_warnings "$T/unknown.json" | tr '\n' ' ' | sed 's/ $//')" \
     "unknown keys: each named as a warning"
 
+echo "# the settings of the Orca plugin «Agent Queue» (the key plugin), and the same check in plugin/config.ts"
+jq '.plugin = {agent: "codex", max_in_progress: 2, github_language: "en", queue: "plugin"}' <<<"$SATU" >"$T/plugin.json"
+same "" "$(aq_config_check "$T/plugin.json")" "plugin: valid values, no problems"
+same "" "$(aq_config_warnings "$T/plugin.json")" "plugin: a known key, no warning"
+jq '.plugin = {max_in_progress: null}' <<<"$SATU" >"$T/plugin.json"
+same "" "$(aq_config_check "$T/plugin.json")" "plugin: max_in_progress null (no limit), the other keys left out"
+jq '.plugin = {agent: "Claude Code", max_in_progress: 0, github_language: "de", queue: "kit", colour: 1}' <<<"$SATU" >"$T/plugin.json"
+same "plugin.agent plugin.max_in_progress plugin.github_language plugin.queue" \
+    "$(aq_config_check "$T/plugin.json" | cut -d: -f1 | tr '\n' ' ' | sed 's/ $//')" "plugin: each wrong value named"
+same "plugin.colour" "$(aq_config_warnings "$T/plugin.json")" "plugin: an unknown key inside it is a warning"
+# The cases of plugin/fixtures/configs.json hold the problems and warnings of this check; plugin/config.test.ts checks
+# plugin/config.ts against the same cases, so the plugin refuses exactly what the kit refuses.
+F="$KIT_ROOT/plugin/fixtures/configs.json"
+for ((i = 0; i < $(jq length "$F"); i++)); do
+    name="$(jq -r ".[$i].name" "$F")"
+    if [ "$(jq ".[$i] | has(\"text\")" "$F")" = true ]; then
+        jq -j ".[$i].text" "$F" >"$T/case.json"
+    else
+        jq ".[$i].config" "$F" >"$T/case.json"
+    fi
+    same "$(jq -c ".[$i].problems" "$F")" "$(aq_config_check "$T/case.json" | jq -Rsc 'split("\n") | map(select(length > 0))')" \
+        "plugin/fixtures/configs.json, «$name»: the problems"
+    same "$(jq -c ".[$i].warnings" "$F")" "$(aq_config_warnings "$T/case.json" | jq -Rsc 'split("\n") | map(select(length > 0))')" \
+        "plugin/fixtures/configs.json, «$name»: the warnings"
+done
+
 echo "# values that only look valid (Codex round 1 of task 1)"
 cd "$MAIN"
 invalid "trailing newline in project" '.project = "satu-plus\n"' "project:"

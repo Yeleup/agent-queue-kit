@@ -97,7 +97,8 @@ def unknown_paths:
     if type != "object" then empty
     else
         (extra(["version", "project", "repo", "base_branch", "cache_dir", "history_dirs", "tests", "data_rule",
-            "worktree_setup", "worktree_cleanup", "rebase_ignore", "automation", "after_merge", "entry_rule", "worktree_dependencies", "autopilot"])[] | [.]),
+            "worktree_setup", "worktree_cleanup", "rebase_ignore", "automation", "after_merge", "entry_rule", "worktree_dependencies", "autopilot",
+            "plugin"])[] | [.]),
         (.tests | objects | extra(["full", "filtered", "recorder"])[] | ["tests", .]),
         (.worktree_setup | objects | extra(["run"])[] | ["worktree_setup", .]),
         (.worktree_cleanup | objects | extra(["run", "report_if", "hint"])[] | ["worktree_cleanup", .]),
@@ -105,7 +106,8 @@ def unknown_paths:
         (.autopilot | objects | extra(["app"])[] | ["autopilot", .]),
         (.autopilot | objects | .app | objects | extra(["setup", "up", "url", "down"])[] | ["autopilot", "app", .]),
         (.after_merge | arrays | to_entries[] | .key as $i | .value | objects
-            | extra(["run", "note", "if_changed", "if_running"])[] | ["after_merge", $i, .])
+            | extra(["run", "note", "if_changed", "if_running"])[] | ["after_merge", $i, .]),
+        (.plugin | objects | extra(["agent", "max_in_progress", "github_language", "queue"])[] | ["plugin", .])
     end;
 # No NUL in any string of the file, unknown keys included (explode: jq 1.6 cannot search a string for NUL). Of the known
 # values, texts and commands (data_rule, note, hint, the test and step commands) may span lines and hold tabs; the
@@ -198,6 +200,18 @@ def problems:
                 then empty else "autopilot.app.url: the address of the stand, http://127.0.0.1:<port> or http://localhost:<port> (a path may follow), expected" end),
               (if .down | text then empty else "autopilot.app.down: the command that stops the stand expected" end),
               (if has("setup") | not then empty elif .setup | text then empty else "autopilot.app.setup: a command expected" end)
+         end),
+        (if has("plugin") | not then empty
+         elif (.plugin | type) != "object" then "plugin: an object expected (the settings of the Orca plugin Agent Queue)"
+         else .plugin
+            | (if has("agent") | not then empty elif .agent | text and test("\\A[a-z0-9][a-z0-9-]*\\z") then empty
+                else "plugin.agent: the id of an Orca agent expected" end),
+              (if has("max_in_progress") | not then empty
+                elif .max_in_progress | . == null or (type == "number" and . == floor and . >= 1) then empty
+                else "plugin.max_in_progress: a whole number from 1, or null (no limit), expected" end),
+              (if has("github_language") | not then empty elif .github_language | IN("ru", "en") then empty
+                else "plugin.github_language: ru or en expected" end),
+              (if has("queue") | not then empty elif .queue == "plugin" then empty else "plugin.queue: plugin expected" end)
          end)
     end;
 def unknown: unknown_paths | path_name;

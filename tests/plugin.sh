@@ -8,11 +8,14 @@
 # GNOME's screen reader — on a copy of the kit's files in a temporary directory, with a temporary HOME and XDG
 # directories: offline, never reaching the Orca app, writing nothing into the checkout.
 #   orca plugin validate      the plugin is valid, without errors and warnings
-#   the manifest              its entries and its access: only what this version uses (settings:own)
+#   the manifest              its entries and its access: only what this version uses (its settings and storage,
+#                             workspaces and terminals: the form of a project and «Проверить запуском»)
 #   orca plugin types + tsc   the type check: TypeScript $TYPESCRIPT through npx (Orca transpiles without checking types
 #                             and brings no compiler); npx needs Node.js and, the first time, the npm registry
-#   orca plugin test          plugin/*.test.ts(x) pass; a copy whose worker shows the wrong language fails
-#   orca plugin check         every scenario of plugin/panel.check.ts renders without issues, in its language
+#   orca plugin test          plugin/*.test.ts(x) pass (the worker's on throw-away git repositories with a fake gh);
+#                             a copy whose worker shows the wrong language fails
+#   orca plugin check         every scenario of plugin/panel.check.ts renders without issues: no project, the form
+#                             «Проект ещё не подключён», a project of the kit, no gh — in its language
 #
 #   bash tests/plugin.sh
 set -euo pipefail
@@ -69,8 +72,9 @@ echo "# orca plugin validate ($("$ORCA" --version 2>/dev/null | tr -d '\r' || ec
 orca plugin validate "$P" --json
 same "0 true true [] []" "$CODE $(f .ok) $(f .result.valid) $(f '.result.errors | tojson') $(f '.result.warnings // [] | tojson')" \
     "validate: ok, valid, no errors and no warnings"
-same "trusted-worker settings:own" "$(f .result.plugin.grants.execution) $(f '[.result.plugin.grants.capabilities[].kind] | join(" ")')" \
-    "validate: a trusted worker whose only access is its own settings"
+same "trusted-worker settings:own storage:own workspace:read terminal:send terminal:read" \
+    "$(f .result.plugin.grants.execution) $(f '[.result.plugin.grants.capabilities[].kind] | join(" ")')" \
+    "validate: a trusted worker with its own settings and storage, the workspaces and the terminals"
 
 echo "# the manifest"
 same "2 agent-queue Agent Queue trusted-worker 1 plugin/worker.ts" \
@@ -78,10 +82,10 @@ same "2 agent-queue Agent Queue trusted-worker 1 plugin/worker.ts" \
     "format 2, id agent-queue, name Agent Queue, a trusted worker plugin/worker.ts"
 check "version is x.y.z, the tag vX.Y.Z of a release ($(m .version))" \
     eval '[[ "$(m .version)" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-same "true" "$(m '.engines.orca | ltrimstr(">=") | split(".") | map(tonumber) | . >= [1, 4, 248]')" \
-    "engines.orca is at least 1.4.248, the first Orca with status bar items ($(m .engines.orca))"
-same '["settings:own"]' "$(m '[.capabilities[].kind] | tojson')" \
-    "the access of this version: its own settings only (the next versions ask for theirs)"
+same "true" "$(m '.engines.orca | ltrimstr(">=") | split(".") | map(tonumber) | . >= [1, 4, 259]')" \
+    "engines.orca is at least 1.4.259, the first Orca with project.list ($(m .engines.orca))"
+same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read"]' "$(m '[.capabilities[].kind] | tojson')" \
+    "the access of this version: its settings and storage, the projects and workspaces, a terminal for «Проверить запуском»"
 same '[{"id":"queue","title":"Agent Queue","icon":"layers","entry":"plugin/panel.tsx","ui":"components"}]' \
     "$(m '[.contributes.panels[] | {id, title, icon, entry, ui}] | tojson')" "one components panel «Agent Queue» in the right sidebar"
 same '[{"id":"queue","text":"Agent Queue","icon":"layers","command":"queue.sidebar"}]' \
@@ -112,8 +116,8 @@ fi
 echo "# orca plugin test"
 orca plugin test "$P" --json
 same "0 true 0" "$CODE $(f .ok) $(f .result.code)" "test: every test of plugin/ passes ($(err))"
-same '["plugin/i18n.test.ts","plugin/panel.test.tsx","plugin/worker.test.ts"]' \
-    "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: the three test files of plugin/ ran"
+same '["plugin/check.test.ts","plugin/config.test.ts","plugin/i18n.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/worker.test.ts"]' \
+    "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: the six test files of plugin/ ran"
 # A worker that always shows the Russian tooltip: its test of the English setting fails, and so does the step.
 cp -R "$P" "$T/broken"
 sed 's/tooltip: texts(language).statusTooltip/tooltip: texts("ru").statusTooltip/' "$P/plugin/worker.ts" >"$T/broken/plugin/worker.ts"
@@ -124,16 +128,26 @@ same "1 plugin_tests_failed" "$CODE $(f .error.code)" "test: a worker that ignor
 echo "# orca plugin check"
 orca plugin check "$P" --json
 same "0 true" "$CODE $(f .ok)" "check: ok ($(err))"
-same '["queue default","queue en","queue ru"]' "$(f '[.result.panels[] | "\(.panel) \(.scenario)"] | sort | tojson')" \
+same '["queue connect","queue connect en","queue default","queue en","queue kit","queue no gh","queue ru"]' \
+    "$(f '[.result.panels[] | "\(.panel) \(.scenario)"] | sort | tojson')" \
     "check: the panel queue rendered in every scenario of plugin/panel.check.ts"
 same "[] []" "$(f '[.result.panels[].issues[]] | tojson') $(f '[.result.panels[].warnings[]] | tojson')" \
     "check: no issues and no warnings"
+# summary <scenario>: what the scenario drew first, one line each.
+summary() { f "[.result.panels[] | select(.scenario == \"$1\") | .summary[]] | join(\"; \")"; }
 for scenario in "default Проект не подключён" "ru Проект не подключён" "en Project not connected"; do
     name="${scenario%% *}"
-    same "[\"Heading \\\"Agent Queue\\\"\",\"EmptyState \\\"${scenario#* }\\\"\"]" \
-        "$(f "[.result.panels[] | select(.scenario == \"$name\") | .summary[]] | tojson")" \
-        "check, scenario $name: «Agent Queue» and «${scenario#* }»"
+    same "Heading \"Agent Queue\"; EmptyState \"${scenario#* }\"" "$(summary "$name")" \
+        "check, scenario $name: no git project in Orca — «Agent Queue» and «${scenario#* }»"
 done
+same 'Heading "Agent Queue"; Callout accent "Проект ещё не подключён"' "$(summary connect)" \
+    "check, scenario connect: the form «Проект ещё не подключён» of screen A1"
+same 'Heading "Agent Queue"; Callout accent "The project is not connected yet"' "$(summary "connect en")" \
+    "check, scenario connect en: the form in English"
+same 'Heading "Agent Queue"; Callout neutral "Проект на ките"' "$(summary kit)" \
+    "check, scenario kit: a project of the kit, its form one press away"
+same 'Heading "Agent Queue"; Callout accent "Проект ещё не подключён"; Callout warning "Нет gh"' "$(summary "no gh")" \
+    "check, scenario no gh: the form says that gh is missing"
 
 same "$had_orca" "$(if [ -e "$KIT_ROOT/.orca" ]; then echo yes; else echo no; fi)" "the checkout is untouched: no .orca/ of the CLI added"
 finish
