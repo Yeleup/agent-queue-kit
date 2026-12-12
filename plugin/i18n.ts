@@ -227,6 +227,27 @@ export type Texts = {
   taskOther: string
   taskNotFound: string
 
+  // «Ждёт тебя» (A4): the question, the answer, the notification.
+  answerOpen: string
+  asksAgent: string
+  asksIssue: string
+  askUnread: string
+  yourAnswer: string
+  answerSend: string
+  answerHintChat: string
+  answerHintRestart: string
+  answerHintQueue: string
+  answerOther: string
+  answerMvp: string
+  answerOnWay: string
+  answerStageComment: string
+  answerStageAgent: string
+  answerStageLabels: string
+  answerStuck: string
+  answerFailed: string
+  waitingNotice: string
+  waitingNoticeBody: string
+
   // The status bar item.
   statusWorking: string
   statusWaitingOne: string
@@ -413,6 +434,26 @@ const TEXTS: Record<Language, Texts> = {
     taskOther: 'Задачу ведёт {owner}: шаги — по её комментариям в issue.',
     taskNotFound: 'Задачи #{number} нет среди открытых задач очереди.',
 
+    answerOpen: 'Ответить на вопрос задачи',
+    asksAgent: 'Агент спрашивает',
+    asksIssue: 'Агент спрашивает в issue',
+    askUnread: 'Вопрос агента не прочитан: он в чате агента — «Открыть агента».',
+    yourAnswer: 'Твой ответ',
+    answerSend: 'Ответить агенту',
+    answerHintChat: 'Ответ уйдёт агенту в чат и комментарием в issue #{number}.',
+    answerHintRestart: 'Ответ уйдёт комментарием в issue #{number}, а плагин снова запустит агента задачи и передаст ему ответ в чат.',
+    answerHintQueue: 'Ответ уйдёт комментарием в issue #{number}, метка agent:blocked снимется — задача вернётся в очередь, и агент прочитает ответ в issue.',
+    answerOther: 'Задачу ведёт {owner}: ответьте на том компьютере или в issue.',
+    answerMvp: 'Это задача MVP: ответ на неё — в сессии Claude проекта.',
+    answerOnWay: 'Ответ «{text}» в пути: {stage}. Плагин доведёт его сам; «Ответить агенту» — попробовать сейчас.',
+    answerStageComment: 'комментарий в issue',
+    answerStageAgent: 'записан в issue, агент его ещё не получил',
+    answerStageLabels: 'агент получил, задача возвращается в работу',
+    answerStuck: 'Ответ не дошёл: {detail}. Нажмите «Ответить агенту» ещё раз.',
+    answerFailed: 'Не отправлено: {detail}',
+    waitingNotice: '#{number} {title} ждёт твоего ответа',
+    waitingNoticeBody: 'Проект {project}: ответ — в панели Agent Queue.',
+
     statusWorking: '{count} в работе',
     statusWaitingOne: '{count} ждёт тебя',
     statusWaitingMany: '{count} ждут тебя',
@@ -595,6 +636,26 @@ const TEXTS: Record<Language, Texts> = {
     taskBlocked: 'The task stopped',
     taskOther: '{owner} leads the task: its steps from its comments in the issue.',
     taskNotFound: 'Task #{number} is not among the open tasks of the queue.',
+
+    answerOpen: "Answer the task's question",
+    asksAgent: 'The agent asks',
+    asksIssue: 'The agent asks in the issue',
+    askUnread: "The agent's question was not read: it is in the agent's chat — «Open the agent».",
+    yourAnswer: 'Your answer',
+    answerSend: 'Answer the agent',
+    answerHintChat: "The answer goes to the agent's chat and as a comment in issue #{number}.",
+    answerHintRestart: "The answer goes as a comment in issue #{number}, and the plugin starts the task's agent again and gives it the answer in its chat.",
+    answerHintQueue: 'The answer goes as a comment in issue #{number}, the label agent:blocked comes off — the task goes back to the queue, and its agent reads the answer in the issue.',
+    answerOther: '{owner} leads the task: answer on that computer or in the issue.',
+    answerMvp: 'This is a task of an MVP: it is answered in a Claude session of the project.',
+    answerOnWay: 'The answer «{text}» is on its way: {stage}. The plugin takes it on itself; «Answer the agent» tries now.',
+    answerStageComment: 'the comment in the issue',
+    answerStageAgent: 'in the issue, not with the agent yet',
+    answerStageLabels: 'the agent has it, the task goes back to work',
+    answerStuck: 'The answer did not get through: {detail}. Press «Answer the agent» again.',
+    answerFailed: 'Not sent: {detail}',
+    waitingNotice: '#{number} {title} is waiting for your answer',
+    waitingNoticeBody: 'Project {project}: answer in the Agent Queue panel.',
 
     statusWorking: '{count} working',
     statusWaitingOne: '{count} waiting for you',

@@ -2,8 +2,9 @@
 // `language`, with the counts of the connected projects' queues, and answers the panel: the projects of Orca, the form of
 // a project and its save (on a real git repository with a fake gh, plugin/fixtures/repo.ts), «Проверить запуском» in a
 // terminal of the main checkout, the queue of a project (a stand-in GitHub, plugin/fixtures/github.ts) and its switch;
-// it reads the queues again after Orca's agent events and once a minute; and it takes the tasks of a project of the
-// plugin itself (plugin/take.ts): the workspace through its hook, a restart, «Остановить».
+// it reads the queues again after Orca's agent events and once a minute; it takes the tasks of a project of the
+// plugin itself (plugin/take.ts): the workspace through its hook, a restart, «Остановить»; and «Ждёт тебя»: a
+// notification of Orca for a task that went there, the answer from the panel (`queue.answer`).
 import { afterEach, assert, beforeEach, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
 import { settings } from 'orca'
 import * as worker from './worker.ts'
@@ -235,7 +236,7 @@ test('«Проверить запуском» without a terminal: the outcome is
   await running.deactivate()
 })
 
-// --- the queues -------------------------------------------------------------------------------------------------------
+// --- the queues ------------------------------------------------------------------------------------------------------
 
 /** Orca with two connected projects — my-shop of the plugin, crm of the kit — and blog without a config. */
 function queueBench(language: 'ru' | 'en' = 'ru') {
@@ -394,7 +395,7 @@ test('gh not logged in: the queue says so, the last list stays; the status bar n
   await running.deactivate()
 })
 
-// --- the taking of tasks (plugin/take.ts) --------------------------------------------------------------------------------
+// --- the taking of tasks (plugin/take.ts) ----------------------------------------------------------------------------
 
 /** The queue bench with Orca's workspaces and agents (plugin/fixtures/orca.ts) behind the worker's host, and the git of
  *  the main checkout: my-shop is a project of the plugin on origin/master, crm a project of the kit. (The test kit runs
@@ -500,5 +501,61 @@ test('«Остановить» from the panel: the agent stops, the task is bloc
   assert.match(gh.thread(44).at(-1)!.body, /^🤖 Остановлено кнопкой «Остановить» в панели Agent Queue: кто — owner \(plugin:[a-z0-9]{8}\), когда — \d{4}-\d\d-\d\d \d\d:\d\d UTC\./)
   // «Открыть агента» of a stopped task has nothing to show; of a task this computer does not run, an error.
   await assert.rejects(running.request('queue.stop', { projectId: 'p1', number: 41 }))
+  await running.deactivate()
+})
+
+// --- «Ждёт тебя» -----------------------------------------------------------------------------------------------------
+
+const notices = (calls: unknown[]) => (calls as { title: string; body?: string }[]).map((c) => [c.title, c.body])
+
+test('a task that went to «Ждёт тебя» gets a notification of Orca, once a block; what waited at the first read gets none', async () => {
+  const { gh, host } = queueBench()
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mountWorker(worker, { host })
+  await until(() => (lastStatus(host)?.text !== 'Agent Queue' ? true : undefined))
+  // #43 of my-shop and #7 of crm waited already when the worker read the queues first.
+  assert.deepEqual(host.callsOf('notifications.show'), [])
+  // #44 gets blocked: a 🤖 comment of its agent and agent:blocked.
+  const task = gh.byRepo['acme/my-shop'].find((i) => i.number === 44)!
+  task.labels.push({ name: 'agent:in-progress' }, { name: 'agent:blocked' })
+  task.comments.push({ author: { login: 'owner' }, body: '🤖 Нужен ответ: какой текст письма?', createdAt: '2026-12-12T10:00:00Z' })
+  await running.request('queue.list', { projectId: 'p1' })
+  assert.deepEqual(notices(host.callsOf('notifications.show')), [['#44 Письмо о доставке ждёт твоего ответа', 'Проект my-shop: ответ — в панели Agent Queue.']])
+  // Read again: the same block, no second notification.
+  await running.request('queue.list', { projectId: 'p1' })
+  assert.equal(host.callsOf('notifications.show').length, 1)
+  // Answered and blocked again later: a new block, a new notification.
+  task.comments.push({ author: { login: 'owner' }, body: '🤖 Ещё вопрос: какая тема письма?', createdAt: '2026-12-12T11:00:00Z' })
+  await running.request('queue.list', { projectId: 'p1' })
+  assert.equal(host.callsOf('notifications.show').length, 2)
+  assert.deepEqual(running.refusals, [])
+  await running.deactivate()
+})
+
+test('an agent of a task asks: the task goes to «Ждёт тебя» with its question and a notification; the answer from the panel reaches its chat', async () => {
+  const { gh, o, mount } = takeBench()
+  worker.REFRESH.everyMs = 3_600_000
+  worker.REFRESH.afterEventMs = 10
+  const running = await mount()
+  await until(() => (o.agents.length === 1 ? true : undefined))
+  const agent = o.agents[0]
+  const event = (state: 'working' | 'waiting') =>
+    running.emit('agent.status.changed', { workspaceId: 'ws-1', paneKey: 'pane-1', terminalId: agent.terminalId, state, receivedAt: Date.now(), sessionId: agent.sessionId! })
+  await event('working')
+  o.ask(agent.terminalId, ['Какой текст письма о доставке:', 'короткий или с составом заказа?'])
+  await event('waiting')
+  await until(() => (labelsOf(gh, 'acme/my-shop', 44).includes('agent:blocked') ? true : undefined))
+  await until(() => (o.callsOf('notifications.show').length === 1 ? true : undefined))
+  assert.deepEqual(notices(o.callsOf('notifications.show')), [['#44 Письмо о доставке ждёт твоего ответа', 'Проект my-shop: ответ — в панели Agent Queue.']])
+  const view = await running.request('queue.task', { projectId: 'p1', number: 44 })
+  assert.deepEqual([view?.status, view?.waiting?.question, view?.waiting?.route], ['waiting', { text: 'Какой текст письма о доставке:\nкороткий или с составом заказа?', from: 'agent' }, 'chat'])
+  const outcome = await running.request('queue.answer', { projectId: 'p1', number: 44, text: 'Короткий, с номером заказа' })
+  assert.equal(outcome.done, true)
+  assert.deepEqual(o.callsOf('terminal.sendText'), [{ terminalId: agent.terminalId, text: 'Короткий, с номером заказа', enter: true }])
+  assert.equal(gh.thread(44).at(-1)!.body, 'Короткий, с номером заказа')
+  assert.deepEqual(labelsOf(gh, 'acme/my-shop', 44), ['agent', 'agent:in-progress'])
+  // An empty answer to a task that waits is refused; a task not connected, too.
+  await assert.rejects(running.request('queue.answer', { projectId: 'p1', number: 43, text: '  ' }))
+  assert.deepEqual(running.refusals, [])
   await running.deactivate()
 })

@@ -51,14 +51,33 @@
 //
 // «Остановить» closes the agent's terminal, takes agent:in-progress off, puts agent:blocked on and says in the issue who
 // stopped it and when; the task stays stopped after a restart, until its owner takes the label off.
+//
+// «Ждёт тебя» (task 6 of the set, screen A4). The agent of a task this computer runs waits for a person — Orca's status
+// `blocked` of its session, or `waiting` right after it worked, by its event or by `agents.list` of a round; never once
+// the report of its self-check is about the head of its branch: then it handed its work in —: its question is read from
+// its terminal (its last message, plugin/waiting.ts), the issue says that the agent waits (never what its terminal
+// shows: the project's data stay out of GitHub) and the task is blocked as the kit blocks it — agent:blocked on,
+// agent:in-progress off; the worker's next read of the queue notifies the owner. An answer from the panel goes, each
+// step after the one before: a comment of the answer in the issue (one: a try again finds it), the answer typed into
+// the agent's chat (`terminal.sendText`; a try again reads the terminal first and types nothing already there after the
+// question), then agent:in-progress on and agent:blocked off — in that order, so the task is never free to claim, and
+// only once the answer reached the agent: it is in the agent's terminal after the question, or the agent works. An
+// agent that is gone is resumed with its session (its chat gets the answer once it is ready) or launched with the
+// answer in its prompt; a task with no workspace left is launched anew (its assignment has the answer among the owner's
+// comments). A step that fails is tried again by the owner's press and by the next rounds (a few times), from the step
+// that is missing. An agent that works again while the task waits for its owner — answered in its chat — takes the task
+// back to work the same way, without a comment. A task this computer does not run (the kit's, or one nobody leads) is
+// answered by a comment and agent:blocked off: it goes back to the queue, and the agent that takes it reads the answer
+// in the thread, as the kit's block asks the owner to do.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { isAbsolute, join, resolve } from 'node:path'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, deferredUntil, depsOf, stepOf, type GhIssue, type TakeConfig } from './queue.ts'
 import { ATTEMPTS_DIR, Delivery, REPORT_FILE, type AfterRun, type MergeRun, type TestsRun } from './deliver.ts'
 import { DEFAULT_LANGUAGE, type Language } from './i18n.ts'
-import { STEPS, type ProjectRef, type RunState, type StepView, type TaskView } from './protocol.ts'
+import { STEPS, type AnswerOutcome, type AnswerRoute, type ProjectRef, type RunState, type StepView, type TaskView, type WaitingView } from './protocol.ts'
 import { readThread, type Picture } from './sections.ts'
 import type { RunResult, Sys } from './sys.ts'
+import { answerSeen, noteOf, oneLine, questionOf } from './waiting.ts'
 
 /** What of the worker's `orca` the runs use. */
 export type Host = Pick<OrcaWorkerApi, 'host' | 'storage' | 'log'>
@@ -70,8 +89,13 @@ export type Fetcher = (url: string) => Promise<{ status: number; text(): Promise
 export const REPORT_PATH = REPORT_FILE
 
 /** Limits: tries of a launch Orca could not answer, starts again of an agent that keeps stopping, the wait for an agent
- *  Orca starts after the setup, and how long an agent must be missing before it is started again. */
-export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, missingMs: 30_000 }
+ *  Orca starts after the setup, how long an agent must be missing before it is started again; the tries of an answer
+ *  the rounds go on with after a step failed, the looks at the agent's terminal after the answer was typed and the
+ *  looks for an agent started for an answer (a second apart, and a second and a half). */
+export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, missingMs: 30_000, answerTries: 3, seenChecks: 5, startChecks: 10 }
+
+/** The label of the issue of an MVP (the kit's autopilot): its owner answers it in a Claude session, never here. */
+export const LABEL_MVP = 'agent:mvp'
 
 export const branchOf = (number: number): string => `agent/issue-${number}`
 export const runKey = (projectId: string, number: number): string => `run:${projectId}:${number}`
@@ -147,6 +171,11 @@ export type Run = {
   reviewed: { sha: string; at: number } | null
   merge: MergeRun | null
   after: AfterRun | null
+  /** What its agent asks while the task waits for its owner (state `waiting`): its last message, read from its terminal
+   *  (null when it could not be read), and since when. Absent in a run an earlier version kept. */
+  question?: { text: string | null; at: number } | null
+  /** An answer from the panel on its way. */
+  answer?: RunAnswer | null
 }
 
 /** A run as the storage keeps it, with the fields of steps 4–6 an older version did not keep filled in. */
@@ -170,7 +199,54 @@ function turned(run: Run, state: Run['agentState']): void {
   if (state === 'done' && run.agentState !== 'done') run.turns += 1
 }
 
-// --- which tasks ------------------------------------------------------------------------------------------------------
+/** An answer from the panel to a task this computer runs, kept in the run until it is through. */
+export type RunAnswer = {
+  text: string
+  /** Who answered (the login of gh) and when. */
+  by: string
+  at: number
+  /** Its comment in the issue, once it is there. */
+  commentId: number | null
+  /** How it reaches the agent: typed into the chat of the agent there, of a session resumed for it, or in the prompt of
+   *  an agent launched for it; null before the agent was looked at. */
+  via: 'chat' | 'resume' | 'launch' | null
+  /** When it was last given to the agent's terminal — written before Orca is asked, so a try again after a lost
+   *  answer of Orca reads the terminal first —, and when the terminal took it (or a launch got it in its prompt). */
+  typedAt: number | null
+  sentAt: number | null
+  /** It reached the agent: it is in the agent's terminal after the question, or the agent works. */
+  delivered: boolean
+  /** Steps that failed since the owner last pressed «Ответить агенту», and the last error. */
+  tries: number
+  error: string | null
+}
+
+/** A row of `agents.list`. */
+type AgentRow = { terminalId: string | null; agent: string | null; state: NonNullable<Run['agentState']>; sessionId?: string | null }
+
+/**
+ * Whether the agent of a launched task waits for a person: Orca's status `blocked` (it asks for a permission, a
+ * choice), or `waiting` right after it worked or ended its turn — it ended it with a question. Not an agent that never
+ * worked yet (it starts, its prompt still to come), nor one that handed its work in: the report of its self-check is
+ * about the head of the branch (what comes after it is the plugin's: plugin/deliver.ts).
+ */
+export function asks(state: Run['agentState'], before: Run['agentState'], run: Pick<Run, 'report'>): boolean {
+  if (run.report?.fresh === true) return false
+  return state === 'blocked' || (state === 'waiting' && (before === 'working' || before === 'done'))
+}
+
+/** The agent of a run among the agents of its workspace: its session, its terminal, or — before its session is known —
+ *  the first agent of its kind. */
+function pick(agents: readonly AgentRow[], run: Pick<Run, 'sessionId' | 'terminalId' | 'agent'>): AgentRow | null {
+  return (
+    agents.find((a) => run.sessionId !== null && a.sessionId === run.sessionId) ??
+    agents.find((a) => run.terminalId !== null && a.terminalId === run.terminalId) ??
+    (run.sessionId === null ? agents.filter((a) => a.agent === run.agent).at(0) : undefined) ??
+    null
+  )
+}
+
+// --- which tasks -----------------------------------------------------------------------------------------------------
 
 /** The tasks that may be taken now, by issue number: label agent, not in progress or blocked, every dependency a
  *  closed issue or pull request of the repository, not deferred. */
@@ -187,7 +263,7 @@ export function candidates(issues: GhIssue[], states: Record<number, string>, no
     .sort((a, b) => a.number - b.number)
 }
 
-// --- the thread of an issue --------------------------------------------------------------------------------------------
+// --- the thread of an issue ------------------------------------------------------------------------------------------
 
 export type ThreadComment = { id: number; author: string | null; body: string; createdAt: string }
 
@@ -390,7 +466,7 @@ export async function claimIssue(
   return { won: true, thread: after, resumed }
 }
 
-// --- the picture -------------------------------------------------------------------------------------------------------
+// --- the picture -----------------------------------------------------------------------------------------------------
 
 export type PictureCheck = { ok: true } | { ok: false; why: string } | { ok: 'unknown'; why: string }
 
@@ -424,7 +500,53 @@ export async function checkPicture(fetch: Fetcher, picture: Pick<Picture, 'link'
   return { ok: true }
 }
 
-// --- the assignment ---------------------------------------------------------------------------------------------------
+// --- «Ждёт тебя» -----------------------------------------------------------------------------------------------------
+
+/**
+ * How an answer from the panel reaches a waiting task (protocol.ts, AnswerRoute): the issue of an MVP is answered in a
+ * Claude session; a task this computer runs — its claim leads the thread — through its agent (`chat` while the agent
+ * waits, otherwise `restart`); a task another computer of the plugin leads, there; any other (the kit's, or nobody's)
+ * by a comment and back to the queue.
+ */
+export function routeOf(run: Pick<Run, 'owner' | 'state'> | null, labels: readonly string[], owner: string | null, machine: string): AnswerRoute {
+  if (labels.includes(LABEL_MVP)) return 'mvp'
+  if (run && owner === run.owner) return run.state === 'waiting' ? 'chat' : 'restart'
+  if (owner !== null && owner.startsWith('plugin:') && owner !== machine) return 'other'
+  return 'queue'
+}
+
+/** The comment of an answer already in the thread — the author's, with this text, after the newest 🤖 comment (the
+ *  block it answers) —, or null. */
+export function answerComment(thread: Pick<Thread, 'author' | 'comments'>, text: string): number | null {
+  let note = -1
+  thread.comments.forEach((c, i) => {
+    if (thread.author !== null && c.author === thread.author && c.body.startsWith('🤖')) note = i
+  })
+  const found = thread.comments.slice(note + 1).find((c) => thread.author !== null && c.author === thread.author && c.body.trim() === text.trim())
+  return found ? found.id : null
+}
+
+/** Posts a comment and answers its id. */
+async function postComment(sys: Sys, main: string, repo: string, number: number, body: string): Promise<number> {
+  const posted = await ghOk(sys, main, ['api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`])
+  let id: number
+  try {
+    id = Number((JSON.parse(posted) as { id?: unknown }).id)
+  } catch {
+    id = NaN
+  }
+  if (!Number.isFinite(id)) throw new TakeError('gh api: the comment has no id')
+  return id
+}
+
+/** The issue's word that the agent waits for a person — never its question: what its terminal shows stays out of
+ *  GitHub (the rule of the project's data). */
+export const askText = (run: Pick<Run, 'number' | 'title' | 'owner'>, state: string): string =>
+  `🤖 Агент задачи ждёт человека (статус Orca: ${state}): его вопрос — в чате агента, рабочее место «#${run.number} ${run.title}» (${run.owner}). Ответьте в панели Agent Queue («Ждёт тебя» → «Ответить агенту») или прямо в чате агента — задача вернётся в работу.`
+
+const answerPrompt = (answer: string): string => ` Ответ владельца на вопрос задачи: ${oneLine(answer)}`
+
+// --- the assignment --------------------------------------------------------------------------------------------------
 
 /** The skeleton of the report: the self-check file of the kit, with nothing checked yet. */
 export function reportSkeleton(number: number, section: string | null, points: string[], picture: Picture | null) {
@@ -504,13 +626,15 @@ export function assignment(input: {
 export const promptOf = (number: number, file: string): string =>
   `Ты агент задачи #${number} очереди этого проекта (плагин Agent Queue). Прочитай файл ${file} и сделай задачу, как он говорит: это всё твоё задание.`
 
-// --- the runs of this computer ------------------------------------------------------------------------------------------
+// --- the runs of this computer ---------------------------------------------------------------------------------------
 
 export type RunsOptions = {
   now(): number
   fetch: Fetcher
   /** A task's view changed: the worker posts it to the open panels. */
   changed(view: TaskView): void
+  /** A task was blocked because its agent waits for a person: the worker reads the queues again soon (and notifies). */
+  asked?: () => void
   wait?: (ms: number) => Promise<void>
   /** The language of the setting, for the titles of the plugin's terminals and its notifications (default ru). */
   language?: () => Promise<Language>
@@ -662,14 +786,28 @@ export class Runs {
     }
     const labels = new Set(issue.labels.map((l) => l.name))
     if (labels.has(LABEL_BLOCKED)) {
+      // An answer from the panel not through yet goes on (a few times after a failed step: then the owner's press).
+      if (run.answer && run.answer.tries < LIMITS.answerTries) return this.continueAnswer(run)
+      // A task waiting for its owner whose agent works again — answered in its chat — goes back to work.
+      if (run.state === 'waiting' && !run.answer) {
+        const row = await this.agentRow(run).catch(() => null)
+        if (row?.state === 'working') return this.backToWork(run)
+        return
+      }
       if (run.state === 'launched' || run.state === 'claimed' || run.state === 'testing') {
         run.state = 'blocked'
         await this.save(run, issue)
       }
       return
     }
+    // Not blocked: an answer still on its way has nothing left to answer (the owner freed the task by hand).
+    if (run.answer) {
+      run.answer = null
+      await this.save(run, issue)
+    }
     if (!labels.has(LABEL_ACTIVE)) return // back in the queue: its workspace is used again when it is taken
     if (ownership(issueThread(issue)).owner !== run.owner) return // another claim leads it now
+    if (run.state === 'waiting') Object.assign(run, { state: 'launched', question: null })
     if (run.state === 'claimed') await this.launch(run, null)
     else if (run.state === 'launched') await this.alive(run, issue)
     else if (run.state === 'testing') await this.delivery.tick(run)
@@ -745,7 +883,9 @@ export class Runs {
       tests: null,
       reviewed: null,
       merge: null,
-      after: null
+      after: null,
+      question: null,
+      answer: null
     }
     await this.save(run, claim.thread)
     await this.launch(run, { thread: claim.thread, resumed: claim.resumed })
@@ -775,9 +915,9 @@ export class Runs {
   /**
    * Starts the agent of a claimed task: the points and the picture checked, the assignment written, the workspace made
    * by Orca with the agent (or the task's own workspace used again). `fresh` — right after the claim; null — a run that
-   * a restart left claimed.
+   * a restart left claimed, or a task launched anew for an answer (`answer`: its prompt names it too).
    */
-  private async launch(run: Run, fresh: { thread: Thread; resumed: boolean } | null): Promise<void> {
+  private async launch(run: Run, fresh: { thread: Thread; resumed: boolean } | null, answer: string | null = null): Promise<void> {
     const thread = fresh?.thread ?? (await readIssue(this.sys, run.main, run.repo, run.number))
     const reading = readThread(
       thread.body,
@@ -826,7 +966,7 @@ export class Runs {
       })
     )
     run.task = file
-    const prompt = promptOf(run.number, file)
+    const prompt = promptOf(run.number, file) + (answer === null ? '' : answerPrompt(answer))
     const existing = await this.workspaceOf(run)
     const name = `agent-issue-${run.number}`
     try {
@@ -900,7 +1040,7 @@ export class Runs {
   private async alive(run: Run, issue: GhIssue): Promise<void> {
     if (!run.workspaceId) return this.launch(run, null)
     const now = this.options.now()
-    let agents: { terminalId: string | null; agent: string | null; state: Run['agentState']; sessionId?: string | null }[]
+    let agents: AgentRow[]
     try {
       agents = (await this.orca.host.call('agents.list', { workspaceId: run.workspaceId })).agents
     } catch (error) {
@@ -910,12 +1050,10 @@ export class Runs {
         `🤖 Рабочее место задачи «#${run.number} ${run.title}» удалено: агенту задачи работать негде. Снимите метку \`agent:blocked\` — плагин создаст новое рабочее место.`
       )
     }
-    const row =
-      agents.find((a) => run.sessionId !== null && a.sessionId === run.sessionId) ??
-      agents.find((a) => run.terminalId !== null && a.terminalId === run.terminalId) ??
-      (run.sessionId === null ? agents.filter((a) => a.agent === run.agent).at(0) : undefined)
+    const row = pick(agents, run)
     await this.report(run)
     if (row) {
+      const before = run.agentState
       turned(run, row.state)
       Object.assign(run, {
         terminalId: row.terminalId ?? run.terminalId,
@@ -926,6 +1064,8 @@ export class Runs {
         restarts: 0
       })
       if (await this.delivery.handIn(run)) return
+      // An agent that waits for a person, whose event this worker missed (it was not running then).
+      if (asks(row.state, before, run)) return this.ask(run, run.terminalId, row.state as 'blocked' | 'waiting')
       return this.save(run, issue)
     }
     if (!run.seen) {
@@ -991,11 +1131,15 @@ export class Runs {
     return { text, value: data }
   }
 
-  // --- events and requests ---------------------------------------------------------------------------------------------
+  // --- events and requests -------------------------------------------------------------------------------------------
 
-  /** An agent's status changed: the task whose agent it is (its session, its terminal, or its workspace) moves on. */
+  /**
+   * An agent's status changed: the task whose agent it is (its session, its terminal, or its workspace) moves on. An
+   * agent that waits for a person blocks its task with its question; one that works again while its task waits —
+   * answered in its chat, or by the answer from the panel on its way — takes the task back to work.
+   */
   async status(event: { workspaceId: string | null; workspaceListId?: string; terminalId?: string; sessionId?: string; state: NonNullable<Run['agentState']> }): Promise<void> {
-    const runs = (await this.all()).filter((r) => r.state === 'launched')
+    const runs = (await this.all()).filter((r) => r.state === 'launched' || r.state === 'waiting' || (r.answer ?? null) !== null)
     const run =
       runs.find((r) => event.sessionId !== undefined && r.sessionId === event.sessionId) ??
       runs.find((r) => event.terminalId !== undefined && r.terminalId === event.terminalId) ??
@@ -1003,19 +1147,229 @@ export class Runs {
     if (!run) return
     await this.locked(run.projectId, run.number, async () => {
       const now = await this.get(run.projectId, run.number)
-      if (!now || now.state !== 'launched') return
+      if (!now) return
+      const before = now.agentState
       turned(now, event.state)
-      Object.assign(now, {
-        agentState: event.state,
-        sessionId: event.sessionId ?? now.sessionId,
-        terminalId: event.terminalId ?? now.terminalId,
-        seen: true,
-        missingSince: null
-      })
+      const agent = { agentState: event.state, sessionId: event.sessionId ?? now.sessionId, terminalId: event.terminalId ?? now.terminalId, seen: true, missingSince: null }
+      const answer = now.answer ?? null
+      if (answer !== null && !answer.delivered) {
+        Object.assign(now, agent)
+        // The agent works during the panel's answer: it has it (a session resumed for it only once it was typed).
+        if (event.state === 'working' && (answer.via !== 'resume' || answer.sentAt !== null)) {
+          answer.delivered = true
+          return this.continueAnswer(now)
+        }
+        return this.save(now)
+      }
+      if (now.state === 'waiting') {
+        if (event.state === 'working') return this.backToWork(now)
+        Object.assign(now, agent)
+        return this.save(now)
+      }
+      if (now.state !== 'launched') return
+      Object.assign(now, agent)
       await this.report(now)
+      // Its turn ended «done» with a fresh report: it handed its work in (plugin/deliver.ts).
       if (await this.delivery.handIn(now)) return
+      if (asks(event.state, before, now)) return this.ask(now, now.terminalId, event.state as 'blocked' | 'waiting')
       await this.save(now)
     })
+  }
+
+  // --- «Ждёт тебя» ---------------------------------------------------------------------------------------------------
+
+  /** The task's agent among the agents of its workspace now; null when there is none (or no workspace). */
+  private async agentRow(run: Run): Promise<AgentRow | null> {
+    if (!run.workspaceId) return null
+    return pick((await this.orca.host.call('agents.list', { workspaceId: run.workspaceId })).agents, run)
+  }
+
+  /** The newest lines of a terminal; none when Orca does not give them. */
+  private async screen(terminalId: string): Promise<string[]> {
+    try {
+      return (await this.orca.host.call('terminal.read', { terminalId, maxLines: 400 })).lines
+    } catch (error) {
+      this.orca.log(`terminal.read ${terminalId}: ${reason(error)}`)
+      return []
+    }
+  }
+
+  /**
+   * The agent of a launched task waits for a person: its question is read from its terminal, the issue says that it
+   * waits, and the task is blocked as the kit blocks it (agent:blocked on, agent:in-progress off) — only while this
+   * computer leads it and it is in progress.
+   */
+  private async ask(run: Run, terminalId: string | null, state: 'blocked' | 'waiting'): Promise<void> {
+    const text = terminalId ? questionOf(await this.screen(terminalId)) : null
+    const thread = await readIssue(this.sys, run.main, run.repo, run.number)
+    run.agentState = state
+    if (thread.state !== 'OPEN' || ownership(thread).owner !== run.owner || !thread.labels.includes(LABEL_ACTIVE) || thread.labels.includes(LABEL_BLOCKED)) {
+      return this.save(run, thread)
+    }
+    await ghOk(this.sys, run.main, ['issue', 'comment', String(run.number), '--repo', run.repo, '--body', askText(run, state)])
+    await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_BLOCKED, '--remove-label', LABEL_ACTIVE])
+    Object.assign(run, { state: 'waiting' as const, question: { text, at: this.options.now() }, answer: null })
+    await this.save(run)
+    this.options.asked?.()
+  }
+
+  /** The task goes back to work: agent:in-progress on, then agent:blocked off — never free to claim in between. */
+  private async unblock(run: Run): Promise<void> {
+    await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_ACTIVE])
+    await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--remove-label', LABEL_BLOCKED])
+    Object.assign(run, { state: 'launched' as const, question: null, answer: null, stopped: null, reason: null, missingSince: null, restarts: 0 })
+    await this.save(run)
+  }
+
+  /** The agent of a task waiting for its owner works again — answered in its chat: the task goes back to work, without
+   *  a comment (while it is still blocked and this computer leads it). */
+  private async backToWork(run: Run): Promise<void> {
+    const thread = await readIssue(this.sys, run.main, run.repo, run.number)
+    run.agentState = 'working'
+    if (thread.state === 'OPEN' && ownership(thread).owner === run.owner && thread.labels.includes(LABEL_BLOCKED)) return this.unblock(run)
+    Object.assign(run, { state: 'launched' as const, question: null })
+    await this.save(run, thread)
+  }
+
+  /**
+   * «Ответить агенту» on screen A4: the answer to a waiting task. A task this computer runs gets it through its agent
+   * (continueAnswer); a task of the kit or of nobody by a comment and agent:blocked off — back to the queue. The issue
+   * of an MVP and a task another computer leads are not answered here.
+   */
+  async answer(project: ProjectRef, input: { repo: string; number: number; text: string; login: string }): Promise<AnswerOutcome> {
+    const { repo, number, login } = input
+    const text = input.text.trim()
+    return this.locked(project.id, number, async () => {
+      const thread = await readIssue(this.sys, project.path, repo, number)
+      const run = await this.get(project.id, number)
+      if (thread.state !== 'OPEN' || !thread.labels.includes(LABEL_BLOCKED)) {
+        // It waits no more (answered in the agent's chat meanwhile, or by hand).
+        if (run?.answer) {
+          run.answer = null
+          await this.save(run, thread)
+        }
+        return { done: true, view: run ? this.viewOf(run, thread) : null }
+      }
+      const route = routeOf(run, thread.labels, ownership(thread).owner, await this.machine())
+      if (route === 'mvp') throw Object.assign(new Error(`#${number} is the issue of an MVP: its owner answers it in a Claude session of the project`), { code: 'conflict' })
+      if (route === 'other') throw Object.assign(new Error(`#${number} is led by ${ownership(thread).owner}: answer it there`), { code: 'conflict' })
+      if (run === null || route === 'queue') {
+        if (text === '') throw Object.assign(new Error('the answer is empty'), { code: 'invalid_params' })
+        if (answerComment(thread, text) === null) await postComment(this.sys, project.path, repo, number, text)
+        await ghOk(this.sys, project.path, ['issue', 'edit', String(number), '--repo', repo, '--remove-label', LABEL_BLOCKED])
+        return { done: true, view: null }
+      }
+      if (!run.answer) {
+        if (text === '') throw Object.assign(new Error('the answer is empty'), { code: 'invalid_params' })
+        run.answer = { text, by: login, at: this.options.now(), commentId: null, via: null, typedAt: null, sentAt: null, delivered: false, tries: 0, error: null }
+      } else {
+        // A press again goes on with the answer on its way, from the step that is missing.
+        Object.assign(run.answer, { tries: 0, error: null })
+      }
+      await this.continueAnswer(run)
+      return { done: (run.answer ?? null) === null && run.state === 'launched', view: this.viewOf(run, null) }
+    })
+  }
+
+  /**
+   * An answer of the panel, from the step that is missing: its comment in the issue, the agent (deliver), the labels.
+   * A step that fails is counted and named; the next press or round goes on from it.
+   */
+  private async continueAnswer(run: Run): Promise<void> {
+    const a = run.answer as RunAnswer
+    try {
+      const thread = await readIssue(this.sys, run.main, run.repo, run.number)
+      if (thread.state !== 'OPEN' || !thread.labels.includes(LABEL_BLOCKED) || ownership(thread).owner !== run.owner) {
+        // It waits no more, or another claim leads it now: the answer has nothing left to do here.
+        run.answer = null
+        if (run.state === 'waiting' && thread.state === 'OPEN' && !thread.labels.includes(LABEL_BLOCKED)) Object.assign(run, { state: 'launched' as const, question: null })
+        return this.save(run, thread)
+      }
+      if (a.commentId === null) {
+        a.commentId = answerComment(thread, a.text) ?? (await postComment(this.sys, run.main, run.repo, run.number, a.text))
+        await this.save(run, thread)
+      }
+      if (!a.delivered) await this.deliver(run)
+      if ((run.answer ?? null) === null) return // the launch for it blocked the task anew: the new block asks anew
+      if (!a.delivered) return this.save(run, thread)
+      await this.unblock(run)
+    } catch (error) {
+      if ((run.answer ?? null) === null) throw error
+      a.tries += 1
+      a.error = `${code(error) === 'error' ? '' : `${code(error)}: `}${reason(error)}`
+      this.orca.log(`the answer to #${run.number} stopped: ${a.error}`)
+      await this.save(run)
+    }
+  }
+
+  /**
+   * Brings the answer to the task's agent: typed into the chat of the agent there (a try again first reads its terminal
+   * and types nothing already there after the question); an agent that is gone resumed with its session (its chat gets
+   * the answer once it is ready) or launched with the answer in its prompt; a task without its workspace launched anew.
+   * `delivered` once the answer is in the agent's terminal after the question, or the agent works.
+   */
+  private async deliver(run: Run): Promise<void> {
+    const a = run.answer as RunAnswer
+    const question = run.question?.text ?? null
+    const now = () => this.options.now()
+    if (!(await this.workspaceOf(run))) {
+      if (a.via === 'launch' && run.state === 'launched') return // Orca is making the workspace of the launch for it
+      Object.assign(run, { state: 'claimed' as const, workspaceId: null, terminalId: null, requestedAt: null, createdAt: null, seen: false, tries: 0, agentState: null })
+      await this.launch(run, null, a.text)
+      if (run.state === 'blocked') {
+        // The launch blocked the task anew (its points, its picture): the new block is what the panel shows now.
+        run.answer = null
+        return this.save(run)
+      }
+      if (run.state !== 'launched') return // Orca could not answer now: the launch is asked for again next time
+      Object.assign(a, { via: 'launch', typedAt: now(), sentAt: now() })
+      await this.save(run)
+    }
+    let row = await this.agentRow(run)
+    if (!row && a.via !== 'resume' && a.via !== 'launch') {
+      if (run.sessionId !== null) {
+        run.terminalId = (await this.orca.host.call('agent.resume', { workspaceId: run.workspaceId as string, agent: run.agent as 'claude', sessionId: run.sessionId })).terminalId
+        Object.assign(a, { via: 'resume', typedAt: null, sentAt: null })
+      } else {
+        const prompt = promptOf(run.number, run.task ?? '') + answerPrompt(a.text)
+        run.terminalId = (await this.orca.host.call('agent.launch', { workspaceId: run.workspaceId as string, agent: run.agent, prompt })).terminalId
+        Object.assign(a, { via: 'launch', typedAt: now(), sentAt: now() })
+      }
+      Object.assign(run, { seen: true, missingSince: null, agentState: null })
+      await this.save(run)
+      for (let i = 0; i < LIMITS.startChecks && !row; i++) {
+        await this.wait(1500)
+        row = await this.agentRow(run)
+      }
+    }
+    if (!row) return // not there yet: the next round goes on
+    if (a.via === null) a.via = 'chat'
+    Object.assign(run, { terminalId: row.terminalId ?? run.terminalId, sessionId: row.sessionId ?? run.sessionId, agentState: row.state })
+    const terminal = run.terminalId
+    const seen = async () => terminal !== null && answerSeen(await this.screen(terminal), a.text, question)
+    // It works: it has the answer — in its chat, or in the prompt of its launch —, unless it is a session resumed for
+    // the answer that has not got it typed yet.
+    if (row.state === 'working' && (a.via !== 'resume' || a.sentAt !== null)) {
+      a.delivered = true
+      return
+    }
+    // A try again reads the terminal first: an answer typed already is not typed twice.
+    if (a.typedAt !== null && (await seen())) {
+      a.delivered = true
+      return
+    }
+    if (a.via === 'launch') return // its prompt has it: the agent shows it once it is ready
+    if (terminal === null) throw new TakeError('Orca names no terminal of the agent of the task')
+    a.typedAt = now()
+    await this.save(run)
+    const typed = await this.orca.host.call('terminal.sendText', { terminalId: terminal, text: oneLine(a.text), enter: true })
+    if (!typed.accepted) throw Object.assign(new TakeError("the agent's terminal did not take the answer"), { code: 'not_accepted' })
+    a.sentAt = now()
+    for (let i = 0; i < LIMITS.seenChecks && !a.delivered; i++) {
+      await this.wait(1000)
+      if ((await seen()) || (await this.agentRow(run))?.state === 'working') a.delivered = true
+    }
+    if (!a.delivered) throw Object.assign(new TakeError("the answer is not in the agent's terminal yet, and the agent does not work"), { code: 'not_delivered' })
   }
 
   /** «Остановить»: the agent stopped, the task blocked, the issue told who stopped it and when. */
@@ -1085,7 +1439,7 @@ export class Runs {
     return true
   }
 
-  // --- the view of screen A3 -------------------------------------------------------------------------------------------
+  // --- the view of screen A3 -----------------------------------------------------------------------------------------
 
   /** A task as screen A3 shows it: from this computer's run when it runs it, otherwise from the issue's 🤖 comments. */
   async view(project: ProjectRef, issue: GhIssue | null, agentLabel: string, number: number): Promise<TaskView | null> {
@@ -1099,6 +1453,17 @@ export class Runs {
     // The picture was approved before the task was enqueued; the other steps of a task in progress from the kit's 🤖
     // comments, those of a queued or waiting one still to come.
     const at = status === 'working' ? STEPS.indexOf(stepOf(issue)) : STEPS.length
+    const note = status === 'waiting' ? noteOf(issue.comments, issue.author?.login ?? null) : null
+    const waiting: WaitingView | null =
+      status === 'waiting'
+        ? {
+            since: note?.at ?? null,
+            question: note && note.text !== '' ? { text: note.text, from: 'issue' } : null,
+            route: routeOf(null, [...labels], owner, await this.machine()),
+            canOpen: false,
+            answer: null
+          }
+        : null
     return {
       projectId: project.id,
       number,
@@ -1120,7 +1485,8 @@ export class Runs {
       tests: null,
       picture: reading.picture?.link ?? null,
       reason: null,
-      stopped: null
+      stopped: null,
+      waiting
     }
   }
 
@@ -1131,7 +1497,7 @@ export class Runs {
       run.state === 'merged'
         ? 'merged'
         : labels === null
-          ? run.state === 'blocked' || run.state === 'stopped'
+          ? run.state === 'blocked' || run.state === 'stopped' || run.state === 'waiting'
             ? 'waiting'
             : 'working'
           : labels.has(LABEL_BLOCKED)
@@ -1183,8 +1549,31 @@ export class Runs {
       tests: tests ? { sha: tests.sha, state: tests.outcome ?? 'running', at: tests.endedAt ?? tests.startedAt } : null,
       picture: run.picture,
       reason: run.reason,
-      stopped: run.stopped
+      stopped: run.stopped,
+      waiting: status === 'waiting' ? waitingOf(run, issue) : null
     }
+  }
+}
+
+/**
+ * Screen A4 of a run of this computer that waits for its owner: the question of its agent (read from its terminal), or
+ * the newest 🤖 comment of the issue — the reason of its block —, and how an answer reaches it.
+ */
+function waitingOf(run: Run, issue: GhIssue | Thread | null): WaitingView {
+  const comments: { author: string | null; body: string; createdAt: string }[] =
+    issue === null ? [] : (issue.comments as (GhIssue['comments'][number] | ThreadComment)[]).map((c) => ({ author: typeof c.author === 'string' || c.author === null ? c.author : (c.author?.login ?? null), body: c.body ?? '', createdAt: c.createdAt }))
+  const author = issue === null ? null : typeof issue.author === 'string' || issue.author === null ? issue.author : (issue.author?.login ?? null)
+  const note = noteOf(comments, author) ?? (run.reason ? { text: run.reason.replace(/^🤖\s*/u, ''), at: run.stopped?.at ?? 0 } : null)
+  const asked = run.state === 'waiting' && run.question ? run.question : null
+  const labels = issue === null ? [LABEL_BLOCKED] : issue.labels.map((l) => (typeof l === 'string' ? l : l.name))
+  const owner = issue === null ? run.owner : 'freedAt' in issue ? ownership(issue).owner : ownership(issueThread(issue)).owner
+  const a = run.answer ?? null
+  return {
+    since: asked?.at ?? (note && note.at > 0 ? note.at : null),
+    question: asked?.text ? { text: asked.text, from: 'agent' } : note && note.text !== '' ? { text: note.text, from: 'issue' } : null,
+    route: routeOf(run, labels, owner, run.owner),
+    canOpen: run.workspaceId !== null,
+    answer: a === null ? null : { text: a.text, stage: a.commentId === null ? 'comment' : a.delivered ? 'labels' : 'agent', error: a.error }
   }
 }
 

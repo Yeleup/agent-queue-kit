@@ -3,15 +3,16 @@
 // the queue of a connected project, screen A2 — the groups «Ждёт тебя», «В работе», «Очередь», «Влито сегодня», the
 // filter, the step and time of a task in progress, «новая», the switch «Очередь включена»; a project of the kit, whose
 // queue shows the same way and whose form opens with its values; the screen of a task in progress, A3 — its steps, the
-// points of the agent's report, «Открыть агента», «Картина», «Issue», «Остановить»; above them, the warnings of the MCP
-// server (the state
+// points of the agent's report, «Открыть агента», «Картина», «Issue», «Остановить»; the screen of a task that waits
+// for its owner, A4 — the agent's question, «Твой ответ», «Ответить агенту», «Открыть агента»; above them, the warnings
+// of the MCP server (the state
 // the worker keeps in storage). The worker is a stand-in here (mockHost `requests`); plugin/worker.test.ts,
 // plugin/queue.test.ts and plugin/project.test.ts test the worker itself.
 import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests, type TestPanel } from 'orca/testing'
 import { settings, storage, type JsonValue } from 'orca'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
-import type { CheckState, ProjectState, QueueAnswer, QueueView, SaveAnswer, TaskView } from './protocol.ts'
+import type { AnswerOutcome, CheckState, ProjectState, QueueAnswer, QueueView, SaveAnswer, TaskView } from './protocol.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -600,7 +601,7 @@ test('the warning appears in an open panel as soon as the worker records it', as
   assert.ok(panel.find({ type: 'Callout', label: 'MCP-сервер agent-queue не запустился' }))
 })
 
-// --- the screen of a task (A3) --------------------------------------------------------------------------------------------
+// --- the screen of a task (A3) ---------------------------------------------------------------------------------------
 
 const clockAt = (h: number, m: number) => new Date(2026, 11, 12, h, m).getTime()
 const PICTURE = 'https://share.example.test/a/Pic777'
@@ -854,4 +855,147 @@ test('screen A3 in English', async () => {
   for (const line of ['Picture approved', 'The plugin took the task and made the workspace', 'The agent made the code and the self-check report', '4 commits · 09:48', 'Claude · branch agent/issue-47'])
     assert.ok(panel.find({ type: 'Text', text: line }), line)
   assert.deepEqual(textsOf(panel, 'Button'), ['Open the agent', 'Picture', 'Open the issue', 'Stop'])
+})
+
+// --- «Ждёт тебя» (A4) ------------------------------------------------------------------------------------------------
+
+const ASKS = 'Какой формат даты показывать в фильтре:\nДД.ММ.ГГГГ или ГГГГ-ММ-ДД?'
+/** Task #43 of the queue of screen A2 waiting for its owner (invented): its agent asks in its chat. */
+const waitingOf = (over: Partial<NonNullable<TaskView['waiting']>> = {}, task: Partial<TaskView> = {}): TaskView =>
+  taskOf({
+    number: 43,
+    title: 'Фильтр по дате',
+    url: `${URL}43`,
+    branch: 'agent/issue-43',
+    status: 'waiting',
+    state: 'waiting',
+    report: null,
+    waiting: { since: Date.now() - 5 * MIN - 10_000, question: { text: ASKS, from: 'agent' }, route: 'chat', canOpen: true, answer: null, ...over },
+    ...task
+  })
+
+/** The stand-in worker with task #43 waiting: its screen, and what «Ответить агенту» answers (`answers`, in turn). */
+function waitingWorker(first: TaskView, answers: (() => AnswerOutcome)[] = [() => ({ done: true, view: null })]) {
+  const { calls, requests } = worker(plugged())
+  requests['queue.task'] = (input: { projectId: string; number: number }) => {
+    calls.push({ name: 'queue.task', input })
+    return first
+  }
+  requests['queue.answer'] = (input: { projectId: string; number: number; text: string }) => {
+    calls.push({ name: 'queue.answer', input })
+    return (answers.shift() ?? (() => ({ done: true, view: null })))()
+  }
+  requests['queue.openAgent'] = (input: { projectId: string; number: number }) => {
+    calls.push({ name: 'queue.openAgent', input })
+    return { opened: true }
+  }
+  return { calls, requests }
+}
+
+test('a task of «Ждёт тебя» opens screen A4: the agent\'s question, «Твой ответ», «Ответить агенту» and «Открыть агента»', async () => {
+  const { calls, requests } = waitingWorker(waitingOf())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  // The row of A2 as before: «агент спрашивает · 5 мин» and the badge «ответить».
+  assert.ok(panel.find({ type: 'Text', text: 'агент спрашивает · 5 мин' }))
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.task').map((c) => c.input), [{ projectId: 'p1', number: 43 }])
+  assert.ok(panel.find({ type: 'Link', text: 'Очередь my-shop' }))
+  assert.ok(panel.find({ type: 'Heading', text: '#43 Фильтр по дате' }))
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ждёт тебя'])
+  assert.ok(panel.find({ type: 'Text', text: 'Claude · 5 мин' }))
+  assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => [e.props.tone, e.props.title]), [['warning', 'Агент спрашивает']])
+  for (const line of ['Какой формат даты показывать в фильтре:', 'ДД.ММ.ГГГГ или ГГГГ-ММ-ДД?']) assert.ok(panel.find({ type: 'Text', text: line }), line)
+  assert.ok(panel.find({ type: 'Textarea', label: 'Твой ответ' }))
+  assert.deepEqual(textsOf(panel, 'Button'), ['Ответить агенту', 'Открыть агента'])
+  assert.ok(panel.find({ type: 'Text', text: 'Ответ уйдёт агенту в чат и комментарием в issue #43.' }))
+  // Nothing to send yet.
+  assert.equal(panel.find(button('Ответить агенту'))?.props.disabled, true)
+  await panel.press(button('Открыть агента'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.openAgent').map((c) => c.input), [{ projectId: 'p1', number: 43 }])
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+  // «Очередь» goes back to A2 without an answer.
+  await panel.press({ type: 'Link', text: 'Очередь my-shop' })
+  assert.ok(panel.find({ type: 'Tabs' }))
+  assert.equal(calls.filter((c) => c.name === 'queue.answer').length, 0)
+})
+
+test('«Ответить агенту» sends the answer to the worker, then the panel goes back to the queue (A2) and reads it again', async () => {
+  const { calls, requests } = waitingWorker(waitingOf())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  await panel.type({ type: 'Textarea', label: 'Твой ответ' }, 'ГГГГ-ММ-ДД, как в отчётах')
+  const lists = calls.filter((c) => c.name === 'queue.list').length
+  await panel.press(button('Ответить агенту'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.answer').map((c) => c.input), [{ projectId: 'p1', number: 43, text: 'ГГГГ-ММ-ДД, как в отчётах' }])
+  assert.ok(panel.find({ type: 'Tabs' }))
+  assert.equal(panel.find({ type: 'Heading', text: '#43 Фильтр по дате' }), null)
+  assert.equal(calls.filter((c) => c.name === 'queue.list').length, lists + 1)
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('an answer not through yet stays on A4 with how far it got; a failed request says why; a press goes on with it', async () => {
+  const onWay = waitingOf({ answer: { text: 'Да', stage: 'agent', error: "timeout: the agent's terminal did not answer" } })
+  const { calls, requests } = waitingWorker(waitingOf(), [
+    () => {
+      throw hostError('timeout', 'the worker did not answer in time')
+    },
+    () => ({ done: false, view: onWay }),
+    () => ({ done: true, view: null })
+  ])
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  await panel.type({ type: 'Textarea', label: 'Твой ответ' }, 'Да')
+  await panel.press(button('Ответить агенту'))
+  assert.ok(panel.find({ type: 'Text', text: /^Не отправлено: / }))
+  assert.ok(panel.find({ type: 'Heading', text: '#43 Фильтр по дате' }))
+  await panel.press(button('Ответить агенту'))
+  assert.ok(panel.find({ type: 'Text', text: "Ответ не дошёл: timeout: the agent's terminal did not answer. Нажмите «Ответить агенту» ещё раз." }))
+  // The answer is on its way: no field, the button goes on with it.
+  assert.equal(panel.find({ type: 'Textarea', label: 'Твой ответ' }), null)
+  assert.notEqual(panel.find(button('Ответить агенту'))?.props.disabled, true)
+  await panel.press(button('Ответить агенту'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.answer').map((c) => (c.input as { text: string }).text), ['Да', 'Да', ''])
+  assert.ok(panel.find({ type: 'Tabs' }))
+})
+
+test('the agent answered in its chat while A4 is open: the worker posts the task back in work, and the screen shows its steps', async () => {
+  const { requests } = waitingWorker(waitingOf())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(panel.find({ type: 'Textarea', label: 'Твой ответ' }))
+  await panel.post('queue.task.changed', waitingOf({}, { status: 'working', state: 'launched', waiting: null }))
+  assert.equal(panel.find({ type: 'Textarea', label: 'Твой ответ' }), null)
+  assert.deepEqual(textsOf(panel, 'Badge'), ['в работе'])
+})
+
+test('A4 of a task without a live agent, of the kit, of another computer and of an MVP: what the answer does, or where to answer', async () => {
+  const cases: [Partial<NonNullable<TaskView['waiting']>>, Partial<TaskView>, string, string[]][] = [
+    [{ route: 'restart', canOpen: false }, {}, 'Ответ уйдёт комментарием в issue #43, а плагин снова запустит агента задачи и передаст ему ответ в чат.', ['Ответить агенту', 'Открыть агента']],
+    [{ route: 'queue', canOpen: false, question: { text: 'Нужен ответ: какой формат?', from: 'issue' } }, { mine: false, owner: 'orca:term_5', state: null }, 'Ответ уйдёт комментарием в issue #43, метка agent:blocked снимется — задача вернётся в очередь, и агент прочитает ответ в issue.', ['Ответить агенту', 'Открыть агента']],
+    [{ route: 'other', canOpen: false, question: null }, { mine: false, owner: 'plugin:zzzz9999', state: null }, 'Задачу ведёт plugin:zzzz9999: ответьте на том компьютере или в issue.', ['Issue']],
+    [{ route: 'mvp', canOpen: false }, { mine: false, owner: null, state: null }, 'Это задача MVP: ответ на неё — в сессии Claude проекта.', ['Issue']]
+  ]
+  for (const [over, task, line, buttons] of cases) {
+    const { requests } = waitingWorker(waitingOf(over, task))
+    panel = await mount(panelModule, { host: mockHost({ requests }) })
+    await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+    assert.ok(panel.find({ type: 'Text', text: line }), line)
+    assert.deepEqual(textsOf(panel, 'Button'), buttons)
+    if (buttons.includes('Открыть агента')) assert.equal(panel.find(button('Открыть агента'))?.props.disabled, true)
+    if (over.question === null) assert.ok(panel.find({ type: 'Text', text: 'Вопрос агента не прочитан: он в чате агента — «Открыть агента».' }))
+    if (over.question?.from === 'issue') assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => e.props.title), ['Агент спрашивает в issue'])
+    panel.unmount()
+  }
+  panel = undefined
+})
+
+test('screen A4 in English', async () => {
+  const { requests } = waitingWorker(waitingOf())
+  panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' } }) })
+  await panel.press({ type: 'IconButton', label: "Answer the task's question" })
+  assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => e.props.title), ['The agent asks'])
+  assert.ok(panel.find({ type: 'Textarea', label: 'Your answer' }))
+  assert.deepEqual(textsOf(panel, 'Button'), ['Answer the agent', 'Open the agent'])
+  assert.ok(panel.find({ type: 'Text', text: "The answer goes to the agent's chat and as a comment in issue #43." }))
 })

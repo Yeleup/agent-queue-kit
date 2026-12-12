@@ -12,13 +12,14 @@
 #                             workspaces and terminals (the form of a project and «Проверить запуском»), the agents of
 #                             Orca (the MCP server's review by Codex; their events, after which the queues are read
 #                             again and the agents of the tasks followed), the workspaces of the tasks it takes and
-#                             their agents (the hook that names their branches) — and the MCP server «agent-queue» at
-#                             the address the worker serves
+#                             their agents (the hook that names their branches), the notifications of «Ждёт тебя» —
+#                             and the MCP server «agent-queue» at the address the worker serves
 #   orca plugin types + tsc   the type check: TypeScript $TYPESCRIPT through npx (Orca transpiles without checking types
 #                             and brings no compiler); npx needs Node.js and, the first time, the npm registry
 #   orca plugin test          plugin/*.test.ts(x) pass (the worker's on throw-away git repositories with a fake gh);
 #                             a copy whose worker shows the wrong language fails, and so does one whose queue.enqueue
-#                             skips the check of the body, and one whose claim lets the later computer lead
+#                             skips the check of the body, one whose claim lets the later computer lead, and one that
+#                             types an answer again without reading the agent's terminal first
 #   orca plugin check         every scenario of plugin/panel.check.ts renders without issues: no project, the form
 #                             «Проект ещё не подключён», the queue of a project, a project of the kit, no gh — in its
 #                             language
@@ -97,11 +98,12 @@ same "true" "$(m '.engines.orca | ltrimstr(">=") | split(".") | map(tonumber) | 
 # agent:read the status of the Codex that reviews a task (the MCP server's queue.review) and the agents' events after
 # which the queues are read again, agent:launch the Codex's start and the agents of the tasks the plugin takes;
 # terminal:send also closes a terminal (the Codex's, the agent of a task stopped), opens the plugin's terminals of the
-# full tests and of the steps after the merge and types into them, and a message into the agent's terminal;
-# workspace:create the workspace of a task, workspace:write its name «#N <title>», showing it («Открыть агента») and its
-# terminal; notifications:show «#N влито».
+# full tests and of the steps after the merge and types into them, a message into the agent's terminal, and the
+# owner's answer into the chat of an agent that waits for a person; terminal:read the plugin's terminals and the
+# question of an agent that waits; workspace:create the workspace of a task, workspace:write its name «#N <title>»,
+# showing it («Открыть агента») and its terminal; notifications:show «#N влито» and a task that went to «Ждёт тебя».
 same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read","agent:read","agent:launch","workspace:create","workspace:write","notifications:show"]' "$(m '[.capabilities[].kind] | tojson')" \
-    "the access of this version: its settings and storage, the projects and workspaces, terminals, the agents' status, the reviewing Codex, the workspaces and agents of the tasks it takes, the notification of a merge"
+    "the access of this version: its settings and storage, the projects and workspaces, terminals, the agents' status, the reviewing Codex, the workspaces and agents of the tasks it takes, the notifications of a merge and of «Ждёт тебя»"
 same '[{"id":"queue","title":"Agent Queue","icon":"layers","entry":"plugin/panel.tsx","ui":"components"}]' \
     "$(m '[.contributes.panels[] | {id, title, icon, entry, ui}] | tojson')" "one components panel «Agent Queue» in the right sidebar"
 same '[{"id":"queue","text":"Agent Queue","icon":"layers","command":"queue.sidebar"}]' \
@@ -146,7 +148,7 @@ same "0 true 0" "$CODE $(f .ok) $(f .result.code)" "test: every test of plugin/ 
 if [ "$CODE" != 0 ]; then
     tr -d '\r' <"$T/err" | awk '/^ *not ok /{p=1; n=0} p{print "#   " $0; n++; if ($0 ~ /^ *\.\.\.$/ || n >= 40) p=0}' | head -n 200
 fi
-same '["plugin/check.test.ts","plugin/config.test.ts","plugin/deliver.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/queue.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/selfcheck.test.ts","plugin/take.test.ts","plugin/tools.test.ts","plugin/worker.test.ts"]' \
+same '["plugin/check.test.ts","plugin/config.test.ts","plugin/deliver.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/queue.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/selfcheck.test.ts","plugin/take.test.ts","plugin/tools.test.ts","plugin/waiting.test.ts","plugin/worker.test.ts"]' \
     "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: every test file of plugin/ ran"
 # A worker that always shows the Russian tooltip: its test of the English setting fails, and so does the step.
 cp -R "$P" "$T/broken"
@@ -169,6 +171,14 @@ sed 's/const first = attemptClaims(after)\[0\]/const first = attemptClaims(after
 check "the broken copy really changed the claim" not cmp -s "$P/plugin/take.ts" "$T/broken/plugin/take.ts"
 orca plugin test "$T/broken" --json
 same "1 plugin_tests_failed" "$CODE $(f .error.code)" "test: a claim the later computer wins fails the tests"
+# An answer from the panel typed again without reading the agent's terminal first: the agent would get it twice — the
+# tests of «Ждёт тебя» fail.
+rm -rf "$T/broken"
+cp -R "$P" "$T/broken"
+sed 's/if (a.typedAt !== null \&\& (await seen()))/if (a.typedAt === -1 \&\& (await seen()))/' "$P/plugin/take.ts" >"$T/broken/plugin/take.ts"
+check "the broken copy really changed the answer" not cmp -s "$P/plugin/take.ts" "$T/broken/plugin/take.ts"
+orca plugin test "$T/broken" --json
+same "1 plugin_tests_failed" "$CODE $(f .error.code)" "test: an answer typed again without reading the terminal first fails the tests"
 
 echo "# orca plugin check"
 orca plugin check "$P" --json
