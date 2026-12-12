@@ -94,6 +94,8 @@ test('git and gh run for the directory they are given, never ask in a terminal, 
   )
   assert.deepEqual(env.PATH?.split(':').slice(0, 4), ['/usr/bin', '/bin', '/opt/homebrew/bin', '/usr/local/bin'])
   assert.ok(env.PATH?.split(':').includes('/home/o/.local/bin'))
+  const homeless = childEnv({ PATH: '/usr/bin' }, 'linux')
+  assert.deepEqual(homeless.PATH?.split(':').filter((d) => !d.startsWith('/')), [], 'no directory relative to an unknown home')
   const win = childEnv({ Path: 'C:\\Windows', USERPROFILE: 'C:\\Users\\o', ProgramFiles: 'C:\\Program Files' }, 'win32')
   assert.equal(win.PATH, undefined)
   assert.ok(win.Path?.split(';').some((d) => d.endsWith('GitHub CLI')))
