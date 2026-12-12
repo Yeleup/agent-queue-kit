@@ -1,9 +1,11 @@
 // The sections of a queue task, read as the kit reads them: a port of the kit's reading of a task (SELF_CHECK_JQ and
 // the dependency lines of JQ_DEFS in lib/queue.sh, the simple format of 30.11.2026). queue.enqueue checks the issue body
 // with it before the issue exists, so that the agent of the task can read its points («Готово, когда») and its picture
-// («Утверждённая картина») for sure; plugin/fixtures/sections.json holds the examples on which this port and the kit's
-// own reading must agree (plugin/sections.test.ts here, tests/plugin.sh there). The texts of the problems are the
-// kit's, word for word.
+// («Утверждённая картина») for sure; the plugin reads the whole thread with it (readThread) when it takes a task: the
+// points and the picture in force that go into the agent's assignment (plugin/take.ts). plugin/fixtures/sections.json
+// holds the examples — a body, and a thread with the author's comments — on which this port and the kit's own reading
+// must agree (plugin/sections.test.ts here, tests/sections-check.sh there). The texts of the problems are the kit's,
+// word for word.
 
 /** The titles of the sections of a task. */
 export const TITLES = ['Готово, когда', 'Критерии приёмки', 'Утверждённая картина'] as const
@@ -294,6 +296,73 @@ export function readTask(body: string): Reading {
             expiry: fieldOf(pic.lines, 'Срок')
           },
     doubts
+  }
+}
+
+/** A comment of an issue as the thread gives it: its author, text and time (ISO). */
+export type ThreadComment = { author: string | null; body: string; createdAt: string | null }
+
+/** A source of the task's sections: the body, or a comment of the issue author that is not the queue's own (🤖). */
+type Source = { text: string; at: string | null; k: number }
+
+/** The sources of a thread as the kit's `sources` takes them: the body, then the author's own comments, oldest first. */
+function sources(body: string, comments: ThreadComment[], author: string | null): Source[] {
+  const out: Source[] = [{ text: body, at: null, k: 0 }]
+  comments.forEach((c, i) => {
+    if ((c.author ?? '') !== (author ?? '')) return
+    if (/^\s*🤖/u.test(c.body)) return
+    out.push({ text: c.body, at: c.createdAt, k: i + 1 })
+  })
+  return out
+}
+
+const whereOf = (s: Source): string =>
+  s.k === 0 ? 'the issue body' : `the comment of the issue author ${s.at === null ? `no. ${s.k} of the thread` : `of ${s.at}`}`
+
+/** A comment that cancels the picture: just «без картины» (letter case free, at most a full stop after it). */
+export const cancelsPicture = (text: string): boolean => /^\s*без[ \t]+картины\.?\s*$/i.test(text.replace(/\r/g, ''))
+
+/** The reading of a whole thread, with the time of the source that holds the picture in force (null: the body). */
+export type ThreadReading = Reading & { pictureAt: string | null }
+
+/**
+ * The reading of the task as the kit reads its thread now (SELF_CHECK_JQ `expected`): the body, then the comments of
+ * the issue author that do not start with 🤖, oldest first. The points: the newest section «Готово, когда» («Критерии
+ * приёмки» only when there is none; the other way round for a task of an MVP plan, whose body starts with
+ * «<!-- agent-queue:mvp-task »). The picture: the newest section «Утверждённая картина», unless a later source says just
+ * «без картины». The doubts: every heading of the task in another form, in any source, and the problems of the two
+ * sections in force.
+ */
+export function readThread(body: string, comments: ThreadComment[], author: string | null): ThreadReading {
+  const src = sources(body, comments, author)
+  const zonedSources = src.map((s) => ({ s, lines: zoned(s.text) }))
+  const all = (titles: readonly string[]): (Found & { source: number })[] =>
+    zonedSources.flatMap(({ s, lines }, source) => found(lines, whereOf(s), titles).map((f) => ({ ...f, source })))
+  const order = /^\s*<!-- agent-queue:mvp-task /.test(body) ? ['Критерии приёмки', READY] : [READY, 'Критерии приёмки']
+  const p = all([order[0]]).at(-1) ?? all([order[1]]).at(-1) ?? null
+  const last = all([PICTURE]).at(-1) ?? null
+  const pic = last !== null && src.slice(last.source + 1).some((s) => cancelsPicture(s.text)) ? null : last
+  const scan = p === null ? { points: [], problems: [] } : scanPoints(p)
+  const doubts = [
+    ...zonedSources.flatMap(({ s, lines }) => headingProblems(lines, whereOf(s))),
+    ...scan.problems,
+    ...(pic === null ? [] : [...pictureProblems(pic), ...pictureFieldsProblems(pic)])
+  ]
+  return {
+    section: p === null ? null : p.heading,
+    points: scan.points,
+    picture:
+      pic === null
+        ? null
+        : {
+            heading: pic.heading,
+            section: sectionText(pic.lines),
+            link: fieldOf(pic.lines, 'Ссылка'),
+            id: fieldOf(pic.lines, 'id'),
+            expiry: fieldOf(pic.lines, 'Срок')
+          },
+    doubts,
+    pictureAt: pic === null ? null : src[pic.source].at
   }
 }
 

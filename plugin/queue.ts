@@ -8,7 +8,9 @@
 //   stepOf(issue)                     the step of a task in progress, by the kit's 🤖 comments
 //   depsOf(body), deferredUntil(...)  the dependency lines and the deferral of an issue, read as lib/queue.sh reads them
 //   queueEnabled, setQueueEnabled     the switch «Очередь включена» of a project, in the plugin's storage on this computer
-//   mayTakeNew(sys, storage, project) whether the plugin may take new tasks of a project: the only way task 4 takes one
+//   baseConfig(sys, project)          the config of the project's base branch on origin, after a fetch
+//   mayTakeNew(sys, storage, project) whether the plugin may take new tasks of a project, and the settings it takes them
+//                                     with: the only way plugin/take.ts takes one
 //
 // The queue: the open issues of the author gh is logged in as (`gh api user`), with any of the labels agent,
 // agent:in-progress, agent:blocked; their author's comments that start with 🤖 tell the step and the times. «Ждёт тебя» —
@@ -263,7 +265,9 @@ function closes(pull: GhPull, repo: string): number[] {
   return [...new Set([...own.map((r) => r.number), ...(branch ? [Number(branch[1])] : [])])]
 }
 
-export type QueueRead = { ok: true; groups: Groups } | { ok: false; error: QueueError }
+/** A queue read: its groups, and the open issues and the states of the other numbers they were made of (plugin/take.ts
+ *  takes the next task from them). */
+export type QueueRead = { ok: true; groups: Groups; issues: GhIssue[]; states: Record<number, string> } | { ok: false; error: QueueError }
 
 /**
  * The queue of a repository now: the open issues of the queue (one gh issue list, the search of `agent-queue list`),
@@ -313,7 +317,7 @@ export async function readQueue(sys: Sys, input: { main: string; repo: string; l
     if (!(node.labels?.nodes ?? []).some((l) => queueLabels.has(l.name))) continue
     done.push({ number: n, title: node.title ?? '', url: node.url ?? '', createdAt: 0, mergedAt: at })
   }
-  return { ok: true, groups: groupQueue(issues, states, done, now) }
+  return { ok: true, groups: groupQueue(issues, states, done, now), issues, states }
 }
 
 // --- the switch «Очередь включена» ---------------------------------------------------------------------------------
@@ -332,12 +336,74 @@ export async function setQueueEnabled(storage: Store, projectId: string, enabled
   await storage.set(enabledKey(projectId), enabled)
 }
 
+/** The settings the plugin takes the tasks of a project with, from the config of its base branch on origin. */
+export type TakeConfig = {
+  repo: string
+  base: string
+  /** The id of the Orca agent that does the tasks (`plugin.agent`), and its name in the panel. */
+  agent: string
+  agentLabel: string
+  /** «Задач одновременно» (`plugin.max_in_progress`); null — no limit. */
+  maxInProgress: number | null
+  /** The rule of the project's data (`data_rule`), for the agent's assignment. */
+  dataRule: string
+}
+
+/** The config of a project's base branch on origin, read after `git fetch origin <base>`; or why it was not read. */
+export type BaseConfig = ({ ok: true; plugin: boolean } & TakeConfig) | { ok: false; why: string }
+
+const tail = (r: RunResult): string => lastLine(r.stderr || r.stdout) || `exit ${r.code}`
+
 /**
- * Whether the plugin may take new tasks of a project now: only a project connected by the plugin (a project of the kit
- * has its tasks taken by the kit), and only while its queue is switched on on this computer. The taking of a task
- * (task 4 of the set) goes through this check alone.
+ * The config of the project's base branch on origin: the base branch the main checkout's config names is fetched
+ * (`git fetch origin <base>`), and `.agent-queue/config.json` of `origin/<base>` read and checked as the kit checks it.
+ * Whether the plugin takes the project's tasks is decided by this file, never by a change of the main checkout that is
+ * not on origin.
  */
-export async function mayTakeNew(sys: Sys, storage: Store, project: ProjectRef): Promise<boolean> {
+export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseConfig> {
+  const main = project.path.replace(/[\\/]+$/, '')
+  const local = await sys.readText(`${main}/${CONFIG_PATH}`)
+  if (local === null) return { ok: false, why: 'no .agent-queue/config.json in the main checkout' }
+  let base: string
+  try {
+    base = String((JSON.parse(local) as { base_branch?: unknown }).base_branch ?? '')
+  } catch {
+    return { ok: false, why: 'the config of the main checkout is no JSON' }
+  }
+  if (!/^[A-Za-z0-9._/-]+$/.test(base) || base.startsWith('-')) return { ok: false, why: `no base branch in the config (${base})` }
+  const fetched = await sys.run('git', ['fetch', '--quiet', 'origin', base], { cwd: main, timeoutMs: 120_000 })
+  if (fetched.code !== 0) return { ok: false, why: `git fetch origin ${base}: ${tail(fetched)}` }
+  const shown = await sys.run('git', ['show', `origin/${base}:${CONFIG_PATH}`], { cwd: main, timeoutMs: 30_000 })
+  if (shown.code !== 0) return { ok: false, why: `no ${CONFIG_PATH} on origin/${base}: ${tail(shown)}` }
+  const problems = configProblems(shown.stdout)
+  if (problems.length > 0) return { ok: false, why: `the config of origin/${base}: ${problems.join('; ')}` }
+  const value = JSON.parse(shown.stdout) as Json
+  const config = value as { repo?: unknown; base_branch?: unknown; data_rule?: unknown; plugin?: { queue?: unknown } }
+  const form = formOf(value).values
+  return {
+    ok: true,
+    plugin: config.plugin?.queue === 'plugin',
+    repo: String(config.repo),
+    base: String(config.base_branch),
+    agent: form.agent,
+    agentLabel: AGENTS.find((a) => a.id === form.agent)?.label ?? form.agent,
+    maxInProgress: form.maxInProgress,
+    dataRule: typeof config.data_rule === 'string' ? config.data_rule : ''
+  }
+}
+
+/**
+ * Whether the plugin may take new tasks of a project now, and the settings it takes them with; null when it may not.
+ * Only a project connected by the plugin — its main checkout's config and the config of its base branch on origin
+ * (after a fetch) both say `plugin.queue` «plugin»: a project of the kit has its tasks taken by the kit, whether its
+ * automation is on on this computer or not —, and only while its queue is switched on on this computer. The taking of
+ * a task (plugin/take.ts) goes through this check alone.
+ */
+export async function mayTakeNew(sys: Sys, storage: Store, project: ProjectRef): Promise<TakeConfig | null> {
   const connected = await connection(sys, project)
-  return connected.status === 'plugin' && (await queueEnabled(storage, project.id))
+  if (connected.status !== 'plugin' || !(await queueEnabled(storage, project.id))) return null
+  const base = await baseConfig(sys, project)
+  if (!base.ok || !base.plugin) return null
+  const { ok: _ok, plugin: _plugin, ...config } = base
+  return config
 }

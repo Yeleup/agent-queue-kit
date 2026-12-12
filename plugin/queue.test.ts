@@ -1,10 +1,12 @@
 // `orca plugin test` (tests/plugin.sh runs it): the queue of a project as the panel shows it (screen A2) — read from
 // GitHub by the rules of `agent-queue list` (a stand-in gh, plugin/fixtures/github.ts), grouped by the labels and the
 // state of the issues, with the step and the times of a task from the kit's 🤖 comments — and the switch «Очередь
-// включена» of this computer, the only way the plugin may take new tasks of a project.
+// включена» of this computer and the config of the project's base branch on origin, the only way the plugin may take
+// new tasks of a project.
 import { assert, test } from 'orca/testing'
-import { configOf, fakeGitHub, issue } from './fixtures/github.ts'
+import { configOf, fakeGit, fakeGitHub, issue } from './fixtures/github.ts'
 import {
+  baseConfig,
   LABEL_ACTIVE,
   LABEL_BLOCKED,
   LABEL_QUEUED,
@@ -237,21 +239,50 @@ test('the switch is kept per project on this computer and read back; on until it
   assert.deepEqual([await queueEnabled(storage, 'p1'), await queueEnabled(storage, 'p2')], [true, false])
 })
 
-test('the plugin may take new tasks only of a project of the plugin whose queue is switched on', async () => {
+test('the plugin may take new tasks only of a project of the plugin, by the config of its base branch on origin, whose queue is switched on', async () => {
   const storage = store()
   const project = { id: 'p1', name: 'my-shop', path: MAIN }
   const gh = fakeGitHub({ files: { [CONFIG]: configOf('plugin') } })
-  assert.equal(await mayTakeNew(gh.sys, storage, project), true)
+  gh.git = fakeGit({ [MAIN]: configOf('plugin', { plugin: { queue: 'plugin', agent: 'codex', max_in_progress: 2, github_language: 'ru' } }) })
+  const settings = { repo: 'acme/my-shop', base: 'master', agent: 'codex', agentLabel: 'Codex', maxInProgress: 2, dataRule: 'Только придуманные данные.' }
+  assert.deepEqual(await mayTakeNew(gh.sys, storage, project), settings)
+  // The base branch is fetched first, and its config read from origin.
+  assert.deepEqual(gh.git.calls.map((c) => [c.cwd, c.args.join(' ')]), [
+    [MAIN, 'fetch --quiet origin master'],
+    [MAIN, 'show origin/master:.agent-queue/config.json']
+  ])
   await setQueueEnabled(storage, 'p1', false)
-  assert.equal(await mayTakeNew(gh.sys, storage, project), false)
+  assert.equal(await mayTakeNew(gh.sys, storage, project), null)
   await setQueueEnabled(storage, 'p1', true)
-  assert.equal(await mayTakeNew(gh.sys, storage, project), true)
+  assert.deepEqual(await mayTakeNew(gh.sys, storage, project), settings)
   // Another project's switch is its own.
   await setQueueEnabled(storage, 'p2', false)
-  assert.equal(await mayTakeNew(gh.sys, storage, project), true)
-  // A project of the bash kit: the kit takes its tasks; a project without a config: nothing to take.
+  assert.deepEqual(await mayTakeNew(gh.sys, storage, project), settings)
+  // The base branch on origin decides: a project whose main checkout says «plugin» while origin/master is the kit's,
+  // or has no config, or one that cannot be fetched, is not taken.
+  gh.git.baseConfig[MAIN] = configOf('kit')
+  assert.equal(await mayTakeNew(gh.sys, storage, project), null)
+  delete gh.git.baseConfig[MAIN]
+  assert.equal(await mayTakeNew(gh.sys, storage, project), null)
+  assert.deepEqual(await baseConfig(gh.sys, project), {
+    ok: false,
+    why: "no .agent-queue/config.json on origin/master: fatal: path '.agent-queue/config.json' does not exist in 'origin/master'"
+  })
+  gh.git.baseConfig[MAIN] = configOf('plugin')
+  gh.git.fetchError = 'fatal: unable to access the remote'
+  assert.equal(await mayTakeNew(gh.sys, storage, project), null)
+  assert.deepEqual(await baseConfig(gh.sys, project), { ok: false, why: 'git fetch origin master: fatal: unable to access the remote' })
+  gh.git.fetchError = null
+  gh.git.baseConfig[MAIN] = '{"version": 1'
+  assert.equal(await mayTakeNew(gh.sys, storage, project), null)
+  gh.git.baseConfig[MAIN] = configOf('plugin')
+  assert.equal((await mayTakeNew(gh.sys, storage, project))?.maxInProgress, null)
+  // A project of the bash kit in the main checkout: the kit takes its tasks, origin is not even read; a project without
+  // a config: nothing to take.
   gh.files[CONFIG] = configOf('kit')
-  assert.equal(await mayTakeNew(gh.sys, storage, project), false)
+  const calls = gh.git.calls.length
+  assert.equal(await mayTakeNew(gh.sys, storage, project), null)
+  assert.equal(gh.git.calls.length, calls)
   delete gh.files[CONFIG]
-  assert.equal(await mayTakeNew(gh.sys, storage, project), false)
+  assert.equal(await mayTakeNew(gh.sys, storage, project), null)
 })

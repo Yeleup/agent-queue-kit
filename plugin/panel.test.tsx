@@ -2,14 +2,16 @@
 // screen A1 — «Проект ещё не подключён» filled with what the worker found, «Проверить запуском», «Подключить проект»;
 // the queue of a connected project, screen A2 — the groups «Ждёт тебя», «В работе», «Очередь», «Влито сегодня», the
 // filter, the step and time of a task in progress, «новая», the switch «Очередь включена»; a project of the kit, whose
-// queue shows the same way and whose form opens with its values; above them, the warnings of the MCP server (the state
+// queue shows the same way and whose form opens with its values; the screen of a task in progress, A3 — its steps, the
+// points of the agent's report, «Открыть агента», «Картина», «Issue», «Остановить»; above them, the warnings of the MCP
+// server (the state
 // the worker keeps in storage). The worker is a stand-in here (mockHost `requests`); plugin/worker.test.ts,
 // plugin/queue.test.ts and plugin/project.test.ts test the worker itself.
 import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests, type TestPanel } from 'orca/testing'
 import { settings, storage, type JsonValue } from 'orca'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
-import type { CheckState, ProjectState, QueueAnswer, QueueView, SaveAnswer } from './protocol.ts'
+import type { CheckState, ProjectState, QueueAnswer, QueueView, SaveAnswer, TaskView } from './protocol.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -596,4 +598,186 @@ test('the warning appears in an open panel as soon as the worker records it', as
   await storage.set('mcp', FAILED)
   await panel.settled()
   assert.ok(panel.find({ type: 'Callout', label: 'MCP-сервер agent-queue не запустился' }))
+})
+
+// --- the screen of a task (A3) --------------------------------------------------------------------------------------------
+
+const clockAt = (h: number, m: number) => new Date(2026, 11, 12, h, m).getTime()
+const PICTURE = 'https://share.example.test/a/Pic777'
+/** A task this computer runs (invented): the picture approved, taken, the agent's code and report in. */
+const taskOf = (over: Partial<TaskView> = {}): TaskView => ({
+  projectId: 'p1',
+  number: 47,
+  title: 'Печать накладной',
+  url: `${URL}47`,
+  agent: 'Claude',
+  branch: 'agent/issue-47',
+  status: 'working',
+  mine: true,
+  owner: 'plugin:k2x9m4qa',
+  state: 'launched',
+  steps: [
+    { step: 'picture', state: 'done', at: clockAt(9, 12) },
+    { step: 'taken', state: 'done', at: clockAt(9, 15) },
+    { step: 'code', state: 'done', at: clockAt(9, 48), commits: 4 },
+    { step: 'tests', state: 'pending', at: null },
+    { step: 'review', state: 'pending', at: null },
+    { step: 'merge', state: 'pending', at: null }
+  ],
+  report: {
+    fresh: true,
+    sha: `5b7c0de${'1'.repeat(33)}`,
+    points: [
+      { text: 'Кнопка «Печать» на странице заказа', met: true },
+      { text: 'Накладная открывается в PDF', met: true }
+    ]
+  },
+  picture: PICTURE,
+  reason: null,
+  stopped: null,
+  ...over
+})
+
+/** The stand-in worker with a task in progress, its screen and the buttons of the screen. */
+function taskWorker(first: TaskView | null = taskOf()) {
+  const working = view({
+    working: [{ number: 47, title: 'Печать накладной', url: `${URL}47`, createdAt: 1, step: 'code', since: Date.now() - 30 * MIN }]
+  })
+  const { calls, requests } = worker(plugged(), { queue: { ok: true, queue: working } })
+  let shown = first
+  requests['queue.task'] = (input: { projectId: string; number: number }) => {
+    calls.push({ name: 'queue.task', input })
+    return shown
+  }
+  requests['queue.stop'] = (input: { projectId: string; number: number }) => {
+    calls.push({ name: 'queue.stop', input })
+    shown = taskOf({ status: 'waiting', state: 'stopped', stopped: { at: clockAt(11, 5), by: 'owner' } })
+    return shown
+  }
+  requests['queue.openAgent'] = (input: { projectId: string; number: number }) => {
+    calls.push({ name: 'queue.openAgent', input })
+    return { opened: true }
+  }
+  return { calls, requests }
+}
+
+const stepLines = (p: TestPanel) =>
+  ['Картина утверждена', 'Плагин взял задачу и создал рабочее место', 'Агент сделал код и отчёт самопроверки', 'Агент делает код и отчёт самопроверки', 'Полные тесты', 'Полные тесты · 5b7c0de', 'Сверка с «Готово, когда»', 'PR и слияние'].filter((line) =>
+    p.find({ type: 'Text', text: line })
+  )
+
+test('«Шаги задачи» on a task in progress opens its screen (A3): the steps with their marks and times, the points of the agent\'s report, the buttons', async () => {
+  const { calls, requests } = taskWorker()
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.task').map((c) => c.input), [{ projectId: 'p1', number: 47 }])
+  assert.ok(panel.find({ type: 'Link', text: 'Очередь my-shop' }))
+  assert.ok(panel.find({ type: 'Heading', text: '#47 Печать накладной' }))
+  assert.deepEqual(textsOf(panel, 'Badge'), ['в работе'])
+  assert.ok(panel.find({ type: 'Text', text: 'Claude · ветка agent/issue-47' }))
+  assert.deepEqual(stepLines(panel), [
+    'Картина утверждена',
+    'Плагин взял задачу и создал рабочее место',
+    'Агент сделал код и отчёт самопроверки',
+    'Полные тесты · 5b7c0de',
+    'Сверка с «Готово, когда»',
+    'PR и слияние'
+  ])
+  for (const line of ['09:12', '09:15', '4 коммита · 09:48', '✓', '4', '5', '6']) assert.ok(panel.find({ type: 'Text', text: line }), line)
+  assert.equal(panel.findAll({ type: 'Text', text: '✓' }).length, 3)
+  assert.deepEqual(panel.findAll({ type: 'Card' }).map((e) => e.props.title), ['Готово, когда — по отчёту агента'])
+  assert.deepEqual(
+    panel.findAll({ type: 'Checkbox' }).map((e) => [e.label, e.props.checked]),
+    [
+      ['Кнопка «Печать» на странице заказа', true],
+      ['Накладная открывается в PDF', true]
+    ]
+  )
+  // The screen of the task in place of the queue: its four buttons only.
+  assert.deepEqual(textsOf(panel, 'Button'), ['Открыть агента', 'Картина', 'Issue', 'Остановить'])
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+  // Back to the queue.
+  await panel.press({ type: 'Link', text: 'Очередь my-shop' })
+  assert.ok(panel.find({ type: 'Tabs' }))
+  assert.equal(panel.find({ type: 'Heading', text: '#47 Печать накладной' }), null)
+})
+
+test('the buttons of screen A3: «Открыть агента» asks the worker, «Картина» and «Issue» open their links, «Остановить» stops the task', async () => {
+  const { calls, requests } = taskWorker()
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  await panel.press(button('Открыть агента'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.openAgent').map((c) => c.input), [{ projectId: 'p1', number: 47 }])
+  await panel.press(button('Картина'))
+  await panel.press(button('Issue'))
+  assert.deepEqual(panel.host.callsOf('shell.openExternal'), [{ url: PICTURE }, { url: `${URL}47` }])
+  await panel.press(button('Остановить'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.stop').map((c) => c.input), [{ projectId: 'p1', number: 47 }])
+  assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => e.props.title), ['Задача остановлена'])
+  assert.ok(panel.find({ type: 'Text', text: 'Остановлено: owner, 11:05' }))
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ждёт тебя'])
+  assert.equal(panel.find(button('Остановить'))?.props.disabled, true)
+  assert.equal(panel.find(button('Открыть агента'))?.props.disabled, true)
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('the worker posts a task as it moves on: the step going on, the report not in yet, then a report of an older commit', async () => {
+  const going = taskOf({
+    steps: [
+      { step: 'picture', state: 'done', at: null, noPicture: true },
+      { step: 'taken', state: 'done', at: clockAt(9, 15) },
+      { step: 'code', state: 'active', at: Date.now() - 12 * MIN },
+      { step: 'tests', state: 'pending', at: null },
+      { step: 'review', state: 'pending', at: null },
+      { step: 'merge', state: 'pending', at: null }
+    ],
+    report: null,
+    picture: null
+  })
+  const { requests } = taskWorker(going)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.deepEqual(stepLines(panel).slice(0, 3), ['Плагин взял задачу и создал рабочее место', 'Агент делает код и отчёт самопроверки', 'Полные тесты'])
+  assert.ok(panel.find({ type: 'Text', text: 'Без картины' }))
+  assert.ok(panel.find({ type: 'Spinner' }))
+  assert.ok(panel.find({ type: 'Text', text: 'идёт 12 мин' }))
+  assert.ok(panel.find({ type: 'Text', text: 'Агент ещё не сдал отчёт самопроверки.' }))
+  assert.equal(panel.find(button('Картина'))?.props.disabled, true)
+  // Orca is still preparing the workspace: the step says so.
+  await panel.post('queue.task.changed', taskOf({ ...going, steps: going.steps.map((s) => (s.step === 'code' ? { ...s, preparing: true } : s)) }))
+  assert.ok(panel.find({ type: 'Text', text: 'Orca готовит рабочее место' }))
+  // A report of a commit the branch has moved past.
+  await panel.post('queue.task.changed', taskOf({ ...going, report: { fresh: false, sha: `9e8d7c6${'2'.repeat(33)}`, points: [{ text: 'Кнопка «Печать» на странице заказа', met: false }] } }))
+  assert.ok(panel.find({ type: 'Text', text: 'Отчёт о коммите 9e8d7c6: после него в ветке есть новые коммиты — агент пишет отчёт заново.' }))
+  assert.deepEqual(panel.findAll({ type: 'Checkbox' }).map((e) => e.props.checked), [false])
+  // A post of another task changes nothing here.
+  await panel.post('queue.task.changed', taskOf({ number: 48, title: 'Другая' }))
+  assert.equal(panel.find({ type: 'Heading', text: '#48 Другая' }), null)
+})
+
+test('a task another computer leads shows its steps from the thread, without the agent\'s buttons; a task closed meanwhile says so', async () => {
+  const other = taskOf({ mine: false, owner: 'orca:term_9', state: null, report: null })
+  const { requests } = taskWorker(other)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.ok(panel.find({ type: 'Text', text: 'Задачу ведёт orca:term_9: шаги — по её комментариям в issue.' }))
+  assert.equal(panel.find({ type: 'Card' }), null)
+  assert.equal(panel.find(button('Остановить'))?.props.disabled, true)
+  assert.equal(panel.find(button('Открыть агента'))?.props.disabled, true)
+  assert.notEqual(panel.find(button('Issue'))?.props.disabled, true)
+  panel.unmount()
+  const { requests: none } = taskWorker(null)
+  panel = await mount(panelModule, { host: mockHost({ requests: none }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.deepEqual(panel.findAll({ type: 'EmptyState' }).map((e) => e.props.title), ['Задачи #47 нет среди открытых задач очереди.'])
+})
+
+test('screen A3 in English', async () => {
+  const { requests } = taskWorker()
+  panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' } }) })
+  await panel.press({ type: 'IconButton', label: 'Steps of the task' })
+  for (const line of ['Picture approved', 'The plugin took the task and made the workspace', 'The agent made the code and the self-check report', '4 commits · 09:48', 'Claude · branch agent/issue-47'])
+    assert.ok(panel.find({ type: 'Text', text: line }), line)
+  assert.deepEqual(textsOf(panel, 'Button'), ['Open the agent', 'Picture', 'Open the issue', 'Stop'])
 })

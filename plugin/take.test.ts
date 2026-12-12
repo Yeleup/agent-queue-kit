@@ -1,0 +1,576 @@
+// `orca plugin test` (tests/plugin.sh runs it): the plugin takes the tasks of a project itself (plugin/take.ts) — in the
+// kit's order, one computer per task, the workspace «#N <title>» on agent/issue-N with the project's agent and its
+// assignment, the task's state kept over a restart, «Остановить». GitHub, git and Orca are stand-ins
+// (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are invented.
+import { assert, test } from 'orca/testing'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
+import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
+import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, type GhIssue } from './queue.ts'
+import {
+  LIMITS,
+  REPORT_PATH,
+  Runs,
+  attemptClaims,
+  candidates,
+  checkPicture,
+  claimIssue,
+  ownership,
+  readIssue,
+  runKey,
+  type Fetcher,
+  type Run
+} from './take.ts'
+
+const Q = LABEL_QUEUED
+const A = LABEL_ACTIVE
+const B = LABEL_BLOCKED
+const MAIN = '/work/my-shop'
+const PROJECT = { id: 'p1', name: 'my-shop', path: MAIN }
+const NOW = Date.parse('2026-12-12T10:30:00Z')
+const PIC = 'https://share.example.test/a/Pic111'
+const PIC_FILE = 'https://content.example.test/usercontent/Pic111/artifact.html'
+
+const BODY_PICTURE = [
+  'Кнопка выгрузки заказов.',
+  '',
+  '## Утверждённая картина',
+  '',
+  `- Ссылка: ${PIC}`,
+  '- id: Pic111',
+  '- Срок: 2027-01-20T10:00:00Z',
+  '- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.',
+  '',
+  '## Готово, когда',
+  '',
+  '- Кнопка «Скачать CSV» скачивает файл.',
+  '- Пустой список — файл с одной строкой заголовков.',
+  ''
+].join('\n')
+
+/** The share page of the picture and its own file, as Orca serves them; other addresses are not found. */
+function pages(over: Record<string, { status: number; text: string } | Error> = {}): Fetcher & { urls: string[] } {
+  const all: Record<string, { status: number; text: string } | Error> = {
+    [PIC]: { status: 200, text: `<html><body><iframe class="frame" src="${PIC_FILE}" sandbox></iframe></body></html>` },
+    [PIC_FILE]: { status: 200, text: '<html><body>Экспорт заказов</body></html>' },
+    ...over
+  }
+  const urls: string[] = []
+  const fetch = (async (url: string) => {
+    urls.push(url)
+    const page = all[url]
+    if (page instanceof Error) throw page
+    return { status: page?.status ?? 404, text: async () => page?.text ?? 'Not found' }
+  }) as Fetcher & { urls: string[] }
+  fetch.urls = urls
+  return fetch
+}
+
+/** GitHub with the project's queue: a project of the plugin on origin/master. */
+function github(issues: GhIssue[], config = configOf('plugin')): FakeGitHub {
+  const gh = fakeGitHub({ files: { [`${MAIN}/.agent-queue/config.json`]: config } })
+  gh.git = fakeGit({ [MAIN]: config })
+  gh.issues = issues
+  return gh
+}
+
+type Computer = { o: FakeOrca; runs: Runs; views: ReturnType<Runs['viewOf']>[]; clock: { now: number } }
+
+/** One computer with Orca and the plugin, on the shared GitHub; `storage` — the plugin's storage, kept over a restart. */
+function computer(gh: FakeGitHub, options: { storage?: Map<string, unknown>; fetch?: Fetcher; clock?: { now: number } } = {}): Computer {
+  const o = fakeOrca({ storage: options.storage })
+  const clock = options.clock ?? { now: NOW }
+  const views: Computer['views'] = []
+  const runs = new Runs(o.orca, gh.sys, { now: () => clock.now, fetch: options.fetch ?? pages(), changed: (v) => views.push(v), wait: async () => undefined })
+  o.branch = (projectId, name) => runs.branchFor(projectId, name)
+  return { o, runs, views, clock }
+}
+
+const readOf = (gh: FakeGitHub) => ({
+  issues: gh.issues.filter((i) => !gh.closed.has(i.number)),
+  states: Object.fromEntries([...gh.closed].map((n) => [n, 'CLOSED'])) as Record<number, string>,
+  login: gh.login
+})
+
+/** A round of the worker on a computer: the tasks it runs, then a new one while the project may take it. */
+const round = (c: Computer, gh: FakeGitHub) => c.runs.round(PROJECT, readOf(gh), () => mayTakeNew(gh.sys, c.o.orca.storage, PROJECT))
+
+const labels = (gh: FakeGitHub, n: number) => gh.issues.find((i) => i.number === n)!.labels.map((l) => l.name).sort()
+const bodies = (gh: FakeGitHub, n: number) => gh.thread(n).map((c) => c.body)
+const claimsOf = (gh: FakeGitHub, n: number) => bodies(gh, n).filter((b) => b.startsWith('🤖 Взял в работу'))
+const runOf = async (c: Computer, n: number) => (await c.runs.get('p1', n)) as Run
+
+// --- which task ------------------------------------------------------------------------------------------------------
+
+test('the next tasks in the kit order: by issue number, without the ones in progress, blocked, held by a dependency or deferred', () => {
+  const later = '🤖 Отложено до 2026-12-12T12:00:00Z: лимиты агента.'
+  const issues = [
+    issue(47, 'Седьмая', [Q]),
+    issue(44, 'Четвёртая', [Q], { body: 'Зависит от #40\n\n## Готово, когда\n\n- есть\n' }),
+    issue(45, 'Пятая', [Q], { body: 'Зависит от #41\n' }),
+    issue(46, 'Шестая', [Q], { body: 'Зависит от #99\n' }),
+    issue(41, 'Первая', [Q, A]),
+    issue(42, 'Вторая', [Q, B]),
+    issue(43, 'Третья', [Q], { comments: [{ body: later, at: '2026-12-12T09:00:00Z' }] }),
+    issue(48, 'Без метки очереди', [A])
+  ]
+  // #40 is closed; #41 is open (in progress); #99 is no issue of the repository.
+  assert.deepEqual(candidates(issues, { 40: 'CLOSED' }, NOW).map((i) => i.number), [44, 47])
+  // After the deferral the task is a candidate again, in its place.
+  assert.deepEqual(candidates(issues, { 40: 'CLOSED' }, Date.parse('2026-12-12T12:00:01Z')).map((i) => i.number), [43, 44, 47])
+})
+
+test('who leads a task, as `agent-queue owner` reads the thread: the newest claim, confirmation or cancellation', () => {
+  const t = (...bodies: (string | [string, string])[]) => ({
+    author: 'owner',
+    comments: bodies.map((b) => (typeof b === 'string' ? { author: 'owner', body: b } : { author: b[0], body: b[1] }))
+  })
+  assert.deepEqual(ownership(t()), { owner: null, pending: false, previous: null })
+  assert.deepEqual(ownership(t('🤖 Взял в работу (plugin:aaaa1111). Ветка: `agent/issue-5`.')).owner, 'plugin:aaaa1111')
+  // A claim that takes the task from another owner is pending until it is confirmed.
+  const taken = ['🤖 Взял в работу (orca:t1). Ветка: `agent/issue-5`.', '🤖 Взял в работу (plugin:bbbb2222), продолжаю с существующей ветки `agent/issue-5`.']
+  assert.deepEqual(ownership(t(...taken)), { owner: 'plugin:bbbb2222', pending: true, previous: 'orca:t1' })
+  assert.deepEqual(ownership(t(...taken, '🤖 Перехват подтверждён (plugin:bbbb2222): плагин.')), { owner: 'plugin:bbbb2222', pending: false, previous: 'plugin:bbbb2222' })
+  assert.equal(ownership(t(...taken, '🤖 Повторный захват ошибочный (plugin:bbbb2222): задачу ведёт orca:t1.')).owner, 'orca:t1')
+  assert.equal(ownership(t('🤖 Предыдущий координатор молчал 3 ч: задачу забрал orca:t9 и продолжает.')).owner, 'orca:t9')
+  // Only the issue author's comments count.
+  assert.equal(ownership(t(['someone', '🤖 Взял в работу (plugin:evil0000).'])).owner, null)
+})
+
+test('who leads a task, as plugin/fixtures/ownership.json says — the examples tests/ownership-check.sh reads with the kit', async () => {
+  type Case = { name: string; comments: { author?: string; body: string }[]; owner: string | null; pending: boolean; previous: string | null }
+  const cases = JSON.parse(await readFile(fileURLToPath(new URL('./fixtures/ownership.json', import.meta.url)), 'utf8')) as Case[]
+  assert.ok(cases.length >= 5)
+  for (const c of cases) {
+    const thread = { author: 'owner', comments: c.comments.map((m) => ({ author: m.author ?? 'owner', body: m.body })) }
+    assert.deepEqual(ownership(thread), { owner: c.owner, pending: c.pending, previous: c.previous }, c.name)
+  }
+})
+
+// --- one computer per task ---------------------------------------------------------------------------------------------
+
+test('two computers claim the same task at once: the first claim leads, the other is deleted — one owner', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const input = (owner: string) => ({ main: MAIN, repo: 'acme/my-shop', number: 44, owner, attempt: `att-${owner}`, login: 'owner' })
+  const [a, b] = await Promise.all([claimIssue(gh.sys, input('plugin:aaaa1111')), claimIssue(gh.sys, input('plugin:bbbb2222'))])
+  assert.deepEqual([a.won, b.won], [true, false])
+  assert.equal(b.won === false && b.why, 'the claim of plugin:aaaa1111 came first')
+  assert.deepEqual(claimsOf(gh, 44), ['🤖 Взял в работу (plugin:aaaa1111). Ветка: `agent/issue-44`. Плагин Agent Queue, попытка att-plugin:aaaa1111.'])
+  assert.deepEqual(ownership({ author: 'owner', comments: gh.thread(44).map((c) => ({ author: c.author.login, body: c.body })) }), {
+    owner: 'plugin:aaaa1111',
+    pending: false,
+    previous: null
+  })
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  // The task is no longer free: a third computer claims nothing.
+  assert.deepEqual(await claimIssue(gh.sys, input('plugin:cccc3333')), { won: false, why: 'the task is no longer free' })
+})
+
+test('two plugins take the same task at once: exactly one agent starts, and the thread names one owner', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const one = computer(gh)
+  const two = computer(gh)
+  const taken = await Promise.all([round(one, gh), round(two, gh)])
+  assert.deepEqual(taken.sort(), [false, true])
+  assert.equal(one.o.callsOf('workspace.create').length + two.o.callsOf('workspace.create').length, 1)
+  assert.equal(one.o.agents.length + two.o.agents.length, 1)
+  assert.equal(claimsOf(gh, 44).length, 1)
+  const winner = one.o.agents.length === 1 ? one : two
+  const owner = (await winner.runs.machine()) as string
+  assert.equal(ownership({ author: 'owner', comments: gh.thread(44).map((c) => ({ author: c.author.login, body: c.body })) }).owner, owner)
+  const loser = winner === one ? two : one
+  assert.equal(await loser.runs.get('p1', 44), null)
+})
+
+test('the claims of an earlier attempt do not count, and equal times go by the smaller comment id', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  gh.thread(44).push({ id: 10, author: { login: 'owner' }, body: '🤖 Взял в работу (orca:t1). Ветка: `agent/issue-44`.', createdAt: '2026-12-11T09:00:00Z' })
+  gh.unlabeled[44] = { [A]: ['2026-12-11T12:00:00Z'] }
+  gh.clock = () => '2026-12-12T10:00:00Z'
+  const input = (owner: string) => ({ main: MAIN, repo: 'acme/my-shop', number: 44, owner, attempt: 'a', login: 'owner' })
+  const [a, b] = await Promise.all([claimIssue(gh.sys, input('plugin:aaaa1111')), claimIssue(gh.sys, input('plugin:bbbb2222'))])
+  assert.deepEqual([a.won, b.won], [true, false])
+  const thread = await readIssue(gh.sys, MAIN, 'acme/my-shop', 44)
+  assert.deepEqual(attemptClaims(thread).map((c) => c.owner), ['plugin:aaaa1111'])
+  // The winner took the task over from the owner of the earlier attempt, and says so as the kit does.
+  assert.ok(bodies(gh, 44).some((b) => b.startsWith('🤖 Перехват подтверждён (plugin:aaaa1111)')))
+  assert.equal(ownership({ author: 'owner', comments: gh.thread(44).map((c) => ({ author: c.author.login, body: c.body })) }).pending, false)
+})
+
+// --- the workspace and the agent -----------------------------------------------------------------------------------------
+
+test('the plugin takes the next task by number while fewer are in progress than «Задач одновременно», one a round', async () => {
+  const config = configOf('plugin', { plugin: { queue: 'plugin', agent: 'claude', max_in_progress: 2, github_language: 'ru' } })
+  const gh = github(
+    [
+      issue(41, 'Тёмная тема', [Q, A], { comments: [{ body: '🤖 Взял в работу (orca:t1).', at: '2026-12-12T09:00:00Z' }] }),
+      issue(46, 'Шестая', [Q]),
+      issue(45, 'Пятая', [Q], { body: 'Зависит от #41\n\n## Готово, когда\n\n- есть\n' }),
+      issue(44, 'Письмо о доставке', [Q], { body: BODY_PICTURE })
+    ],
+    config
+  )
+  const c = computer(gh)
+  assert.equal(await round(c, gh), true)
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  assert.deepEqual(labels(gh, 46), [Q])
+  // Two in progress now: the limit is reached.
+  assert.equal(await round(c, gh), false)
+  assert.deepEqual(labels(gh, 46), [Q])
+  // The owner switches the queue off: nothing is taken, even under the limit.
+  gh.closed.add(41)
+  await c.o.orca.storage.set('enabled:p1', false)
+  assert.equal(await round(c, gh), false)
+  await c.o.orca.storage.set('enabled:p1', true)
+  assert.equal(await round(c, gh), true)
+  assert.deepEqual(labels(gh, 45), [Q, A].sort())
+})
+
+test('the workspace «#N <title>» on agent/issue-N with the project agent and the assignment: the task, its points, its picture and what to hand in', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q], { body: BODY_PICTURE })])
+  const fetch = pages()
+  const c = computer(gh, { fetch })
+  assert.equal(await round(c, gh), true)
+  const owner = await c.runs.machine()
+  assert.match(owner, /^plugin:[a-z0-9]{8}$/)
+  // Orca made the workspace from origin/master with the agent, which it starts once the setup has run.
+  const file = `${MAIN}/.git/agent-queue/issue-44/task.md`
+  assert.deepEqual(c.o.callsOf('workspace.create'), [
+    {
+      projectId: 'p1',
+      name: 'agent-issue-44',
+      baseBranch: 'origin/master',
+      agent: 'claude',
+      prompt: `Ты агент задачи #44 очереди этого проекта (плагин Agent Queue). Прочитай файл ${file} и сделай задачу, как он говорит: это всё твоё задание.`
+    }
+  ])
+  assert.deepEqual(
+    c.o.workspaces.map((w) => [w.name, w.branch, w.path]),
+    [['#44 Письмо о доставке', 'agent/issue-44', '/work/wt/agent-issue-44']]
+  )
+  assert.equal(c.runs.branchFor('p1', 'agent-issue-44'), undefined)
+  // The picture was checked: its share page, then its own file.
+  assert.deepEqual(fetch.urls, [PIC, PIC_FILE])
+  const task = gh.files[file]
+  for (const part of [
+    'Кнопка выгрузки заказов.',
+    '- Кнопка «Скачать CSV» скачивает файл.',
+    `link ${PIC}, id Pic111, expires 2027-01-20T10:00:00Z`,
+    '- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.',
+    '`git push origin HEAD:agent/issue-44`',
+    `git rev-parse --path-format=absolute --git-path ${REPORT_PATH}`,
+    '"text": "Пустой список — файл с одной строкой заголовков.",',
+    'Только придуманные данные.',
+    'Never open or merge a pull request'
+  ])
+    assert.ok(task.includes(part), part)
+  // The thread: the claim and the launch, in the kit's format.
+  const run = await runOf(c, 44)
+  assert.deepEqual(bodies(gh, 44), [
+    `🤖 Взял в работу (${owner}). Ветка: \`agent/issue-44\`. Плагин Agent Queue, попытка ${run.attempt}.`,
+    `🤖 Запустил агента задачи Claude (${owner}): рабочее место «#44 Письмо о доставке», ветка \`agent/issue-44\`, попытка ${run.attempt}. Подготовку рабочего места делает Orca (скрипт setup), агент начинает после неё.`
+  ])
+  assert.deepEqual([run.state, run.workspaceId, run.terminalId, run.path, run.pictureAt], [
+    'launched',
+    'ws-1',
+    'term-1',
+    '/work/wt/agent-issue-44',
+    Date.parse('2026-12-04T08:00:00Z')
+  ])
+  // Screen A3: the picture approved, taken, the agent at its code.
+  const view = c.views.at(-1)!
+  assert.deepEqual(
+    view.steps.map((s) => [s.step, s.state]),
+    [
+      ['picture', 'done'],
+      ['taken', 'done'],
+      ['code', 'active'],
+      ['tests', 'pending'],
+      ['review', 'pending'],
+      ['merge', 'pending']
+    ]
+  )
+  assert.deepEqual([view.mine, view.agent, view.branch, view.picture], [true, 'Claude', 'agent/issue-44', PIC])
+})
+
+test('a branch of an earlier attempt on origin: the claim and the assignment continue from it', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  gh.git!.remote.add('agent/issue-44')
+  const c = computer(gh)
+  await round(c, gh)
+  assert.ok(claimsOf(gh, 44)[0].includes('продолжаю с существующей ветки `agent/issue-44`'))
+  assert.ok(gh.files[`${MAIN}/.git/agent-queue/issue-44/task.md`].includes('git fetch origin agent/issue-44 && git reset --hard FETCH_HEAD'))
+})
+
+test('the newest points and picture of the thread go into the assignment; «без картины» — no picture', async () => {
+  const gh = github([
+    issue(44, 'Письмо о доставке', [Q], {
+      body: BODY_PICTURE,
+      comments: [
+        { body: '## Готово, когда\n\n- Письмо уходит после смены статуса.\n', at: '2026-12-11T10:00:00Z' },
+        { body: 'Без картины.', at: '2026-12-11T11:00:00Z' }
+      ]
+    })
+  ])
+  const fetch = pages()
+  const c = computer(gh, { fetch })
+  assert.equal(await round(c, gh), true)
+  assert.deepEqual(fetch.urls, [])
+  const task = gh.files[`${MAIN}/.git/agent-queue/issue-44/task.md`]
+  assert.ok(task.includes('- Письмо уходит после смены статуса.'))
+  assert.ok(!task.includes('- Кнопка «Скачать CSV» скачивает файл.\n\n## The approved'))
+  assert.ok(task.includes('The task has no approved picture in force'))
+  assert.equal(c.views.at(-1)!.steps[0].noPicture, true)
+})
+
+test('a task the agent cannot do is blocked before any workspace: no points, sections not read for sure, a picture gone or expired', async () => {
+  const cases: { body: string; fetch?: Fetcher; now?: number; says: string }[] = [
+    { body: 'Сделать экспорт.\n', says: '🤖 В задаче нет раздела «Готово, когда»' },
+    { body: 'Задача.\n\n### Готово, когда\n\n- есть\n', says: '🤖 Разделы задачи не читаются однозначно: the issue body, line 3' },
+    { body: BODY_PICTURE, now: Date.parse('2027-01-21T00:00:00Z'), says: '🤖 Утверждённой картины нет в Orca: её ссылка истекла 2027-01-20T10:00:00Z.' },
+    { body: BODY_PICTURE, fetch: pages({ [PIC]: { status: 404, text: 'Artifact share link not found' } }), says: `🤖 Утверждённой картины нет в Orca: публикации по ссылке ${PIC} нет (HTTP 404).` },
+    { body: BODY_PICTURE, fetch: pages({ [PIC]: { status: 200, text: '<html>removed</html>' } }), says: '🤖 Утверждённой картины нет в Orca: страница ссылки' },
+    { body: BODY_PICTURE, fetch: pages({ [PIC_FILE]: { status: 404, text: '' } }), says: '🤖 Утверждённой картины нет в Orca: файл картины' }
+  ]
+  for (const k of cases) {
+    const gh = github([issue(44, 'Письмо о доставке', [Q], { body: k.body })])
+    const c = computer(gh, { fetch: k.fetch, clock: { now: k.now ?? NOW } })
+    assert.equal(await round(c, gh), true, k.says)
+    assert.deepEqual(labels(gh, 44), [Q, B].sort(), k.says)
+    assert.ok(bodies(gh, 44).at(-1)!.startsWith(k.says), `${k.says} ≠ ${bodies(gh, 44).at(-1)}`)
+    assert.deepEqual(c.o.callsOf('workspace.create'), [], k.says)
+    assert.equal((await runOf(c, 44)).state, 'blocked')
+    // A blocked task stays: the next round neither takes it nor starts its agent.
+    assert.equal(await round(c, gh), false)
+    assert.deepEqual(c.o.callsOf('workspace.create'), [])
+  }
+})
+
+test('a picture the network cannot reach is tried again on the next rounds, then the task is blocked', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q], { body: BODY_PICTURE })])
+  const c = computer(gh, { fetch: pages({ [PIC]: new Error('getaddrinfo ENOTFOUND share.example.test') }) })
+  await round(c, gh)
+  assert.deepEqual([(await runOf(c, 44)).state, labels(gh, 44)], ['claimed', [Q, A].sort()])
+  await round(c, gh)
+  assert.equal((await runOf(c, 44)).state, 'claimed')
+  await round(c, gh)
+  assert.deepEqual([(await runOf(c, 44)).state, labels(gh, 44)], ['blocked', [Q, B].sort()])
+  assert.ok(bodies(gh, 44).at(-1)!.startsWith('🤖 Задачу не запустить: картину не проверить: ссылка'))
+  assert.deepEqual(c.o.callsOf('workspace.create'), [])
+})
+
+test('checkPicture: what a share page and its file answer', async () => {
+  const pic = { link: PIC, expiry: null }
+  assert.deepEqual(await checkPicture(pages(), pic, NOW), { ok: true })
+  assert.deepEqual(await checkPicture(pages({ [PIC]: { status: 500, text: '' } }), pic, NOW), { ok: 'unknown', why: `ссылка ${PIC} не ответила (HTTP 500)` })
+  assert.deepEqual(await checkPicture(pages({ [PIC_FILE]: { status: 200, text: '  ' } }), pic, NOW), { ok: false, why: `файл картины по ссылке ${PIC} пустой` })
+  assert.deepEqual(await checkPicture(pages(), { link: null, expiry: null }, NOW), { ok: false, why: 'в разделе нет ссылки на публикацию' })
+})
+
+test('Orca could not make the workspace or run its setup: the task is blocked with the reason', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const c = computer(gh)
+  c.o.createError = { code: 'action_failed', message: 'setup script exited with code 1', retryable: false, made: true }
+  assert.equal(await round(c, gh), true)
+  assert.deepEqual(labels(gh, 44), [Q, B].sort())
+  assert.ok(
+    bodies(gh, 44).at(-1)!.startsWith(
+      '🤖 Рабочее место задачи не создано или агент Claude в нём не запустился (action_failed: setup script exited with code 1 (workspace ws-1)): задачу не веду.'
+    )
+  )
+  // The workspace Orca made is the task's: after the owner unblocks it, the plugin starts the agent there.
+  const run = await runOf(c, 44)
+  assert.deepEqual([run.state, run.workspaceId], ['blocked', 'ws-1'])
+  gh.issues[0].labels = gh.issues[0].labels.filter((l) => l.name !== B)
+  assert.equal(await round(c, gh), true)
+  assert.equal(c.o.callsOf('workspace.create').length, 1)
+  assert.deepEqual(c.o.callsOf('agent.launch').map((p) => [p.workspaceId, p.agent]), [['ws-1', 'claude']])
+  assert.equal((await runOf(c, 44)).state, 'launched')
+})
+
+test('Orca unavailable for a while: the workspace is asked for again, never twice', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const c = computer(gh)
+  c.o.createError = { code: 'unavailable', message: 'Orca is restarting', retryable: true, made: false }
+  await round(c, gh)
+  assert.deepEqual([(await runOf(c, 44)).state, c.o.workspaces.length], ['claimed', 0])
+  await round(c, gh)
+  assert.deepEqual([(await runOf(c, 44)).state, c.o.workspaces.length, c.o.agents.length], ['launched', 1, 1])
+  await round(c, gh)
+  assert.equal(c.o.callsOf('workspace.create').length, 2)
+})
+
+// --- a restart --------------------------------------------------------------------------------------------------------
+
+test('after a restart the task goes on from its step: its agent is found, a gone one is resumed with its session', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const storage = new Map<string, unknown>()
+  const clock = { now: NOW }
+  const first = computer(gh, { storage, clock })
+  await round(first, gh)
+  const agent = first.o.agents[0]
+  // Orca and the plugin restart: the same storage, the same workspace and agent.
+  const second = computer(gh, { storage, clock })
+  second.o.workspaces.push(...first.o.workspaces)
+  second.o.agents.push(agent)
+  assert.equal(await round(second, gh), false)
+  assert.deepEqual([second.o.callsOf('workspace.create'), second.o.callsOf('agent.launch'), second.o.callsOf('agent.resume')], [[], [], []])
+  assert.equal((await runOf(second, 44)).sessionId, agent.sessionId)
+  // The agent stops: it is missing once, then again half a minute later — and is resumed with its session.
+  second.o.stopAgent(agent.terminalId)
+  await round(second, gh)
+  assert.deepEqual(second.o.callsOf('agent.resume'), [])
+  clock.now += LIMITS.missingMs
+  await round(second, gh)
+  assert.deepEqual(second.o.callsOf('agent.resume'), [{ workspaceId: 'ws-1', agent: 'claude', sessionId: agent.sessionId }])
+  assert.equal(second.o.agents.length, 1)
+  assert.deepEqual(second.o.callsOf('workspace.create'), [])
+  // An agent that keeps stopping: after a few starts the task is blocked, never a loop.
+  for (let i = 0; i < LIMITS.restarts; i++) {
+    second.o.stopAgent(second.o.agents[0].terminalId)
+    await round(second, gh)
+    clock.now += LIMITS.missingMs
+    await round(second, gh)
+  }
+  assert.deepEqual(labels(gh, 44), [Q, B].sort())
+  assert.ok(bodies(gh, 44).at(-1)!.startsWith(`🤖 Агент задачи останавливался ${LIMITS.restarts + 1} раз подряд`))
+})
+
+test('a restart between the request of the workspace and its answer: the workspace Orca made is the task\'s, no second one', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const storage = new Map<string, unknown>()
+  const first = computer(gh, { storage })
+  await round(first, gh)
+  // The run as a restart found it: the workspace asked for, Orca's answer lost.
+  const run = await runOf(first, 44)
+  storage.set(runKey('p1', 44), { ...run, state: 'claimed', workspaceId: null, terminalId: null, createdAt: null })
+  const second = computer(gh, { storage })
+  second.o.workspaces.push({ ...first.o.workspaces[0], branch: 'agent/issue-44' })
+  second.o.agents.push(first.o.agents[0])
+  await round(second, gh)
+  assert.deepEqual([second.o.callsOf('workspace.create'), second.o.callsOf('agent.launch')], [[], []])
+  assert.deepEqual([(await runOf(second, 44)).state, (await runOf(second, 44)).workspaceId], ['launched', 'ws-1'])
+})
+
+test('an agent Orca has not started yet (its setup runs) is waited for; past the limit the task is blocked', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const clock = { now: NOW }
+  const c = computer(gh, { clock })
+  c.o.agentLater = true
+  await round(c, gh)
+  assert.equal(c.views.at(-1)!.steps[2].preparing, true)
+  clock.now += LIMITS.setupMs - 1000
+  await round(c, gh)
+  assert.deepEqual([c.o.callsOf('agent.launch'), labels(gh, 44)], [[], [Q, A].sort()])
+  clock.now += 2000
+  await round(c, gh)
+  assert.deepEqual(labels(gh, 44), [Q, B].sort())
+  assert.ok(bodies(gh, 44).at(-1)!.includes('подготовка рабочего места (скрипт setup в `orca.yaml`) не закончилась или не прошла'))
+})
+
+// --- the agent's events and report ------------------------------------------------------------------------------------
+
+test('the agent events of its session and its report move the steps of screen A3; a report of another commit is stale', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const c = computer(gh)
+  await round(c, gh)
+  const agent = c.o.agents[0]
+  await c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state: 'waiting' })
+  assert.equal((await runOf(c, 44)).agentState, 'waiting')
+  // An event of another agent changes nothing.
+  await c.runs.status({ workspaceId: 'ws-9', terminalId: 'term-9', sessionId: 'session-9', state: 'done' })
+  assert.equal((await runOf(c, 44)).agentState, 'waiting')
+  // The report of the self-check in the workspace's git directory, at the head of the branch.
+  const W = '/work/wt/agent-issue-44'
+  const sha = 'a'.repeat(40)
+  gh.git!.heads[W] = sha
+  gh.git!.commits[W] = 3
+  gh.files[`${W}/.git/${REPORT_PATH}`] = JSON.stringify({
+    issue: 44,
+    sha,
+    section: 'Готово, когда',
+    points: [{ text: 'работает', met: true, evidence: 'тест' }],
+    picture: null
+  })
+  await c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state: 'done' })
+  let view = c.views.at(-1)!
+  assert.deepEqual([view.steps[2].state, view.steps[2].commits, view.report], ['done', 3, { fresh: true, sha, points: [{ text: 'работает', met: true }] }])
+  // A new commit after the report: the report is stale, the step goes on.
+  gh.git!.heads[W] = 'b'.repeat(40)
+  await c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state: 'working' })
+  view = c.views.at(-1)!
+  assert.deepEqual([view.steps[2].state, view.report?.fresh], ['active', false])
+})
+
+// --- «Остановить» --------------------------------------------------------------------------------------------------------
+
+test('«Остановить»: the agent stops, the task is blocked, the issue says who stopped it and when; it stays stopped after a restart', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const storage = new Map<string, unknown>()
+  const clock = { now: NOW }
+  const c = computer(gh, { storage, clock })
+  await round(c, gh)
+  // Orca closes only a terminal of the focused workspace here: the plugin shows the workspace first.
+  c.o.closeOnlyFocused = true
+  clock.now = Date.parse('2026-12-12T11:05:00Z')
+  const view = await c.runs.stop('p1', 44, 'owner')
+  assert.deepEqual(c.o.agents, [])
+  assert.deepEqual(c.o.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }])
+  assert.deepEqual(labels(gh, 44), [Q, B].sort())
+  const owner = await c.runs.machine()
+  assert.equal(
+    bodies(gh, 44).at(-1),
+    `🤖 Остановлено кнопкой «Остановить» в панели Agent Queue: кто — owner (${owner}), когда — 2026-12-12 11:05 UTC. Агент задачи остановлен; задача ждёт решения — снимите метку \`agent:blocked\`, чтобы вернуть её в очередь.`
+  )
+  assert.deepEqual([view.state, view.status, view.stopped], ['stopped', 'waiting', { at: Date.parse('2026-12-12T11:05:00Z'), by: 'owner' }])
+  // A restart: the task stays stopped, its agent is not started again.
+  const again = computer(gh, { storage, clock })
+  again.o.workspaces.push(...c.o.workspaces)
+  clock.now += LIMITS.missingMs * 3
+  await round(again, gh)
+  clock.now += LIMITS.missingMs * 3
+  await round(again, gh)
+  assert.deepEqual([again.o.callsOf('agent.resume'), again.o.callsOf('agent.launch'), again.o.callsOf('workspace.create')], [[], [], []])
+  assert.equal((await runOf(again, 44)).state, 'stopped')
+  // Pressing it again writes nothing more.
+  const count = gh.thread(44).length
+  await again.runs.stop('p1', 44, 'owner')
+  assert.equal(gh.thread(44).length, count)
+})
+
+test('a task closed meanwhile is forgotten; a task another computer leads is shown from its thread', async () => {
+  const gh = github([
+    issue(44, 'Письмо о доставке', [Q]),
+    issue(41, 'Тёмная тема', [Q, A], { comments: [{ body: '🤖 Взял в работу (orca:t1). Ветка: `agent/issue-41`.', at: '2026-12-12T09:00:00Z' }] })
+  ])
+  const c = computer(gh)
+  await round(c, gh)
+  const other = await c.runs.view(PROJECT, gh.issues[1], 'Claude', 41)
+  assert.deepEqual(
+    [other?.mine, other?.owner, other?.status, other?.steps.map((s) => s.state)],
+    [false, 'orca:t1', 'working', ['done', 'active', 'pending', 'pending', 'pending', 'pending']]
+  )
+  gh.closed.add(44)
+  await round(c, gh)
+  assert.equal(await c.runs.get('p1', 44), null)
+})
+
+test('a task taken over by another computer meanwhile is not stopped from here; a freed task whose agent still runs keeps that agent', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const c = computer(gh)
+  await round(c, gh)
+  gh.thread(44).push({ id: 99_999, author: { login: 'owner' }, body: '🤖 Перехват подтверждён (orca:term_5): задачу ведёт кит.', createdAt: '2026-12-12T10:59:00Z' })
+  await assert.rejects(c.runs.stop('p1', 44, 'owner'), /led by orca:term_5/)
+  assert.equal(c.o.agents.length, 1)
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  // The owner blocks the task by hand and frees it again while its agent works: the plugin takes it, no second agent.
+  gh.thread(44).pop()
+  gh.issues[0].labels = [{ name: Q }, { name: B }]
+  await round(c, gh)
+  gh.issues[0].labels = [{ name: Q }]
+  gh.unlabeled[44] = { [A]: [gh.clock()] }
+  assert.equal(await round(c, gh), true)
+  assert.deepEqual([c.o.agents.length, c.o.callsOf('agent.launch'), c.o.callsOf('workspace.create').length], [1, [], 1])
+  assert.equal((await runOf(c, 44)).state, 'launched')
+})
