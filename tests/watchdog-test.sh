@@ -8,7 +8,8 @@
 # (#E closed or blocked with the label on; its text names `autopilot accept`), autopilot-driver-<E> (#E open, blocked
 # or not, and the driver's automation «<project>: автопилот» missing or disabled in orca automations list; its text names
 # agent-queue init or the command that enables it), none without the label, their state kept over a failed read — of GitHub, of
-# the answer of `autopilot limits` by the local jq, or of Orca's listing; and, for the kit, a copy run from outside the project, two projects side by side without
+# the answer of `autopilot limits` by the local jq, or of Orca's listing; a project moved to the Orca plugin (plugin.queue
+# «plugin» in the config of origin/master: has-work 1, the watchdog silent, its signals cleared, #81); and, for the kit, a copy run from outside the project, two projects side by side without
 # WATCHDOG_STATE_DIR, and the project's name in notify-send --app-name.
 #
 #   bash tests/watchdog-test.sh
@@ -29,9 +30,12 @@ trap 'rm -rf "$T"' EXIT
 unset "${!AGENT_QUEUE_@}" "${!TEST_RESULT_@}" MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL test_args JS_TEST_FILES
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com GIT_COMMITTER_NAME=check \
     GIT_COMMITTER_EMAIL=check@example.com
-# project <dir> <name> <automation name> [<cache_dir>]: a main checkout with the config of the queue.
+# project <dir> <name> <automation name> [<cache_dir>]: a main checkout with the config of the queue, pushed to its own
+# origin (<dir>.origin.git): has-work reads the config of origin/master.
 project() {
-    git init -q "$1"
+    git init -q -b master --bare "$1.origin.git"
+    git init -q -b master "$1"
+    git -C "$1" remote add origin "$1.origin.git"
     mkdir -p "$1/.agent-queue"
     jq -n --arg name "$2" --arg automation "$3" --arg cache "${4:-}" '{version: 1, project: $name, repo: "example/\($name)",
         tests: {full: "make test"}, data_rule: "No real data.", automation: {name: $automation, trigger: "*/5 * * * *"}}
@@ -39,6 +43,7 @@ project() {
         >"$1/.agent-queue/config.json"
     git -C "$1" add -A
     git -C "$1" commit -q -m init
+    git -C "$1" push -q origin master
 }
 MAIN="$T/satu-plus"
 project "$MAIN" satu-plus "satu-plus: очередь агентов"
@@ -873,6 +878,29 @@ expect 1 "Orca недоступна" "no Orca CLI with an issue in progress: Orc
 same no "$([ -e "$FAKE/bare-orca" ] && echo yes || echo no)" "… and the orca found on PATH never ran"
 rm "$T/bin/orca"
 mv "$T/shim.away" "$SHIM"
+
+echo "# a project moved to the Orca plugin (#81): has-work has no work for the kit, the watchdog is silent and clears its signals"
+issues "$(issue 601 agent -3600)" "$(issue 602 agent,agent:in-progress -60 1)"
+git clone -q "$MAIN.origin.git" "$T/mover"
+(cd "$T/mover" && jq '.plugin = {queue: "plugin"}' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json \
+    && git commit -qam "agent-queue: проект переведён на плагин Orca" && git push -q origin master)
+has_work 1 "the config of origin/master says plugin.queue «plugin»: has-work exits 1, no work for the kit"
+if grep -q 'moved to the Orca plugin Agent Queue' "$T/has-work.err"; then pass "… and says why"; else fail "… and says why ($(cat "$T/has-work.err"))"; fi
+mkdir -p "$T/state-moved/active"
+printf '%s\tОчередь стоит\n' "$BASE" >"$T/state-moved/active/claimable"
+printf '%s\tОрка\n' "$BASE" >"$T/state-moved/active/orca"
+SEEN_BEFORE="$(wc -l <"$FAKE/notifications")"
+status=0
+(cd / && env -i HOME="$T/home" PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" FAKE_DIR="$FAKE" LANG="${LANG:-C.UTF-8}" \
+    WATCHDOG_STATE_DIR="$T/state-moved" WATCHDOG_NOW="$((BASE + 40000))" bash "$AQ" watchdog "$MAIN") 2>"$T/watchdog.err" || status=$?
+same 0 "$status" "moved: the check runs ($(cat "$T/watchdog.err" | head -n 3))"
+same "$SEEN_BEFORE" "$(wc -l <"$FAKE/notifications")" "moved: a claimable issue and an issue silent for 11 hours notify nothing"
+same "" "$(ls -A "$T/state-moved/active")" "moved: the signals of before are cleared"
+if grep -q 'проект переведён на плагин Orca Agent Queue' "$T/state-moved/watchdog.log"; then pass "moved: the log says why the watchdog is silent"; else
+    fail "moved: the log says why the watchdog is silent ($(tail -n 3 "$T/state-moved/watchdog.log" | tr '\n' ';'))"; fi
+(cd "$T/mover" && git revert --no-edit HEAD >/dev/null && git push -q origin master)
+has_work 0 "the move reverted on origin: has-work finds the claimable issue again"
+SEEN="$(wc -l <"$FAKE/notifications")"
 
 echo "# bookkeeping"
 if [ ! -s "$FAKE/unexpected" ]; then

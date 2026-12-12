@@ -24,4 +24,8 @@ export type McpStatus = {
   /** The server: `shared` when another copy of this plugin (another Orca process) already serves its address. */
   server: { state: 'starting' | 'running' | 'failed'; url: string; reason?: string; shared?: boolean; at: number }
   fallbacks: Fallback[]
+  /** The projects (main checkouts) whose Claude, launched by Orca on this computer, connected to the server — when it
+   *  was last seen: the move of a project from the kit removes the kit's rule only for such a project (task #81).
+   *  Absent in a state an earlier version kept. */
+  connected?: { project: string; at: number }[]
 }

@@ -1617,4 +1617,75 @@ AP19="$(q autopilot task 19)"
 check "a second unresolved conflict after the new attempt: attempts 1 — the reference blocks it (no third attempt)" \
     eval '[ "$(fields "$AP19" attempts)" = 1 ] && grep -qF -- "- \`attempts\` ≥ 1 → block: the conflict came back after the new attempt." "$AUTOPILOT_REF"'
 
+echo "# a project moved to the Orca plugin (#81): the kit takes none of its tasks — the config of origin/master decides, after a fetch"
+issue 60 "Строка 60" "$(printf '## Готово, когда\n\n- Строка 60 изменена\n')" 2026-11-29T07:00:00Z
+issue 61 "Строка 61" "$(printf '## Готово, когда\n\n- Строка 61 изменена\n')" 2026-11-29T07:00:01Z
+# Every other task of this check out of the way: only #60 and #61 are queued.
+jq 'map(if .number != 60 and .number != 61 and .state == "OPEN" then .labels = [{name: "agent:blocked"}] else . end)' "$GH_STATE/issues.json" >"$GH_STATE/i.tmp"
+mv "$GH_STATE/i.tmp" "$GH_STATE/issues.json"
+# move_on_origin: another computer pushes the move — plugin.queue «plugin» in the config of origin/master; this main
+# checkout's own config stays the kit's (its main checkout is not pulled).
+move_on_origin() {
+    rm -rf "$T/mover"
+    git clone -q "$T/origin.git" "$T/mover"
+    (cd "$T/mover" && jq '.plugin = {queue: "plugin"}' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json \
+        && git commit -qam "agent-queue: проект переведён на плагин Orca" && git push -q origin master)
+}
+CODE=0
+q has-work >/dev/null 2>&1 || CODE=$?
+same 0 "$CODE" "before the move: has-work finds #60"
+move_on_origin
+check "the main checkout still has the kit's config: the move is only on origin" \
+    eval '[ "$(jq -r ".plugin.queue // \"none\"" "$M/.agent-queue/config.json")" = none ]'
+# shellcheck disable=SC2034 # read by the checks below (eval)
+CALLS_BEFORE="$(wc -l <"$GH_STATE/calls.log")"
+CODE=0
+ERR60="$(q has-work 2>&1 >/dev/null)" || CODE=$?
+check "has-work: no work (exit 1) and says why ($CODE: ${ERR60:0:120})" \
+    eval '[ "$CODE" = 1 ] && contains "$ERR60" "moved to the Orca plugin Agent Queue"'
+CODE=0
+OUT60="$(q claim orca:term_kit 2>"$T/claim60.err")" || CODE=$?
+check "claim: nothing taken, exit 3 as an empty queue ($CODE: $(tail -n 1 "$T/claim60.err" | cut -c1-120))" \
+    eval '[ "$CODE" = 3 ] && [ -z "$OUT60" ] && grep -q "moved to the Orca plugin" "$T/claim60.err"'
+CODE=0
+q claim orca:term_kit 61 >/dev/null 2>"$T/claim61.err" || CODE=$?
+same 3 "$CODE" "claim of a named task («сразу»): nothing taken either, exit 3"
+check "… #60 and #61 untouched: only agent, no comment" \
+    eval '[ "$(labels_of 60)" = agent ] && [ "$(labels_of 61)" = agent ] && [ "$(comment_count 60)" = 0 ] && [ "$(comment_count 61)" = 0 ]'
+check "… and GitHub not even written: no issue edit, no comment" \
+    eval '! { tail -n +"$((CALLS_BEFORE + 1))" "$GH_STATE/calls.log" | grep -qE "^issue (edit|comment)"; }'
+# Back to the kit (the move reverted on origin), then a move pushed while a claim reads the queue — after its first
+# read, before its label: the claim reads the config again right before the label, and takes nothing.
+(cd "$T/mover" && git revert --no-edit HEAD >/dev/null && git push -q origin master)
+mkdir -p "$T/gitwrap"
+cat >"$T/gitwrap/git" <<'SH'
+#!/usr/bin/env bash
+# git, but the first `ls-remote` of the claim of #60 first pushes the move from the other computer.
+if [ -e "$MOVE_ON_LS_REMOTE" ] && [ "${1:-}" = ls-remote ]; then
+    rm -f "$MOVE_ON_LS_REMOTE"
+    (cd "$MOVER" && jq '.plugin = {queue: "plugin"}' .agent-queue/config.json >c.tmp && mv c.tmp .agent-queue/config.json \
+        && "$REAL_GIT" commit -qam "agent-queue: проект переведён на плагин Orca" && "$REAL_GIT" push -q origin master) >&2
+fi
+exec "$REAL_GIT" "$@"
+SH
+chmod +x "$T/gitwrap/git"
+touch "$T/move-on-ls-remote"
+CODE=0
+# shellcheck disable=SC2034 # read by the checks below (eval)
+OUT60="$(cd "$M" && REAL_GIT="$(command -v git)" MOVER="$T/mover" MOVE_ON_LS_REMOTE="$T/move-on-ls-remote" PATH="$T/gitwrap:$PATH" \
+    "$Q" claim orca:term_kit 2>"$T/claim60.err")" || CODE=$?
+check "a move pushed between the claim's read of the queue and its label: nothing taken, exit 3 ($CODE)" \
+    eval '[ "$CODE" = 3 ] && [ -z "$OUT60" ] && [ ! -e "$T/move-on-ls-remote" ] && grep -q "moved to the Orca plugin" "$T/claim60.err"'
+check "… #60 untouched: no agent:in-progress, no comment" eval '[ "$(labels_of 60)" = agent ] && [ "$(comment_count 60)" = 0 ]'
+# A failed fetch is an error, never «not moved»: no task is taken on a guess.
+git -C "$M" remote set-url origin "$T/nowhere.git"
+CODE=0
+q claim orca:term_kit >/dev/null 2>"$T/claim60.err" || CODE=$?
+check "origin unreachable: claim exits 1 and names the fetch, nothing taken ($CODE)" \
+    eval '[ "$CODE" = 1 ] && grep -q "git fetch origin master failed" "$T/claim60.err" && [ "$(labels_of 60)" = agent ]'
+CODE=0
+q has-work >/dev/null 2>&1 || CODE=$?
+same 2 "$CODE" "… and has-work exits 2: the queue could not be read"
+git -C "$M" remote set-url origin "$T/origin.git"
+
 finish

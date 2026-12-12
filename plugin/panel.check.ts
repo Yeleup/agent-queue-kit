@@ -1,11 +1,12 @@
 // `orca plugin check` renders the panel once per scenario, each with the worker on a fresh host (tests/plugin.sh reads
 // what each one drew): Orca without git projects in the default language and in each language of the setting
 // `language`; the form «Проект ещё не подключён» of screen A1; the queue of a connected project, screen A2, in both
-// languages; a project of the kit; a computer without gh. The worker's answers about a project and its queue are
-// stand-ins (`requests`, invented tasks): a check never runs git or gh on this computer.
+// languages; a project of the kit with «Перевести на плагин» and what the move will do; a computer without gh. The
+// worker's answers about a project, its queue and its move are stand-ins (`requests`, invented tasks): a check never runs
+// git or gh on this computer.
 import { defineCheck } from 'orca/testing'
 import { DATA_RULE_TEMPLATE } from './config.ts'
-import type { ProjectState, QueueAnswer, QueueView } from './protocol.ts'
+import type { MovePlan, ProjectState, QueueAnswer, QueueView } from './protocol.ts'
 
 const NONE = { 'queue.projects': { projects: [], current: null } }
 const PROJECT = { id: 'p1', name: 'my-shop', path: '/work/my-shop' }
@@ -70,7 +71,20 @@ const project = (state: ProjectState) => ({
   'queue.project': state,
   'queue.checkState': null,
   'queue.list': queue(state.status === 'kit'),
-  'queue.setEnabled': { enabled: true }
+  'queue.setEnabled': { enabled: true },
+  'queue.movePlan': movePlan(state.status === 'kit')
+})
+/** What «Перевести на плагин» will do: the kit's automation off, the rule out, the kit's setup into orca.yaml. */
+const movePlan = (kit: boolean): MovePlan => ({
+  projectId: 'p1',
+  moved: !kit,
+  blocked: null,
+  automation: { name: 'my-shop: очередь агентов', found: true, enabled: kit },
+  entryRule: 'files',
+  rule: { kind: 'remove' },
+  setup: { kind: 'add', command: 'make setup' },
+  record: null,
+  pending: false
 })
 const plugged: ProjectState = { ...found, status: 'plugin', sources: { baseBranch: 'config', testsFull: 'config' } }
 

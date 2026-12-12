@@ -105,6 +105,47 @@ export type Texts = {
   // A connected project.
   kitTitle: string
   kitHint: string
+  // «Перевести на плагин» (a project of the kit, plugin/move.ts).
+  moveButton: string
+  moveChecking: string
+  movePlanFailed: string
+  moveMvp: string
+  moveAutomationOff: string
+  moveAutomationAlready: string
+  moveAutomationNone: string
+  moveRuleRemove: string
+  moveRuleRemoveBoost: string
+  moveRuleFile: string
+  moveRuleFileBoost: string
+  moveWhyServer: string
+  moveWhyConnect: string
+  moveWhyChecks: string
+  moveSetupAdd: string
+  moveSetupSame: string
+  moveSetupNone: string
+  moveSetupConflict: string
+  moveSetupOrca: string
+  moveSetupKit: string
+  moveCommit: string
+  moveRunning: string
+  moveDone: string
+  moveDoneNoCommit: string
+  moveFailedTitle: string
+  moveContinue: string
+  movePendingTitle: string
+  movePendingAutomation: string
+  movePendingStopped: string
+  moveStageAutomation: string
+  moveStageCommit: string
+  moveStagePush: string
+  movePendingPush: string
+  moveFinish: string
+  errMoveAutomation: string
+  errMoveAutomationCancelled: string
+  errMoveDirty: string
+  errMoveYaml: string
+  errMoveChoice: string
+  errMoveNotKit: string
   invalidTitle: string
   editSettings: string
   savedConnect: string
@@ -328,7 +369,47 @@ const TEXTS: Record<Language, Texts> = {
     ghAuthHint: 'Выполните gh auth login в терминале, затем нажмите «Обновить».',
 
     kitTitle: 'Проект на ките',
-    kitHint: 'Задачи этого проекта берёт bash-кит; здесь — его очередь. Настройки можно открыть и сохранить из панели.',
+    kitHint: 'Задачи этого проекта берёт bash-кит; здесь — его очередь. Настройки можно открыть и сохранить из панели. «Перевести на плагин» передаёт проект плагину: открытые задачи он доведёт сам.',
+    moveButton: 'Перевести на плагин',
+    moveChecking: 'Проверяю, что сделает перевод…',
+    movePlanFailed: 'Не удалось проверить перевод: {detail}',
+    moveMvp: 'Открыт MVP {issues}: его автопилот ведёт кит — переведите проект после приёмки MVP.',
+    moveAutomationOff: 'Автоматизация «{name}» на этом компьютере выключится — Orca спросит разрешение.',
+    moveAutomationAlready: 'Автоматизация «{name}» на этом компьютере уже выключена.',
+    moveAutomationNone: 'Автоматизации «{name}» на этом компьютере нет — выключать нечего.',
+    moveRuleRemove: 'Правило кита уйдёт из CLAUDE.md и AGENTS.md: правило очереди агенты получают от MCP-сервера плагина.',
+    moveRuleRemoveBoost: 'Правило кита уйдёт: .ai/guidelines/agent-queue.md и его раздел в CLAUDE.md и AGENTS.md; правило очереди агенты получают от MCP-сервера плагина.',
+    moveRuleFile: 'Вместо правила кита в CLAUDE.md и AGENTS.md встанет файловое правило плагина: {why}.',
+    moveRuleFileBoost: 'Вместо правила кита в .ai/guidelines/agent-queue.md и в CLAUDE.md и AGENTS.md встанет файловое правило плагина: {why}.',
+    moveWhyServer: 'MCP-сервер плагина не работает на этом компьютере',
+    moveWhyConnect: 'Claude этого проекта ещё не подключался к нему на этом компьютере',
+    moveWhyChecks: 'тесты этой версии плагина не зелёные на Linux, macOS и Windows ({detail})',
+    moveSetupAdd: 'Подготовка worktree кита станет скриптом setup в orca.yaml:',
+    moveSetupSame: 'В orca.yaml та же подготовка, что у кита.',
+    moveSetupNone: 'У кита нет подготовки worktree — orca.yaml не меняется.',
+    moveSetupConflict: 'Подготовка рабочего места: в orca.yaml не та, что у кита — выберите',
+    moveSetupOrca: 'Оставить из orca.yaml',
+    moveSetupKit: 'Взять из кита',
+    moveCommit: 'Один коммит в {base}: признак перевода, правило и orca.yaml. Кит на всех компьютерах перестаёт брать задачи проекта, открытые задачи доводит плагин.',
+    moveRunning: 'Перевожу на плагин…',
+    moveDone: 'Проект переведён на плагин: коммит {commit} в {base}.',
+    moveDoneNoCommit: 'Проект переведён на плагин.',
+    moveFailedTitle: 'Перевод остановился',
+    moveContinue: 'Продолжить перевод',
+    movePendingTitle: 'Перевод с кита не доведён',
+    movePendingAutomation: 'Автоматизация кита «{name}» на этом компьютере ещё включена.',
+    movePendingStopped: 'Перевод на этом компьютере остановился на шаге «{stage}».',
+    moveStageAutomation: 'выключение автоматизации кита',
+    moveStageCommit: 'коммит перевода',
+    moveStagePush: 'отправка коммита в origin',
+    movePendingPush: 'Коммит перевода не отправлен в origin.',
+    moveFinish: 'Довести перевод',
+    errMoveAutomation: 'Orca не выключила автоматизацию кита ({reason}): перевод не начат. Нажмите ещё раз.',
+    errMoveAutomationCancelled: 'Выключение автоматизации кита не разрешено: перевод не начат. Нажмите ещё раз и разрешите.',
+    errMoveDirty: 'В основной копии незакоммиченные правки в {files}: закоммитьте или уберите их и нажмите ещё раз.',
+    errMoveYaml: 'orca.yaml не изменить: {detail}',
+    errMoveChoice: 'Выберите подготовку рабочего места.',
+    errMoveNotKit: 'Проект не на ките.',
     invalidTitle: 'config.json не проходит проверку кита',
     editSettings: 'Настройки очереди',
     savedConnect: 'Подключено: коммит {commit} в {base}.',
@@ -531,7 +612,47 @@ const TEXTS: Record<Language, Texts> = {
     ghAuthHint: 'Run gh auth login in a terminal, then press «Reload».',
 
     kitTitle: 'A project of the kit',
-    kitHint: "The bash kit takes this project's tasks; this is its queue. The settings can be opened and saved from the panel.",
+    kitHint: "The bash kit takes this project's tasks; this is its queue. The settings can be opened and saved from the panel. «Move to the plugin» hands the project to the plugin: it finishes the open tasks itself.",
+    moveButton: 'Move to the plugin',
+    moveChecking: 'Checking what the move will do…',
+    movePlanFailed: 'The move could not be checked: {detail}',
+    moveMvp: 'The MVP {issues} is open: its autopilot is the kit\'s — move the project after the MVP is accepted.',
+    moveAutomationOff: 'The automation «{name}» on this computer will be switched off — Orca asks for permission.',
+    moveAutomationAlready: 'The automation «{name}» on this computer is off already.',
+    moveAutomationNone: 'No automation «{name}» on this computer — nothing to switch off.',
+    moveRuleRemove: "The kit's rule leaves CLAUDE.md and AGENTS.md: the agents get the queue's rule from the plugin's MCP server.",
+    moveRuleRemoveBoost: "The kit's rule leaves: .ai/guidelines/agent-queue.md and its section in CLAUDE.md and AGENTS.md; the agents get the queue's rule from the plugin's MCP server.",
+    moveRuleFile: "The plugin's file rule takes the place of the kit's rule in CLAUDE.md and AGENTS.md: {why}.",
+    moveRuleFileBoost: "The plugin's file rule takes the place of the kit's rule in .ai/guidelines/agent-queue.md and in CLAUDE.md and AGENTS.md: {why}.",
+    moveWhyServer: "the plugin's MCP server does not run on this computer",
+    moveWhyConnect: "no Claude of this project has connected to it on this computer yet",
+    moveWhyChecks: 'the tests of this version of the plugin are not green on Linux, macOS and Windows ({detail})',
+    moveSetupAdd: "The kit's worktree setup becomes the setup script of orca.yaml:",
+    moveSetupSame: "orca.yaml has the kit's setup already.",
+    moveSetupNone: 'The kit has no worktree setup — orca.yaml stays as it is.',
+    moveSetupConflict: "Workspace setup: orca.yaml has another one than the kit — choose",
+    moveSetupOrca: 'Keep the one of orca.yaml',
+    moveSetupKit: "Take the kit's",
+    moveCommit: "One commit to {base}: the mark of the move, the rule and orca.yaml. The kit stops taking the project's tasks on every computer; the plugin finishes the open ones.",
+    moveRunning: 'Moving to the plugin…',
+    moveDone: 'The project moved to the plugin: commit {commit} to {base}.',
+    moveDoneNoCommit: 'The project moved to the plugin.',
+    moveFailedTitle: 'The move stopped',
+    moveContinue: 'Continue the move',
+    movePendingTitle: 'The move from the kit is not finished',
+    movePendingAutomation: "The kit's automation «{name}» on this computer is still on.",
+    movePendingStopped: 'The move on this computer stopped at the step «{stage}».',
+    moveStageAutomation: "switching the kit's automation off",
+    moveStageCommit: 'the commit of the move',
+    moveStagePush: 'the push of the commit to origin',
+    movePendingPush: 'The commit of the move is not pushed to origin.',
+    moveFinish: 'Finish the move',
+    errMoveAutomation: "Orca did not switch the kit's automation off ({reason}): the move did not start. Press again.",
+    errMoveAutomationCancelled: "Switching the kit's automation off was not allowed: the move did not start. Press again and allow it.",
+    errMoveDirty: 'The main checkout has uncommitted changes in {files}: commit or drop them and press again.',
+    errMoveYaml: 'orca.yaml cannot be changed: {detail}',
+    errMoveChoice: 'Choose the workspace setup.',
+    errMoveNotKit: 'The project is not on the kit.',
     invalidTitle: 'config.json does not pass the check of the kit',
     editSettings: 'Queue settings',
     savedConnect: 'Connected: commit {commit} to {base}.',

@@ -61,6 +61,9 @@ import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, clockText, commitsText, durationTex
 import { STEPS } from './protocol.ts'
 import type {
   CheckState,
+  MoveAnswer,
+  MoveError,
+  MovePlan,
   ProjectChoice,
   ProjectState,
   QueueAnswer,
@@ -120,6 +123,13 @@ const answerText = atom('')
 const answering = atom(false)
 /** How the open task was opened: «Шаги задачи» (A3) or a row of «Ждёт тебя» (A4). */
 const openedAs = atom<'steps' | 'answer'>('steps')
+/** «Перевести на плагин»: what the move will do for the picked project (null while it is read), why it could not be
+ *  read, the owner's choice of the workspace setup, a move on its way and its outcome. */
+const movePlan = atom<MovePlan | null>(null)
+const movePlanError = atom<string | null>(null)
+const moveChoice = atom<'orca' | 'kit' | null>(null)
+const moving = atom(false)
+const moveOutcome = atom<{ answer: MoveAnswer; base: string } | null>(null)
 
 const seenKey = (projectId: string) => `seen:${projectId}`
 const connected = (state: ProjectState | null) => state !== null && (state.status === 'kit' || state.status === 'plugin')
@@ -271,8 +281,42 @@ async function openLink(url: string): Promise<void> {
   }
 }
 
+/** Reads what «Перевести на плагин» will do for a connected project (the worker fetches origin and asks gh). */
+async function loadMovePlan(id: string): Promise<void> {
+  set(movePlanError, null)
+  try {
+    const plan = await plugin.request('queue.movePlan', { projectId: id }, { timeoutMs: 120_000 })
+    if (read(picked) === id) set(movePlan, plan)
+  } catch (error) {
+    if (read(picked) === id) set(movePlanError, errorText(error))
+  }
+}
+
+/** «Перевести на плагин» (or «Продолжить перевод», «Довести перевод»): the worker does what is left of the move; the
+ *  panel then reads the project again — a project of the plugin now — and keeps the outcome above it. */
+async function runMove(id: string, base: string): Promise<void> {
+  if (read(moving)) return
+  set(moving, true)
+  let answer: MoveAnswer
+  try {
+    answer = await plugin.request('queue.move', { projectId: id, setup: read(moveChoice) }, { timeoutMs: 120_000 })
+  } catch (error) {
+    answer = { ok: false, error: { code: 'request', detail: errorText(error) }, stage: 'automation' }
+  } finally {
+    set(moving, false)
+  }
+  if (read(picked) !== id) return
+  if (answer.ok) await loadProject(id)
+  set(moveOutcome, { answer, base })
+  await loadMovePlan(id)
+}
+
 async function loadProject(id: string): Promise<void> {
   closeTask()
+  set(movePlan, null)
+  set(movePlanError, null)
+  set(moveChoice, null)
+  set(moveOutcome, null)
   set(project, null)
   set(values, null)
   set(before, null)
@@ -289,7 +333,10 @@ async function loadProject(id: string): Promise<void> {
     set(before, state.status === 'none' ? null : state.values)
     const last = await plugin.request('queue.checkState', { projectId: id })
     set(check, last)
-    if (connected(state)) await loadQueue(id)
+    if (connected(state)) {
+      void loadMovePlan(id)
+      await loadQueue(id)
+    }
   } catch (error) {
     set(failure, errorText(error))
   }
@@ -427,6 +474,139 @@ function errorOf(t: Texts, error: SaveError): string {
     default:
       return fill(t.errGit, { detail: error.detail })
   }
+}
+
+function moveErrorOf(t: Texts, error: MoveError, plan: MovePlan | null): string {
+  switch (error.code) {
+    case 'mvp':
+      return fill(t.moveMvp, { issues: error.issues.map((n) => `#${n}`).join(', ') })
+    case 'setup-choice':
+      return t.errMoveChoice
+    case 'automation':
+      return /^cancelled|consent/.test(error.reason) ? t.errMoveAutomationCancelled : fill(t.errMoveAutomation, { reason: error.reason, name: plan?.automation.name ?? '' })
+    case 'dirty':
+      return fill(t.errMoveDirty, { files: error.files.join(', ') })
+    case 'orca-yaml':
+      return fill(t.errMoveYaml, { detail: error.detail })
+    case 'not-kit':
+      return t.errMoveNotKit
+    default:
+      return errorOf(t, error)
+  }
+}
+
+const stageText = (t: Texts, stage: string): string =>
+  stage === 'automation' ? t.moveStageAutomation : stage === 'commit' ? t.moveStageCommit : t.moveStagePush
+
+/** What the move did, or why it stopped (with «Продолжить перевод»). */
+function MoveOutcome({ t, state }: { t: Texts; state: ProjectState }) {
+  const now = read(moveOutcome)
+  if (!now) return null
+  const { answer } = now
+  if (answer.ok)
+    return <Callout tone="success" title={answer.commit ? fill(t.moveDone, { commit: answer.commit.slice(0, 7), base: now.base }) : t.moveDoneNoCommit} icon="check" />
+  return (
+    <Callout tone="danger" title={t.moveFailedTitle} icon="error">
+      <Stack gap="sm">
+        <Text>{moveErrorOf(t, answer.error, read(movePlan))}</Text>
+        {answer.error.code === 'mvp' ? null : (
+          <Button variant="outline" icon="refresh" disabled={read(moving)} onPress={() => runMove(state.project.id, now.base)}>
+            {t.moveContinue}
+          </Button>
+        )}
+      </Stack>
+    </Callout>
+  )
+}
+
+/** The plan of «Перевести на плагин» in the callout «Проект на ките»: the automation, the rule, the setup, the commit. */
+function MovePlanView({ t, state }: { t: Texts; state: ProjectState }) {
+  const plan = read(movePlan)
+  const error = read(movePlanError)
+  const base = state.values.baseBranch || 'master'
+  if (error) return <Text tone="warning" size="sm">{fill(t.movePlanFailed, { detail: error })}</Text>
+  if (plan === null) return <Spinner label={t.moveChecking} />
+  if (plan.blocked) {
+    return (
+      <Stack gap="sm">
+        <Text tone="warning">{moveErrorOf(t, plan.blocked, plan)}</Text>
+        <Button variant="solid" icon="next" disabled>
+          {t.moveButton}
+        </Button>
+      </Stack>
+    )
+  }
+  const a = plan.automation
+  const automation = !a.found ? t.moveAutomationNone : a.enabled ? t.moveAutomationOff : t.moveAutomationAlready
+  const boost = plan.entryRule === 'boost'
+  const why = plan.rule.kind === 'file'
+    ? plan.rule.why
+        .map((w) => (w === 'server' ? t.moveWhyServer : w === 'connect' ? t.moveWhyConnect : fill(t.moveWhyChecks, { detail: plan.rule.kind === 'file' ? (plan.rule.detail ?? '?') : '' })))
+        .join('; ')
+    : ''
+  const rule = plan.rule.kind === 'remove' ? (boost ? t.moveRuleRemoveBoost : t.moveRuleRemove) : fill(boost ? t.moveRuleFileBoost : t.moveRuleFile, { why })
+  const s = plan.setup
+  const choice = read(moveChoice)
+  return (
+    <Stack gap="sm">
+      <Text size="sm">{fill(automation, { name: a.name })}</Text>
+      <Text size="sm">{rule}</Text>
+      {s.kind === 'add' ? (
+        <Stack gap="xs">
+          <Text size="sm">{t.moveSetupAdd}</Text>
+          <Code>{s.command}</Code>
+        </Stack>
+      ) : s.kind === 'same' ? (
+        <Text size="sm">{t.moveSetupSame}</Text>
+      ) : s.kind === 'none' ? (
+        <Text size="sm">{t.moveSetupNone}</Text>
+      ) : (
+        <RadioGroup
+          label={t.moveSetupConflict}
+          value={choice ?? ''}
+          options={[
+            { value: 'orca', label: t.moveSetupOrca, description: s.orca },
+            { value: 'kit', label: t.moveSetupKit, description: s.kit }
+          ]}
+          onChange={(v) => set(moveChoice, v === 'kit' ? 'kit' : 'orca')}
+        />
+      )}
+      <Text size="sm" muted>
+        {fill(t.moveCommit, { base })}
+      </Text>
+      {read(moving) ? (
+        <Spinner label={t.moveRunning} />
+      ) : (
+        <Button variant="solid" icon="next" disabled={s.kind === 'conflict' && choice === null} onPress={() => runMove(state.project.id, base)}>
+          {t.moveButton}
+        </Button>
+      )}
+    </Stack>
+  )
+}
+
+/** A project of the plugin whose move from the kit is left unfinished on this computer: what is left, «Довести перевод». */
+function MovePending({ t, state }: { t: Texts; state: ProjectState }) {
+  const plan = read(movePlan)
+  if (plan === null || !plan.pending || read(moveOutcome)) return null
+  const base = state.values.baseBranch || 'master'
+  const lines: string[] = []
+  if (plan.record && plan.record.stage !== 'done') lines.push(fill(t.movePendingStopped, { stage: stageText(t, plan.record.stage) }))
+  if (plan.automation.enabled) lines.push(fill(t.movePendingAutomation, { name: plan.automation.name }))
+  if (!plan.moved) lines.push(t.movePendingPush)
+  return (
+    <Callout tone="warning" title={t.movePendingTitle} icon="warning">
+      <Stack gap="sm">
+        {lines.map((l) => (
+          <Text key={l}>{l}</Text>
+        ))}
+        {plan.record?.error ? <Text tone="danger" size="sm">{moveErrorOf(t, plan.record.error, plan)}</Text> : null}
+        <Button variant="outline" icon="refresh" disabled={read(moving)} onPress={() => runMove(state.project.id, base)}>
+          {t.moveFinish}
+        </Button>
+      </Stack>
+    </Callout>
+  )
 }
 
 function Outcome({ t }: { t: Texts }) {
@@ -1081,11 +1261,17 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
     )
   return (
     <Stack gap="md">
+      <MoveOutcome t={t} state={state} />
       {state.status === 'kit' ? (
         <Callout tone="neutral" title={t.kitTitle} icon="info">
-          <Text>{t.kitHint}</Text>
+          <Stack gap="sm">
+            <Text>{t.kitHint}</Text>
+            {read(moveOutcome)?.answer.ok === false ? null : <MovePlanView t={t} state={state} />}
+          </Stack>
         </Callout>
-      ) : null}
+      ) : (
+        <MovePending t={t} state={state} />
+      )}
       <Outcome t={t} />
       {body}
       <Button variant="ghost" icon="settings" onPress={() => set(editing, true)}>

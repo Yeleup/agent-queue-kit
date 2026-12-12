@@ -138,6 +138,74 @@ export function withBoostSection(text: string | null, rule: string): string {
   return `${text}${text.endsWith('\n') ? '' : '\n'}\n${BOOST_START}\n${section}${BOOST_END}\n`
 }
 
+/** The block of the rule taken out of a file, with the blank line withBlock put before it; null when nothing but blanks
+ *  is left (the file goes). A file without the block is returned as it is. */
+export function withoutBlock(text: string, path: string): string | null {
+  if (fileBlock(text, path) === null) return text
+  const lines = text.split('\n')
+  const begin = lines.findIndex((l) => lineOf(l) === BEGIN)
+  const end = lines.findIndex((l) => lineOf(l) === END)
+  let from = begin
+  let to = end + 1
+  // The blank line before an appended block goes with it; a block between two texts leaves one blank line.
+  if (from > 0 && lineOf(lines[from - 1]) === '' && (to >= lines.length || lineOf(lines[to]) === '')) from -= 1
+  const out = [...lines.slice(0, from), ...lines.slice(to)].join('\n')
+  return out.trim() === '' ? null : out
+}
+
+/** The Boost section of the rule taken out of a rendered file (the rest of Boost's frame as it is). */
+export function withoutBoostSection(text: string): string {
+  const lines = text.split('\n')
+  const start = lines.findIndex((l) => lineOf(l) === BOOST_SECTION)
+  if (start < 0) return text
+  const rest = lines.slice(start + 1)
+  const offset = rest.findIndex((l) => lineOf(l).startsWith('=== ') || lineOf(l).startsWith(BOOST_END))
+  const end = offset < 0 ? lines.length : start + 1 + offset
+  return [...lines.slice(0, start), ...lines.slice(end)].join('\n')
+}
+
+/** A file of the rule after the move of a project from the kit (task #81): its new text, or null — the file goes. */
+export type RuleEdit = { file: string; text: string | null }
+
+/**
+ * The rule files of a project of the kit when it moves to the plugin, from their texts now (relative path → text, null
+ * for a missing file): `remove` — the kit's rule goes (files: its block in CLAUDE.md and AGENTS.md; boost: the guideline
+ * .ai/guidelines/agent-queue.md and its section in Boost's frame of both files), Claude gets the plugin's rule from its
+ * MCP server; `file` — the plugin's file rule takes the kit's place, as writeRuleFiles writes it. Only the files that
+ * change are returned. Broken markers of a block are an error (QueueError).
+ */
+export function ruleEdits(entryRule: 'files' | 'boost', mode: 'remove' | 'file', rule: string, texts: Record<string, string | null>): RuleEdit[] {
+  const edits: RuleEdit[] = []
+  const put = (file: string, next: string | null) => {
+    if (next !== (texts[file] ?? null)) edits.push({ file, text: next })
+  }
+  if (entryRule === 'boost') {
+    const guideline = texts[GUIDELINE] ?? null
+    if (mode === 'remove') put(GUIDELINE, null)
+    else if (guideline === null || normalized(guideline) !== normalized(rule)) put(GUIDELINE, `${rule}\n`)
+    for (const file of FILES) {
+      const text = texts[file] ?? null
+      if (mode === 'remove') {
+        if (text !== null && boostSection(text) !== null) put(file, withoutBoostSection(text))
+      } else {
+        const current = boostSection(text)
+        if (current === null || normalized(current) !== normalized(rule)) put(file, withBoostSection(text, rule))
+      }
+    }
+    return edits
+  }
+  for (const file of FILES) {
+    const text = texts[file] ?? null
+    const current = fileBlock(text, file)
+    if (mode === 'remove') {
+      if (text !== null && current !== null) put(file, withoutBlock(text, file))
+    } else if (current === null || normalized(current) !== normalized(rule)) {
+      put(file, withBlock(text, rule, file))
+    }
+  }
+  return edits
+}
+
 export type Written = {
   /** The files written, relative to the main checkout; empty when every one held the rule already. */
   written: string[]

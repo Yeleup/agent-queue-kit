@@ -228,6 +228,71 @@ export type SaveAnswer =
   | { ok: true; commit: string | null; pushed: boolean; labelsCreated: string[] }
   | { ok: false; error: SaveError }
 
+/**
+ * «Перевести на плагин» (task 8 of the set): what the move of a project of the bash kit does with its worktree setup —
+ * `none`: the kit has no command (worktree_setup null or no key); `add`: the kit's command goes into `scripts.setup` of
+ * orca.yaml; `same`: orca.yaml has that command already; `conflict`: orca.yaml has another setup — the owner picks.
+ */
+export type MoveSetup =
+  | { kind: 'none' }
+  | { kind: 'add'; command: string }
+  | { kind: 'same'; command: string }
+  | { kind: 'conflict'; kit: string; orca: string }
+
+/**
+ * What the move does with the kit's rule in CLAUDE.md and AGENTS.md: `remove` — it goes, Claude gets the plugin's rule
+ * from its MCP server; `file` — the plugin's file rule takes its place, because the server is not proved here: it does
+ * not run on this computer (`server`), no Claude of this project has connected to it on this computer yet (`connect`),
+ * or the tests of this version of the plugin are not green on Linux, macOS and Windows (`checks`, `detail`: why).
+ */
+export type MoveRule = { kind: 'remove' } | { kind: 'file'; why: ('server' | 'connect' | 'checks')[]; detail: string | null }
+
+/** Why the move stopped, or why it cannot start; what the panel tells the owner. */
+export type MoveError =
+  | { code: 'mvp'; issues: number[] }
+  | { code: 'setup-choice' }
+  | { code: 'automation'; reason: string }
+  | { code: 'dirty'; files: string[] }
+  | { code: 'orca-yaml'; detail: string }
+  | { code: 'not-kit' }
+  | SaveError
+
+/** The stage a move of this computer reached: its automation, its commit, its push, done. */
+export type MoveStage = 'automation' | 'commit' | 'push' | 'done'
+
+/** A move started on this computer (the plugin's storage), and where it stopped. */
+export type MoveRecord = {
+  startedAt: number
+  stage: MoveStage
+  /** The commit of the move, once made; when it was pushed (null: not by this computer). */
+  commit: string | null
+  pushedAt: number | null
+  error: MoveError | null
+}
+
+/** What «Перевести на плагин» will do for a project, and whether it may now. */
+export type MovePlan = {
+  projectId: string
+  /** The config of the base branch on origin says `plugin.queue` «plugin»: the move is committed (by any computer). */
+  moved: boolean
+  /** Why the move cannot start now (an open MVP, gh), or null. */
+  blocked: MoveError | null
+  /** The kit's automation «<project>: очередь агентов» on this computer: whether Orca has it, and whether it is on. */
+  automation: { name: string; found: boolean; enabled: boolean }
+  entryRule: 'files' | 'boost'
+  rule: MoveRule
+  setup: MoveSetup
+  /** The move of this computer, when one started; `pending` — a step is left to do on this computer (its automation
+   *  still on, the commit not pushed, a move that stopped). */
+  record: MoveRecord | null
+  pending: boolean
+}
+
+/** The outcome of «Перевести на плагин»: what it did, or why it stopped (nothing after that step was done). */
+export type MoveAnswer =
+  | { ok: true; commit: string | null; pushed: boolean; automation: 'disabled' | 'off' | 'missing'; rule: MoveRule['kind'] | 'kept'; setup: MoveSetup['kind'] | 'kit' | 'orca' }
+  | { ok: false; error: MoveError; stage: MoveStage }
+
 declare module 'orca' {
   interface PluginRequests {
     /** The git projects of Orca on this computer, those with .agent-queue/config.json first, and the one to show first. */
@@ -253,6 +318,13 @@ declare module 'orca' {
     /** «Ответить агенту» (screen A4): the answer to a waiting task — a comment in its issue, its agent's chat, the
      *  labels. */
     'queue.answer': { input: { projectId: string; number: number; text: string }; output: AnswerOutcome }
+    /** What «Перевести на плагин» will do for a project of the kit (and whether a move of this computer is left
+     *  unfinished). */
+    'queue.movePlan': { input: { projectId: string }; output: MovePlan }
+    /** «Перевести на плагин»: the kit's automation off, one commit (the mark, the rule, orca.yaml) pushed into the base
+     *  branch; again after a failure, it does only what is left. `setup` — the owner's choice when orca.yaml has another
+     *  setup: keep orca.yaml's, or take the kit's command. */
+    'queue.move': { input: { projectId: string; setup: 'orca' | 'kit' | null }; output: MoveAnswer }
   }
   interface PluginPanelEvents {
     /** A run of «Проверить запуском» started or ended. */

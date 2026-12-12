@@ -20,6 +20,10 @@
 // tests and of those steps are read every few seconds (REFRESH.tickMs). The panel's screen of a task (A3) asks for it
 // with `queue.task`, «Остановить» is `queue.stop`, «Открыть агента» `queue.openAgent`.
 //
+// «Перевести на плагин» (task 8 of the set, plugin/move.ts): `queue.movePlan` — what the move of a project of the kit
+// will do, `queue.move` — the move: the kit's automation of this computer off, one commit (the mark plugin.queue, the
+// rule, orca.yaml) pushed into the base branch.
+//
 // «Ждёт тебя» (screen A4): a task that went to «Ждёт тебя» since the project's last read — its agent waits for a
 // person, or a 🤖 comment blocked it — gets a notification of Orca, once per block (plugin/waiting.ts); «Ответить
 // агенту» is `queue.answer` (plugin/take.ts: the comment in the issue, the agent's chat, the labels).
@@ -35,8 +39,9 @@ import { follow, startCheck, type CheckHost } from './check.ts'
 import { CONNECT_WAIT_MS, FallbackWatch } from './fallback.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
 import { PROTOCOL_VERSIONS, startMcpServer, type McpServer } from './mcp.ts'
+import { planMove, runMove } from './move.ts'
 import { describe, save } from './project.ts'
-import type { CheckState, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView } from './protocol.ts'
+import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView } from './protocol.ts'
 import { notifiedKey, toNotify } from './waiting.ts'
 import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, type GhIssue } from './queue.ts'
 import { Reviews } from './review.ts'
@@ -199,7 +204,7 @@ async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
       version: VERSION,
       instructions: INSTRUCTIONS,
       tools: queueTools(reviews),
-      onInitialize: () => watch.connected(),
+      onInitialize: (client) => watch.connected(client.name),
       log: (message) => orca.log(message)
     })
     orca.log(`the MCP server ${SERVER} listens at ${running.server.url}`)
@@ -379,7 +384,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
             if (!read || !active) continue
             try {
               // A task taken changes the queue: the round after this one shows it in progress.
-              if (await runs.round(project, read, () => mayTakeNew(sys, orca.storage, project))) again = true
+              if (await runs.round(project, read, () => mayTakeNew(sys, orca.storage, project, deps.now()))) again = true
             } catch (error) {
               orca.log(`the tasks of ${project.name} were not taken: ${reason(error)}`)
             }
@@ -434,6 +439,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('queue.project', async ({ projectId }) => describe(sys, await projectById(orca, projectId)))
 
   orca.panels.handle('queue.save', async ({ projectId, before, values }) => save(sys, await projectById(orca, projectId), before, values))
+
+  // «Перевести на плагин» (plugin/move.ts): one move of a project at a time; a press while it runs waits for it.
+  const moveDeps = { sys, orca, now: () => deps.now(), version: VERSION }
+  const moving = new Map<string, Promise<MoveAnswer>>()
+  orca.panels.handle('queue.movePlan', async ({ projectId }) => planMove(moveDeps, await projectById(orca, projectId)))
+  orca.panels.handle('queue.move', async ({ projectId, setup }) => {
+    const project = await projectById(orca, projectId)
+    const going = moving.get(projectId)
+    if (going) return going
+    const move = runMove(moveDeps, project, setup).finally(() => moving.delete(projectId))
+    moving.set(projectId, move)
+    const answer = await move
+    refreshSoon()
+    return answer
+  })
 
   orca.panels.handle('queue.list', async ({ projectId }) => {
     const project = await projectById(orca, projectId)

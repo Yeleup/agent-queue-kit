@@ -13,6 +13,8 @@ import {
   LIMITS,
   REPORT_PATH,
   Runs,
+  STALE_MS,
+  abandoned,
   askText,
   asks,
   attemptClaims,
@@ -402,6 +404,113 @@ test('Orca unavailable for a while: the workspace is asked for again, never twic
   assert.deepEqual([(await runOf(c, 44)).state, c.o.workspaces.length, c.o.agents.length], ['launched', 1, 1])
   await round(c, gh)
   assert.equal(c.o.callsOf('workspace.create').length, 2)
+})
+
+// --- the open tasks of a project moved from the kit -------------------------------------------------------------------
+
+const KIT_CLAIM = (at: string, owner = 'orca:t1') => ({ body: `🤖 Взял в работу (${owner}). Ветка: \`agent/issue-N\`.`, at })
+const ownerOf = (gh: FakeGitHub, n: number) => ownership({ author: 'owner', comments: gh.thread(n).map((c) => ({ author: c.author?.login ?? null, body: c.body })) })
+
+test('the tasks the kit abandoned by its own rule: in progress by a claim not the plugin\'s, no comment of the author for 3 h', () => {
+  const old = '2026-12-12T07:00:00Z'
+  const issues = [
+    issue(55, 'Брошена китом', [Q, A], { comments: [KIT_CLAIM(old)] }),
+    issue(52, 'Кит молчит, но задача новая', [Q, A], { createdAt: '2026-12-12T08:00:00Z' }),
+    issue(53, 'Агент кита пишет', [Q, A], { comments: [KIT_CLAIM(old), { body: '🤖 Всё ещё в работе (orca:t1): тесты', at: '2026-12-12T09:00:00Z' }] }),
+    issue(54, 'Заблокирована', [Q, A, B], { comments: [KIT_CLAIM(old)] }),
+    issue(56, 'Другой компьютер плагина', [Q, A], { comments: [KIT_CLAIM(old, 'plugin:cccc3333')] }),
+    issue(57, 'В очереди', [Q], { comments: [KIT_CLAIM(old)] }),
+    issue(51, 'Без комментариев, давно', [Q, A])
+  ]
+  assert.deepEqual(abandoned(issues, NOW).map((i) => i.number), [51, 55])
+  // Exactly 3 h is not yet abandoned.
+  assert.deepEqual(abandoned(issues, Date.parse(old) + STALE_MS).map((i) => i.number), [51])
+})
+
+test('a task the kit abandoned, with no agent of it in Orca here: the plugin takes it over in the kit\'s words and goes on in the kit\'s worktree, its work kept', async () => {
+  const gh = github([issue(50, 'Импорт остатков', [Q, A], { comments: [KIT_CLAIM('2026-12-12T07:00:00Z')] })])
+  gh.git!.remote.add('agent/issue-50')
+  const c = computer(gh)
+  // The kit's worktree of the task, made by Orca, with the kit's agent there, its turn over.
+  c.o.workspaces.push({ id: 'wt-50', kind: 'worktree', name: 'agent-issue-50', projectId: 'p1', path: '/work/wt/agent-issue-50', branch: 'owner/agent-issue-50', hostId: 'local' })
+  c.o.agents.push({ terminalId: 'term-kit', agent: 'claude', state: 'done', sessionId: 'session-kit', workspaceId: 'wt-50' })
+  assert.equal(await round(c, gh), true)
+  const me = await c.runs.machine()
+  const thread = bodies(gh, 50)
+  assert.match(thread[1], new RegExp(`^🤖 Предыдущий координатор молчал больше 3 ч — задачу забрал ${me} и продолжает с ветки \`agent/issue-50\`\\. Плагин Agent Queue, попытка `))
+  assert.match(thread[2], new RegExp(`^🤖 Перехват подтверждён \\(${me}\\): плагин Agent Queue, попытка .*; задачу вёл orca:t1, он молчал больше 3 ч, и живого агента задачи в Orca на этом компьютере нет\\.$`))
+  assert.deepEqual(ownerOf(gh, 50), { owner: me, pending: false, previous: me })
+  assert.deepEqual(labels(gh, 50), [Q, A].sort())
+  // The kit's worktree is the task's workspace: no new one; a new agent of the plugin there, the kit's set aside.
+  assert.deepEqual(c.o.callsOf('workspace.create'), [])
+  assert.deepEqual(c.o.callsOf('agent.launch').map((p) => p.workspaceId), ['wt-50'])
+  const run = await runOf(c, 50)
+  assert.deepEqual([run.workspaceId, run.state, run.foreign, run.terminalId !== 'term-kit'], ['wt-50', 'launched', ['term-kit'], true])
+  // The assignment keeps the work of the worktree: no reset, and the report anew.
+  const task = gh.files[`${MAIN}/.git/agent-queue/issue-50/task.md`]
+  assert.ok(task.includes('its local commits and its uncommitted changes are that attempt\'s work — keep them, never `git reset --hard`'), task)
+  assert.ok(task.includes('`git merge --ff-only origin/agent/issue-50`'))
+  assert.ok(!task.includes('git reset --hard FETCH_HEAD'))
+  // An event of the kit's agent is not the task's agent: nothing moves, nothing is asked.
+  const comments = gh.thread(50).length
+  await c.runs.status({ workspaceId: 'wt-50', terminalId: 'term-kit', state: 'blocked' })
+  assert.deepEqual([(await runOf(c, 50)).state, (await runOf(c, 50)).agentState, gh.thread(50).length], ['launched', null, comments])
+  // A round later the plugin's agent is the task's, never the kit's.
+  c.o.stopAgent(run.terminalId!)
+  await round(c, gh)
+  assert.notEqual((await runOf(c, 50)).terminalId, 'term-kit')
+})
+
+test('a move between a claim of the kit and its agent\'s confirmation: the task keeps the kit\'s agent, the plugin takes only the next one; an agent of the kit alive in Orca holds its task however silent', async () => {
+  const gh = github([
+    // The kit claimed #52 a moment before the move, its starting session tries to launch the agent.
+    issue(52, 'Тёмная тема', [Q, A], { comments: [KIT_CLAIM('2026-12-12T10:20:00Z'), { body: '🤖 Запускаю агента задачи (orca:t1): попытка 1765535000-ab.', at: '2026-12-12T10:21:00Z' }] }),
+    // The kit's agent of #51 has been silent for 4 h, but it works in its worktree here.
+    issue(51, 'Экспорт в CSV', [Q, A], { comments: [KIT_CLAIM('2026-12-12T06:30:00Z')] }),
+    issue(53, 'Письмо о доставке', [Q])
+  ])
+  const c = computer(gh)
+  c.o.workspaces.push({ id: 'wt-51', kind: 'worktree', name: 'agent-issue-51', projectId: 'p1', path: '/work/wt/agent-issue-51', branch: 'agent/issue-51', hostId: 'local' })
+  c.o.agents.push({ terminalId: 'term-51', agent: 'claude', state: 'working', sessionId: 'session-51', workspaceId: 'wt-51' })
+  const before = { 51: bodies(gh, 51), 52: bodies(gh, 52) }
+  assert.equal(await round(c, gh), true)
+  assert.equal(claimsOf(gh, 53).length, 1)
+  assert.equal(ownerOf(gh, 53).owner, await c.runs.machine())
+  // The kit's agent of #52 takes it over from its starting session: one executor, the kit's.
+  gh.thread(52).push({ id: 9901, author: { login: 'owner' }, body: '🤖 Перехват подтверждён (orca:t2): агент задачи, запустил orca:t1; worktree `agent-issue-52` (Orca 1111).', createdAt: '2026-12-12T10:25:00Z' })
+  before[52] = bodies(gh, 52)
+  for (let i = 0; i < 3; i++) await round(c, gh)
+  assert.deepEqual([bodies(gh, 51), bodies(gh, 52)], [before[51], before[52]])
+  assert.deepEqual([labels(gh, 51), labels(gh, 52)], [[Q, A].sort(), [Q, A].sort()])
+  assert.equal(ownerOf(gh, 52).owner, 'orca:t2')
+  assert.deepEqual(c.o.callsOf('agent.launch').filter((p) => p.workspaceId === 'wt-51'), [])
+  assert.deepEqual(c.o.callsOf('workspace.create').map((p) => p.name), ['agent-issue-53'])
+  // The kit's agent of #51 is gone: the kit's rule lets the plugin take it over.
+  c.o.stopAgent('term-51')
+  assert.equal(await round(c, gh), true)
+  assert.equal(ownerOf(gh, 51).owner, await c.runs.machine())
+  assert.deepEqual(c.o.callsOf('agent.launch').map((p) => p.workspaceId), ['wt-51'])
+})
+
+test('a takeover the old owner answers in time: an author comment after the read takes the claim back, the old owner leads on', async () => {
+  const gh = github([issue(58, 'Фильтр по дате', [Q, A], { comments: [KIT_CLAIM('2026-12-12T07:00:00Z')] })])
+  // The kit's agent posts «🤖 Всё ещё в работе» between the plugin's read of the thread and its claim.
+  const sys = gh.sys
+  const spoke = {
+    ...sys,
+    async run(file: string, args: string[], options: Parameters<typeof sys.run>[2]) {
+      if (file === 'git' && args[0] === 'ls-remote') {
+        const r = await sys.run('gh', ['issue', 'comment', '58', '--repo', 'acme/my-shop', '--body', '🤖 Всё ещё в работе (orca:t1): тесты'], options)
+        assert.equal(r.code, 0, r.stderr)
+      }
+      return sys.run(file, args, options)
+    }
+  }
+  const claim = await claimIssue(spoke, { main: MAIN, repo: 'acme/my-shop', number: 58, owner: 'plugin:dddd4444', attempt: 'x1', login: 'owner', takeover: { now: NOW } })
+  assert.equal(claim.won, false)
+  assert.deepEqual(bodies(gh, 58).filter((b) => b.includes('plugin:dddd4444')), [])
+  assert.equal(ownerOf(gh, 58).owner, 'orca:t1')
+  assert.deepEqual(labels(gh, 58), [Q, A].sort())
 })
 
 // --- a restart -------------------------------------------------------------------------------------------------------

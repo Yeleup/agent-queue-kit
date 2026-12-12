@@ -253,10 +253,12 @@ test('the plugin may take new tasks only of a project of the plugin, by the conf
   gh.git = fakeGit({ [MAIN]: configOf('plugin', { plugin: { queue: 'plugin', agent: 'codex', max_in_progress: 2, github_language: 'ru' } }) })
   const settings = { repo: 'acme/my-shop', base: 'master', agent: 'codex', agentLabel: 'Codex', maxInProgress: 2, dataRule: 'Только придуманные данные.' }
   assert.deepEqual(await mayTakeNew(gh.sys, storage, project), settings)
-  // The base branch is fetched first, and its config read from origin.
+  // The base branch is fetched first, and its config read from origin; then whether its last change is a move from
+  // the kit pushed a moment ago (plugin/move.ts, movedLately: a log git cannot give holds nothing).
   assert.deepEqual(gh.git.calls.map((c) => [c.cwd, c.args.join(' ')]), [
     [MAIN, 'fetch --quiet origin master'],
-    [MAIN, 'show origin/master:.agent-queue/config.json']
+    [MAIN, 'show origin/master:.agent-queue/config.json'],
+    [MAIN, 'log -1 --format=%ct%n%B origin/master -- .agent-queue/config.json']
   ])
   await setQueueEnabled(storage, 'p1', false)
   assert.equal(await mayTakeNew(gh.sys, storage, project), null)

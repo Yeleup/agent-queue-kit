@@ -421,6 +421,9 @@ function takeBench(storage: Record<string, unknown> = {}, o: FakeOrca = fakeOrca
     }
   })
   gh.byRepo['acme/crm'].push(issue(9, 'Отчёт по сделкам', ['agent']))
+  // #41 and #42 are led by an agent of the kit now (claims of a minute ago): the plugin never takes them over.
+  const fresh = new Date(Date.now() - 60_000).toISOString()
+  for (const i of gh.byRepo['acme/my-shop'].filter((x) => x.number === 41 || x.number === 42)) i.comments = i.comments.map((c) => ({ ...c, createdAt: fresh }))
   const mount = async () => {
     running = await mountWorker(worker, { host })
     return running

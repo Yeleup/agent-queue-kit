@@ -21,6 +21,7 @@
 // autopilot is not told apart: the autopilot is the second set of tasks.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CONFIG_PATH, configProblems, formOf, type Json } from './config.ts'
+import { moveHolds, movedLately } from './move.ts'
 import { AGENTS } from './project.ts'
 import type { ProjectRef, QueueError, QueueTask, Step } from './protocol.ts'
 import type { RunResult, Sys } from './sys.ts'
@@ -412,14 +413,17 @@ export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseCon
  * Whether the plugin may take new tasks of a project now, and the settings it takes them with; null when it may not.
  * Only a project connected by the plugin — its main checkout's config and the config of its base branch on origin
  * (after a fetch) both say `plugin.queue` «plugin»: a project of the kit has its tasks taken by the kit, whether its
- * automation is on on this computer or not —, and only while its queue is switched on on this computer. The taking of
- * a task (plugin/take.ts) goes through this check alone.
+ * automation is on on this computer or not —, only while its queue is switched on on this computer, and not while a
+ * move of the project from the kit on this computer is unfinished, or a move was pushed less than two minutes ago
+ * (plugin/move.ts, moveHolds and movedLately). The taking of a task (plugin/take.ts) goes through this check alone.
  */
-export async function mayTakeNew(sys: Sys, storage: Store, project: ProjectRef): Promise<TakeConfig | null> {
+export async function mayTakeNew(sys: Sys, storage: Store, project: ProjectRef, now: number = Date.now()): Promise<TakeConfig | null> {
   const connected = await connection(sys, project)
   if (connected.status !== 'plugin' || !(await queueEnabled(storage, project.id))) return null
+  if (await moveHolds(storage, project.id, now)) return null
   const base = await baseConfig(sys, project)
   if (!base.ok || !base.plugin) return null
+  if (await movedLately(sys, project.path, base.base, now)) return null
   const { ok: _ok, plugin: _plugin, tests: _tests, afterMerge: _afterMerge, ...config } = base
   return config
 }

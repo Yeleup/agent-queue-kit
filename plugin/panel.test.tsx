@@ -12,7 +12,7 @@ import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests,
 import { settings, storage, type JsonValue } from 'orca'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
-import type { AnswerOutcome, CheckState, ProjectState, QueueAnswer, QueueView, SaveAnswer, TaskView } from './protocol.ts'
+import type { AnswerOutcome, CheckState, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, SaveAnswer, TaskView } from './protocol.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -85,11 +85,30 @@ const view = (over: Partial<QueueView> = {}): QueueView => {
  *  the queue. */
 function worker(
   first: ProjectState,
-  options: { saved?: ProjectState; save?: SaveAnswer; check?: CheckState['state']; queue?: QueueAnswer | (() => QueueAnswer) } = {}
+  options: {
+    saved?: ProjectState
+    save?: SaveAnswer
+    check?: CheckState['state']
+    queue?: QueueAnswer | (() => QueueAnswer)
+    plan?: MovePlan | (() => MovePlan)
+    move?: MoveAnswer
+    moved?: ProjectState
+  } = {}
 ) {
   const calls: { name: string; input: unknown }[] = []
   let state = first
   const requests: MockRequests = {
+    'queue.movePlan': (input) => {
+      calls.push({ name: 'queue.movePlan', input })
+      const p = options.plan ?? movePlan()
+      return typeof p === 'function' ? p() : p
+    },
+    'queue.move': (input) => {
+      calls.push({ name: 'queue.move', input })
+      const answer = options.move ?? { ok: true, commit: '9f8e7d6c5b4a3210', pushed: true, automation: 'disabled', rule: 'remove', setup: 'add' }
+      if (answer.ok && options.moved) state = options.moved
+      return answer
+    },
     'queue.projects': () => ({
       projects: [
         { ...PROJECT, connected: state.status !== 'none' },
@@ -126,6 +145,20 @@ function worker(
 }
 
 const button = (text: string | RegExp) => ({ type: 'Button', text })
+
+/** What «Перевести на плагин» will do for my-shop (invented): the automation on, the rule out, the setup into orca.yaml. */
+const movePlan = (over: Partial<MovePlan> = {}): MovePlan => ({
+  projectId: 'p1',
+  moved: false,
+  blocked: null,
+  automation: { name: 'my-shop: очередь агентов', found: true, enabled: true },
+  entryRule: 'files',
+  rule: { kind: 'remove' },
+  setup: { kind: 'add', command: 'make setup' },
+  record: null,
+  pending: false,
+  ...over
+})
 
 test('Orca has no git project: the panel says that no project is connected, in Russian by default', async () => {
   panel = await mount(panelModule, { host: mockHost({ requests: { 'queue.projects': { projects: [], current: null } } }) })
@@ -302,6 +335,95 @@ test('a project of the kit: «Проект на ките» over its queue, no sw
   )
   assert.ok(panel.find({ type: 'Callout', label: 'Сохранено: коммит abcdef1 в master.' }))
   assert.ok(panel.find(button('Настройки очереди')))
+})
+
+test('a project of the kit: «Перевести на плагин» with what it will do; the press moves it and the panel shows it on the plugin', async () => {
+  const { calls, requests } = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, moved: plugged() })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  const shown = textsOf(panel, 'Text')
+  for (const line of [
+    'Автоматизация «my-shop: очередь агентов» на этом компьютере выключится — Orca спросит разрешение.',
+    'Правило кита уйдёт из CLAUDE.md и AGENTS.md: правило очереди агенты получают от MCP-сервера плагина.',
+    'Подготовка worktree кита станет скриптом setup в orca.yaml:',
+    'Один коммит в master: признак перевода, правило и orca.yaml. Кит на всех компьютерах перестаёт брать задачи проекта, открытые задачи доводит плагин.'
+  ])
+    assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
+  assert.ok(panel.find({ type: 'Code', text: 'make setup' }))
+  assert.equal(panel.find(button('Перевести на плагин'))?.disabled, false)
+  await panel.press(button('Перевести на плагин'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.move').map((c) => c.input), [{ projectId: 'p1', setup: null }])
+  // The project is the plugin's now: the outcome, no «Проект на ките», the switch of its queue.
+  assert.ok(panel.find({ type: 'Callout', label: 'Проект переведён на плагин: коммит 9f8e7d6 в master.' }))
+  assert.equal(panel.find({ type: 'Callout', label: 'Проект на ките' }), null)
+  assert.ok(panel.find({ type: 'Switch' }))
+})
+
+test('an open MVP: «Перевести на плагин» unavailable, the panel says why; the rule as a file and no setup otherwise', async () => {
+  const { requests } = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, plan: movePlan({ blocked: { code: 'mvp', issues: [12] } }) })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.ok(panel.find({ type: 'Text', text: 'Открыт MVP #12: его автопилот ведёт кит — переведите проект после приёмки MVP.' }))
+  assert.ok(panel.find(button('Перевести на плагин'))?.disabled)
+  panel.unmount()
+  const filed = movePlan({ rule: { kind: 'file', why: ['connect', 'checks'], detail: 'нет тега v0.1.0' }, setup: { kind: 'none' }, automation: { name: 'my-shop: очередь агентов', found: false, enabled: false } })
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, plan: filed }).requests }) })
+  const shown = textsOf(panel, 'Text')
+  for (const line of [
+    'Автоматизации «my-shop: очередь агентов» на этом компьютере нет — выключать нечего.',
+    'Вместо правила кита в CLAUDE.md и AGENTS.md встанет файловое правило плагина: Claude этого проекта ещё не подключался к нему на этом компьютере; тесты этой версии плагина не зелёные на Linux, macOS и Windows (нет тега v0.1.0).',
+    'У кита нет подготовки worktree — orca.yaml не меняется.'
+  ])
+    assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
+})
+
+test('orca.yaml with another setup: «Перевести на плагин» waits for the owner\'s choice and sends it', async () => {
+  const { calls, requests } = worker(kit(), {
+    queue: { ok: true, queue: view({ kit: true }) },
+    plan: movePlan({ setup: { kind: 'conflict', kit: 'make setup', orca: 'npm ci' } }),
+    moved: plugged()
+  })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  const choice = panel.find({ type: 'RadioGroup', label: 'Подготовка рабочего места: в orca.yaml не та, что у кита — выберите' })
+  assert.deepEqual((choice?.props.options as { label: string; description: string }[]).map((o) => [o.label, o.description]), [
+    ['Оставить из orca.yaml', 'npm ci'],
+    ['Взять из кита', 'make setup']
+  ])
+  assert.ok(panel.find(button('Перевести на плагин'))?.disabled)
+  await panel.select({ type: 'RadioGroup', label: 'Подготовка рабочего места: в orca.yaml не та, что у кита — выберите' }, 'kit')
+  await panel.press(button('Перевести на плагин'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.move').map((c) => c.input), [{ projectId: 'p1', setup: 'kit' }])
+})
+
+test('a move that stopped: why, and «Продолжить перевод»; a project of the plugin with a move not finished here: «Довести перевод»', async () => {
+  const stopped: MoveAnswer = { ok: false, error: { code: 'automation', reason: 'cancelled' }, stage: 'automation' }
+  const { calls, requests } = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, move: stopped })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press(button('Перевести на плагин'))
+  assert.ok(panel.find({ type: 'Callout', label: 'Перевод остановился' }))
+  assert.ok(panel.find({ type: 'Text', text: 'Выключение автоматизации кита не разрешено: перевод не начат. Нажмите ещё раз и разрешите.' }))
+  await panel.press(button('Продолжить перевод'))
+  assert.equal(calls.filter((c) => c.name === 'queue.move').length, 2)
+  panel.unmount()
+  const pending = movePlan({
+    moved: true,
+    pending: true,
+    record: { startedAt: 1, stage: 'push', commit: 'abc', pushedAt: null, error: { code: 'push', detail: 'rejected' } }
+  })
+  const plugin = worker(plugged(), { plan: pending })
+  panel = await mount(panelModule, { host: mockHost({ requests: plugin.requests }) })
+  assert.ok(panel.find({ type: 'Callout', label: 'Перевод с кита не доведён' }))
+  const shown = textsOf(panel, 'Text')
+  for (const line of ['Перевод на этом компьютере остановился на шаге «отправка коммита в origin».', 'Автоматизация кита «my-shop: очередь агентов» на этом компьютере ещё включена.'])
+    assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
+  await panel.press(button('Довести перевод'))
+  assert.deepEqual(plugin.calls.filter((c) => c.name === 'queue.move').map((c) => c.input), [{ projectId: 'p1', setup: null }])
+})
+
+test('«Перевести на плагин» in English', async () => {
+  const { requests } = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) } })
+  panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' } }) })
+  assert.ok(panel.find({ type: 'Callout', label: 'A project of the kit' }))
+  assert.ok(panel.find(button('Move to the plugin')))
+  assert.ok(textsOf(panel, 'Text').includes("The kit's rule leaves CLAUDE.md and AGENTS.md: the agents get the queue's rule from the plugin's MCP server."))
 })
 
 test('«Отмена» closes the form of a connected project without saving', async () => {

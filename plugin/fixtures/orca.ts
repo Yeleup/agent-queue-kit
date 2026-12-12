@@ -13,12 +13,17 @@
 // For «Ждёт тебя» (plugin/take.ts, screen A4) an agent's terminal shows lines (`screens`; `ask` puts a question there
 // and makes the agent wait): `terminal.read` reads them, `terminal.sendText` types into it as `typing` says, and an
 // agent that gets an answer works again (`worksOnAnswer`).
+//
+// For «Перевести на плагин» (plugin/move.ts, plugin/move.test.ts) it keeps Orca's automations (`automations`):
+// `automation.list` lists them, `automation.update` switches one as the person allows it (`consent`: allowed, declined
+// — `cancelled` —, or Orca could not ask — `consent-unavailable`), or fails as Orca did not answer (`automationFails`).
 import type { Host } from '../take.ts'
 
 export type FakeWorkspace = { id: string; kind: 'worktree'; name: string; projectId: string; path: string; branch: string | null; hostId: string }
 export type FakeAgent = { terminalId: string; agent: string; state: 'working' | 'blocked' | 'waiting' | 'done'; sessionId: string | null; workspaceId: string }
 /** A terminal the plugin opened: its output lines, the commands typed, and the mark of a command still running. */
 export type FakeTerminal = { id: string; workspaceId: string; title: string; lines: string[]; sent: string[]; running: string | null; closed: boolean }
+export type FakeAutomation = { id: string; name: string; projectId: string | null; enabled: boolean }
 
 export type FakeOrca = {
   orca: Host
@@ -59,6 +64,10 @@ export type FakeOrca = {
   readFails: boolean
   /** The agent of a terminal asks: its question is its newest lines, under them its empty input, and it waits. */
   ask(terminalId: string, question: string[], state?: 'waiting' | 'blocked'): void
+  /** Orca's automations; how the person answers Orca's question before one the plugin did not create is changed. */
+  automations: FakeAutomation[]
+  consent: 'allow' | 'cancelled' | 'consent-unavailable'
+  automationFails: boolean
 }
 
 const hostError = (code: string, message: string, retryable = false) => Object.assign(new Error(message), { code, retryable })
@@ -81,7 +90,9 @@ export const ORCA_METHODS = [
   'terminal.create',
   'terminal.read',
   'terminal.sendText',
-  'notifications.show'
+  'notifications.show',
+  'automation.list',
+  'automation.update'
 ] as const
 
 export function fakeOrca(options: { root?: string; storage?: Map<string, unknown> } = {}): FakeOrca {
@@ -108,6 +119,9 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     typing: 'shows',
     worksOnAnswer: true,
     readFails: false,
+    automations: [],
+    consent: 'allow',
+    automationFails: false,
     callsOf: (method) => world.calls.filter((c) => c.method === method).map((c) => c.params),
     stopAgent(terminalId) {
       world.agents = world.agents.filter((a) => a.terminalId !== terminalId)
@@ -248,6 +262,31 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     'notifications.show': (p) => {
       world.notifications.push({ title: String(p.title), ...(p.body === undefined ? {} : { body: String(p.body) }) })
       return { delivered: true }
+    },
+    'automation.list': () => ({
+      automations: world.automations.map((a) => ({
+        ...a,
+        agent: 'claude',
+        prompt: 'agent-queue',
+        promptTruncated: false,
+        hostId: 'local',
+        workspaceId: null,
+        workspaceMode: 'existing',
+        schedule: '*/10 * * * *',
+        timezone: 'UTC',
+        nextRunAt: null,
+        lastRunAt: null,
+        createdByThisPlugin: false
+      })),
+      truncated: false
+    }),
+    'automation.update': (p) => {
+      if (world.automationFails) throw hostError('unavailable', 'Orca did not answer', true)
+      const a = world.automations.find((x) => x.id === p.automationId)
+      if (!a) throw hostError('not_found', `no automation ${String(p.automationId)}`)
+      if (world.consent !== 'allow') return { updated: false, reason: world.consent }
+      if (typeof p.enabled === 'boolean') a.enabled = p.enabled
+      return { updated: true }
     }
   }
   world.orca = {
