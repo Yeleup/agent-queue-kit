@@ -6,6 +6,11 @@ import { assert, mountWorker, test } from 'orca/testing'
 import * as worker from './worker.ts'
 import { FakeGitHub, KIT_BLOCK, LOGIN, McpClient, REPO, project } from './fixtures/world.ts'
 import { KIT_REPO, RULE_MARK } from './rule.ts'
+import { quiet } from './fixtures/github.ts'
+
+// The worker also reads the queues of the connected projects for its panel in the background (plugin/queue.ts): never
+// with the real gh here (plugin/worker.test.ts tests that reading).
+worker.deps.sys = quiet
 
 worker.options.port = 0
 

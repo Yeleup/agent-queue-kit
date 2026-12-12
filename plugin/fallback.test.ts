@@ -13,6 +13,11 @@ import { startMcpServer } from './mcp.ts'
 import { BEGIN } from './rulefile.ts'
 import { RULE_MARK } from './rule.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
+import { quiet } from './fixtures/github.ts'
+
+// The worker also reads the queues of the connected projects for its panel in the background (plugin/queue.ts): never
+// with the real gh here (plugin/worker.test.ts tests that reading).
+worker.deps.sys = quiet
 
 worker.options.port = 0
 

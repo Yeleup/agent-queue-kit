@@ -27,8 +27,9 @@ export type Texts = {
   notConnectedHint: string
   /** The tooltip of the status bar item, whose press shows or hides Orca's right sidebar. */
   statusTooltip: string
-  /** The project picker. */
+  /** The project picker, and a project of it without .agent-queue/config.json. */
   project: string
+  notConnectedMark: string
   /** The panel could not read what it shows. */
   loadFailed: string
   reload: string
@@ -93,8 +94,6 @@ export type Texts = {
   ghAuthHint: string
 
   // A connected project.
-  connectedTitle: string
-  connectedHint: string
   kitTitle: string
   kitHint: string
   invalidTitle: string
@@ -135,6 +134,50 @@ export type Texts = {
   filesSame: string
   /** Before the reason the files could not be written. */
   notWritten: string
+
+  // The queue of a connected project (screen A2).
+  queueEnabled: string
+  queueFilter: string
+  filterAll: string
+  filterWaiting: string
+  filterWorking: string
+  filterQueued: string
+  groupWaiting: string
+  groupWorking: string
+  groupQueued: string
+  groupMerged: string
+  agentAsks: string
+  answer: string
+  stepPicture: string
+  stepTaken: string
+  stepCode: string
+  stepTests: string
+  stepReview: string
+  stepMerge: string
+  stepOf: string
+  next: string
+  waitsFor: string
+  deferredTill: string
+  inQueue: string
+  mergedAt: string
+  isNew: string
+  minutes: string
+  hours: string
+  days: string
+  lessThanMinute: string
+  queueEmpty: string
+  queueEmptyHint: string
+  groupEmpty: string
+  queueFailed: string
+  queueStale: string
+  queueReadAt: string
+
+  // The status bar item.
+  statusWorking: string
+  statusWaitingOne: string
+  statusWaitingMany: string
+  statusProjects: string
+  statusFailed: string
 }
 
 const TEXTS: Record<Language, Texts> = {
@@ -143,6 +186,7 @@ const TEXTS: Record<Language, Texts> = {
     notConnectedHint: 'Здесь появятся настройки очереди проекта и её задачи.',
     statusTooltip: 'Agent Queue: показать или скрыть правую панель',
     project: 'Проект',
+    notConnectedMark: '{name} · не подключён',
     loadFailed: 'Панель не прочитала проект',
     reload: 'Обновить',
 
@@ -200,10 +244,8 @@ const TEXTS: Record<Language, Texts> = {
     ghAuth: 'gh не вошёл в GitHub',
     ghAuthHint: 'Выполните gh auth login в терминале, затем нажмите «Обновить».',
 
-    connectedTitle: 'Проект подключён',
-    connectedHint: 'Очередь проекта появится здесь. Настройки — в .agent-queue/config.json.',
     kitTitle: 'Проект на ките',
-    kitHint: 'Очередь проекта ведёт bash-кит. Настройки можно открыть и сохранить из панели.',
+    kitHint: 'Задачи этого проекта берёт bash-кит; здесь — его очередь. Настройки можно открыть и сохранить из панели.',
     invalidTitle: 'config.json не проходит проверку кита',
     editSettings: 'Настройки очереди',
     savedConnect: 'Подключено: коммит {commit} в {base}.',
@@ -232,13 +274,56 @@ const TEXTS: Record<Language, Texts> = {
     becauseConnect: 'агент Claude, запущенный Orca в проекте, не подключился к MCP-серверу за первые минуты',
     filesWritten: 'Записано, не закоммичено:',
     filesSame: 'Правило в файлах уже было.',
-    notWritten: 'Не записано:'
+    notWritten: 'Не записано:',
+
+    queueEnabled: 'очередь включена',
+    queueFilter: 'Какие задачи показать',
+    filterAll: 'Все',
+    filterWaiting: 'Ждут {count}',
+    filterWorking: 'В работе {count}',
+    filterQueued: 'Очередь {count}',
+    groupWaiting: 'Ждёт тебя',
+    groupWorking: 'В работе',
+    groupQueued: 'Очередь',
+    groupMerged: 'Влито сегодня',
+    agentAsks: 'агент спрашивает',
+    answer: 'ответить',
+    stepPicture: 'картина утверждена',
+    stepTaken: 'взята',
+    stepCode: 'пишет код',
+    stepTests: 'тесты на коммите',
+    stepReview: 'сверка',
+    stepMerge: 'PR и слияние',
+    stepOf: 'шаг {step} из {count}',
+    next: 'следующая',
+    waitsFor: 'ждёт {deps}',
+    deferredTill: 'отложена до {time}',
+    inQueue: 'в очереди',
+    mergedAt: 'PR влит · {time}',
+    isNew: 'новая',
+    minutes: '{m} мин',
+    hours: '{h} ч {m} мин',
+    days: '{d} д {h} ч',
+    lessThanMinute: 'меньше минуты',
+    queueEmpty: 'Задач нет',
+    queueEmptyHint: 'Задачи проекта появятся здесь, как только их поставят в очередь.',
+    groupEmpty: 'Здесь пусто',
+    queueFailed: 'Очередь не прочитана',
+    queueStale: 'Список от {time}: обновить не вышло ({detail}).',
+    queueReadAt: 'Обновлено в {time}',
+
+    statusWorking: '{count} в работе',
+    statusWaitingOne: '{count} ждёт тебя',
+    statusWaitingMany: '{count} ждут тебя',
+    statusProjects: 'Подключённых проектов: {projects}.',
+    statusFailed: 'Очередь не прочитана: {projects}.'
   },
   en: {
     notConnected: 'Project not connected',
     notConnectedHint: "The project's queue settings and its tasks will appear here.",
     statusTooltip: 'Agent Queue: show or hide the right sidebar',
     project: 'Project',
+    notConnectedMark: '{name} · not connected',
     loadFailed: 'The panel could not read the project',
     reload: 'Reload',
 
@@ -296,10 +381,8 @@ const TEXTS: Record<Language, Texts> = {
     ghAuth: 'gh is not logged in to GitHub',
     ghAuthHint: 'Run gh auth login in a terminal, then press «Reload».',
 
-    connectedTitle: 'The project is connected',
-    connectedHint: "The project's queue will appear here. Its settings are in .agent-queue/config.json.",
     kitTitle: 'A project of the kit',
-    kitHint: 'The bash kit runs the queue of this project. Its settings can be opened and saved from the panel.',
+    kitHint: "The bash kit takes this project's tasks; this is its queue. The settings can be opened and saved from the panel.",
     invalidTitle: 'config.json does not pass the check of the kit',
     editSettings: 'Queue settings',
     savedConnect: 'Connected: commit {commit} to {base}.',
@@ -328,13 +411,80 @@ const TEXTS: Record<Language, Texts> = {
     becauseConnect: 'Claude, launched by Orca in the project, did not connect to the MCP server within its first minutes',
     filesWritten: 'Written, not committed:',
     filesSame: 'The files held the rule already.',
-    notWritten: 'Not written:'
+    notWritten: 'Not written:',
+
+    queueEnabled: 'queue on',
+    queueFilter: 'Which tasks to show',
+    filterAll: 'All',
+    filterWaiting: 'Waiting {count}',
+    filterWorking: 'Working {count}',
+    filterQueued: 'Queued {count}',
+    groupWaiting: 'Waiting for you',
+    groupWorking: 'In progress',
+    groupQueued: 'Queue',
+    groupMerged: 'Merged today',
+    agentAsks: 'the agent asks',
+    answer: 'answer',
+    stepPicture: 'picture approved',
+    stepTaken: 'taken',
+    stepCode: 'writing code',
+    stepTests: 'tests on the commit',
+    stepReview: 'checking the report',
+    stepMerge: 'PR and merge',
+    stepOf: 'step {step} of {count}',
+    next: 'next',
+    waitsFor: 'waits for {deps}',
+    deferredTill: 'deferred until {time}',
+    inQueue: 'queued',
+    mergedAt: 'PR merged · {time}',
+    isNew: 'new',
+    minutes: '{m} min',
+    hours: '{h} h {m} min',
+    days: '{d} d {h} h',
+    lessThanMinute: 'under a minute',
+    queueEmpty: 'No tasks',
+    queueEmptyHint: "The project's tasks show here as soon as they are put into the queue.",
+    groupEmpty: 'Nothing here',
+    queueFailed: 'The queue was not read',
+    queueStale: 'The list of {time}: it could not be read again ({detail}).',
+    queueReadAt: 'Updated at {time}',
+
+    statusWorking: '{count} working',
+    statusWaitingOne: '{count} waiting for you',
+    statusWaitingMany: '{count} waiting for you',
+    statusProjects: 'Connected projects: {projects}.',
+    statusFailed: 'Queue not read: {projects}.'
   }
 }
 
 /** The texts of a language. */
 export function texts(language: Language): Texts {
   return TEXTS[language]
+}
+
+/** The text of the status bar item: how many tasks are in progress and how many wait for the owner. */
+export function statusCounts(language: Language, working: number, waiting: number): string {
+  const t = texts(language)
+  const one = language === 'ru' ? waiting % 10 === 1 && waiting % 100 !== 11 : waiting === 1
+  const waits = fill(one ? t.statusWaitingOne : t.statusWaitingMany, { count: waiting })
+  return `${fill(t.statusWorking, { count: working })} · ${waits}`
+}
+
+/** How long ago `since` was, at `now`, in minutes, hours and days. */
+export function durationText(language: Language, since: number, now: number): string {
+  const t = texts(language)
+  const minutes = Math.max(0, Math.floor((now - since) / 60_000))
+  if (minutes < 1) return t.lessThanMinute
+  if (minutes < 60) return fill(t.minutes, { m: minutes })
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return fill(t.hours, { h: hours, m: minutes % 60 })
+  return fill(t.days, { d: Math.floor(hours / 24), h: hours % 24 })
+}
+
+/** A time of this computer's day, HH:MM. */
+export function clockText(at: number): string {
+  const d = new Date(at)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 /** A text with each {name} replaced by its value. */

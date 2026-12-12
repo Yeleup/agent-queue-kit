@@ -1,13 +1,15 @@
-// `orca plugin test` (tests/plugin.sh runs it): the panel in the language of the setting `language`, and the form of
+// `orca plugin test` (tests/plugin.sh runs it): the panel in the language of the setting `language`; the form of
 // screen A1 — «Проект ещё не подключён» filled with what the worker found, «Проверить запуском», «Подключить проект»;
-// a connected project and a project of the kit, whose form opens with its values and saves the same way; above them, the
-// warnings of the MCP server (the state the worker keeps in storage). The worker is a stand-in here (mockHost
-// `requests`); plugin/worker.test.ts and plugin/project.test.ts test the worker itself.
+// the queue of a connected project, screen A2 — the groups «Ждёт тебя», «В работе», «Очередь», «Влито сегодня», the
+// filter, the step and time of a task in progress, «новая», the switch «Очередь включена»; a project of the kit, whose
+// queue shows the same way and whose form opens with its values; above them, the warnings of the MCP server (the state
+// the worker keeps in storage). The worker is a stand-in here (mockHost `requests`); plugin/worker.test.ts,
+// plugin/queue.test.ts and plugin/project.test.ts test the worker itself.
 import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests, type TestPanel } from 'orca/testing'
 import { settings, storage, type JsonValue } from 'orca'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
-import type { CheckState, ProjectState, SaveAnswer } from './protocol.ts'
+import type { CheckState, ProjectState, QueueAnswer, QueueView, SaveAnswer } from './protocol.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -47,12 +49,60 @@ const kit = (): ProjectState =>
     setup: { kind: 'kit-run', command: 'make setup' }
   })
 
-/** A stand-in worker: the projects, the state of the project (it changes after a save), the answers of save and check. */
-function worker(first: ProjectState, options: { saved?: ProjectState; save?: SaveAnswer; check?: CheckState['state'] } = {}) {
+const MIN = 60_000
+const URL = 'https://github.com/acme/my-shop/issues/'
+/** The queue of screen A2 (invented tasks): one waits, two are in progress, two queued, two merged today. */
+const view = (over: Partial<QueueView> = {}): QueueView => {
+  const now = Date.now()
+  return {
+    projectId: 'p1',
+    repo: 'acme/my-shop',
+    kit: false,
+    agent: 'Claude',
+    enabled: true,
+    readAt: now,
+    waiting: [{ number: 43, title: 'Фильтр по дате', url: `${URL}43`, createdAt: 3, since: now - 5 * MIN - 10_000 }],
+    working: [
+      { number: 41, title: 'Тёмная тема в кабинете', url: `${URL}41`, createdAt: 1, step: 'tests', since: now - 14 * MIN - 10_000 },
+      { number: 42, title: 'Экспорт заказов в CSV', url: `${URL}42`, createdAt: 2, step: 'code', since: now - MIN - 10_000 }
+    ],
+    queued: [
+      { number: 44, title: 'Письмо о доставке', url: `${URL}44`, createdAt: 4, next: true, waits: [], deferredUntil: null },
+      { number: 45, title: 'Скидка по промокоду', url: `${URL}45`, createdAt: 5, next: false, waits: ['#44'], deferredUntil: null }
+    ],
+    merged: [
+      { number: 38, title: 'Кнопка «Повторить заказ»', url: `${URL}38`, createdAt: 0, mergedAt: new Date(2026, 11, 12, 9, 40).getTime() },
+      { number: 39, title: 'Поиск по артикулу', url: `${URL}39`, createdAt: 0, mergedAt: new Date(2026, 11, 12, 11, 15).getTime() }
+    ],
+    ...over
+  }
+}
+
+/** A stand-in worker: the projects, the state of the project (it changes after a save), the answers of save, check and
+ *  the queue. */
+function worker(
+  first: ProjectState,
+  options: { saved?: ProjectState; save?: SaveAnswer; check?: CheckState['state']; queue?: QueueAnswer | (() => QueueAnswer) } = {}
+) {
   const calls: { name: string; input: unknown }[] = []
   let state = first
   const requests: MockRequests = {
-    'queue.projects': () => ({ projects: [PROJECT, { id: 'p2', name: 'blog', path: '/work/blog' }], current: 'p1' }),
+    'queue.projects': () => ({
+      projects: [
+        { ...PROJECT, connected: state.status !== 'none' },
+        { id: 'p2', name: 'blog', path: '/work/blog', connected: false }
+      ],
+      current: 'p1'
+    }),
+    'queue.list': (input) => {
+      calls.push({ name: 'queue.list', input })
+      const q = options.queue ?? { ok: true, queue: view() }
+      return typeof q === 'function' ? q() : q
+    },
+    'queue.setEnabled': (input) => {
+      calls.push({ name: 'queue.setEnabled', input })
+      return { enabled: input.enabled }
+    },
     'queue.project': (input) => {
       calls.push({ name: 'queue.project', input })
       return state
@@ -139,12 +189,16 @@ test('«Подключить проект» sends the values of the form as edit
     calls.filter((c) => c.name === 'queue.save').map((c) => c.input),
     [{ projectId: 'p1', before: null, values: expected }]
   )
+  // Connected: the panel shows the project's queue (screen A2) and the switch of the plugin's queue.
   assert.deepEqual(panel.summary(), [
     'Heading "Agent Queue"',
-    'Callout success "Проект подключён"',
-    'Callout success "Подключено: коммит abcdef1 в master."'
+    'Callout success "Подключено: коммит abcdef1 в master."',
+    'Tabs "Какие задачи показать": "Все" selected',
+    'Text warning "●"'
   ])
   assert.ok(panel.find({ type: 'Callout', text: /Созданы метки в GitHub: agent:blocked\./ }))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.list').map((c) => c.input), [{ projectId: 'p1' }])
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), true)
   assert.ok(panel.find(button('Настройки очереди')))
 })
 
@@ -216,11 +270,19 @@ test('the worker does not answer «Подключить» in time: the panel say
   assert.equal(panel.find(button('Подключить проект'))?.disabled, false)
 })
 
-test('a project of the kit: «Проект на ките»; «Настройки очереди» opens the same form with its values and saves it', async () => {
+test('a project of the kit: «Проект на ките» over its queue, no switch; «Настройки очереди» opens the same form with its values and saves it', async () => {
   const before = kit()
-  const { calls, requests } = worker(before, { saved: kit() })
+  const { calls, requests } = worker(before, { saved: kit(), queue: { ok: true, queue: view({ kit: true }) } })
   panel = await mount(panelModule, { host: mockHost({ requests }) })
-  assert.deepEqual(panel.summary(), ['Heading "Agent Queue"', 'Callout neutral "Проект на ките"'])
+  assert.deepEqual(panel.summary(), [
+    'Heading "Agent Queue"',
+    'Callout neutral "Проект на ките"',
+    'Tabs "Какие задачи показать": "Все" selected',
+    'Text warning "●"'
+  ])
+  assert.ok(panel.find({ type: 'Link', text: '#41 Тёмная тема в кабинете' }))
+  // The kit takes the tasks of its project: the plugin's switch is not for it.
+  assert.equal(panel.find({ type: 'Switch' }), null)
   await panel.press(button('Настройки очереди'))
   assert.equal(panel.valueOf({ type: 'Input', label: 'Полные тесты' }), 'tests/full.sh')
   assert.ok(panel.find({ type: 'Badge', text: '✓ из config.json' }))
@@ -271,6 +333,159 @@ test('the worker does not answer: the panel says so, with «Обновить»',
   assert.ok(panel.find(button('Обновить')))
 })
 
+// --- the queue (screen A2) -------------------------------------------------------------------------------------------
+
+const plugged = () => found({ status: 'plugin', sources: { baseBranch: 'config', testsFull: 'config' } })
+const textsOf = (p: TestPanel, type: string) => p.findAll({ type }).map((e) => (type === 'Tab' ? e.label : e.text))
+
+test('a connected project: its queue by the groups of screen A2, with the step and time of a task in progress', async () => {
+  const { requests } = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.deepEqual(panel.summary(), ['Heading "Agent Queue"', 'Tabs "Какие задачи показать": "Все" selected', 'Text warning "●"'])
+  assert.deepEqual(textsOf(panel, 'Tab'), ['Все', 'Ждут 1', 'В работе 2', 'Очередь 2'])
+  const shown = panel.findAll({ type: 'Text' }).map((e) => e.text)
+  for (const line of ['ЖДЁТ ТЕБЯ', 'В РАБОТЕ', 'ОЧЕРЕДЬ', 'ВЛИТО СЕГОДНЯ'])
+    assert.ok(shown.some((t) => t.toUpperCase() === line), `${line} in ${JSON.stringify(shown)}`)
+  assert.deepEqual(textsOf(panel, 'Link'), [
+    '#43 Фильтр по дате',
+    '#41 Тёмная тема в кабинете',
+    '#42 Экспорт заказов в CSV',
+    '#44 Письмо о доставке',
+    '#45 Скидка по промокоду',
+    '#38 Кнопка «Повторить заказ»',
+    '#39 Поиск по артикулу'
+  ])
+  assert.equal(panel.find({ type: 'Link', text: '#43 Фильтр по дате' })?.props.href, 'https://github.com/acme/my-shop/issues/43')
+  for (const line of [
+    'агент спрашивает · 5 мин',
+    'Claude · тесты на коммите · 14 мин',
+    'Claude · пишет код · 1 мин',
+    'следующая',
+    'ждёт #44',
+    'PR влит · 09:40',
+    'PR влит · 11:15'
+  ])
+    assert.ok(panel.find({ type: 'Text', text: line }), `${line} in ${JSON.stringify(shown)}`)
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ответить'])
+  // The bar of a task in progress: the share of the six steps passed before its own.
+  assert.deepEqual(
+    panel.findAll({ type: 'Progress' }).map((e) => [e.label, e.props.value]),
+    [
+      ['шаг 4 из 6', 50],
+      ['шаг 3 из 6', 33]
+    ]
+  )
+  assert.ok(panel.find({ type: 'Text', text: /^Обновлено в \d\d:\d\d$/ }))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+  assert.deepEqual(panel.refusals, [])
+})
+
+test('the filter: «Ждут», «В работе», «Очередь» show only their group', async () => {
+  const { requests } = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.select({ type: 'Tabs' }, 'waiting')
+  assert.deepEqual(textsOf(panel, 'Link'), ['#43 Фильтр по дате'])
+  await panel.select({ type: 'Tabs' }, 'working')
+  assert.deepEqual(textsOf(panel, 'Link'), ['#41 Тёмная тема в кабинете', '#42 Экспорт заказов в CSV'])
+  await panel.select({ type: 'Tabs' }, 'queued')
+  assert.deepEqual(textsOf(panel, 'Link'), ['#44 Письмо о доставке', '#45 Скидка по промокоду'])
+  await panel.select({ type: 'Tabs' }, 'all')
+  assert.equal(textsOf(panel, 'Link').length, 7)
+})
+
+test('the project picker on top: the projects with .agent-queue/config.json, the others marked «не подключён»', async () => {
+  const { requests } = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  const picker = panel.find({ type: 'Select', label: 'Проект' })
+  assert.deepEqual(picker?.props.options, [
+    { value: 'p1', label: 'my-shop' },
+    { value: 'p2', label: 'blog · не подключён' }
+  ])
+  assert.equal(panel.valueOf({ type: 'Select', label: 'Проект' }), 'p1')
+})
+
+test('the switch «очередь включена» goes to the worker for this project; the panel shows what it kept', async () => {
+  const { calls, requests } = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), true)
+  await panel.toggle({ type: 'Switch', label: 'очередь включена' })
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.setEnabled').map((c) => c.input), [{ projectId: 'p1', enabled: false }])
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), false)
+  await panel.toggle({ type: 'Switch', label: 'очередь включена' })
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.setEnabled').map((c) => c.input).slice(-1), [{ projectId: 'p1', enabled: true }])
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), true)
+})
+
+test('a queue switched off on this computer opens with the switch off; a switch the worker refuses goes back', async () => {
+  const { requests } = worker(plugged(), { queue: { ok: true, queue: view({ enabled: false }) } })
+  requests['queue.setEnabled'] = () => {
+    throw hostError('timeout', 'no answer')
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), false)
+  await panel.toggle({ type: 'Switch', label: 'очередь включена' })
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), false)
+})
+
+test('«новая»: a task that was not in the list the panel showed the time before', async () => {
+  const { requests } = worker(plugged())
+  // The previous opening showed every task but #42.
+  const host = mockHost({ requests, storage: { 'seen:p1': [43, 41, 44, 45, 38, 39] } })
+  panel = await mount(panelModule, { host })
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ответить', 'новая'])
+  // Its row stands out: the accent border of screen A2.
+  assert.deepEqual(
+    panel.findAll({ type: 'Box' }).filter((b) => b.props.border === 'accent').map((b) => b.text.split(' ').slice(0, 2).join(' ')),
+    ['● #42']
+  )
+  // What it shows now is kept for the next opening.
+  assert.deepEqual(panel.persisted.storage['seen:p1'], [43, 41, 42, 44, 45, 38, 39])
+})
+
+test('the first opening marks nothing «новая»; a task the worker brings while the panel is open is', async () => {
+  const { requests } = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ответить'])
+  const next = view()
+  next.queued = [...next.queued, { number: 46, title: 'Отчёт по складу', url: `${URL}46`, createdAt: 6, next: false, waits: [], deferredUntil: null }]
+  await panel.post('queue.list.changed', { projectId: 'p1', answer: { ok: true, queue: next } })
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ответить', 'новая'])
+  assert.deepEqual(textsOf(panel, 'Tab'), ['Все', 'Ждут 1', 'В работе 2', 'Очередь 3'])
+  // Another project's queue does not change this one.
+  await panel.post('queue.list.changed', { projectId: 'p2', answer: { ok: true, queue: view({ projectId: 'p2', queued: [] }) } })
+  assert.deepEqual(textsOf(panel, 'Tab'), ['Все', 'Ждут 1', 'В работе 2', 'Очередь 3'])
+})
+
+test('an empty queue: «Задач нет» with what to do', async () => {
+  const { requests } = worker(plugged(), { queue: { ok: true, queue: view({ waiting: [], working: [], queued: [], merged: [] }) } })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.ok(panel.find({ type: 'EmptyState', label: 'Задач нет' }))
+  assert.deepEqual(textsOf(panel, 'Tab'), ['Все', 'Ждут 0', 'В работе 0', 'Очередь 0'])
+})
+
+test('gh not logged in: the panel says why the queue is not read and what to do; «Обновить» asks again', async () => {
+  let answer: QueueAnswer = { ok: false, error: { code: 'gh-auth', detail: '' }, queue: null }
+  const { calls, requests } = worker(plugged(), { queue: () => answer })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.ok(panel.find({ type: 'Callout', label: 'Очередь не прочитана', text: /gh auth login/ }))
+  answer = { ok: true, queue: view() }
+  await panel.press(button('Обновить'))
+  assert.equal(calls.filter((c) => c.name === 'queue.list').length, 2)
+  assert.equal(textsOf(panel, 'Link').length, 7)
+})
+
+test('a read that failed after a good one: the last list stays, with when it was read and why it is old', async () => {
+  const { requests } = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.post('queue.list.changed', {
+    projectId: 'p1',
+    answer: { ok: false, error: { code: 'gh', detail: 'HTTP 502' }, queue: view() }
+  })
+  assert.equal(textsOf(panel, 'Link').length, 7)
+  assert.ok(panel.find({ type: 'Text', text: /HTTP 502/ }))
+})
+
 // --- the language ---------------------------------------------------------------------------------------------------
 
 test('the setting «English» gives the English panel and form', async () => {
@@ -280,6 +495,16 @@ test('the setting «English» gives the English panel and form', async () => {
   assert.ok(panel.find(button('Connect the project')))
   assert.ok(panel.find({ type: 'Text', text: 'Saved to .agent-queue/config.json and committed to master.' }))
   assert.ok(panel.find({ type: 'Badge', text: '✓ found in Makefile' }))
+})
+
+test('the setting «English»: the queue in English', async () => {
+  const { requests } = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' } }) })
+  assert.deepEqual(textsOf(panel, 'Tab'), ['All', 'Waiting 1', 'Working 2', 'Queued 2'])
+  for (const line of ['the agent asks · 5 min', 'Claude · tests on the commit · 14 min', 'next', 'waits for #44', 'PR merged · 09:40'])
+    assert.ok(panel.find({ type: 'Text', text: line }), line)
+  assert.deepEqual(textsOf(panel, 'Badge'), ['answer'])
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'queue on' }), true)
 })
 
 test('a change of the setting in Settings switches the open panel', async () => {

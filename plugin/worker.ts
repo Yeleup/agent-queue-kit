@@ -1,10 +1,15 @@
 // The worker of the Agent Queue plugin (orca-plugin.json `main`). Orca runs it as a trusted worker for as long as the
-// plugin is enabled, because the plugin has a status bar item. It keeps the item's tooltip in the language of the
-// setting `language` (plugin/i18n.ts), and answers the panel (plugin/protocol.ts): the projects of Orca, what the form
-// of a project shows, «Подключить» / «Сохранить» (plugin/project.ts) and «Проверить запуском» (plugin/check.ts), whose
-// running state lives in the plugin's storage, so a restarted worker follows the run on. The item's text and icon come
-// from the manifest; pressing it runs the declarative command `queue.sidebar`, which shows or hides Orca's right
-// sidebar, where the panel `queue` lives.
+// plugin is enabled, because the plugin has a status bar item. It answers the panel (plugin/protocol.ts): the projects
+// of Orca, what the form of a project shows, «Подключить» / «Сохранить» (plugin/project.ts) and «Проверить запуском»
+// (plugin/check.ts), whose running state lives in the plugin's storage, so a restarted worker follows the run on; the
+// queue of a connected project (plugin/queue.ts) and its switch «Очередь включена».
+//
+// It reads the queues of all connected projects — the git projects of Orca on this computer with
+// .agent-queue/config.json — from GitHub once a minute and a few seconds after each agent event of Orca
+// (`agent.status.changed`), posts each to the open panels, and shows on the status bar item how many tasks of them are in
+// progress and how many wait for the owner, in the language of the setting `language` (plugin/i18n.ts). Pressing the
+// item runs the declarative command `queue.sidebar`, which shows or hides Orca's right sidebar, where the panel `queue`
+// lives.
 //
 // It also serves the MCP server «agent-queue» that Orca offers to the agents it launches (`contributes.mcpServers`: the
 // address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
@@ -15,10 +20,11 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { follow, startCheck, type CheckHost } from './check.ts'
 import { CONNECT_WAIT_MS, FallbackWatch } from './fallback.ts'
-import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, languageOf, texts, type Language } from './i18n.ts'
+import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
 import { PROTOCOL_VERSIONS, startMcpServer, type McpServer } from './mcp.ts'
 import { describe, save } from './project.ts'
-import type { CheckState, ProjectRef } from './protocol.ts'
+import type { CheckState, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView } from './protocol.ts'
+import { connection, ghLogin, queueEnabled, readQueue, setQueueEnabled } from './queue.ts'
 import { Reviews } from './review.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
 import { nodeSys, type Sys } from './sys.ts'
@@ -38,8 +44,11 @@ export const options = { port: MCP_PORT, connectWaitMs: CONNECT_WAIT_MS }
 /** The running parts of the MCP server, for deactivate and the tests. */
 export const running: { server: McpServer | null; watch: FallbackWatch | null } = { server: null, watch: null }
 
-/** What the worker runs on: this computer; the tests put their own Sys here before they mount the worker. */
-export const deps: { sys: Sys | null } = { sys: null }
+/** What the worker runs on: this computer and its clock; the tests put their own here before they mount the worker. */
+export const deps: { sys: Sys | null; now: () => number } = { sys: null, now: () => Date.now() }
+
+/** How often the queues are read again, and how long after an agent event (the events of one change come in bursts). */
+export const REFRESH = { everyMs: 60_000, afterEventMs: 3_000 }
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -53,14 +62,34 @@ async function settingLanguage(orca: OrcaWorkerApi): Promise<Language> {
   }
 }
 
-/** Puts the tooltip of the status bar item in the language of the setting. Never rejects. */
-export async function showStatus(orca: OrcaWorkerApi): Promise<void> {
-  const language = await settingLanguage(orca)
+/** The status bar item for the totals of the connected projects (null: not read yet) in a language. */
+export function statusItem(language: Language, totals: QueueTotals | null) {
+  const t = texts(language)
+  if (totals === null || (totals.projects === 0 && totals.failed.length === 0))
+    return { id: STATUS_ITEM, text: 'Agent Queue', tone: 'neutral' as const, tooltip: texts(language).statusTooltip }
+  const failed = totals.failed.length > 0 ? ` ${fill(t.statusFailed, { projects: totals.failed.join(', ') })}` : ''
+  if (totals.projects === 0) return { id: STATUS_ITEM, text: 'Agent Queue', tone: 'warning' as const, tooltip: `${t.statusTooltip}.${failed}` }
+  return {
+    id: STATUS_ITEM,
+    text: statusCounts(language, totals.working, totals.waiting),
+    tone: totals.waiting > 0 ? ('warning' as const) : ('neutral' as const),
+    tooltip: `${fill(t.statusProjects, { projects: totals.projects })} ${t.statusTooltip}.${failed}`
+  }
+}
+
+/** Puts the status bar item in the language of the setting, with the totals when they are read — only when it changed
+ *  since `shown` (what the last update sent). Never rejects; resolves with what it sent, or `shown`. */
+export async function showStatus(orca: OrcaWorkerApi, totals: QueueTotals | null, shown = ''): Promise<string> {
+  const item = statusItem(await settingLanguage(orca), totals)
+  const key = JSON.stringify(item)
+  if (key === shown) return shown
   try {
-    await orca.host.call('statusBar.update', { id: STATUS_ITEM, tooltip: texts(language).statusTooltip })
+    await orca.host.call('statusBar.update', item)
+    return key
   } catch (error) {
     // A host without a status bar (an Orca server without the desktop app) refuses it; the worker goes on.
     orca.log(`statusBar.update failed: ${reason(error)}`)
+    return shown
   }
 }
 
@@ -174,9 +203,21 @@ async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const sys = deps.sys ?? nodeSys()
   const following = new Set<string>()
+  /** The last answer of each connected project, and its last queue read. */
+  const answers = new Map<string, QueueAnswer>()
+  const lastGood = new Map<string, QueueView>()
+  let totals: QueueTotals | null = null
+  let shown = ''
+  const show = async () => {
+    shown = await showStatus(orca, totals, shown)
+  }
   let active = true
-  stopFollowing = () => {
+  let timer: ReturnType<typeof setInterval> | null = null
+  let soon: ReturnType<typeof setTimeout> | null = null
+  stop = () => {
     active = false
+    if (timer !== null) clearInterval(timer)
+    if (soon !== null) clearTimeout(soon)
   }
 
   const host: CheckHost = {
@@ -209,19 +250,134 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       .finally(() => following.delete(state.projectId))
   }
 
+  // --- the queues ---------------------------------------------------------------------------------------------------
+
+  /** The queue of one project now; `login` is read when not given (one read per round of all projects). */
+  const readOne = async (project: ProjectRef, login?: { login: string } | { error: QueueError }): Promise<QueueAnswer> => {
+    const connected = await connection(sys, project)
+    if (connected.status === 'none') return { ok: false, error: { code: 'not-connected' }, queue: null }
+    if (connected.status === 'invalid') return { ok: false, error: { code: 'invalid', problems: connected.problems }, queue: null }
+    const who = login ?? (await ghLogin(sys, project.path))
+    const enabled = await queueEnabled(orca.storage, project.id)
+    const last = lastGood.get(project.id)
+    if ('error' in who) return { ok: false, error: who.error, queue: last ? { ...last, enabled } : null }
+    const now = deps.now()
+    const read = await readQueue(sys, { main: project.path, repo: connected.repo, login: who.login, now })
+    if (!read.ok) return { ok: false, error: read.error, queue: last ? { ...last, enabled } : null }
+    const queue: QueueView = {
+      projectId: project.id,
+      repo: connected.repo,
+      kit: connected.status === 'kit',
+      agent: connected.agent,
+      enabled,
+      readAt: now,
+      ...read.groups
+    }
+    lastGood.set(project.id, queue)
+    return { ok: true, queue }
+  }
+
+  /** Keeps an answer, tells the open panels, and recounts the status bar item from every connected project's queue. */
+  const keep = (project: ProjectRef, answer: QueueAnswer) => {
+    if (answer.ok || answer.error.code !== 'not-connected') answers.set(project.id, answer)
+    else answers.delete(project.id)
+    orca.panels.post('queue.list.changed', { projectId: project.id, answer })
+  }
+
+  const recount = async (names: Map<string, string>) => {
+    const next: QueueTotals = { projects: 0, working: 0, waiting: 0, failed: [] }
+    for (const [id, answer] of answers) {
+      if (answer.ok) {
+        next.projects += 1
+        next.working += answer.queue.working.length
+        next.waiting += answer.queue.waiting.length
+      } else next.failed.push(names.get(id) ?? id)
+    }
+    next.failed.sort((a, b) => a.localeCompare(b))
+    totals = next
+    await show()
+  }
+
+  let running: Promise<void> | null = null
+  let again = false
+  /** Reads the queues of all connected projects; one round at a time, a round asked for meanwhile runs after it. */
+  const refreshAll = async (): Promise<void> => {
+    if (running) {
+      again = true
+      return running
+    }
+    running = (async () => {
+      do {
+        again = false
+        try {
+          const list = await projects(orca)
+          const names = new Map(list.map((p) => [p.id, p.name]))
+          const connected: ProjectRef[] = []
+          for (const p of list) if ((await connection(sys, p)).status !== 'none') connected.push(p)
+          const ids = new Set(connected.map((p) => p.id))
+          for (const id of [...answers.keys()]) if (!ids.has(id)) answers.delete(id)
+          const login = connected.length > 0 ? await ghLogin(sys, connected[0].path) : undefined
+          for (const project of connected) {
+            if (!active) return
+            keep(project, await readOne(project, login))
+          }
+          if (active) await recount(names)
+        } catch (error) {
+          orca.log(`the queues were not read: ${reason(error)}`)
+        }
+      } while (again && active)
+    })().finally(() => {
+      running = null
+    })
+    return running
+  }
+
+  /** A round a few seconds from now; the events of one change of an agent come in bursts. */
+  const refreshSoon = () => {
+    if (!active || soon !== null) return
+    soon = background(
+      setTimeout(() => {
+        soon = null
+        void refreshAll()
+      }, REFRESH.afterEventMs)
+    )
+  }
+
+  orca.events.on('agent.status.changed', () => refreshSoon())
+
   orca.settings.onDidChange(({ key }) => {
-    if (key === LANGUAGE_SETTING) void showStatus(orca)
+    if (key === LANGUAGE_SETTING) void show()
   })
 
   orca.panels.handle('queue.projects', async () => {
     const list = await projects(orca)
+    const choices: ProjectChoice[] = []
+    for (const p of list) choices.push({ ...p, connected: (await connection(sys, p)).status !== 'none' })
+    // Those with .agent-queue/config.json first; the other git projects after them, for the form that connects them.
+    choices.sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name))
     const focused = await focusedProject(orca)
-    return { projects: list, current: list.some((p) => p.id === focused) ? focused : (list[0]?.id ?? null) }
+    return { projects: choices, current: choices.some((p) => p.id === focused) ? focused : (choices[0]?.id ?? null) }
   })
 
   orca.panels.handle('queue.project', async ({ projectId }) => describe(sys, await projectById(orca, projectId)))
 
   orca.panels.handle('queue.save', async ({ projectId, before, values }) => save(sys, await projectById(orca, projectId), before, values))
+
+  orca.panels.handle('queue.list', async ({ projectId }) => {
+    const project = await projectById(orca, projectId)
+    const answer = await readOne(project)
+    keep(project, answer)
+    await recount(new Map((await projects(orca)).map((p) => [p.id, p.name])))
+    return answer
+  })
+
+  orca.panels.handle('queue.setEnabled', async ({ projectId, enabled }) => {
+    await projectById(orca, projectId)
+    await setQueueEnabled(orca.storage, projectId, enabled)
+    const queue = lastGood.get(projectId)
+    if (queue) lastGood.set(projectId, { ...queue, enabled })
+    return { enabled: await queueEnabled(orca.storage, projectId) }
+  })
 
   orca.panels.handle('queue.checkState', async ({ projectId }) => {
     const state = (await orca.storage.get(checkKey(projectId))) as CheckState | null
@@ -258,7 +414,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return state
   })
 
-  await showStatus(orca)
+  await show()
 
   // Runs a restarted worker had been following.
   try {
@@ -272,13 +428,24 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   await serveMcp(orca)
+
+  // The queues now, then once a minute.
+  void refreshAll()
+  timer = background(setInterval(() => void refreshAll(), REFRESH.everyMs))
 }
 
-/** Stops the runs the worker follows (set by activate). */
-let stopFollowing = (): void => undefined
+/** A timer that never keeps Node alive by itself (the worker's process lives as long as Orca keeps the plugin on; a
+ *  test that fails before it deactivates the worker still ends). */
+function background<T>(timer: T): T {
+  ;(timer as { unref?: () => void }).unref?.()
+  return timer
+}
+
+/** Stops the runs the worker follows and its reading of the queues (set by activate). */
+let stop = (): void => undefined
 
 export async function deactivate(): Promise<void> {
-  stopFollowing()
+  stop()
   running.watch?.dispose()
   running.watch = null
   const server = running.server

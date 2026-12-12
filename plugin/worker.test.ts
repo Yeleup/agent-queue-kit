@@ -1,7 +1,9 @@
-// `orca plugin test` (tests/plugin.sh runs it): the worker keeps the tooltip of the status bar item in the language of
-// the setting `language`, and answers the panel: the projects of Orca, the form of a project and its save (on a real git
-// repository with a fake gh, plugin/fixtures/repo.ts), «Проверить запуском» in a terminal of the main checkout.
-import { afterEach, assert, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
+// `orca plugin test` (tests/plugin.sh runs it): the worker keeps the status bar item in the language of the setting
+// `language`, with the counts of the connected projects' queues, and answers the panel: the projects of Orca, the form of
+// a project and its save (on a real git repository with a fake gh, plugin/fixtures/repo.ts), «Проверить запуском» in a
+// terminal of the main checkout, the queue of a project (a stand-in GitHub, plugin/fixtures/github.ts) and its switch;
+// it reads the queues again after Orca's agent events and once a minute.
+import { afterEach, assert, beforeEach, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
 import { settings } from 'orca'
 import * as worker from './worker.ts'
 import * as panelModule from './panel.tsx'
@@ -9,12 +11,18 @@ import { texts } from './i18n.ts'
 import { CHECK_LIMITS, checkLine } from './check.ts'
 import { DATA_RULE_TEMPLATE } from './config.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
-import type { CheckState } from './protocol.ts'
-import type { Sys } from './sys.ts'
+import { configOf, fakeGitHub, issue, quiet } from './fixtures/github.ts'
+import type { CheckState, QueueAnswer } from './protocol.ts'
 
+
+const DEFAULT_REFRESH = { ...worker.REFRESH }
 let open: Bench | undefined
+beforeEach(() => {
+  worker.deps.sys = quiet
+})
 afterEach(async () => {
   worker.deps.sys = null
+  Object.assign(worker.REFRESH, DEFAULT_REFRESH)
   await open?.done()
   open = undefined
 })
@@ -22,16 +30,18 @@ afterEach(async () => {
 // The MCP server of the worker listens on a free port of its own here, never on the one of orca-plugin.json.
 worker.options.port = 0
 
+const plain = (language: 'ru' | 'en') => ({ id: 'queue', text: 'Agent Queue', tone: 'neutral', tooltip: texts(language).statusTooltip })
+
 test('at start, the status bar item gets the tooltip of the default language (Russian)', async () => {
   const running = await mountWorker(worker)
-  assert.deepEqual(running.host.callsOf('statusBar.update'), [{ id: 'queue', tooltip: texts('ru').statusTooltip }])
+  assert.deepEqual(running.host.callsOf('statusBar.update'), [plain('ru')])
   assert.deepEqual(running.refusals, [])
   await running.deactivate()
 })
 
 test('with the setting «English», the tooltip is English', async () => {
   const running = await mountWorker(worker, { host: mockHost({ settings: { language: 'en' } }) })
-  assert.deepEqual(running.host.callsOf('statusBar.update'), [{ id: 'queue', tooltip: texts('en').statusTooltip }])
+  assert.deepEqual(running.host.callsOf('statusBar.update'), [plain('en')])
   assert.deepEqual(running.refusals, [])
   await running.deactivate()
 })
@@ -44,10 +54,7 @@ test('a change of the setting switches the tooltip of the running worker', async
   const panel = await mount(panelModule, { host })
   await settings.set('language', 'en')
   await panel.settled()
-  assert.deepEqual(running.host.callsOf('statusBar.update'), [
-    { id: 'queue', tooltip: texts('ru').statusTooltip },
-    { id: 'queue', tooltip: texts('en').statusTooltip }
-  ])
+  assert.deepEqual(running.host.callsOf('statusBar.update'), [plain('ru'), plain('en')])
   assert.deepEqual(running.refusals, [])
   panel.unmount()
   await running.deactivate()
@@ -75,21 +82,12 @@ test('settings Orca does not answer: the tooltip of the default language, the wo
     }
   })
   const running = await mountWorker(worker, { host })
-  assert.deepEqual(running.host.callsOf('statusBar.update'), [{ id: 'queue', tooltip: texts('ru').statusTooltip }])
+  assert.deepEqual(running.host.callsOf('statusBar.update'), [plain('ru')])
   assert.ok(running.logs.some((line) => line.includes('the setting language was not read')))
   await running.deactivate()
 })
 
 // --- the requests of the panel --------------------------------------------------------------------------------------
-
-/** A computer the check tests never touch: they go through the terminal only. */
-const quiet: Sys = {
-  platform: 'linux',
-  run: async () => ({ code: 1, stdout: '', stderr: 'not here' }),
-  readText: async () => null,
-  writeText: async () => undefined,
-  which: async () => null
-}
 
 function orcaOf(main: string, terminal: Record<string, unknown> = {}): MockHost {
   return mockHost({
@@ -127,13 +125,14 @@ async function until<T>(get: () => T | undefined, ms = 3000): Promise<T> {
   }
 }
 
-test('the projects: the git projects of Orca on this computer, by name; the focused workspace\'s project first', async () => {
-  worker.deps.sys = quiet
+test('the projects: the git projects of Orca on this computer — those with .agent-queue/config.json first, by name; the focused workspace\'s project is current', async () => {
+  const gh = fakeGitHub({ files: { '/work/zeta/.agent-queue/config.json': configOf('kit') } })
+  worker.deps.sys = gh.sys
   const running = await mountWorker(worker, { host: orcaOf('/work/my-shop') })
   assert.deepEqual(await running.request('queue.projects', {}), {
     projects: [
-      { id: 'p1', name: 'my-shop', path: '/work/my-shop' },
-      { id: 'p2', name: 'zeta', path: '/work/zeta' }
+      { id: 'p2', name: 'zeta', path: '/work/zeta', connected: true },
+      { id: 'p1', name: 'my-shop', path: '/work/my-shop', connected: false }
     ],
     current: 'p1'
   })
@@ -144,6 +143,7 @@ test('the projects: the git projects of Orca on this computer, by name; the focu
 test('the form of a project and «Подключить» go through the worker to the project\'s main checkout', async () => {
   open = await bench({ files: { Makefile: 'test:\n\ttrue\n' } })
   worker.deps.sys = open.sys
+  worker.REFRESH.everyMs = 3_600_000
   const running = await mountWorker(worker, { host: orcaOf(open.main) })
   const state = await running.request('queue.project', { projectId: 'p1' })
   assert.equal(state.status, 'none')
@@ -229,5 +229,164 @@ test('«Проверить запуском» without a terminal: the outcome is
   running = await mountWorker(worker, { host })
   state = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
   assert.deepEqual([state.state, state.detail], ['unknown', 'no workspace of the main checkout'])
+  await running.deactivate()
+})
+
+// --- the queues -------------------------------------------------------------------------------------------------------
+
+/** Orca with two connected projects — my-shop of the plugin, crm of the kit — and blog without a config. */
+function queueBench(language: 'ru' | 'en' = 'ru') {
+  const gh = fakeGitHub({
+    files: {
+      '/work/my-shop/.agent-queue/config.json': configOf('plugin'),
+      '/work/crm/.agent-queue/config.json': configOf('kit', { project: 'crm', repo: 'acme/crm' })
+    }
+  })
+  const claim = (at: string) => ({ body: '🤖 Взял в работу (orca:t1).', at })
+  gh.byRepo['acme/my-shop'] = [
+    issue(43, 'Фильтр по дате', ['agent', 'agent:in-progress', 'agent:blocked']),
+    issue(41, 'Тёмная тема в кабинете', ['agent', 'agent:in-progress'], { comments: [claim('2026-12-10T11:46:00Z')] }),
+    issue(42, 'Экспорт заказов в CSV', ['agent', 'agent:in-progress'], { comments: [claim('2026-12-10T11:59:00Z')] }),
+    issue(44, 'Письмо о доставке', ['agent']),
+    issue(45, 'Скидка по промокоду', ['agent'], { body: 'Зависит от #44' })
+  ]
+  gh.byRepo['acme/crm'] = [
+    issue(7, 'Импорт контактов', ['agent', 'agent:blocked']),
+    issue(8, 'Карточка сделки', ['agent', 'agent:in-progress'])
+  ]
+  worker.deps.sys = gh.sys
+  const host = mockHost({
+    settings: { language },
+    results: {
+      'project.list': {
+        projects: [
+          { id: 'p1', name: 'my-shop', kind: 'git', hostId: 'local', path: '/work/my-shop' },
+          { id: 'p3', name: 'crm', kind: 'git', hostId: 'local', path: '/work/crm' },
+          { id: 'p4', name: 'blog', kind: 'git', hostId: 'local', path: '/work/blog' }
+        ],
+        truncated: false
+      },
+      'workspace.list': { workspaces: [], truncated: false },
+      'workspace.readContext': null
+    }
+  })
+  return { gh, host }
+}
+
+const issueLists = (calls: string[][]) => calls.filter((c) => c[0] === 'issue' && c[1] === 'list').length
+const lastStatus = (host: MockHost) => host.callsOf('statusBar.update').slice(-1)[0] as { text: string; tone: string; tooltip: string }
+
+test('the queue of a connected project: read from GitHub by the worker, in the groups of screen A2', async () => {
+  const { gh, host } = queueBench()
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mountWorker(worker, { host })
+  const answer = await running.request('queue.list', { projectId: 'p1' })
+  assert.ok(answer.ok, JSON.stringify(answer))
+  const q = answer.queue
+  assert.deepEqual([q.projectId, q.repo, q.kit, q.agent, q.enabled], ['p1', 'acme/my-shop', false, 'Claude', true])
+  assert.deepEqual(q.waiting.map((t) => t.number), [43])
+  assert.deepEqual(q.working.map((t) => [t.number, t.step, t.since]), [
+    [41, 'taken', Date.parse('2026-12-10T11:46:00Z')],
+    [42, 'taken', Date.parse('2026-12-10T11:59:00Z')]
+  ])
+  assert.deepEqual(q.queued.map((t) => [t.number, t.next, t.waits]), [
+    [44, true, []],
+    [45, false, ['#44']]
+  ])
+  assert.ok(gh.calls.some((c) => c.join(' ').includes('--repo acme/my-shop --state open --author owner')))
+  // A project of the kit is read the same way; a project without a config is not connected.
+  const kit = await running.request('queue.list', { projectId: 'p3' })
+  assert.ok(kit.ok && kit.queue.kit && kit.queue.waiting.length === 1)
+  assert.deepEqual(await running.request('queue.list', { projectId: 'p4' }), { ok: false, error: { code: 'not-connected' }, queue: null })
+  await running.deactivate()
+})
+
+test('the status bar item: over all connected projects, how many tasks are in progress and how many wait for you', async () => {
+  const { host } = queueBench()
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mountWorker(worker, { host })
+  const item = await until(() => {
+    const last = lastStatus(host)
+    return last?.text !== 'Agent Queue' ? last : undefined
+  })
+  // my-shop: 2 in progress, 1 waits; crm: 1 and 1.
+  assert.deepEqual([item.text, item.tone], ['3 в работе · 2 ждут тебя', 'warning'])
+  assert.ok(item.tooltip.includes('Подключённых проектов: 2.'), item.tooltip)
+  // Each project's queue went to the open panels.
+  assert.deepEqual(running.posts.filter((p) => p.event === 'queue.list.changed').map((p) => (p.payload as { projectId: string }).projectId).sort(), ['p1', 'p3'])
+  await running.deactivate()
+})
+
+test('the status bar item in English, and without waiting tasks in its usual colour', async () => {
+  const { gh, host } = queueBench('en')
+  gh.byRepo['acme/crm'] = []
+  gh.byRepo['acme/my-shop'] = [issue(41, 'Тёмная тема', ['agent', 'agent:in-progress'])]
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mountWorker(worker, { host })
+  const item = await until(() => (lastStatus(host)?.text !== 'Agent Queue' ? lastStatus(host) : undefined))
+  assert.deepEqual([item.text, item.tone], ['1 working · 0 waiting for you', 'neutral'])
+  assert.ok(item.tooltip.startsWith('Connected projects: 2.'), item.tooltip)
+  await running.deactivate()
+})
+
+test('an agent event of Orca reads the queues again a few seconds later', async () => {
+  const { gh, host } = queueBench()
+  worker.REFRESH.everyMs = 3_600_000
+  worker.REFRESH.afterEventMs = 10
+  const running = await mountWorker(worker, { host })
+  await until(() => (issueLists(gh.calls) >= 2 ? true : undefined))
+  await until(() => (host.callsOf('statusBar.update').length >= 2 ? true : undefined))
+  const before = issueLists(gh.calls)
+  gh.byRepo['acme/my-shop'] = [issue(41, 'Тёмная тема в кабинете', ['agent', 'agent:in-progress', 'agent:blocked'])]
+  await running.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'pane-1', state: 'blocked', receivedAt: Date.now() })
+  await until(() => (issueLists(gh.calls) >= before + 2 ? true : undefined))
+  const item = await until(() => (lastStatus(host).text === '1 в работе · 2 ждут тебя' ? lastStatus(host) : undefined))
+  assert.equal(item.tone, 'warning')
+  const posted = running.posts.filter((p) => p.event === 'queue.list.changed').slice(-2).map((p) => p.payload as { projectId: string; answer: QueueAnswer })
+  const mine = posted.find((p) => p.projectId === 'p1')
+  assert.ok(mine?.answer.ok && mine.answer.queue.waiting.map((t) => t.number).join() === '41')
+  await running.deactivate()
+})
+
+test('without events, the queues are read again once a minute', async () => {
+  const { gh, host } = queueBench()
+  worker.REFRESH.everyMs = 40
+  const running = await mountWorker(worker, { host })
+  // The first round at start, then a round each period: two projects a round.
+  await until(() => (issueLists(gh.calls) >= 6 ? true : undefined))
+  await running.deactivate()
+  const after = issueLists(gh.calls)
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.ok(issueLists(gh.calls) <= after + 2, 'a stopped worker reads no more')
+  assert.equal(DEFAULT_REFRESH.everyMs, 60_000)
+})
+
+test('the switch «Очередь включена»: kept per project in the plugin\'s storage on this computer; the queue answers it', async () => {
+  const { host } = queueBench()
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mountWorker(worker, { host })
+  assert.deepEqual(await running.request('queue.setEnabled', { projectId: 'p1', enabled: false }), { enabled: false })
+  assert.equal(host.data().storage['enabled:p1'], false)
+  assert.equal(host.data().storage['enabled:p3'], undefined)
+  const off = await running.request('queue.list', { projectId: 'p1' })
+  assert.equal(off.queue?.enabled, false)
+  assert.equal((await running.request('queue.list', { projectId: 'p3' })).queue?.enabled, true)
+  assert.deepEqual(await running.request('queue.setEnabled', { projectId: 'p1', enabled: true }), { enabled: true })
+  assert.equal((await running.request('queue.list', { projectId: 'p1' })).queue?.enabled, true)
+  await running.deactivate()
+})
+
+test('gh not logged in: the queue says so, the last list stays; the status bar names the project not read', async () => {
+  const { gh, host } = queueBench()
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mountWorker(worker, { host })
+  const first = await running.request('queue.list', { projectId: 'p1' })
+  assert.ok(first.ok)
+  gh.loggedIn = false
+  const answer = await running.request('queue.list', { projectId: 'p1' })
+  assert.ok(!answer.ok && answer.error.code === 'gh-auth', JSON.stringify(answer))
+  assert.deepEqual(answer.queue?.working.map((t) => t.number), [41, 42])
+  const item = lastStatus(host)
+  assert.ok(item.tooltip.includes('Очередь не прочитана: my-shop.'), item.tooltip)
   await running.deactivate()
 })

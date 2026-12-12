@@ -1,11 +1,15 @@
 // The panel `queue` of the Agent Queue plugin: a components panel in Orca's right sidebar (orca-plugin.json), in the
 // language of the setting `language` (plugin/i18n.ts), following its changes while it is open.
 //
-// On top the project picker: the git projects of Orca on this computer, the focused workspace's first. A project without
-// .agent-queue/config.json gets the form «Проект ещё не подключён» (screen A1 of the picture) with what the worker found
-// filled in; «Подключить проект» writes the config, commits and pushes it and creates the labels (plugin/project.ts).
-// A connected project — by the plugin, or of the bash kit — shows that it is connected, and «Настройки очереди» opens
-// the same form with its values, saved the same way. Its queue (screen A2) comes with the next task of the set.
+// On top the project picker: the git projects of Orca on this computer with .agent-queue/config.json, then the others
+// (marked «не подключён»); the focused workspace's project is picked first. A project without a config gets the form
+// «Проект ещё не подключён» (screen A1 of the picture) with what the worker found filled in; «Подключить проект» writes
+// the config, commits and pushes it and creates the labels (plugin/project.ts). A connected project — by the plugin, or
+// of the bash kit — shows its queue (screen A2): the groups «Ждёт тебя», «В работе», «Очередь», «Влито сегодня» with
+// the filter «Все / Ждут / В работе / Очередь», the step and time of a task in progress, «следующая» and «ждёт #N» in
+// the queue, «новая» on a task that came into the list since the panel was opened the time before; the switch
+// «Очередь включена» of this computer for a project of the plugin. The worker reads the queue (plugin/queue.ts) and posts
+// it again after Orca's agent events and once a minute. «Настройки очереди» opens the form with the project's values.
 //
 // Under the heading, warnings about the MCP server of the plugin: that it did not start on this computer, and every
 // project where the rule of the queue went as a file instead (plugin/fallback.ts keeps them in the plugin's storage,
@@ -22,12 +26,16 @@ import {
   IconButton,
   Input,
   Link,
+  Progress,
   RadioGroup,
   Row,
   Select,
   Skeleton,
   Spinner,
   Stack,
+  Switch,
+  Tab,
+  Tabs,
   Text,
   Textarea,
   EmptyState,
@@ -36,18 +44,31 @@ import {
   read,
   set,
   settings,
+  storage,
   type PanelContext
 } from 'orca'
 import type { FormValues } from './config.ts'
-import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
-import './protocol.ts'
-import type { CheckState, ProjectRef, ProjectState, SaveAnswer, SaveError, Source } from './protocol.ts'
+import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, clockText, durationText, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
+import { STEPS } from './protocol.ts'
+import type {
+  CheckState,
+  ProjectChoice,
+  ProjectState,
+  QueueAnswer,
+  QueueError,
+  QueueTask,
+  QueueView,
+  SaveAnswer,
+  SaveError,
+  Source,
+  Step
+} from './protocol.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
 
 /** The language of the setting; null until it is read. */
 const language = atom<Language | null>(null)
 /** The projects of Orca; null until read. */
-const projects = atom<ProjectRef[] | null>(null)
+const projects = atom<ProjectChoice[] | null>(null)
 /** The project picked, remembered between runs of the panel. */
 const picked = atom<string | null>('picked-project', null, { persist: 'plugin' })
 /** What the form shows for the picked project; null while it is read. */
@@ -64,6 +85,21 @@ const outcome = atom<{ answer: SaveAnswer; base: string; fresh: boolean } | null
 const check = atom<CheckState | null>(null)
 /** The state of the MCP server that the worker keeps in storage; null before the worker wrote one. */
 const mcp = atom<McpStatus | null>(STATUS_KEY, null, { persist: 'storage' })
+/** The queue of the picked project (screen A2): the worker's last answer, null until it comes. */
+const queue = atom<QueueAnswer | null>(null)
+const queueLoading = atom(false)
+/** Which groups the queue shows. */
+type Filter = 'all' | 'waiting' | 'working' | 'queued'
+const filter = atom<Filter>('all')
+/** Per project, the tasks the panel showed the time before it was opened this time (null: never shown, until its first
+ *  list): the others are «новая». Read once per project in a run of the panel; each list shown is kept for the next. */
+const baseline = atom<Record<string, number[] | null>>({})
+/** The time now, for «14 мин»: set when a queue comes — the worker posts it at least once a minute. */
+const clock = atom(Date.now())
+
+const seenKey = (projectId: string) => `seen:${projectId}`
+const connected = (state: ProjectState | null) => state !== null && (state.status === 'kit' || state.status === 'plugin')
+const shownNumbers = (q: QueueView) => [...q.waiting, ...q.working, ...q.queued, ...q.merged].map((task) => task.number)
 
 const errorText = (error: unknown): string => {
   const e = error as { code?: string; message?: string }
@@ -79,6 +115,44 @@ async function readLanguage(): Promise<void> {
   }
 }
 
+/** Reads, once per project in this run of the panel, the tasks it showed the time before. */
+async function rememberBaseline(id: string): Promise<void> {
+  if (id in read(baseline)) return
+  let seen: number[] | null = null
+  try {
+    const stored = await storage.get(seenKey(id))
+    if (Array.isArray(stored)) seen = stored.filter((n): n is number => typeof n === 'number')
+  } catch {
+    seen = null
+  }
+  if (!(id in read(baseline))) set(baseline, { ...read(baseline), [id]: seen })
+}
+
+/** Shows a queue answer of the picked project and keeps its tasks for the next run's «новая». A project never shown
+ *  before has nothing new at its first list; a task that comes after it, while the panel is open, is new. */
+function showQueue(id: string, answer: QueueAnswer): void {
+  if (read(picked) !== id || !(id in read(baseline))) return
+  set(clock, Date.now())
+  set(queue, answer)
+  if (!answer.queue) return
+  const shown = shownNumbers(answer.queue)
+  if (read(baseline)[id] === null) set(baseline, { ...read(baseline), [id]: shown })
+  void storage.set(seenKey(id), shown).catch(() => undefined)
+}
+
+async function loadQueue(id: string): Promise<void> {
+  await rememberBaseline(id)
+  set(queueLoading, true)
+  try {
+    showQueue(id, await plugin.request('queue.list', { projectId: id }, { timeoutMs: 120_000 }))
+  } catch (error) {
+    const last = read(queue)
+    showQueue(id, { ok: false, error: { code: 'gh', detail: errorText(error) }, queue: last?.queue ?? null })
+  } finally {
+    set(queueLoading, false)
+  }
+}
+
 async function loadProject(id: string): Promise<void> {
   set(project, null)
   set(values, null)
@@ -87,6 +161,8 @@ async function loadProject(id: string): Promise<void> {
   set(outcome, null)
   set(check, null)
   set(failure, null)
+  set(queue, null)
+  set(filter, 'all')
   try {
     const state = await plugin.request('queue.project', { projectId: id }, { timeoutMs: 60_000 })
     set(project, state)
@@ -94,6 +170,7 @@ async function loadProject(id: string): Promise<void> {
     set(before, state.status === 'none' ? null : state.values)
     const last = await plugin.request('queue.checkState', { projectId: id })
     set(check, last)
+    if (connected(state)) await loadQueue(id)
   } catch (error) {
     set(failure, errorText(error))
   }
@@ -120,6 +197,9 @@ export function setup(ctx: PanelContext): void {
     }),
     plugin.on('queue.check.changed', (state) => {
       if (state.projectId === read(picked)) set(check, state)
+    }),
+    plugin.on('queue.list.changed', ({ projectId, answer }) => {
+      if (connected(read(project)) && read(project)?.project.id === projectId) showQueue(projectId, answer)
     })
   )
   void readLanguage()
@@ -159,8 +239,11 @@ async function submit(): Promise<void> {
       set(values, fresh.values)
       set(before, fresh.values)
       set(editing, false)
+      const list = read(projects)
+      if (list) set(projects, list.map((p) => (p.id === id ? { ...p, connected: connected(fresh) } : p)))
     }
     set(outcome, { answer, base, fresh: shown === null })
+    if (answer.ok && connected(read(project)) && read(queue) === null) await loadQueue(id)
   } catch (error) {
     set(outcome, { answer: { ok: false, error: { code: 'request', detail: errorText(error) } }, base, fresh: shown === null })
   } finally {
@@ -426,15 +509,180 @@ function cancel(): void {
   set(editing, false)
 }
 
+/** The switch «Очередь включена»: kept by the worker for this computer; the panel shows the change at once. */
+async function switchQueue(on: boolean): Promise<void> {
+  const id = read(picked)
+  const answer = read(queue)
+  if (!id || !answer?.queue) return
+  const put = (enabled: boolean) => {
+    const now = read(queue)
+    if (now?.queue && read(picked) === id) set(queue, { ...now, queue: { ...now.queue, enabled } } as QueueAnswer)
+  }
+  put(on)
+  try {
+    put((await plugin.request('queue.setEnabled', { projectId: id, enabled: on })).enabled)
+  } catch {
+    put(!on)
+  }
+}
+
+const STEP_TEXT: Record<Step, keyof Texts> = {
+  picture: 'stepPicture',
+  taken: 'stepTaken',
+  code: 'stepCode',
+  tests: 'stepTests',
+  review: 'stepReview',
+  merge: 'stepMerge'
+}
+
+function queueErrorText(t: Texts, error: QueueError): string {
+  if (error.code === 'gh-missing') return `${t.ghMissing}. ${t.ghMissingHint}`
+  if (error.code === 'gh-auth') return `${t.ghAuth}${error.detail ? ` (${error.detail})` : ''}. ${t.ghAuthHint}`
+  if (error.code === 'invalid') return `${t.invalidTitle}: ${error.problems.join('; ')}`
+  if (error.code === 'not-connected') return t.notConnected
+  return error.detail
+}
+
+/** One task of the queue: its number and title (a link to the issue), what it is doing, how long, «новая». */
+function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; kind: Filter | 'merged'; agent: string; fresh: boolean }) {
+  const now = read(clock)
+  const lang = read(language) ?? DEFAULT_LANGUAGE
+  const since = task.since != null ? ` · ${durationText(lang, task.since, now)}` : ''
+  let line: string
+  let mark = <Text muted>●</Text>
+  let badge = fresh ? <Badge tone="accent">{t.isNew}</Badge> : null
+  let progress = null
+  if (kind === 'waiting') {
+    line = `${t.agentAsks}${since}`
+    mark = <Text tone="warning">●</Text>
+    badge = <Badge tone="warning">{t.answer}</Badge>
+  } else if (kind === 'working') {
+    const step = task.step ?? 'taken'
+    const index = STEPS.indexOf(step)
+    line = `${agent} · ${t[STEP_TEXT[step]]}${since}`
+    mark = <Text tone="success">●</Text>
+    // The share of the six steps of screen A3 passed: the steps before the one the task is at.
+    progress = (
+      <Progress label={fill(t.stepOf, { step: index + 1, count: STEPS.length })} labelHidden value={Math.round((index / STEPS.length) * 100)} />
+    )
+  } else if (kind === 'merged') {
+    line = fill(t.mergedAt, { time: clockText(task.mergedAt ?? 0) })
+    mark = <Text tone="success">✓</Text>
+  } else if (task.next) line = t.next
+  else if (task.waits && task.waits.length > 0) line = fill(t.waitsFor, { deps: task.waits.join(', ') })
+  else if (task.deferredUntil != null) line = fill(t.deferredTill, { time: clockText(task.deferredUntil) })
+  else line = t.inQueue
+  return (
+    <Box border={fresh ? 'accent' : false} background={fresh ? 'muted' : 'none'} radius="md" paddingX="sm" paddingY="xs">
+      <Stack gap="xs">
+        <Row gap="sm" align="center" justify="between">
+          <Row gap="sm" align="center">
+            {mark}
+            <Link href={task.url}>{`#${task.number} ${task.title}`}</Link>
+          </Row>
+          {badge}
+        </Row>
+        <Text muted size="sm">
+          {line}
+        </Text>
+        {progress}
+      </Stack>
+    </Box>
+  )
+}
+
+function Group({ t, title, tasks, kind, view, seen }: { t: Texts; title: string; tasks: QueueTask[]; kind: Filter | 'merged'; view: QueueView; seen: number[] | null }) {
+  return (
+    <Stack gap="xs">
+      <Text size="sm" weight="semibold" muted>
+        {title}
+      </Text>
+      {tasks.length === 0 ? (
+        <Text muted size="sm">
+          {t.groupEmpty}
+        </Text>
+      ) : (
+        tasks.map((task) => (
+          <TaskRow key={String(task.number)} t={t} task={task} kind={kind} agent={view.agent} fresh={seen !== null && !seen.includes(task.number)} />
+        ))
+      )}
+    </Stack>
+  )
+}
+
+/** The queue of a connected project: the filter, the groups, when it was read. */
+function QueueList({ t, view, seen }: { t: Texts; view: QueueView; seen: number[] | null }) {
+  const groups = [
+    { kind: 'waiting' as const, title: t.groupWaiting, tasks: view.waiting },
+    { kind: 'working' as const, title: t.groupWorking, tasks: view.working },
+    { kind: 'queued' as const, title: t.groupQueued, tasks: view.queued },
+    { kind: 'merged' as const, title: t.groupMerged, tasks: view.merged }
+  ]
+  const all = groups.filter((g) => g.tasks.length > 0)
+  const one = (kind: Filter) => groups.filter((g) => g.kind === kind)
+  const draw = (list: typeof groups) =>
+    list.map((g) => <Group key={g.kind} t={t} title={g.title} tasks={g.tasks} kind={g.kind} view={view} seen={seen} />)
+  return (
+    <Tabs label={t.queueFilter} value={read(filter)} onChange={(v) => set(filter, (['all', 'waiting', 'working', 'queued'].includes(v) ? v : 'all') as Filter)}>
+      <Tab value="all" label={t.filterAll}>
+        <Stack gap="md">
+          {all.length > 0 ? draw(all) : <EmptyState icon="layers" title={t.queueEmpty} description={t.queueEmptyHint} />}
+        </Stack>
+      </Tab>
+      <Tab value="waiting" label={fill(t.filterWaiting, { count: view.waiting.length })}>
+        <Stack gap="md">{draw(one('waiting'))}</Stack>
+      </Tab>
+      <Tab value="working" label={fill(t.filterWorking, { count: view.working.length })}>
+        <Stack gap="md">{draw(one('working'))}</Stack>
+      </Tab>
+      <Tab value="queued" label={fill(t.filterQueued, { count: view.queued.length })}>
+        <Stack gap="md">{draw(one('queued'))}</Stack>
+      </Tab>
+    </Tabs>
+  )
+}
+
 function Connected({ t, state }: { t: Texts; state: ProjectState }) {
-  const kit = state.status === 'kit'
+  const answer = read(queue)
+  const seen = read(baseline)[state.project.id] ?? null
+  let body
+  if (answer === null) body = <Skeleton shape="text" lines={5} label={t.groupQueued} />
+  else if (answer.queue === null)
+    body = (
+      <Callout tone="danger" title={t.queueFailed} icon="error">
+        <Stack gap="sm">
+          <Text>{answer.ok ? '' : queueErrorText(t, answer.error)}</Text>
+          <Button variant="outline" icon="refresh" disabled={read(queueLoading)} onPress={() => loadQueue(state.project.id)}>
+            {t.reload}
+          </Button>
+        </Stack>
+      </Callout>
+    )
+  else
+    body = (
+      <Stack gap="sm">
+        <QueueList t={t} view={answer.queue} seen={seen} />
+        {answer.ok ? (
+          <Text muted size="xs">
+            {fill(t.queueReadAt, { time: clockText(answer.queue.readAt) })}
+          </Text>
+        ) : (
+          <Text tone="warning" size="sm">
+            {fill(t.queueStale, { time: clockText(answer.queue.readAt), detail: queueErrorText(t, answer.error) })}
+          </Text>
+        )}
+      </Stack>
+    )
   return (
     <Stack gap="md">
-      <Callout tone={kit ? 'neutral' : 'success'} title={kit ? t.kitTitle : t.connectedTitle} icon={kit ? 'info' : 'check'}>
-        <Text>{kit ? t.kitHint : t.connectedHint}</Text>
-      </Callout>
+      {state.status === 'kit' ? (
+        <Callout tone="neutral" title={t.kitTitle} icon="info">
+          <Text>{t.kitHint}</Text>
+        </Callout>
+      ) : null}
       <Outcome t={t} />
-      <Button variant="outline" icon="settings" onPress={() => set(editing, true)}>
+      {body}
+      <Button variant="ghost" icon="settings" onPress={() => set(editing, true)}>
         {t.editSettings}
       </Button>
     </Stack>
@@ -503,17 +751,22 @@ export default function Panel() {
   const t = texts(now)
   const list = read(projects)
   const id = read(picked)
+  const state = read(project)
+  const answer = read(queue)
+  // The switch of a project of the plugin, once its queue is read: the kit takes the tasks of a project of the kit.
+  const enabled = state?.status === 'plugin' && !read(editing) && answer?.queue ? answer.queue.enabled : null
   return (
     <Stack gap="md">
-      <Row gap="sm" align="center" justify="between">
+      <Row gap="sm" align="center" justify="between" wrap>
         <Heading level={2}>Agent Queue</Heading>
         {list && list.length > 0 ? (
-          <Row gap="xs" align="center">
+          <Row gap="xs" align="center" wrap>
+            {enabled !== null ? <Switch label={t.queueEnabled} checked={enabled} onChange={(on) => switchQueue(on)} /> : null}
             <Select
               label={t.project}
               labelHidden
               value={id ?? undefined}
-              options={list.map((p) => ({ value: p.id, label: p.name }))}
+              options={list.map((p) => ({ value: p.id, label: p.connected ? p.name : fill(t.notConnectedMark, { name: p.name }) }))}
               onChange={(v) => {
                 set(picked, v)
                 void loadProject(v)

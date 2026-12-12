@@ -14,6 +14,11 @@ import { McpClient, project, until, type Project as TempProject } from './fixtur
 import { readProject, type Project } from './projectdir.ts'
 import { Reviews, timing, type ReviewInput } from './review.ts'
 import { QueueError } from './run.ts'
+import { quiet } from './fixtures/github.ts'
+
+// The worker also reads the queues of the connected projects for its panel in the background (plugin/queue.ts): never
+// with the real gh here (plugin/worker.test.ts tests that reading).
+worker.deps.sys = quiet
 
 worker.options.port = 0
 timing.pollMs = 50
