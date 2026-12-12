@@ -75,6 +75,13 @@ test('the step of a task in progress follows the newest of the kit\'s 🤖 comme
     ]
   })
   assert.equal(stepOf(other), 'code')
+  // The plugin's own comments of steps 4–6: its full tests, a task given back or a branch to update — the code again.
+  const plugin = (...bodies: string[]) =>
+    stepOf(issue(41, 'Тёмная тема', [Q, A], { comments: [...comments.slice(0, 4), ...bodies.map((body, i) => ({ body, at: `2026-12-10T12:0${i}:00Z` }))] }))
+  assert.equal(plugin('🤖 Полные тесты на `abc1234`: `make test` в терминале «Тесты #41 · плагин» рабочего места задачи (plugin:a1).'), 'tests')
+  assert.equal(plugin('🤖 Полные тесты на `abc1234`: …', '🤖 Вернул задачу агенту (1 из 3): полные тесты на `abc1234` красные …'), 'code')
+  assert.equal(plugin('🤖 Полные тесты на `abc1234`: …', '🤖 Попросил агента обновить ветку: база `master` ушла вперёд …'), 'code')
+  assert.equal(plugin('🤖 Полные тесты на `abc1234` зелёные: …', '🤖 Самопроверка: 5 из 5 пунктов на abc1234 — сверил плагин Agent Queue …'), 'merge')
 })
 
 test('a task in progress counts its time from its newest claim', () => {

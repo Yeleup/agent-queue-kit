@@ -78,9 +78,9 @@ echo "# orca plugin validate ($("$ORCA" --version 2>/dev/null | tr -d '\r' || ec
 orca plugin validate "$P" --json
 same "0 true true [] []" "$CODE $(f .ok) $(f .result.valid) $(f '.result.errors | tojson') $(f '.result.warnings // [] | tojson')" \
     "validate: ok, valid, no errors and no warnings"
-same "trusted-worker settings:own storage:own workspace:read terminal:send terminal:read agent:read agent:launch workspace:create workspace:write" \
+same "trusted-worker settings:own storage:own workspace:read terminal:send terminal:read agent:read agent:launch workspace:create workspace:write notifications:show" \
     "$(f .result.plugin.grants.execution) $(f '[.result.plugin.grants.capabilities[].kind] | join(" ")')" \
-    "validate: a trusted worker with its own settings and storage, the workspaces, the terminals and the agents"
+    "validate: a trusted worker with its own settings and storage, the workspaces, the terminals, the agents and notifications"
 # What Orca shows a person before the install and in Settings → MCP servers, among the servers of plugins.
 same '{"kind":"mcpServers","name":"agent-queue","detail":"http://127.0.0.1:28647/mcp"}' \
     "$(f '.result.plugin.grants.contributions[] | select(.kind == "mcpServers") | tojson')" \
@@ -96,10 +96,12 @@ same "true" "$(m '.engines.orca | ltrimstr(">=") | split(".") | map(tonumber) | 
     "engines.orca is at least 1.4.276, the first Orca with project.list and the MCP servers of plugins ($(m .engines.orca))"
 # agent:read the status of the Codex that reviews a task (the MCP server's queue.review) and the agents' events after
 # which the queues are read again, agent:launch the Codex's start and the agents of the tasks the plugin takes;
-# terminal:send also closes a terminal (the Codex's, the agent of a task stopped); workspace:create the workspace of a
-# task, workspace:write its name «#N <title>», showing it («Открыть агента») and its terminal.
-same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read","agent:read","agent:launch","workspace:create","workspace:write"]' "$(m '[.capabilities[].kind] | tojson')" \
-    "the access of this version: its settings and storage, the projects and workspaces, terminals, the agents' status, the reviewing Codex, the workspaces and agents of the tasks it takes"
+# terminal:send also closes a terminal (the Codex's, the agent of a task stopped), opens the plugin's terminals of the
+# full tests and of the steps after the merge and types into them, and a message into the agent's terminal;
+# workspace:create the workspace of a task, workspace:write its name «#N <title>», showing it («Открыть агента») and its
+# terminal; notifications:show «#N влито».
+same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read","agent:read","agent:launch","workspace:create","workspace:write","notifications:show"]' "$(m '[.capabilities[].kind] | tojson')" \
+    "the access of this version: its settings and storage, the projects and workspaces, terminals, the agents' status, the reviewing Codex, the workspaces and agents of the tasks it takes, the notification of a merge"
 same '[{"id":"queue","title":"Agent Queue","icon":"layers","entry":"plugin/panel.tsx","ui":"components"}]' \
     "$(m '[.contributes.panels[] | {id, title, icon, entry, ui}] | tojson')" "one components panel «Agent Queue» in the right sidebar"
 same '[{"id":"queue","text":"Agent Queue","icon":"layers","command":"queue.sidebar"}]' \
@@ -144,7 +146,7 @@ same "0 true 0" "$CODE $(f .ok) $(f .result.code)" "test: every test of plugin/ 
 if [ "$CODE" != 0 ]; then
     tr -d '\r' <"$T/err" | awk '/^ *not ok /{p=1; n=0} p{print "#   " $0; n++; if ($0 ~ /^ *\.\.\.$/ || n >= 40) p=0}' | head -n 200
 fi
-same '["plugin/check.test.ts","plugin/config.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/queue.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/take.test.ts","plugin/tools.test.ts","plugin/worker.test.ts"]' \
+same '["plugin/check.test.ts","plugin/config.test.ts","plugin/deliver.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/queue.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/selfcheck.test.ts","plugin/take.test.ts","plugin/tools.test.ts","plugin/worker.test.ts"]' \
     "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: every test file of plugin/ ran"
 # A worker that always shows the Russian tooltip: its test of the English setting fails, and so does the step.
 cp -R "$P" "$T/broken"

@@ -104,6 +104,7 @@ export async function bench(options: { base?: string; files?: Record<string, str
     platform: real.platform,
     readText: real.readText,
     writeText: real.writeText,
+    move: real.move,
     async which(name) {
       return agents.has(name) ? `/fake/bin/${name}` : null
     },

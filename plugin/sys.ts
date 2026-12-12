@@ -26,6 +26,8 @@ export type Sys = {
   readText(path: string): Promise<string | null>
   /** Writes a file, its directory created first; the text replaces the file at once (a temporary file renamed). */
   writeText(path: string, text: string): Promise<void>
+  /** Moves a file, the directory of its new place created first; false when there was nothing to move. */
+  move(from: string, to: string): Promise<boolean>
   /** The absolute path of a program on this computer, or null. */
   which(name: string): Promise<string | null>
 }
@@ -123,6 +125,12 @@ export function nodeSys(extraEnv: Record<string, string> = {}): Sys {
       const tmp = `${path}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.tmp`
       await writeFile(tmp, text, 'utf8')
       await rename(tmp, path)
+    },
+    async move(from, to) {
+      if (!(await isFile(from))) return false
+      await mkdir(dirname(to), { recursive: true })
+      await rename(from, to)
+      return true
     }
   }
 }

@@ -86,6 +86,15 @@ export type Texts = {
   checkUnknown: string
   checkOther: string
   checkTerminal: string
+  /** The plugin's terminals of a task: its full tests in its workspace, the steps after its merge in the main checkout. */
+  testsTerminal: string
+  testsBanner: string
+  afterTerminal: string
+  /** The notification after a merge, and what it adds. */
+  notifyMerged: string
+  notifySkipped: string
+  notifyFailed: string
+  notifyNotRemoved: string
 
   // gh.
   ghMissing: string
@@ -187,9 +196,17 @@ export type Texts = {
   taskCodeDone: string
   taskCode: string
   taskTests: string
+  /** «Полные тесты на 3f2a1c9»: the step with the commit tested. */
+  taskTestsOn: string
+  /** «идут 2 мин»: the tests going on. */
+  taskTestsGoing: string
   taskReview: string
   taskMerge: string
+  /** «PR #12»: the merge step with its pull request. */
+  taskPr: string
   taskGoing: string
+  /** The badge of a task this computer merged. */
+  taskMerged: string
   /** «6 коммитов»: one, few (2–4, Russian), many. */
   commitsOne: string
   commitsFew: string
@@ -197,6 +214,8 @@ export type Texts = {
   reportTitle: string
   reportNone: string
   reportStale: string
+  /** The line of the report's block the plugin's own full run meets. */
+  reportTests: string
   openAgent: string
   picture: string
   issue: string
@@ -274,6 +293,13 @@ const TEXTS: Record<Language, Texts> = {
     checkUnknown: 'Итог неизвестен ({detail})',
     checkOther: 'команда: {command}',
     checkTerminal: 'Agent Queue: проверка тестов',
+    testsTerminal: 'Тесты #{number} · плагин',
+    testsBanner: 'agent-queue: полные тесты на {sha}',
+    afterTerminal: 'После слияния #{number} · плагин',
+    notifyMerged: '#{number} влито',
+    notifySkipped: 'шаги после слияния пропущены: основная копия не на {base}, не чистая или разошлась',
+    notifyFailed: 'упало шагов после слияния: {count}',
+    notifyNotRemoved: 'рабочее место задачи не убрано',
 
     ghMissing: 'Нет gh',
     ghMissingHint: 'Поставьте GitHub CLI (cli.github.com) и выполните gh auth login в терминале, затем нажмите «Обновить».',
@@ -362,15 +388,20 @@ const TEXTS: Record<Language, Texts> = {
     taskCodeDone: 'Агент сделал код и отчёт самопроверки',
     taskCode: 'Агент делает код и отчёт самопроверки',
     taskTests: 'Полные тесты',
+    taskTestsOn: 'Полные тесты на {sha}',
+    taskTestsGoing: 'идут {time}',
     taskReview: 'Сверка с «Готово, когда»',
     taskMerge: 'PR и слияние',
+    taskPr: 'PR #{pr}',
     taskGoing: 'идёт {time}',
+    taskMerged: 'влито',
     commitsOne: '{count} коммит',
     commitsFew: '{count} коммита',
     commitsMany: '{count} коммитов',
     reportTitle: 'Готово, когда — по отчёту агента',
     reportNone: 'Агент ещё не сдал отчёт самопроверки.',
     reportStale: 'Отчёт о коммите {sha}: после него в ветке есть новые коммиты — агент пишет отчёт заново.',
+    reportTests: 'Полные тесты зелёные',
     openAgent: 'Открыть агента',
     picture: 'Картина',
     issue: 'Issue',
@@ -445,6 +476,13 @@ const TEXTS: Record<Language, Texts> = {
     checkUnknown: 'Outcome unknown ({detail})',
     checkOther: 'command: {command}',
     checkTerminal: 'Agent Queue: test check',
+    testsTerminal: 'Tests #{number} · plugin',
+    testsBanner: 'agent-queue: full tests at {sha}',
+    afterTerminal: 'After merge #{number} · plugin',
+    notifyMerged: '#{number} merged',
+    notifySkipped: 'the steps after the merge skipped: the main checkout is not on {base}, not clean or diverged',
+    notifyFailed: 'steps after the merge failed: {count}',
+    notifyNotRemoved: 'the task workspace was not removed',
 
     ghMissing: 'No gh',
     ghMissingHint: 'Install the GitHub CLI (cli.github.com) and run gh auth login in a terminal, then press «Reload».',
@@ -533,15 +571,20 @@ const TEXTS: Record<Language, Texts> = {
     taskCodeDone: 'The agent made the code and the self-check report',
     taskCode: 'The agent makes the code and the self-check report',
     taskTests: 'Full tests',
+    taskTestsOn: 'Full tests at {sha}',
+    taskTestsGoing: 'for {time}',
     taskReview: 'Check against «Готово, когда»',
     taskMerge: 'PR and merge',
+    taskPr: 'pull request #{pr}',
     taskGoing: 'for {time}',
+    taskMerged: 'merged',
     commitsOne: '{count} commit',
     commitsFew: '{count} commits',
     commitsMany: '{count} commits',
     reportTitle: 'Done when — by the agent’s report',
     reportNone: 'The agent has not handed in its self-check report yet.',
     reportStale: 'The report is of commit {sha}: the branch has newer commits — the agent writes it again.',
+    reportTests: 'Full tests green',
     openAgent: 'Open the agent',
     picture: 'Picture',
     issue: 'Open the issue',

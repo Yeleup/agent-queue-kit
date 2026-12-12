@@ -1,0 +1,508 @@
+[
+  {
+    "name": "a valid report, any SHA",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест a.test::first"
+        },
+        {
+          "text": "Второй пункт\nпродолжение строкой.",
+          "met": true,
+          "evidence": "команда make check: 0 ошибок"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [],
+    "section": "## Самопроверка\n\n```text\nЗадача #44, коммит aaaaaaa, пункты «Готово, когда»: 2 из 2\n✓ Первый пункт.\n  тест a.test::first\n✓ Второй пункт\n  продолжение строкой.\n  команда make check: 0 ошибок\n\nПолный прогон: `make test` — зелёный, плагин Agent Queue на aaaaaaa\n```"
+  },
+  {
+    "name": "a valid report at the tested SHA",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест a.test::first"
+        },
+        {
+          "text": "Второй пункт\nпродолжение строкой.",
+          "met": true,
+          "evidence": "команда make check: 0 ошибок"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [],
+    "section": "## Самопроверка\n\n```text\nЗадача #44, коммит aaaaaaa, пункты «Готово, когда»: 2 из 2\n✓ Первый пункт.\n  тест a.test::first\n✓ Второй пункт\n  продолжение строкой.\n  команда make check: 0 ошибок\n\nПолный прогон: `make test` — зелёный, плагин Agent Queue на aaaaaaa\n```"
+  },
+  {
+    "name": "another SHA than the tested one",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест a.test::first"
+        },
+        {
+          "text": "Второй пункт\nпродолжение строкой.",
+          "met": true,
+          "evidence": "команда make check: 0 ошибок"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "sha: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not the tested SHA bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: after a new commit or a rebase run the full tests and the self-check again"
+    ],
+    "section": null
+  },
+  {
+    "name": "a SHA that is not 40 hex digits, and the issue as a string",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": {
+      "issue": "44",
+      "sha": "abc1234",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест a.test::first"
+        },
+        {
+          "text": "Второй пункт\nпродолжение строкой.",
+          "met": true,
+          "evidence": "команда make check: 0 ошибок"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "sha: the full 40-hex SHA of the checked commit expected"
+    ],
+    "section": null
+  },
+  {
+    "name": "another issue and another section",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": {
+      "issue": 45,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Критерии приёмки",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест a.test::first"
+        },
+        {
+          "text": "Второй пункт\nпродолжение строкой.",
+          "met": true,
+          "evidence": "команда make check: 0 ошибок"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "issue: 45, expected 44",
+      "section: \"Критерии приёмки\", the task's points are in «Готово, когда»"
+    ],
+    "section": null
+  },
+  {
+    "name": "a point missing, one changed, one not met, one without evidence",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт",
+          "met": false,
+          "evidence": "  "
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "points: 1 in the file, the task has 2 in «Готово, когда»",
+      "points[0]: the text is not point 1 of the task, character for character: «Первый пункт.»",
+      "points[0]: not met (met must be true) — a point not met or not checkable blocks the task",
+      "points[0]: no evidence — say how it was checked (a test, a command or a viewing)"
+    ],
+    "section": null
+  },
+  {
+    "name": "one point too many, not an object, no evidence key",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест"
+        },
+        {
+          "text": "Второй пункт\nпродолжение строкой.",
+          "met": true
+        },
+        "лишний"
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "points: 3 in the file, the task has 2 in «Готово, когда»",
+      "points[1]: no evidence — say how it was checked (a test, a command or a viewing)",
+      "points[2]: an object expected"
+    ],
+    "section": null
+  },
+  {
+    "name": "points is not an array",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": {
+        "0": "x"
+      },
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "points: an array expected"
+    ],
+    "section": null
+  },
+  {
+    "name": "not a JSON object",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": [
+      1,
+      2
+    ],
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "not a JSON object"
+    ],
+    "section": null
+  },
+  {
+    "name": "a point with a carriage return and evidence over several lines, with backticks",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест `a.test::first`\nи ```fence``` в тексте\n\n  ещё строка  "
+        },
+        {
+          "text": "Второй пункт\r\nпродолжение строкой.",
+          "met": true,
+          "evidence": "проверил"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [],
+    "section": "## Самопроверка\n\n````text\nЗадача #44, коммит aaaaaaa, пункты «Готово, когда»: 2 из 2\n✓ Первый пункт.\n  тест `a.test::first`\n  и ```fence``` в тексте\n  ещё строка\n✓ Второй пункт\n  продолжение строкой.\n  проверил\n\nПолный прогон: `make test` — зелёный, плагин Agent Queue на aaaaaaa\n````"
+  },
+  {
+    "name": "a picture in force, compared",
+    "body": "Выгрузка.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n- Пустой список — файл с заголовками.\n\n## Готово, когда\n\n- Кнопка скачивает файл.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Кнопка скачивает файл.",
+          "met": true,
+          "evidence": "тест export.test::csv"
+        }
+      ],
+      "picture": {
+        "heading": "Утверждённая картина",
+        "section": "- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n- Пустой список — файл с заголовками.",
+        "link": "https://share.example.test/a/Pic222",
+        "id": "Pic222",
+        "expiry": "2027-01-20T10:00:00Z",
+        "met": true,
+        "evidence": "открыл картину во встроенном браузере: экран «Экспорт» совпадает"
+      }
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [],
+    "section": "## Самопроверка\n\n```text\nЗадача #44, коммит aaaaaaa, пункты «Готово, когда»: 1 из 1\n✓ Кнопка скачивает файл.\n  тест export.test::csv\n✓ сверено с картиной: https://share.example.test/a/Pic222 (id Pic222)\n  Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n  Пустой список — файл с заголовками.\n  открыл картину во встроенном браузере: экран «Экспорт» совпадает\n\nПолный прогон: `make test` — зелёный, плагин Agent Queue на aaaaaaa\n```"
+  },
+  {
+    "name": "a picture in force, no comparison",
+    "body": "Выгрузка.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n- Пустой список — файл с заголовками.\n\n## Готово, когда\n\n- Кнопка скачивает файл.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Кнопка скачивает файл.",
+          "met": true,
+          "evidence": "тест"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "picture: the task has the section «Утверждённая картина» in force: the comparison with it is missing"
+    ],
+    "section": null
+  },
+  {
+    "name": "a picture in force, compared with another one, not met, no evidence",
+    "body": "Выгрузка.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n- Пустой список — файл с заголовками.\n\n## Готово, когда\n\n- Кнопка скачивает файл.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Кнопка скачивает файл.",
+          "met": true,
+          "evidence": "тест"
+        }
+      ],
+      "picture": {
+        "heading": "Картина",
+        "section": "- Раздел «Старый».",
+        "link": "https://share.example.test/a/Old111",
+        "id": "Old111",
+        "expiry": "2027-01-20T10:00:00Z",
+        "met": false,
+        "evidence": ""
+      }
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "picture: the comparison names «Картина», the section in force is «Утверждённая картина»",
+      "picture: the comparison names https://share.example.test/a/Old111 (id Old111), the picture in force is https://share.example.test/a/Pic222 (id Pic222)",
+      "picture: the comparison is with another section, other screens or states than the section «Утверждённая картина» in force (its text, character for character)",
+      "picture: the comparison is not met (met must be true)",
+      "picture: no evidence of the comparison (what was viewed)"
+    ],
+    "section": null
+  },
+  {
+    "name": "a picture in force, its link and id missing in the comparison",
+    "body": "Выгрузка.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n- Пустой список — файл с заголовками.\n\n## Готово, когда\n\n- Кнопка скачивает файл.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Кнопка скачивает файл.",
+          "met": true,
+          "evidence": "тест"
+        }
+      ],
+      "picture": {
+        "heading": "Утверждённая картина",
+        "section": "- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n- Пустой список — файл с заголовками.",
+        "met": true,
+        "evidence": "смотрел"
+      }
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "picture: the comparison names no link (id none), the picture in force is https://share.example.test/a/Pic222 (id Pic222)"
+    ],
+    "section": null
+  },
+  {
+    "name": "a comparison where the task has no picture",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест a.test::first"
+        },
+        {
+          "text": "Второй пункт\nпродолжение строкой.",
+          "met": true,
+          "evidence": "команда make check: 0 ошибок"
+        }
+      ],
+      "picture": {
+        "heading": "Утверждённая картина",
+        "section": "- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n- Пустой список — файл с заголовками.",
+        "link": "https://share.example.test/a/Pic222",
+        "id": "Pic222",
+        "expiry": "2027-01-20T10:00:00Z",
+        "met": true,
+        "evidence": "открыл картину во встроенном браузере: экран «Экспорт» совпадает"
+      }
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "picture: the task has no approved picture in force now (none, or cancelled by «без картины»): no comparison point"
+    ],
+    "section": null
+  },
+  {
+    "name": "a picture cancelled by «без картины»: no comparison expected",
+    "body": "Выгрузка.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n- Пустой список — файл с заголовками.\n\n## Готово, когда\n\n- Кнопка скачивает файл.\n",
+    "comments": [
+      {
+        "body": "Без картины.",
+        "at": "2026-12-12T11:00:00Z"
+      }
+    ],
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Кнопка скачивает файл.",
+          "met": true,
+          "evidence": "тест"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [],
+    "section": "## Самопроверка\n\n```text\nЗадача #44, коммит aaaaaaa, пункты «Готово, когда»: 1 из 1\n✓ Кнопка скачивает файл.\n  тест\n\nПолный прогон: `make test` — зелёный, плагин Agent Queue на aaaaaaa\n```"
+  },
+  {
+    "name": "a task without points",
+    "body": "Задача без раздела.\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "the task has no points: no section «Готово, когда» or «Критерии приёмки» with a list in it — the owner adds one"
+    ],
+    "section": null
+  },
+  {
+    "name": "a task whose section is not in the simple format: its doubts",
+    "body": "Задача.\n\n## Готово, когда\n\n```\n- пункт в коде\n```\n- пункт\n",
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "пункт",
+          "met": true,
+          "evidence": "тест"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "the issue body, section «Готово, когда», line 5: «```» — a code block: a point is plain text, a command or an output goes inline in backticks"
+    ],
+    "section": null
+  },
+  {
+    "name": "points replaced by a later comment of the author",
+    "body": "Задача.\n\n## Готово, когда\n\n- Первый пункт.\n- Второй пункт\n  продолжение строкой.\n",
+    "comments": [
+      {
+        "body": "## Готово, когда\n\n- Новый пункт.\n",
+        "at": "2026-12-12T11:00:00Z"
+      }
+    ],
+    "sha": "",
+    "report": {
+      "issue": 44,
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "section": "Готово, когда",
+      "points": [
+        {
+          "text": "Первый пункт.",
+          "met": true,
+          "evidence": "тест a.test::first"
+        },
+        {
+          "text": "Второй пункт\nпродолжение строкой.",
+          "met": true,
+          "evidence": "команда make check: 0 ошибок"
+        }
+      ],
+      "picture": null
+    },
+    "summary": "`make test` — зелёный, плагин Agent Queue",
+    "problems": [
+      "points: 2 in the file, the task has 1 in «Готово, когда»",
+      "points[0]: the text is not point 1 of the task, character for character: «Новый пункт.»",
+      "points[1]: not a point of the task"
+    ],
+    "section": null
+  }
+]

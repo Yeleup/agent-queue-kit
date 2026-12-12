@@ -116,8 +116,8 @@ export function deferredUntil(issue: GhIssue): number | null {
 /** The kit's 🤖 comments that move a task to a step of screen A3 (the comments of the skill agent-queue). */
 const STEP_MARKS: readonly [RegExp, Step][] = [
   [/^🤖 (Взял в работу|Запускаю агента задачи|Запустил агента задачи|Перехват подтверждён)/, 'taken'],
-  [/^🤖 (Агент задачи \S+ (принял|взял) задачу|План[\s:(])/, 'code'],
-  [/^🤖 Реализовано/, 'tests'],
+  [/^🤖 (Агент задачи \S+ (принял|взял) задачу|План[\s:(]|Вернул задачу агенту|Попросил агента обновить ветку)/, 'code'],
+  [/^🤖 (Реализовано|Полные тесты на )/, 'tests'],
   [/^🤖 Самопроверка/, 'merge']
 ]
 
@@ -349,8 +349,15 @@ export type TakeConfig = {
   dataRule: string
 }
 
+/** What the plugin runs for a task of a project after its agent handed it in (plugin/deliver.ts), by the config of its
+ *  base branch: the full tests (`tests.full`) and the steps after the merge (`after_merge`, as the kit checks them). */
+export type DeliverConfig = { tests: string; afterMerge: AfterMergeStep[] }
+
+/** A step of `after_merge`: commands to run, or a note; with its conditions. */
+export type AfterMergeStep = { run?: string[]; note?: string; if_changed?: string[]; if_running?: string }
+
 /** The config of a project's base branch on origin, read after `git fetch origin <base>`; or why it was not read. */
-export type BaseConfig = ({ ok: true; plugin: boolean } & TakeConfig) | { ok: false; why: string }
+export type BaseConfig = ({ ok: true; plugin: boolean } & TakeConfig & DeliverConfig) | { ok: false; why: string }
 
 const tail = (r: RunResult): string => lastLine(r.stderr || r.stdout) || `exit ${r.code}`
 
@@ -378,7 +385,14 @@ export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseCon
   const problems = configProblems(shown.stdout)
   if (problems.length > 0) return { ok: false, why: `the config of origin/${base}: ${problems.join('; ')}` }
   const value = JSON.parse(shown.stdout) as Json
-  const config = value as { repo?: unknown; base_branch?: unknown; data_rule?: unknown; plugin?: { queue?: unknown } }
+  const config = value as {
+    repo?: unknown
+    base_branch?: unknown
+    data_rule?: unknown
+    plugin?: { queue?: unknown }
+    tests?: { full?: unknown }
+    after_merge?: unknown
+  }
   const form = formOf(value).values
   return {
     ok: true,
@@ -388,7 +402,9 @@ export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseCon
     agent: form.agent,
     agentLabel: AGENTS.find((a) => a.id === form.agent)?.label ?? form.agent,
     maxInProgress: form.maxInProgress,
-    dataRule: typeof config.data_rule === 'string' ? config.data_rule : ''
+    dataRule: typeof config.data_rule === 'string' ? config.data_rule : '',
+    tests: String(config.tests?.full ?? ''),
+    afterMerge: Array.isArray(config.after_merge) ? (config.after_merge as AfterMergeStep[]) : []
   }
 }
 
@@ -404,6 +420,6 @@ export async function mayTakeNew(sys: Sys, storage: Store, project: ProjectRef):
   if (connected.status !== 'plugin' || !(await queueEnabled(storage, project.id))) return null
   const base = await baseConfig(sys, project)
   if (!base.ok || !base.plugin) return null
-  const { ok: _ok, plugin: _plugin, ...config } = base
+  const { ok: _ok, plugin: _plugin, tests: _tests, afterMerge: _afterMerge, ...config } = base
   return config
 }

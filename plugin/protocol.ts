@@ -71,10 +71,19 @@ export type StepView = {
   commits?: number | null
   /** «взята» going on: the workspace is being made — Orca runs its setup before the agent starts. */
   preparing?: boolean
+  /** «полные тесты»: the commit the plugin tests or tested (40 hex). */
+  sha?: string | null
+  /** «PR и слияние»: the number of the task's pull request, once there is one. */
+  pr?: number | null
 }
 
 /** The task the plugin runs on this computer, as far as it got: the states of plugin/take.ts. */
-export type RunState = 'claimed' | 'launched' | 'blocked' | 'stopped'
+/**
+ * Where a task this computer runs is: claimed, its agent launched (it writes the code and the report), the plugin runs
+ * the full tests of the commit handed in (`testing`), checks the report and merges the PR (`merging`), runs the steps
+ * after the merge and cleans the workspace up (`merged`, until `done`); blocked or stopped for the owner.
+ */
+export type RunState = 'claimed' | 'launched' | 'testing' | 'merging' | 'merged' | 'blocked' | 'stopped'
 
 /**
  * A task as screen A3 of the picture shows it. `mine` — this computer leads it (its plugin took it): then the steps
@@ -89,8 +98,8 @@ export type TaskView = {
   /** The agent that does the tasks, as the panel names it, and the task's branch. */
   agent: string
   branch: string
-  /** Where the task is in the queue: in progress, waiting for its owner, queued. */
-  status: 'working' | 'waiting' | 'queued'
+  /** Where the task is in the queue: in progress, waiting for its owner, queued; merged (this computer merged it). */
+  status: 'working' | 'waiting' | 'queued' | 'merged'
   mine: boolean
   /** Who leads the task by its thread (the newest claim), or null. */
   owner: string | null
@@ -99,6 +108,9 @@ export type TaskView = {
   steps: StepView[]
   /** The report of the agent's self-check, when it is in: its points; `fresh` when its commit is the head of the branch. */
   report: { fresh: boolean; sha: string; points: { text: string; met: boolean | null }[] } | null
+  /** The plugin's own full run of the tests (step 4): the commit, how it goes, since when; null before the first. The
+   *  line «Полные тесты зелёные» of the report's block is met by a green run of the report's commit. */
+  tests: { sha: string; state: 'running' | 'passed' | 'failed'; at: number } | null
   /** The link of the approved picture in force, or null. */
   picture: string | null
   /** Why the task stopped (a block of the plugin), or null. */

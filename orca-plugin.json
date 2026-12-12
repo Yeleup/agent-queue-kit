@@ -20,7 +20,8 @@
     { "kind": "agent:read" },
     { "kind": "agent:launch" },
     { "kind": "workspace:create" },
-    { "kind": "workspace:write" }
+    { "kind": "workspace:write" },
+    { "kind": "notifications:show" }
   ],
   "contributes": {
     "panels": [

@@ -620,7 +620,7 @@ const taskOf = (over: Partial<TaskView> = {}): TaskView => ({
     { step: 'picture', state: 'done', at: clockAt(9, 12) },
     { step: 'taken', state: 'done', at: clockAt(9, 15) },
     { step: 'code', state: 'done', at: clockAt(9, 48), commits: 4 },
-    { step: 'tests', state: 'pending', at: null },
+    { step: 'tests', state: 'pending', at: null, sha: `5b7c0de${'1'.repeat(33)}` },
     { step: 'review', state: 'pending', at: null },
     { step: 'merge', state: 'pending', at: null }
   ],
@@ -632,6 +632,7 @@ const taskOf = (over: Partial<TaskView> = {}): TaskView => ({
       { text: 'Накладная открывается в PDF', met: true }
     ]
   },
+  tests: null,
   picture: PICTURE,
   reason: null,
   stopped: null,
@@ -662,7 +663,7 @@ function taskWorker(first: TaskView | null = taskOf()) {
 }
 
 const stepLines = (p: TestPanel) =>
-  ['Картина утверждена', 'Плагин взял задачу и создал рабочее место', 'Агент сделал код и отчёт самопроверки', 'Агент делает код и отчёт самопроверки', 'Полные тесты', 'Полные тесты · 5b7c0de', 'Сверка с «Готово, когда»', 'PR и слияние'].filter((line) =>
+  ['Картина утверждена', 'Плагин взял задачу и создал рабочее место', 'Агент сделал код и отчёт самопроверки', 'Агент делает код и отчёт самопроверки', 'Полные тесты', 'Полные тесты на 5b7c0de', 'Сверка с «Готово, когда»', 'PR и слияние'].filter((line) =>
     p.find({ type: 'Text', text: line })
   )
 
@@ -679,7 +680,7 @@ test('«Шаги задачи» on a task in progress opens its screen (A3): the
     'Картина утверждена',
     'Плагин взял задачу и создал рабочее место',
     'Агент сделал код и отчёт самопроверки',
-    'Полные тесты · 5b7c0de',
+    'Полные тесты на 5b7c0de',
     'Сверка с «Готово, когда»',
     'PR и слияние'
   ])
@@ -690,7 +691,9 @@ test('«Шаги задачи» on a task in progress opens its screen (A3): the
     panel.findAll({ type: 'Checkbox' }).map((e) => [e.label, e.props.checked]),
     [
       ['Кнопка «Печать» на странице заказа', true],
-      ['Накладная открывается в PDF', true]
+      ['Накладная открывается в PDF', true],
+      // The plugin's own full run meets this line; it has not run yet.
+      ['Полные тесты зелёные', false]
     ]
   )
   // The screen of the task in place of the queue: its four buttons only.
@@ -750,10 +753,81 @@ test('the worker posts a task as it moves on: the step going on, the report not 
   // A report of a commit the branch has moved past.
   await panel.post('queue.task.changed', taskOf({ ...going, report: { fresh: false, sha: `9e8d7c6${'2'.repeat(33)}`, points: [{ text: 'Кнопка «Печать» на странице заказа', met: false }] } }))
   assert.ok(panel.find({ type: 'Text', text: 'Отчёт о коммите 9e8d7c6: после него в ветке есть новые коммиты — агент пишет отчёт заново.' }))
-  assert.deepEqual(panel.findAll({ type: 'Checkbox' }).map((e) => e.props.checked), [false])
+  assert.deepEqual(panel.findAll({ type: 'Checkbox' }).map((e) => e.props.checked), [false, false])
   // A post of another task changes nothing here.
   await panel.post('queue.task.changed', taskOf({ number: 48, title: 'Другая' }))
   assert.equal(panel.find({ type: 'Heading', text: '#48 Другая' }), null)
+})
+
+test('steps 4–6 of screen A3: the full tests going on with their commit, then the check, the PR and its merge; «Полные тесты зелёные» by the plugin\'s own run', async () => {
+  const SHA = `3f2a1c9${'4'.repeat(33)}`
+  const report = { fresh: true, sha: SHA, points: [{ text: 'Кнопка «Печать» на странице заказа', met: true }] }
+  const testing = taskOf({
+    state: 'testing',
+    steps: [
+      { step: 'picture', state: 'done', at: clockAt(9, 12) },
+      { step: 'taken', state: 'done', at: clockAt(9, 15) },
+      { step: 'code', state: 'done', at: clockAt(9, 48), commits: 6 },
+      { step: 'tests', state: 'active', at: Date.now() - 2 * MIN, sha: SHA },
+      { step: 'review', state: 'pending', at: null },
+      { step: 'merge', state: 'pending', at: null }
+    ],
+    report,
+    tests: { sha: SHA, state: 'running', at: Date.now() - 2 * MIN }
+  })
+  const { requests } = taskWorker(testing)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  // As on the picture: «Полные тесты на 3f2a1c9 · идут 2 мин», the steps after it still to come.
+  assert.ok(panel.find({ type: 'Text', text: 'Полные тесты на 3f2a1c9' }))
+  assert.ok(panel.find({ type: 'Text', text: 'идут 2 мин' }))
+  assert.ok(panel.find({ type: 'Spinner', label: 'Полные тесты на 3f2a1c9' }))
+  for (const line of ['5', '6']) assert.ok(panel.find({ type: 'Text', text: line }), line)
+  assert.deepEqual(panel.findAll({ type: 'Checkbox' }).map((e) => [e.label, e.props.checked]), [
+    ['Кнопка «Печать» на странице заказа', true],
+    ['Полные тесты зелёные', false]
+  ])
+  // «Остановить» works while the tests run.
+  assert.notEqual(panel.find(button('Остановить'))?.props.disabled, true)
+  // Green: the check done, the PR being merged.
+  await panel.post(
+    'queue.task.changed',
+    taskOf({
+      state: 'merging',
+      steps: [
+        ...testing.steps.slice(0, 3),
+        { step: 'tests', state: 'done', at: clockAt(10, 31), sha: SHA },
+        { step: 'review', state: 'done', at: clockAt(10, 31) },
+        { step: 'merge', state: 'active', at: Date.now() - MIN, pr: 12 }
+      ],
+      report,
+      tests: { sha: SHA, state: 'passed', at: clockAt(10, 31) }
+    })
+  )
+  assert.ok(panel.find({ type: 'Text', text: 'PR #12 · идёт 1 мин' }))
+  assert.equal(panel.findAll({ type: 'Text', text: '✓' }).length, 5)
+  assert.deepEqual(panel.findAll({ type: 'Checkbox' }).map((e) => e.props.checked), [true, true])
+  assert.equal(panel.find(button('Остановить'))?.props.disabled, true)
+  // Merged: every step done, the badge «влито».
+  await panel.post(
+    'queue.task.changed',
+    taskOf({
+      state: 'merged',
+      status: 'merged',
+      steps: [
+        ...testing.steps.slice(0, 3),
+        { step: 'tests', state: 'done', at: clockAt(10, 31), sha: SHA },
+        { step: 'review', state: 'done', at: clockAt(10, 31) },
+        { step: 'merge', state: 'done', at: clockAt(10, 33), pr: 12 }
+      ],
+      report,
+      tests: { sha: SHA, state: 'passed', at: clockAt(10, 31) }
+    })
+  )
+  assert.deepEqual(textsOf(panel, 'Badge'), ['влито'])
+  assert.ok(panel.find({ type: 'Text', text: 'PR #12 · 10:33' }))
+  assert.equal(panel.findAll({ type: 'Text', text: '✓' }).length, 6)
+  assert.deepEqual(panel.errors, [])
 })
 
 test('a task another computer leads shows its steps from the thread, without the agent\'s buttons; a task closed meanwhile says so', async () => {
