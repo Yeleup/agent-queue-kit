@@ -3,7 +3,7 @@
 // `.agent-queue/config.json` in the kit's format. A project with that file is in the queue; the plugin leads it when its
 // config says so (`plugin.queue` is `plugin`: connected by the plugin, README «Конфиг») and its CLAUDE.md and AGENTS.md
 // hold no rule of the kit (plugin/rulefile.ts) — otherwise the bash kit leads it, and its rule applies as before.
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { QueueError, system, tail } from './run.ts'
 
@@ -18,11 +18,18 @@ export type Project = {
   testsFull: string
   /** What never goes into a task of this project (the config's `data_rule`). */
   dataRule: string
-  /** Where the rule lives as a file: blocks in CLAUDE.md and AGENTS.md, or Laravel Boost's guideline. */
+  /** Where the rule lives as a file: blocks in CLAUDE.md and AGENTS.md, or Laravel Boost's guideline (the config's
+   *  entry_rule; without it boost when the project has boost.json, as the kit resolves it). */
   entryRule: EntryRule
   /** The config marks the project connected by the plugin (`plugin.queue` is `plugin`). */
   pluginQueue: boolean
 }
+
+const exists = (path: string): Promise<boolean> =>
+  stat(path).then(
+    (s) => s.isFile(),
+    () => false
+  )
 
 /** The relative path of the queue's settings in a main checkout. */
 export const CONFIG = '.agent-queue/config.json'
@@ -76,7 +83,8 @@ export async function readProject(main: string): Promise<Project | null> {
       typeof config.data_rule === 'string' && config.data_rule.trim() !== ''
         ? config.data_rule.trim()
         : 'The issue never contains data of the project: names, phone numbers, message texts, ids of real customers, tokens or keys.',
-    entryRule: config.entry_rule === 'boost' ? 'boost' : 'files',
+    // As the kit resolves it (lib/config.sh): the config's entry_rule, else boost when the project has Laravel Boost.
+    entryRule: config.entry_rule === 'boost' || (config.entry_rule === undefined && (await exists(join(main, 'boost.json')))) ? 'boost' : 'files',
     pluginQueue: (config.plugin as { queue?: unknown } | null | undefined)?.queue === 'plugin'
   }
 }

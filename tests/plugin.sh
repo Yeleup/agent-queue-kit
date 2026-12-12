@@ -79,9 +79,9 @@ echo "# orca plugin validate ($("$ORCA" --version 2>/dev/null | tr -d '\r' || ec
 orca plugin validate "$P" --json
 same "0 true true [] []" "$CODE $(f .ok) $(f .result.valid) $(f '.result.errors | tojson') $(f '.result.warnings // [] | tojson')" \
     "validate: ok, valid, no errors and no warnings"
-same "trusted-worker settings:own storage:own workspace:read terminal:send terminal:read agent:read agent:launch workspace:create workspace:write notifications:show" \
+same "trusted-worker settings:own storage:own workspace:read terminal:send terminal:read agent:read agent:launch workspace:create workspace:write notifications:show automation:read automation:write" \
     "$(f .result.plugin.grants.execution) $(f '[.result.plugin.grants.capabilities[].kind] | join(" ")')" \
-    "validate: a trusted worker with its own settings and storage, the workspaces, the terminals, the agents and notifications"
+    "validate: a trusted worker with its own settings and storage, the workspaces, the terminals, the agents, notifications and the automations"
 # What Orca shows a person before the install and in Settings → MCP servers, among the servers of plugins.
 same '{"kind":"mcpServers","name":"agent-queue","detail":"http://127.0.0.1:28647/mcp"}' \
     "$(f '.result.plugin.grants.contributions[] | select(.kind == "mcpServers") | tojson')" \
@@ -101,9 +101,11 @@ same "true" "$(m '.engines.orca | ltrimstr(">=") | split(".") | map(tonumber) | 
 # full tests and of the steps after the merge and types into them, a message into the agent's terminal, and the
 # owner's answer into the chat of an agent that waits for a person; terminal:read the plugin's terminals and the
 # question of an agent that waits; workspace:create the workspace of a task, workspace:write its name «#N <title>»,
-# showing it («Открыть агента») and its terminal; notifications:show «#N влито» and a task that went to «Ждёт тебя».
-same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read","agent:read","agent:launch","workspace:create","workspace:write","notifications:show"]' "$(m '[.capabilities[].kind] | tojson')" \
-    "the access of this version: its settings and storage, the projects and workspaces, terminals, the agents' status, the reviewing Codex, the workspaces and agents of the tasks it takes, the notifications of a merge and of «Ждёт тебя»"
+# showing it («Открыть агента») and its terminal; notifications:show «#N влито» and a task that went to «Ждёт тебя»;
+# automation:read and automation:write the kit's automation of a project that moves to the plugin («Перевести на
+# плагин», #81): found and switched off — Orca asks the person first, the plugin did not create it.
+same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read","agent:read","agent:launch","workspace:create","workspace:write","notifications:show","automation:read","automation:write"]' "$(m '[.capabilities[].kind] | tojson')" \
+    "the access of this version: its settings and storage, the projects and workspaces, terminals, the agents' status, the reviewing Codex, the workspaces and agents of the tasks it takes, the notifications of a merge and of «Ждёт тебя», the kit's automation of a project it moves"
 same '[{"id":"queue","title":"Agent Queue","icon":"layers","entry":"plugin/panel.tsx","ui":"components"}]' \
     "$(m '[.contributes.panels[] | {id, title, icon, entry, ui}] | tojson')" "one components panel «Agent Queue» in the right sidebar"
 same '[{"id":"queue","text":"Agent Queue","icon":"layers","command":"queue.sidebar"}]' \
@@ -148,7 +150,7 @@ same "0 true 0" "$CODE $(f .ok) $(f .result.code)" "test: every test of plugin/ 
 if [ "$CODE" != 0 ]; then
     tr -d '\r' <"$T/err" | awk '/^ *not ok /{p=1; n=0} p{print "#   " $0; n++; if ($0 ~ /^ *\.\.\.$/ || n >= 40) p=0}' | head -n 200
 fi
-same '["plugin/check.test.ts","plugin/config.test.ts","plugin/deliver.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/queue.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/selfcheck.test.ts","plugin/take.test.ts","plugin/tools.test.ts","plugin/waiting.test.ts","plugin/worker.test.ts"]' \
+same '["plugin/check.test.ts","plugin/config.test.ts","plugin/deliver.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/move.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/queue.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/selfcheck.test.ts","plugin/take.test.ts","plugin/tools.test.ts","plugin/waiting.test.ts","plugin/worker.test.ts"]' \
     "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: every test file of plugin/ ran"
 # A worker that always shows the Russian tooltip: its test of the English setting fails, and so does the step.
 cp -R "$P" "$T/broken"
@@ -167,7 +169,7 @@ same "1 plugin_tests_failed" "$CODE $(f .error.code)" "test: a queue.enqueue tha
 # tests of the claim fail.
 rm -rf "$T/broken"
 cp -R "$P" "$T/broken"
-sed 's/const first = attemptClaims(after)\[0\]/const first = attemptClaims(after).at(-1)/' "$P/plugin/take.ts" >"$T/broken/plugin/take.ts"
+sed 's/let first = attemptClaims(after)\[0\]/let first = attemptClaims(after).at(-1)/' "$P/plugin/take.ts" >"$T/broken/plugin/take.ts"
 check "the broken copy really changed the claim" not cmp -s "$P/plugin/take.ts" "$T/broken/plugin/take.ts"
 orca plugin test "$T/broken" --json
 same "1 plugin_tests_failed" "$CODE $(f .error.code)" "test: a claim the later computer wins fails the tests"

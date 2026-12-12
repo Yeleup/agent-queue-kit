@@ -8,6 +8,12 @@
 // A project led by the bash kit (plugin/rulefile.ts, ledByKit) is never written. What was written, where and why is
 // kept in the plugin's storage (key `mcp`), which the panel shows; a record whose file no longer holds the plugin's rule
 // (the owner removed it) is dropped when the worker starts.
+//
+// It also records which projects' Claude has connected to the server on this computer (`connected` of the state), for
+// the move of a project from the kit (plugin/move.ts: the kit's rule goes only where the server is proved): an
+// `initialize` of a client that names itself Claude counts for the project of the Claude launches Orca made in the
+// minutes before it, and only when every one of them is of the same project — two projects launching at once prove
+// neither.
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -53,6 +59,8 @@ export class FallbackWatch {
   status: McpStatus
   /** When an agent last connected to the server (its `initialize`), 0 for never. */
   private lastInitializeAt = 0
+  /** The launches of Claude not answered by an `initialize` of Claude yet: when, and in which workspace. */
+  private pending: { at: number; workspaceId: string }[] = []
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   /** Writes run one after another: two of the same project never meet. */
   private chain: Promise<void> = Promise.resolve()
@@ -79,6 +87,12 @@ export class FallbackWatch {
       kept = []
     }
     this.status.fallbacks = kept
+    try {
+      const stored = (await this.orca.storage.get(STATUS_KEY)) as McpStatus | null
+      this.status.connected = Array.isArray(stored?.connected) ? stored.connected.filter((c) => c && typeof c.project === 'string') : []
+    } catch {
+      this.status.connected = []
+    }
     await this.save()
   }
 
@@ -90,9 +104,30 @@ export class FallbackWatch {
     }
   }
 
-  /** An agent connected to the server. */
-  connected(): void {
-    this.lastInitializeAt = Date.now()
+  /** An agent connected to the server (`client`: the name its `initialize` gives). */
+  connected(client?: string): void {
+    const at = Date.now()
+    this.lastInitializeAt = at
+    if (!client || !/claude/i.test(client)) return
+    const recent = this.pending.filter((p) => at - p.at <= this.waitMs)
+    // The oldest launch is the one answered; the project counts only when every launch waiting is of it.
+    this.pending = recent.slice(1)
+    if (recent.length === 0) return
+    const ids = [...new Set(recent.map((p) => p.workspaceId))]
+    const run = async () => {
+      const mains = new Set<string>()
+      let main: string | null = null
+      for (const id of ids) {
+        main = await this.mainOf(id)
+        if (!main) return
+        mains.add(samePath(main))
+      }
+      if (mains.size !== 1 || !main) return
+      const project = main
+      this.status.connected = [...(this.status.connected ?? []).filter((c) => samePath(c.project) !== samePath(project)), { project, at }]
+      await this.save()
+    }
+    this.chain = this.chain.then(run, run)
   }
 
   async serverRunning(url: string, shared = false): Promise<void> {
@@ -120,6 +155,7 @@ export class FallbackWatch {
   launched(agent: string, workspaceId: string | null): void {
     if (agent !== 'claude' || !workspaceId) return
     const at = Date.now()
+    this.pending = [...this.pending.filter((p) => at - p.at <= this.waitMs), { at, workspaceId }]
     if (this.status.server.state === 'failed') {
       void this.forWorkspace(workspaceId, { kind: 'server', detail: this.status.server.reason })
       return
@@ -132,25 +168,32 @@ export class FallbackWatch {
     this.timers.add(timer)
   }
 
-  /** The project of a workspace of Orca: its row in workspace.list, then the main checkout of its path. */
-  private async forWorkspace(workspaceId: string, why: Why): Promise<void> {
+  /** The main checkout of the project of a workspace of Orca on this computer: its row in workspace.list, then the main
+   *  checkout of its path; null when there is none. */
+  private async mainOf(workspaceId: string): Promise<string | null> {
     let path: string | null = null
     try {
       const { workspaces } = await this.orca.host.call('workspace.list', {})
       const row = workspaces.find((w) => w.id === workspaceId)
-      if (row && row.hostId !== null && row.hostId !== 'local') return
+      if (row && row.hostId !== null && row.hostId !== 'local') return null
       path = row?.path ?? (workspaceId.includes('::') ? workspaceId.slice(workspaceId.indexOf('::') + 2) : null)
     } catch (error) {
       this.orca.log(`workspace.list failed: ${reason(error)}`)
-      return
+      return null
     }
-    if (!path) return
+    if (!path) return null
     try {
-      const main = await mainCheckout(path)
-      if (main) await this.write(main, why)
+      return await mainCheckout(path)
     } catch (error) {
       this.orca.log(`the project of ${path} was not found: ${reason(error)}`)
+      return null
     }
+  }
+
+  /** The rule as a file into the project of a workspace of Orca. */
+  private async forWorkspace(workspaceId: string, why: Why): Promise<void> {
+    const main = await this.mainOf(workspaceId)
+    if (main) await this.write(main, why)
   }
 
   /** Writes the rule into one project, when it is connected and not led by the kit, and records it. */

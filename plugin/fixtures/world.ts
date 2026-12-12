@@ -144,8 +144,9 @@ export class McpClient {
     return data.result
   }
 
-  initialize(): Promise<any> {
-    return this.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test-agent', version: '1' } })
+  /** `client` — the name the agent gives (Claude Code names itself claude-code). */
+  initialize(client = 'test-agent'): Promise<any> {
+    return this.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: client, version: '1' } })
   }
 
   /** A tool's answer: its text, whether it is an error, its structured content. */

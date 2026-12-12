@@ -21,7 +21,9 @@
     { "kind": "agent:launch" },
     { "kind": "workspace:create" },
     { "kind": "workspace:write" },
-    { "kind": "notifications:show" }
+    { "kind": "notifications:show" },
+    { "kind": "automation:read" },
+    { "kind": "automation:write" }
   ],
   "contributes": {
     "panels": [

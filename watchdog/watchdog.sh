@@ -36,6 +36,10 @@
 #                      acceptance; the text names `agent-queue init` or `orca automations edit <id> --enabled`. A listing
 #                      that was not read (Orca unreachable, its answer not ok or without a list) neither sets nor clears it
 # A project without an issue labelled agent:autopilot gets none of them. A marker of an #E that lost its label is cleared.
+# A project moved to the Orca plugin Agent Queue (plugin.queue «plugin» in the config of origin/<base>, read after a
+# fetch; README.md, «Перевод проекта с кита») gets none of them: the plugin takes and follows its tasks itself, without
+# the kit's automation and watchdog. Its check clears every condition and stops; a fetch or read that fails leaves the
+# check to the conditions as before.
 #
 # A claim made between two checks (and finished before the next) still restarts the claimable countdown: claim writes
 # <cache_dir>/last-claim.
@@ -546,7 +550,18 @@ evaluate_github() {
     fi
 }
 
+# Whether the project moved to the Orca plugin: the config of origin/<base> after a fetch says plugin.queue «plugin».
+# A fetch or read that fails is «no»: the watchdog then checks as before.
+moved_to_plugin() {
+    local base config
+    base="$(jq -r .base_branch <<<"$AQ_RESOLVED")" || return 1
+    timeout 60 git fetch --quiet origin "+refs/heads/$base:refs/remotes/origin/$base" 2>/dev/null || return 1
+    config="$(git show "refs/remotes/origin/$base:.agent-queue/config.json" 2>/dev/null)" || return 1
+    jq -e '(.plugin | type) == "object" and .plugin.queue == "plugin"' >/dev/null 2>&1 <<<"$config"
+}
+
 main() {
+    local marker
     mkdir -p "$STATE_DIR/active"
     exec 9>"$STATE_DIR/watchdog.lock"
     if ! flock -n 9; then
@@ -558,6 +573,14 @@ main() {
     fi
     # agent-queue finds the project from the working directory.
     cd "$MAIN_CHECKOUT"
+
+    if moved_to_plugin; then
+        log "проект переведён на плагин Orca Agent Queue (plugin.queue «plugin» в конфиге origin): задачи ведёт плагин, сторож молчит"
+        for marker in "$STATE_DIR"/active/*; do
+            [ ! -e "$marker" ] || signal "${marker##*/}" no
+        done
+        return 0
+    fi
 
     check_orca
     check_queue

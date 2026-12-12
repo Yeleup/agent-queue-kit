@@ -24,12 +24,14 @@
 #                                     MVP (held:<limit>, held:first_scenario)
 #   has-work                          exit 0 if an issue can be claimed or an update of the main checkout was left
 #                                     unfinished (sync-open; scheduler precheck), 1 if neither, 2 if the queue could not
-#                                     be read (gh or jq failed); a task held by its MVP (its limits, its first
-#                                     scenario) is no work
+#                                     be read (gh, git or jq failed); a task held by its MVP (its limits, its first
+#                                     scenario) is no work; a project moved to the Orca plugin (moved_to_plugin) has
+#                                     none: exit 1
 #   claim <owner> [issue]             claim the oldest claimable issue (or the given one), print JSON;
-#                                     exit 3 when the queue is empty; a task held by its MVP (its limits, its first
-#                                     scenario) is not taken, nor one whose task agent is being launched (an open
-#                                     attempt of starter, below)
+#                                     exit 3 when the queue is empty, and when the project moved to the Orca plugin
+#                                     (moved_to_plugin: read after a fetch, under the lock and again right before the
+#                                     label); a task held by its MVP (its limits, its first scenario) is not taken, nor
+#                                     one whose task agent is being launched (an open attempt of starter, below)
 #   owner <issue> [wait-seconds]      who leads the issue according to its thread, print JSON
 #                                     {owner,pending,previous,blocked,in_progress,events}; while `pending`
 #                                     (a newer claim not yet confirmed or cancelled) wait up to wait-seconds; `blocked`
@@ -1045,8 +1047,15 @@ cmd_list() {
 }
 
 cmd_has_work() {
-    local states candidates line number state mvp abandoned work=no
+    local states candidates line number state mvp abandoned moved work=no
     local -a lines mvp_lines=()
+    # A project moved to the plugin has no work for the kit: no coordinator is woken for it (claim would take nothing).
+    moved="$(moved_to_plugin)"
+    if [ "$moved" = true ]; then
+        log "$MOVED_TEXT"
+        trap - EXIT
+        exit 1
+    fi
     states="$(issue_states)"
     candidates="$(claimable "$states")"
     # Any claimable issue that is not a new task of an MVP is work: no read more (has-work runs every few minutes for
@@ -1115,8 +1124,33 @@ open_attempt() {
         | jq -c --argjson now "$(date +%s)" --argjson max "$LAUNCH_ATTEMPT_SECONDS" "$HANDOVER_JQ"'open_attempts($now; $max) | first // empty | {id, starter, at}'
 }
 
+# moved_to_plugin: «true» when the config of origin/<base>, read right after `git fetch origin <base>`, marks the project
+# moved to the Orca plugin Agent Queue — `plugin.queue` «plugin» (README.md, «Перевод проекта с кита», task #81): the
+# plugin takes its tasks from then on, and the kit none, on every computer, whatever its main checkout or its automation
+# say. «false» when that config does not say so, or origin/<base> has no config. A failed fetch or read, or a config
+# there that is no JSON object, is an error (exit 1), never «false».
+moved_to_plugin() {
+    local tree config
+    git -C "$AQ_MAIN" fetch --quiet origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" \
+        || die "git fetch origin $BASE failed: cannot tell whether the project moved to the Orca plugin (plugin.queue of its config)."
+    tree="$(git -C "$AQ_MAIN" ls-tree "refs/remotes/origin/$BASE" -- .agent-queue/config.json)" \
+        || die "git ls-tree origin/$BASE failed: cannot tell whether the project moved to the Orca plugin."
+    if [ -z "$tree" ]; then
+        echo false
+        return 0
+    fi
+    config="$(git -C "$AQ_MAIN" show "refs/remotes/origin/$BASE:.agent-queue/config.json")" \
+        || die "git show origin/$BASE:.agent-queue/config.json failed: cannot tell whether the project moved to the Orca plugin."
+    jq -r 'if type == "object" then (if (.plugin | type) == "object" and .plugin.queue == "plugin" then "true" else "false" end)
+        else error("not a JSON object") end' <<<"$config" \
+        || die "The config of origin/$BASE is not a JSON object: cannot tell whether the project moved to the Orca plugin."
+}
+
+# The log line of a project moved to the plugin; claim and has-work then take nothing.
+MOVED_TEXT="The project moved to the Orca plugin Agent Queue (plugin.queue «plugin» in the config of origin/$BASE): the plugin takes its tasks, the kit takes none."
+
 cmd_claim() {
-    local owner="${1:-}" wanted="${2:-}" states candidates line candidate number state branch resumed status open
+    local owner="${1:-}" wanted="${2:-}" states candidates line candidate number state branch resumed status open moved
     local -a lines
     [ -n "$owner" ] || die "usage: agent-queue claim <owner> [issue]"
     [ -z "$wanted" ] || require_issue_number "$wanted"
@@ -1126,6 +1160,13 @@ cmd_claim() {
     # this one counts.
     exec 8>"$(common_dir)/agent-queue.lock"
     flock -w 60 8 || die "Another coordinator holds $(common_dir)/agent-queue.lock."
+
+    # A project moved to the plugin: nothing to claim (exit 3, as an empty queue: the starting session ends quietly).
+    moved="$(moved_to_plugin)"
+    if [ "$moved" = true ]; then
+        log "$MOVED_TEXT"
+        exit 3
+    fi
 
     states="$(issue_states)"
     line=""
@@ -1170,6 +1211,12 @@ cmd_claim() {
         *) die "git ls-remote origin failed (exit $status): cannot tell whether $branch exists." ;;
     esac
 
+    # Read again right before the label: a move pushed while this claim read the queue wins over it.
+    moved="$(moved_to_plugin)"
+    if [ "$moved" = true ]; then
+        log "$MOVED_TEXT"
+        exit 3
+    fi
     gh issue edit "$number" -R "$REPO" --add-label "$LABEL_ACTIVE" >/dev/null
     if [ "$state" = stale ]; then
         gh issue comment "$number" -R "$REPO" --body "🤖 Предыдущий координатор молчал больше ${STALE_HOURS} ч — задачу забрал $owner и продолжает$([ "$resumed" = true ] && echo " с ветки \`$branch\`")." >/dev/null

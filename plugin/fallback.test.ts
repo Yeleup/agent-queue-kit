@@ -3,7 +3,9 @@
 //   - the server did not start (its port taken by another program): every connected project of this computer at once;
 //   - Claude, launched by Orca in a connected project (the hook agent.launch.before), did not connect in time.
 // A project the bash kit leads, one without the queue and one on another host are never written; a launch whose
-// Claude connects in time writes nothing; the hook never changes the launch.
+// Claude connects in time writes nothing; the hook never changes the launch. Which projects' Claude has connected on
+// this computer is recorded — for the move of a project from the kit (plugin/move.ts) —, only when the launches waiting
+// for a connection are all of one project.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -167,5 +169,55 @@ test('Claude that connects in time writes nothing; a record whose file no longer
     await running.deactivate()
     worker.options.connectWaitMs = 3 * 60 * 1000
     await p.remove()
+  }
+})
+
+test('the projects whose Claude connected on this computer: recorded when every launch waiting is of one project, kept over a restart', async () => {
+  const p = await project()
+  const q = await project()
+  const host = mockHost({
+    results: {
+      'workspace.list': () => ({
+        workspaces: [
+          { id: 'ws-p', kind: 'worktree', name: 'shop-task', path: p.dir, branch: 'feature', hostId: 'local' },
+          { id: 'ws-q', kind: 'worktree', name: 'blog-task', path: q.dir, branch: 'feature', hostId: 'local' }
+        ],
+        truncated: false
+      })
+    }
+  })
+  worker.options.connectWaitMs = 60_000
+  let running = await mountWorker(worker, { host })
+  const connected = () => (status(host).connected ?? []).map((c) => c.project)
+  try {
+    // One launch of Claude in p, then a Claude connects: p is proved.
+    await running.hooks.fire('agent.launch.before', launch('claude', 'ws-p'))
+    await new McpClient(worker.running.server!.url).initialize('claude-code')
+    await until(async () => connected().length > 0)
+    assert.deepEqual(connected(), [p.main])
+    // Launches in p and q at once: the Claude that connects proves neither.
+    await running.hooks.fire('agent.launch.before', launch('claude', 'ws-p'))
+    await running.hooks.fire('agent.launch.before', launch('claude', 'ws-q'))
+    await new McpClient(worker.running.server!.url).initialize('claude-code')
+    // Another client than Claude proves nothing either.
+    await running.hooks.fire('agent.launch.before', launch('claude', 'ws-q'))
+    await new McpClient(worker.running.server!.url).initialize('test-agent')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.deepEqual(connected(), [p.main])
+    // Now only launches of q wait: q is proved.
+    await new McpClient(worker.running.server!.url).initialize('claude-code')
+    await until(async () => connected().length > 1)
+    assert.deepEqual(connected().sort(), [p.main, q.main].sort())
+    // A restart keeps the record.
+    await running.deactivate()
+    const again = mockHost({ storage: host.data().storage as never })
+    running = await mountWorker(worker, { host: again })
+    await until(async () => status(again).server.state === 'running')
+    assert.deepEqual((status(again).connected ?? []).map((c) => c.project).sort(), [p.main, q.main].sort())
+  } finally {
+    await running.deactivate()
+    worker.options.connectWaitMs = 3 * 60 * 1000
+    await p.remove()
+    await q.remove()
   }
 })

@@ -3,6 +3,7 @@
 // makes an Orca workspace for it with the project's agent and follows that agent through Orca's events.
 //
 //   candidates(issues, states, now)  the tasks that may be taken, in the kit's order: the issue number
+//   abandoned(issues, now)           the tasks of the kit that the kit's own rule lets another take over
 //   readIssue(sys, …)                the thread of an issue now: labels, comments with their ids, when it was last freed
 //   ownership(thread)                who leads a task by its thread, as `agent-queue owner` of the kit reads it
 //   claimIssue(sys, …)               the claim, in the kit's format and atomic between the plugins of several computers
@@ -48,6 +49,18 @@
 // branch is stale. When the agent's turn ends «done» with a fresh report, the tests, the check against «Готово, когда»
 // and the merge (steps 4–6) follow: plugin/deliver.ts; `tick` follows the terminals of the tests and of the steps after
 // the merge every few seconds.
+//
+// A project moved from the bash kit («Перевести на плагин», plugin/move.ts) has open tasks of the kit; the plugin leads
+// them on from where they are. One the kit holds — agent:in-progress by a claim of the kit — is left alone until the
+// kit lets it go: its label taken off (then it is a task of the queue, taken as any other), or abandoned by the kit's
+// own rule — no comment of the issue author for STALE_MS (3 h: a live agent of the kit posts one at least every 2 h, and
+// an attempt to launch one is younger) — while no agent of it lives in an Orca workspace of the task on this computer
+// (agents.list: one whose turn is not over); then the plugin takes it over with the kit's text of a takeover. A task
+// with a branch of an earlier attempt goes on from it: the workspace of the task on this computer — the worktree the
+// kit made through Orca — is used as it is, its local commits and changes kept (the agent is told never to reset it,
+// and an agent of the kit still there is never taken for the plugin's: its terminal is set aside); without one Orca
+// makes a workspace and the agent starts from the branch on origin. An open pull request of the branch is used by the
+// merge; the agent writes its report anew, and the plugin runs the full tests of its commit itself.
 //
 // «Остановить» closes the agent's terminal, takes agent:in-progress off, puts agent:blocked on and says in the issue who
 // stopped it and when; the task stays stopped after a restart, until its owner takes the label off.
@@ -96,6 +109,8 @@ export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, missingMs:
 
 /** The label of the issue of an MVP (the kit's autopilot): its owner answers it in a Claude session, never here. */
 export const LABEL_MVP = 'agent:mvp'
+/** The kit's rule of an abandoned task (STALE_HOURS of lib/queue.sh): in progress, no comment of its author for 3 h. */
+export const STALE_MS = 3 * 3600_000
 
 export const branchOf = (number: number): string => `agent/issue-${number}`
 export const runKey = (projectId: string, number: number): string => `run:${projectId}:${number}`
@@ -176,6 +191,9 @@ export type Run = {
   question?: { text: string | null; at: number } | null
   /** An answer from the panel on its way. */
   answer?: RunAnswer | null
+  /** The terminals of the agents that were in the task's workspace before the plugin's agent — an agent of the kit in
+   *  the worktree the plugin took over —: never taken for the task's agent. Absent in a run an earlier version kept. */
+  foreign?: string[]
 }
 
 /** A run as the storage keeps it, with the fields of steps 4–6 an older version did not keep filled in. */
@@ -237,7 +255,9 @@ export function asks(state: Run['agentState'], before: Run['agentState'], run: P
 
 /** The agent of a run among the agents of its workspace: its session, its terminal, or — before its session is known —
  *  the first agent of its kind. */
-function pick(agents: readonly AgentRow[], run: Pick<Run, 'sessionId' | 'terminalId' | 'agent'>): AgentRow | null {
+function pick(all: readonly AgentRow[], run: Pick<Run, 'sessionId' | 'terminalId' | 'agent' | 'foreign'>): AgentRow | null {
+  const set = new Set(run.foreign ?? [])
+  const agents = all.filter((a) => a.terminalId === null || !set.has(a.terminalId))
   return (
     agents.find((a) => run.sessionId !== null && a.sessionId === run.sessionId) ??
     agents.find((a) => run.terminalId !== null && a.terminalId === run.terminalId) ??
@@ -261,6 +281,30 @@ export function candidates(issues: GhIssue[], states: Record<number, string>, no
       return !held && !(until !== null && until > now)
     })
     .sort((a, b) => a.number - b.number)
+}
+
+/**
+ * The tasks of the bash kit that the kit's own rule lets another take over, by issue number: label agent and
+ * agent:in-progress, not blocked, led by a claim that is not the plugin's (a computer of the plugin keeps its own
+ * tasks), and no comment of the issue author — nor the issue itself — younger than STALE_MS. Whether an agent of it
+ * still lives in Orca the round checks (Runs.round).
+ */
+export function abandoned(issues: GhIssue[], now: number): GhIssue[] {
+  return issues
+    .filter((issue) => {
+      const labels = new Set(issue.labels.map((l) => l.name))
+      if (!labels.has(LABEL_QUEUED) || !labels.has(LABEL_ACTIVE) || labels.has(LABEL_BLOCKED)) return false
+      const owner = ownership(issueThread(issue)).owner
+      if (owner !== null && owner.startsWith('plugin:')) return false
+      return now - lastActivity(issue) > STALE_MS
+    })
+    .sort((a, b) => a.number - b.number)
+}
+
+/** The last activity of a task by the kit's rule: its newest comment of the issue author, or its creation. */
+function lastActivity(issue: { createdAt: string; author: { login: string } | null; comments: { author: { login: string } | null; createdAt: string }[] }): number {
+  const author = issue.author?.login ?? null
+  return Math.max(time(issue.createdAt), ...issue.comments.filter((c) => author !== null && c.author?.login === author).map((c) => time(c.createdAt)))
 }
 
 // --- the thread of an issue ------------------------------------------------------------------------------------------
@@ -395,6 +439,24 @@ export const claimText = (owner: string, branch: string, attempt: string, resume
     ? `🤖 Взял в работу (${owner}), продолжаю с существующей ветки \`${branch}\`. Плагин Agent Queue, попытка ${attempt}.`
     : `🤖 Взял в работу (${owner}). Ветка: \`${branch}\`. Плагин Agent Queue, попытка ${attempt}.`
 
+/** The claim of a task the kit abandoned, in the kit's text of a takeover (lib/queue.sh, claim of a stale task). */
+export const takeoverText = (owner: string, branch: string, attempt: string, resumed: boolean): string =>
+  `🤖 Предыдущий координатор молчал больше ${STALE_MS / 3600_000} ч — задачу забрал ${owner} и продолжает${resumed ? ` с ветки \`${branch}\`` : ''}. Плагин Agent Queue, попытка ${attempt}.`
+
+/** A task of the kit the plugin may take over now (the thread read straight from GitHub): see abandoned. */
+export function takeable(thread: Thread, login: string, now: number): boolean {
+  const owner = ownership(thread).owner
+  return (
+    thread.state === 'OPEN' &&
+    thread.author === login &&
+    thread.labels.includes(LABEL_QUEUED) &&
+    thread.labels.includes(LABEL_ACTIVE) &&
+    !thread.labels.includes(LABEL_BLOCKED) &&
+    !(owner !== null && owner.startsWith('plugin:')) &&
+    now - lastActivity({ createdAt: thread.createdAt, author: thread.author === null ? null : { login: thread.author }, comments: thread.comments.map((c) => ({ author: c.author === null ? null : { login: c.author }, createdAt: c.createdAt })) }) > STALE_MS
+  )
+}
+
 /** Whether a branch is on origin: `git ls-remote --exit-code` answers 2 when it is not; anything else is an error. */
 async function onOrigin(sys: Sys, main: string, branch: string): Promise<boolean> {
   const r = await sys.run('git', ['ls-remote', '--exit-code', '--heads', 'origin', branch], { cwd: main, timeoutMs: 60_000 })
@@ -411,25 +473,32 @@ export type Claim =
  * Claims a task for this computer: the label agent:in-progress and the claim comment, then the issue read again —
  * the first claim of the attempt leads. A claim that came later is deleted (or cancelled in the kit's format when it
  * cannot be), and nothing is started for it.
+ *
+ * `takeover` (at `now`) — a task the kit abandoned (abandoned, takeable): its label stays, the claim is the kit's text
+ * of a takeover, and the claims of this takeover are those after the newest comment the plugin read before its own;
+ * any other comment of the author after that one — a sign that its agent lives — or the task no longer in progress
+ * takes the claim back.
  */
 export async function claimIssue(
   sys: Sys,
-  input: { main: string; repo: string; number: number; owner: string; attempt: string; login: string },
+  input: { main: string; repo: string; number: number; owner: string; attempt: string; login: string; takeover?: { now: number } },
   wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))
 ): Promise<Claim> {
-  const { main, repo, number, owner, attempt, login } = input
+  const { main, repo, number, owner, attempt, login, takeover } = input
   const before = await readIssue(sys, main, repo, number)
-  if (!claimable(before, login)) return { won: false, why: 'the task is no longer free' }
+  if (takeover ? !takeable(before, login, takeover.now) : !claimable(before, login)) return { won: false, why: 'the task is no longer free' }
   const branch = branchOf(number)
   const resumed = await onOrigin(sys, main, branch)
-  await ghOk(sys, main, ['issue', 'edit', String(number), '--repo', repo, '--add-label', LABEL_ACTIVE])
+  if (!takeover) await ghOk(sys, main, ['issue', 'edit', String(number), '--repo', repo, '--add-label', LABEL_ACTIVE])
+  const since = Math.max(0, ...before.comments.map((c) => c.id))
   let posted: string
   try {
-    posted = await ghOk(sys, main, ['api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${claimText(owner, branch, attempt, resumed)}`])
+    const text = takeover ? takeoverText(owner, branch, attempt, resumed) : claimText(owner, branch, attempt, resumed)
+    posted = await ghOk(sys, main, ['api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${text}`])
   } catch (error) {
     // No claim in the thread: the label goes off again, unless another claim came meanwhile, so the task is free.
     const now = await readIssue(sys, main, repo, number).catch(() => null)
-    if (now && attemptClaims(now).length === 0) await gh(sys, main, ['issue', 'edit', String(number), '--repo', repo, '--remove-label', LABEL_ACTIVE])
+    if (!takeover && now && attemptClaims(now).length === 0) await gh(sys, main, ['issue', 'edit', String(number), '--repo', repo, '--remove-label', LABEL_ACTIVE])
     throw error
   }
   let mine: number
@@ -444,9 +513,20 @@ export async function claimIssue(
     await wait(1000)
     after = await readIssue(sys, main, repo, number)
   }
-  const first = attemptClaims(after)[0]
+  let first = attemptClaims(after)[0]
+  if (takeover) {
+    const later = after.comments.filter((c) => after.author !== null && c.author === after.author && c.id > since)
+    const lives = later.some((c) => c.id < mine && claimOwner(c.body) === null)
+    const held = !after.labels.includes(LABEL_ACTIVE) || after.labels.includes(LABEL_BLOCKED)
+    const claims = later
+      .filter((c) => claimOwner(c.body) !== null)
+      .map((c) => ({ id: c.id, owner: claimOwner(c.body) as string, at: time(c.createdAt) }))
+      .sort((a, b) => a.at - b.at || a.id - b.id)
+    // Its old owner spoke, or the task was let go meanwhile: the old owner leads on, or the task is in the queue again.
+    first = lives || held ? { id: -1, owner: ownership(before).owner ?? '', at: 0 } : claims[0]
+  }
   if (!first || first.id !== mine) {
-    const leader = first?.owner ?? null
+    const leader = first?.owner || null
     let deleted = false
     for (let i = 0; i < 3 && !deleted; i++) {
       deleted = (await gh(sys, main, ['api', '-X', 'DELETE', `repos/${repo}/issues/comments/${mine}`])).code === 0
@@ -460,7 +540,9 @@ export async function claimIssue(
   if (prior.owner !== null && prior.owner !== owner) {
     await ghOk(sys, main, [
       'issue', 'comment', String(number), '--repo', repo, '--body',
-      `🤖 Перехват подтверждён (${owner}): плагин Agent Queue, попытка ${attempt}; задачу вёл ${prior.owner}, она была свободна.`
+      takeover
+        ? `🤖 Перехват подтверждён (${owner}): плагин Agent Queue, попытка ${attempt}; задачу вёл ${prior.owner}, он молчал больше ${STALE_MS / 3600_000} ч, и живого агента задачи в Orca на этом компьютере нет.`
+        : `🤖 Перехват подтверждён (${owner}): плагин Agent Queue, попытка ${attempt}; задачу вёл ${prior.owner}, она была свободна.`
     ])
   }
   return { won: true, thread: after, resumed }
@@ -568,6 +650,8 @@ export function assignment(input: {
   base: string
   branch: string
   resumed: boolean
+  /** The workspace is the task's worktree of an earlier attempt this computer did not make (the kit's): kept as it is. */
+  adopted?: boolean
   body: string
   comments: { body: string; createdAt: string }[]
   section: string | null
@@ -584,7 +668,13 @@ export function assignment(input: {
     '',
     '## What to hand in',
     '',
-    `1. The change, committed on the branch \`${input.branch}\` and pushed: \`git push origin HEAD:${input.branch}\` — never to \`${input.base}\`, and with \`--force-with-lease\` only after a rebase onto \`origin/${input.base}\`. ${input.resumed ? `The branch \`${input.branch}\` is on origin already (an earlier attempt): start from it — \`git fetch origin ${input.branch} && git reset --hard FETCH_HEAD\` — and go on from there.` : `Start from \`origin/${input.base}\`.`}`,
+    `1. The change, committed on the branch \`${input.branch}\` and pushed: \`git push origin HEAD:${input.branch}\` — never to \`${input.base}\`, and with \`--force-with-lease\` only after a rebase onto \`origin/${input.base}\`. ${
+      input.adopted
+        ? `This workspace is the worktree of an earlier attempt of the task (the agent queue of the bash kit led it before the project moved to the plugin): its local commits and its uncommitted changes are that attempt's work — keep them, never \`git reset --hard\`, \`git checkout --\` or \`git clean\` it. Look at it first (\`git status\`, \`git log\`), then \`git fetch origin\`${input.resumed ? `, and when \`origin/${input.branch}\` has commits this worktree lacks, bring them in (\`git merge --ff-only origin/${input.branch}\`, or a rebase of the local commits onto it)` : ''}; go on from there — the plan and the steps of the earlier attempt are in the issue's 🤖 comments. Its earlier self-check, test runs and pull request text do not count: write your report anew, as below; the plugin runs the full tests of your commit itself and uses an open pull request of the branch.`
+        : input.resumed
+          ? `The branch \`${input.branch}\` is on origin already (an earlier attempt): start from it — \`git fetch origin ${input.branch} && git reset --hard FETCH_HEAD\` — and go on from there.`
+          : `Start from \`origin/${input.base}\`.`
+    }`,
     `2. The report of your self-check: the file whose path \`git rev-parse --path-format=absolute --git-path ${REPORT_PATH}\` prints in this workspace (in the git directory: never commit it). Its format is the kit's self-check file (\`agent-queue self-check\`): the JSON below, with \`sha\` — all 40 hex digits of the commit of the branch the report is about, the head of the branch after your last commit —, and for every point \`met\` (true only when you checked it) and \`evidence\` (how: the test that proves it, the command and what it showed, what you viewed); the texts of the points and their order unchanged. With a picture, \`picture.met\` and \`picture.evidence\`: what you viewed and compared; its other fields as they are. A report whose \`sha\` is not the head of the branch is stale: write it anew after every commit. A report belongs to one attempt: when the plugin gives the task back to you, it moves the report it took to ${ATTEMPTS_DIR}/ beside it, and you write a new one.`,
     '3. Never open or merge a pull request, change the labels of the issue or run the queue\'s commands (`agent-queue`): the plugin does that.',
     '',
@@ -755,17 +845,45 @@ export class Runs {
         this.orca.log(`the task #${run.number} of ${project.name} was not kept going: ${reason(error)}`)
       }
     }
-    const list = candidates(read.issues, read.states, this.options.now())
-    if (list.length === 0 || take === null) return false
+    const now = this.options.now()
+    const list = candidates(read.issues, read.states, now)
+    const left = abandoned(read.issues, now)
+    if ((list.length === 0 && left.length === 0) || take === null) return false
     const working = read.issues.filter((i) => i.labels.some((l) => l.name === LABEL_ACTIVE) && !i.labels.some((l) => l.name === LABEL_BLOCKED)).length
     const config = await take()
     if (config === null) return false
+    // A task the kit abandoned first: it is in progress already, so the limit does not hold it.
+    for (const issue of left.slice(0, 5)) {
+      if (await this.kitAgentLives(project.id, issue.number)) continue
+      const taken = await this.locked(project.id, issue.number, () => this.takeOne(project, issue, config, read.login, true))
+      if (taken) return true
+    }
     if (config.maxInProgress !== null && working >= config.maxInProgress) return false
     for (const issue of list.slice(0, 5)) {
       const taken = await this.locked(project.id, issue.number, () => this.takeOne(project, issue, config, read.login))
       if (taken) return true
     }
     return false
+  }
+
+  /** Whether an agent of a task lives in an Orca workspace of it on this computer (its branch, or named after it):
+   *  one whose turn is not over. A list Orca does not give counts as one that lives. */
+  private async kitAgentLives(projectId: string, number: number): Promise<boolean> {
+    try {
+      const { workspaces } = await this.orca.host.call('workspace.list', {})
+      const named = new RegExp(`[\\/]agent-issue-${number}(-[0-9]+)?$`)
+      const mine = workspaces.filter(
+        (w) => w.kind === 'worktree' && (w.projectId ?? null) === projectId && (w.branch === branchOf(number) || named.test(w.path))
+      )
+      for (const w of mine) {
+        const { agents } = await this.orca.host.call('agents.list', { workspaceId: w.id })
+        if (agents.some((a) => a.state !== 'done')) return true
+      }
+      return false
+    } catch (error) {
+      this.orca.log(`the agents of #${number} were not read: ${reason(error)}`)
+      return true
+    }
   }
 
   /** Keeps one task of this computer going, by its issue now (null: closed, no longer in the queue). */
@@ -831,12 +949,17 @@ export class Runs {
     }
   }
 
-  /** Claims one task and starts its agent; false when another computer claimed it first. */
-  private async takeOne(project: ProjectRef, issue: GhIssue, config: TakeConfig, login: string): Promise<boolean> {
+  /** Claims one task (`takeover`: one the kit abandoned) and starts its agent; false when another computer claimed it
+   *  first, or the task is no longer free. */
+  private async takeOne(project: ProjectRef, issue: GhIssue, config: TakeConfig, login: string, takeover = false): Promise<boolean> {
     const owner = await this.machine()
     const now = this.options.now()
     const attempt = `${new Date(now).toISOString().replace(/[-:]/g, '').slice(0, 15)}Z-${Math.random().toString(16).slice(2, 10)}`
-    const claim = await claimIssue(this.sys, { main: project.path, repo: config.repo, number: issue.number, owner, attempt, login }, (ms) => this.wait(ms))
+    const claim = await claimIssue(
+      this.sys,
+      { main: project.path, repo: config.repo, number: issue.number, owner, attempt, login, ...(takeover ? { takeover: { now } } : {}) },
+      (ms) => this.wait(ms)
+    )
     if (!claim.won) {
       this.orca.log(`#${issue.number} of ${project.name} not taken: ${claim.why}`)
       return false
@@ -885,7 +1008,8 @@ export class Runs {
       merge: null,
       after: null,
       question: null,
-      answer: null
+      answer: null,
+      foreign: old?.foreign ?? []
     }
     await this.save(run, claim.thread)
     await this.launch(run, { thread: claim.thread, resumed: claim.resumed })
@@ -943,6 +1067,9 @@ export class Runs {
       }
     }
     const resumed = fresh?.resumed ?? (await onOrigin(this.sys, run.main, run.branch))
+    const existing = await this.workspaceOf(run)
+    // A workspace of the task this computer did not make (the worktree of the kit's agent): its work is kept as it is.
+    const adopted = existing !== null && existing.id !== run.workspaceId
     const common = await this.sys.run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: run.main, timeoutMs: 30_000 })
     if (common.code !== 0) throw new TakeError(`git rev-parse --git-common-dir: ${lastLine(common.stderr) || `exit ${common.code}`}`)
     const file = join(common.stdout.trim(), 'agent-queue', `issue-${run.number}`, 'task.md')
@@ -957,6 +1084,7 @@ export class Runs {
         base: run.base,
         branch: run.branch,
         resumed,
+        adopted,
         body: thread.body,
         comments: thread.comments.filter((c) => c.author === author && !/^\s*🤖/u.test(c.body)).map((c) => ({ body: c.body, createdAt: c.createdAt })),
         section: reading.section,
@@ -967,18 +1095,22 @@ export class Runs {
     )
     run.task = file
     const prompt = promptOf(run.number, file) + (answer === null ? '' : answerPrompt(answer))
-    const existing = await this.workspaceOf(run)
     const name = `agent-issue-${run.number}`
     try {
       if (existing) {
         run.workspaceId = existing.id
         run.path = existing.path
         // The task's own workspace, used again (the task was blocked and freed): an agent of the task still running
-        // there goes on; otherwise a new one starts with the assignment written anew.
+        // there goes on; otherwise a new one starts with the assignment written anew. In a workspace this computer did
+        // not make, every agent there is another's (the kit's): set aside, never taken for the task's.
         const { agents } = await this.orca.host.call('agents.list', { workspaceId: existing.id })
-        const there = agents.find((a) => a.agent === run.agent && (run.sessionId === null || a.sessionId === run.sessionId))
+        if (adopted) run.foreign = agents.map((a) => a.terminalId).filter((t): t is string => typeof t === 'string')
+        const there = adopted ? undefined : agents.find((a) => a.agent === run.agent && (run.sessionId === null || a.sessionId === run.sessionId))
         if (there) Object.assign(run, { terminalId: there.terminalId, sessionId: there.sessionId ?? run.sessionId })
-        else run.terminalId = (await this.orca.host.call('agent.launch', { workspaceId: existing.id, agent: run.agent, prompt })).terminalId
+        else {
+          if (adopted) run.sessionId = null
+          run.terminalId = (await this.orca.host.call('agent.launch', { workspaceId: existing.id, agent: run.agent, prompt })).terminalId
+        }
         run.seen = true
       } else {
         run.requestedAt = now
@@ -1143,7 +1275,13 @@ export class Runs {
     const run =
       runs.find((r) => event.sessionId !== undefined && r.sessionId === event.sessionId) ??
       runs.find((r) => event.terminalId !== undefined && r.terminalId === event.terminalId) ??
-      runs.find((r) => r.sessionId === null && r.workspaceId !== null && (r.workspaceId === event.workspaceListId || r.workspaceId === event.workspaceId))
+      runs.find(
+        (r) =>
+          r.sessionId === null &&
+          r.workspaceId !== null &&
+          (r.workspaceId === event.workspaceListId || r.workspaceId === event.workspaceId) &&
+          !(event.terminalId !== undefined && (r.foreign ?? []).includes(event.terminalId))
+      )
     if (!run) return
     await this.locked(run.projectId, run.number, async () => {
       const now = await this.get(run.projectId, run.number)
