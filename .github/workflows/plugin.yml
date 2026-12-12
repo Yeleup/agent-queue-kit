@@ -31,7 +31,7 @@ jobs:
     steps:
       # The files exactly as committed, LF line endings on Windows too (bash scripts, the plugin's content).
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Orca CLI ${{ env.ORCA_VERSION }}
         env:
           GH_TOKEN: ${{ github.token }}

@@ -24,8 +24,11 @@ shopt -s inherit_errexit 2>/dev/null || true
 # The TypeScript of the type check: one fixed version, so that every machine checks the same way.
 TYPESCRIPT=5.9.3
 
+# A path to a file is taken as it is: Git Bash on Windows runs the orca.cmd of Orca, but command -v does not find it.
 cli="${ORCA_CLI_COMMAND:-orca-ide}"
-if ! ORCA="$(command -v -- "$cli")"; then
+if [[ "$cli" == */* && -f "$cli" ]]; then
+    ORCA="$cli"
+elif ! ORCA="$(command -v -- "$cli")"; then
     bad "the Orca CLI $cli is missing (ORCA_CLI_COMMAND, otherwise orca-ide): install Orca, its CLI runs these tests"
     finish || exit 1
 fi
