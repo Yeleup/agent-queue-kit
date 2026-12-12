@@ -1,0 +1,257 @@
+// `orca plugin test` (tests/plugin.sh runs it): the queue of a project as the panel shows it (screen A2) — read from
+// GitHub by the rules of `agent-queue list` (a stand-in gh, plugin/fixtures/github.ts), grouped by the labels and the
+// state of the issues, with the step and the times of a task from the kit's 🤖 comments — and the switch «Очередь
+// включена» of this computer, the only way the plugin may take new tasks of a project.
+import { assert, test } from 'orca/testing'
+import { configOf, fakeGitHub, issue } from './fixtures/github.ts'
+import {
+  LABEL_ACTIVE,
+  LABEL_BLOCKED,
+  LABEL_QUEUED,
+  claimedAt,
+  depsOf,
+  groupQueue,
+  mayTakeNew,
+  queueEnabled,
+  readQueue,
+  setQueueEnabled,
+  startOfDay,
+  stepOf
+} from './queue.ts'
+
+const Q = LABEL_QUEUED
+const A = LABEL_ACTIVE
+const B = LABEL_BLOCKED
+const at = (iso: string) => Date.parse(iso)
+const NOW = at('2026-12-10T12:00:00Z')
+const MAIN = '/work/my-shop'
+const CONFIG = `${MAIN}/.agent-queue/config.json`
+
+/** A store of the plugin's storage in memory. */
+function store() {
+  const data: Record<string, unknown> = {}
+  return {
+    data,
+    async get(key: string) {
+      return (data[key] ?? null) as never
+    },
+    async set(key: string, value: unknown) {
+      data[key] = value
+    }
+  }
+}
+
+// --- one issue -----------------------------------------------------------------------------------------------------
+
+test('dependency lines are read as the kit reads them; other mentions are not dependencies', () => {
+  assert.deepEqual(depsOf('Текст\nЗависит от #44\n'), [44])
+  assert.deepEqual(depsOf('- [ ] **Зависит от:** #17, #12'), [12, 17])
+  assert.deepEqual(depsOf('1. Depends on https://github.com/acme/my-shop/issues/9'), [9])
+  assert.deepEqual(depsOf('> зависит от #3'), [3])
+  assert.deepEqual(depsOf('Не зависит от #17\nСвязано с #18\nЗависимость #19'), [])
+  assert.deepEqual(depsOf(null), [])
+})
+
+test('the step of a task in progress follows the newest of the kit\'s 🤖 comments of its author', () => {
+  const comments = [
+    { body: '🤖 Взял в работу (orca:t1). Ветка: `agent/issue-41`.', at: '2026-12-10T11:00:00Z' },
+    { body: '🤖 Запустил агента задачи orca:t2 (orca:t1): worktree …', at: '2026-12-10T11:00:20Z' },
+    { body: '🤖 Агент задачи orca:t2 принял задачу: пункты прочитаны', at: '2026-12-10T11:01:00Z' },
+    { body: '🤖 План (orca:t2):\n1. …', at: '2026-12-10T11:05:00Z' },
+    { body: '🤖 Реализовано, черновой PR #50 (коммит abc1234). Запускаю полный прогон.', at: '2026-12-10T11:40:00Z' },
+    { body: '🤖 Самопроверка: 5 из 5 пунктов на abc1234.', at: '2026-12-10T11:50:00Z' }
+  ]
+  const upTo = (n: number) => issue(41, 'Тёмная тема', [Q, A], { comments: comments.slice(0, n) })
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((n) => stepOf(upTo(n))), ['taken', 'taken', 'taken', 'code', 'code', 'tests', 'merge'])
+  // «Всё ещё в работе» is no step; another person's comment and a comment without 🤖 count for nothing.
+  const other = issue(41, 'Тёмная тема', [Q, A], {
+    comments: [
+      ...comments.slice(0, 4),
+      { body: '🤖 Всё ещё в работе: тесты', at: '2026-12-10T11:45:00Z' },
+      { body: '🤖 Самопроверка: 5 из 5', at: '2026-12-10T11:46:00Z', author: 'stranger' },
+      { body: 'Реализовано', at: '2026-12-10T11:47:00Z' }
+    ]
+  })
+  assert.equal(stepOf(other), 'code')
+})
+
+test('a task in progress counts its time from its newest claim', () => {
+  const task = issue(41, 'Тёмная тема', [Q, A], {
+    comments: [
+      { body: '🤖 Взял в работу (orca:t1).', at: '2026-12-10T08:00:00Z' },
+      { body: '🤖 Взял в работу (orca:t3), продолжаю с существующей ветки.', at: '2026-12-10T11:46:00Z' },
+      { body: '🤖 Взял в работу (orca:x).', at: '2026-12-10T11:50:00Z', author: 'stranger' }
+    ]
+  })
+  assert.equal(claimedAt(task), at('2026-12-10T11:46:00Z'))
+  assert.equal(claimedAt(issue(42, 'Без комментариев', [Q, A])), null)
+})
+
+// --- the groups ------------------------------------------------------------------------------------------------------
+
+test('the groups: agent:blocked waits for you (it outweighs agent:in-progress), agent:in-progress works, the rest is queued', () => {
+  const issues = [
+    issue(45, 'Скидка по промокоду', [Q], { createdAt: '2026-12-09T10:00:00Z', body: 'Зависит от #44' }),
+    issue(44, 'Письмо о доставке', [Q], { createdAt: '2026-12-09T09:00:00Z' }),
+    issue(43, 'Фильтр по дате', [Q, A, B], {
+      comments: [{ body: '🤖 Нужен ответ: какой формат даты?', at: '2026-12-10T11:55:00Z' }]
+    }),
+    issue(41, 'Тёмная тема в кабинете', [Q, A], {
+      createdAt: '2026-12-08T08:00:00Z',
+      comments: [
+        { body: '🤖 Взял в работу (orca:t1).', at: '2026-12-10T11:46:00Z' },
+        { body: '🤖 Реализовано, PR #60.', at: '2026-12-10T11:58:00Z' }
+      ]
+    }),
+    issue(42, 'Экспорт заказов в CSV', [Q, A], {
+      createdAt: '2026-12-08T09:00:00Z',
+      comments: [{ body: '🤖 Взял в работу (orca:t2).', at: '2026-12-10T11:59:00Z' }]
+    }),
+    issue(40, 'Только метка блокировки', [B])
+  ]
+  const groups = groupQueue(issues, {}, [], NOW)
+  assert.deepEqual(groups.waiting.map((t) => [t.number, t.since]), [
+    [40, null],
+    [43, at('2026-12-10T11:55:00Z')]
+  ])
+  assert.deepEqual(groups.working.map((t) => [t.number, t.step, t.since]), [
+    [41, 'tests', at('2026-12-10T11:46:00Z')],
+    [42, 'taken', at('2026-12-10T11:59:00Z')]
+  ])
+  assert.deepEqual(groups.queued.map((t) => [t.number, t.next, t.waits]), [
+    [44, true, []],
+    [45, false, ['#44']]
+  ])
+  assert.equal(groups.waiting[1].url, 'https://github.com/acme/my-shop/issues/43')
+})
+
+test('the queue: by the time of creation; «следующая» is the first the kit could take — no open dependency, not deferred', () => {
+  const issues = [
+    issue(50, 'Ждёт закрытую', [Q], { createdAt: '2026-12-09T08:00:00Z', body: 'Зависит от #30' }),
+    issue(48, 'Отложена', [Q], {
+      createdAt: '2026-12-08T08:00:00Z',
+      comments: [{ body: '🤖 Отложено до 2026-12-10T15:00:00Z: лимиты агента', at: '2026-12-10T10:00:00Z' }]
+    }),
+    issue(47, 'Ждёт несуществующую', [Q], { createdAt: '2026-12-07T08:00:00Z', body: 'Зависит от #999' }),
+    issue(46, 'Ждёт открытую вне очереди', [Q], { createdAt: '2026-12-06T08:00:00Z', body: 'Зависит от #31' }),
+    issue(49, 'Отложена в прошлом', [Q], {
+      createdAt: '2026-12-09T09:00:00Z',
+      comments: [{ body: '🤖 Отложено до 2026-12-10T09:00:00Z', at: '2026-12-10T08:00:00Z' }]
+    })
+  ]
+  const groups = groupQueue(issues, { 30: 'CLOSED', 31: 'OPEN' }, [], NOW)
+  assert.deepEqual(groups.queued.map((t) => [t.number, t.next, t.waits, t.deferredUntil]), [
+    [46, false, ['#31'], null],
+    [47, false, ['#999?'], null],
+    [48, false, [], at('2026-12-10T15:00:00Z')],
+    [50, true, [], null],
+    [49, false, [], null]
+  ])
+})
+
+// --- reading GitHub -----------------------------------------------------------------------------------------------
+
+test('readQueue asks gh what `agent-queue list` asks, and reads the tasks merged today with their dependencies', async () => {
+  const gh = fakeGitHub()
+  const now = new Date(2026, 11, 10, 12, 0, 0).getTime()
+  const today = (h: number, m: number) => new Date(2026, 11, 10, h, m).toISOString()
+  gh.issues = [issue(45, 'Скидка по промокоду', [Q], { body: 'Зависит от #44\nЗависит от #20' }), issue(44, 'Письмо о доставке', [Q])]
+  gh.pulls = [
+    { number: 60, mergedAt: today(9, 40), headRefName: 'feature/repeat', closingIssuesReferences: [{ number: 38 }] },
+    { number: 61, mergedAt: today(11, 15), headRefName: 'agent/issue-39', closingIssuesReferences: [] },
+    { number: 62, mergedAt: new Date(2026, 11, 9, 23, 0).toISOString(), headRefName: 'agent/issue-37', closingIssuesReferences: [] },
+    { number: 63, mergedAt: today(10, 0), headRefName: 'agent/issue-36', closingIssuesReferences: null },
+    { number: 64, mergedAt: today(10, 5), headRefName: 'agent/issue-35', closingIssuesReferences: null }
+  ]
+  const closed = (n: number, title: string, labels: string[], author = 'owner') => ({
+    __typename: 'Issue' as const,
+    number: n,
+    title,
+    url: `https://github.com/acme/my-shop/issues/${n}`,
+    state: 'CLOSED',
+    author: { login: author },
+    labels: { nodes: labels.map((name) => ({ name })) }
+  })
+  gh.nodes = {
+    20: { __typename: 'PullRequest', number: 20, state: 'MERGED' },
+    38: closed(38, 'Кнопка «Повторить заказ»', [Q]),
+    39: closed(39, 'Поиск по артикулу', [Q, A]),
+    36: closed(36, 'Чужая задача', [Q], 'stranger'),
+    35: closed(35, 'Не задача очереди', ['bug'])
+  }
+  const read = await readQueue(gh.sys, { main: MAIN, repo: 'acme/my-shop', login: 'owner', now })
+  assert.ok(read.ok, JSON.stringify(read))
+  assert.deepEqual(read.groups.queued.map((t) => [t.number, t.next, t.waits]), [
+    [44, true, []],
+    [45, false, ['#44']]
+  ])
+  assert.deepEqual(read.groups.merged.map((t) => [t.number, t.title, t.mergedAt]), [
+    [38, 'Кнопка «Повторить заказ»', Date.parse(today(9, 40))],
+    [39, 'Поиск по артикулу', Date.parse(today(11, 15))]
+  ])
+  const list = gh.calls.find((c) => c[0] === 'issue')
+  assert.deepEqual(list, [
+    'issue', 'list', '--repo', 'acme/my-shop', '--state', 'open', '--author', 'owner', '--limit', '1000',
+    '--search', 'label:agent,agent:in-progress,agent:blocked', '--json', 'number,title,url,labels,createdAt,author,comments,body'
+  ])
+  const pulls = gh.calls.find((c) => c[0] === 'pr') ?? []
+  assert.equal(pulls[pulls.indexOf('--search') + 1], `merged:>=${new Date(startOfDay(now)).toISOString().slice(0, 10)}`)
+  // One GraphQL query for every number it needs: the dependency #20 outside the queue and the issues of today's PRs.
+  const graphql = gh.calls.filter((c) => c[0] === 'api' && c[1] === 'graphql')
+  assert.equal(graphql.length, 1)
+  assert.deepEqual([...graphql[0].join(' ').matchAll(/issueOrPullRequest\(number: ([0-9]+)\)/g)].map((m) => Number(m[1])), [20, 35, 36, 38, 39])
+})
+
+test('gh missing, gh not logged in, or a failing call: an error that says which — never an empty queue', async () => {
+  const input = { main: MAIN, repo: 'acme/my-shop', login: 'owner', now: NOW }
+  let gh = fakeGitHub()
+  gh.missing = true
+  assert.deepEqual(await readQueue(gh.sys, input), { ok: false, error: { code: 'gh-missing', detail: '' } })
+  gh = fakeGitHub()
+  gh.loggedIn = false
+  const auth = await readQueue(gh.sys, input)
+  assert.ok(!auth.ok && auth.error.code === 'gh-auth', JSON.stringify(auth))
+  gh = fakeGitHub()
+  gh.failNext('issue list', 1)
+  assert.deepEqual(await readQueue(gh.sys, input), { ok: false, error: { code: 'gh', detail: 'HTTP 502: Bad Gateway' } })
+  gh = fakeGitHub()
+  gh.failNext('pr list', 1, 'API rate limit exceeded')
+  assert.deepEqual(await readQueue(gh.sys, input), { ok: false, error: { code: 'gh', detail: 'API rate limit exceeded' } })
+  gh = fakeGitHub()
+  gh.issues = [issue(45, 'Зависит', [Q], { body: 'Зависит от #44' })]
+  gh.failNext('api graphql', 1, 'HTTP 500')
+  assert.deepEqual(await readQueue(gh.sys, input), { ok: false, error: { code: 'gh', detail: 'HTTP 500' } })
+})
+
+// --- the switch «Очередь включена» ---------------------------------------------------------------------------------
+
+test('the switch is kept per project on this computer and read back; on until it is switched off', async () => {
+  const storage = store()
+  assert.equal(await queueEnabled(storage, 'p1'), true)
+  await setQueueEnabled(storage, 'p1', false)
+  assert.deepEqual(storage.data, { 'enabled:p1': false })
+  assert.equal(await queueEnabled(storage, 'p1'), false)
+  assert.equal(await queueEnabled(storage, 'p2'), true)
+  await setQueueEnabled(storage, 'p2', false)
+  await setQueueEnabled(storage, 'p1', true)
+  assert.deepEqual([await queueEnabled(storage, 'p1'), await queueEnabled(storage, 'p2')], [true, false])
+})
+
+test('the plugin may take new tasks only of a project of the plugin whose queue is switched on', async () => {
+  const storage = store()
+  const project = { id: 'p1', name: 'my-shop', path: MAIN }
+  const gh = fakeGitHub({ files: { [CONFIG]: configOf('plugin') } })
+  assert.equal(await mayTakeNew(gh.sys, storage, project), true)
+  await setQueueEnabled(storage, 'p1', false)
+  assert.equal(await mayTakeNew(gh.sys, storage, project), false)
+  await setQueueEnabled(storage, 'p1', true)
+  assert.equal(await mayTakeNew(gh.sys, storage, project), true)
+  // Another project's switch is its own.
+  await setQueueEnabled(storage, 'p2', false)
+  assert.equal(await mayTakeNew(gh.sys, storage, project), true)
+  // A project of the bash kit: the kit takes its tasks; a project without a config: nothing to take.
+  gh.files[CONFIG] = configOf('kit')
+  assert.equal(await mayTakeNew(gh.sys, storage, project), false)
+  delete gh.files[CONFIG]
+  assert.equal(await mayTakeNew(gh.sys, storage, project), false)
+})

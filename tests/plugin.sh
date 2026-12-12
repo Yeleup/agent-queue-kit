@@ -10,15 +10,16 @@
 #   orca plugin validate      the plugin is valid, without errors and warnings
 #   the manifest              its entries and its access: only what this version uses — its settings and storage,
 #                             workspaces and terminals (the form of a project and «Проверить запуском»), the agents of
-#                             Orca (the MCP server's review by Codex) — and the MCP server «agent-queue» at the address
-#                             the worker serves
+#                             Orca (the MCP server's review by Codex; their events, after which the queues are read
+#                             again) — and the MCP server «agent-queue» at the address the worker serves
 #   orca plugin types + tsc   the type check: TypeScript $TYPESCRIPT through npx (Orca transpiles without checking types
 #                             and brings no compiler); npx needs Node.js and, the first time, the npm registry
 #   orca plugin test          plugin/*.test.ts(x) pass (the worker's on throw-away git repositories with a fake gh);
 #                             a copy whose worker shows the wrong language fails, and so does one whose queue.enqueue
 #                             skips the check of the body
 #   orca plugin check         every scenario of plugin/panel.check.ts renders without issues: no project, the form
-#                             «Проект ещё не подключён», a project of the kit, no gh — in its language
+#                             «Проект ещё не подключён», the queue of a project, a project of the kit, no gh — in its
+#                             language
 #
 #   bash tests/plugin.sh
 set -euo pipefail
@@ -91,10 +92,10 @@ check "version is x.y.z, the tag vX.Y.Z of a release ($(m .version))" \
     eval '[[ "$(m .version)" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
 same "true" "$(m '.engines.orca | ltrimstr(">=") | split(".") | map(tonumber) | . >= [1, 4, 276]')" \
     "engines.orca is at least 1.4.276, the first Orca with project.list and the MCP servers of plugins ($(m .engines.orca))"
-# agent:read the status of the Codex that reviews a task (the MCP server's queue.review), agent:launch its start;
-# terminal:send also closes its terminal.
+# agent:read the status of the Codex that reviews a task (the MCP server's queue.review) and the agents' events after
+# which the queues are read again, agent:launch the Codex's start; terminal:send also closes its terminal.
 same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read","agent:read","agent:launch"]' "$(m '[.capabilities[].kind] | tojson')" \
-    "the access of this version: its settings and storage, the projects and workspaces, terminals, the reviewing Codex"
+    "the access of this version: its settings and storage, the projects and workspaces, terminals, the agents' status, the reviewing Codex"
 same '[{"id":"queue","title":"Agent Queue","icon":"layers","entry":"plugin/panel.tsx","ui":"components"}]' \
     "$(m '[.contributes.panels[] | {id, title, icon, entry, ui}] | tojson')" "one components panel «Agent Queue» in the right sidebar"
 same '[{"id":"queue","text":"Agent Queue","icon":"layers","command":"queue.sidebar"}]' \
@@ -103,7 +104,7 @@ same '[{"id":"queue.sidebar","action":"sidebar.right.toggle"}]' "$(m '[.contribu
     "pressing the item shows or hides the right sidebar (a built-in action: no worker, no access)"
 same '[{"on":"agent.status.changed"}] [{"event":"agent.launch.before"}]' \
     "$(m '.contributes.events | tojson') $(m '.contributes.hooks | tojson')" \
-    "the status of agents (the reviewing Codex) and the launches of agents (Claude that must connect to the server)"
+    "the status of agents (the reviewing Codex; the queues are read again after it) and the launches of agents (Claude that must connect to the server)"
 same '[{"name":"agent-queue","url":"http://127.0.0.1:28647/mcp"}]' "$(m '.contributes.mcpServers | tojson')" \
     "one MCP server agent-queue for the agents Orca launches, on this computer only"
 # The worker serves the address and names the version of the manifest.
@@ -139,7 +140,7 @@ same "0 true 0" "$CODE $(f .ok) $(f .result.code)" "test: every test of plugin/ 
 if [ "$CODE" != 0 ]; then
     tr -d '\r' <"$T/err" | awk '/^ *not ok /{p=1; n=0} p{print "#   " $0; n++; if ($0 ~ /^ *\.\.\.$/ || n >= 40) p=0}' | head -n 200
 fi
-same '["plugin/check.test.ts","plugin/config.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/tools.test.ts","plugin/worker.test.ts"]' \
+same '["plugin/check.test.ts","plugin/config.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/queue.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/tools.test.ts","plugin/worker.test.ts"]' \
     "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: every test file of plugin/ ran"
 # A worker that always shows the Russian tooltip: its test of the English setting fails, and so does the step.
 cp -R "$P" "$T/broken"
@@ -158,7 +159,7 @@ same "1 plugin_tests_failed" "$CODE $(f .error.code)" "test: a queue.enqueue tha
 echo "# orca plugin check"
 orca plugin check "$P" --json
 same "0 true" "$CODE $(f .ok)" "check: ok ($(err))"
-same '["queue connect","queue connect en","queue default","queue en","queue kit","queue no gh","queue ru"]' \
+same '["queue connect","queue connect en","queue default","queue en","queue kit","queue no gh","queue queue","queue queue en","queue ru"]' \
     "$(f '[.result.panels[] | "\(.panel) \(.scenario)"] | sort | tojson')" \
     "check: the panel queue rendered in every scenario of plugin/panel.check.ts"
 same "[] []" "$(f '[.result.panels[].issues[]] | tojson') $(f '[.result.panels[].warnings[]] | tojson')" \
@@ -174,8 +175,12 @@ same 'Heading "Agent Queue"; Callout accent "Проект ещё не подкл
     "check, scenario connect: the form «Проект ещё не подключён» of screen A1"
 same 'Heading "Agent Queue"; Callout accent "The project is not connected yet"' "$(summary "connect en")" \
     "check, scenario connect en: the form in English"
-same 'Heading "Agent Queue"; Callout neutral "Проект на ките"' "$(summary kit)" \
-    "check, scenario kit: a project of the kit, its form one press away"
+same 'Heading "Agent Queue"; Tabs "Какие задачи показать": "Все" selected; Text warning "●"' "$(summary queue)" \
+    "check, scenario queue: the queue of a connected project, screen A2, its filter on «Все»"
+same 'Heading "Agent Queue"; Tabs "Which tasks to show": "All" selected; Text warning "●"' "$(summary "queue en")" \
+    "check, scenario queue en: the queue in English"
+same 'Heading "Agent Queue"; Callout neutral "Проект на ките"; Tabs "Какие задачи показать": "Все" selected; Text warning "●"' \
+    "$(summary kit)" "check, scenario kit: a project of the kit over its queue, its form one press away"
 same 'Heading "Agent Queue"; Callout accent "Проект ещё не подключён"; Callout warning "Нет gh"' "$(summary "no gh")" \
     "check, scenario no gh: the form says that gh is missing"
 
