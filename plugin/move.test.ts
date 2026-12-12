@@ -262,6 +262,22 @@ test('a failure between every two steps: the plugin takes nothing, and the move 
   assert.deepEqual([answer.commit, answer.pushed, (await moves(w)).length, w.o.callsOf('automation.update').length], [null, false, 1, 2])
 })
 
+test('a commit that fails (a hook of the project refuses it): the files of the move go back as they were, and the move again commits', async () => {
+  const w = await world()
+  await w.b.write(`${w.b.main}/.git/hooks/pre-commit`, '#!/bin/sh\necho "refused by the hook" >&2\nexit 1\n')
+  const chmod = await w.b.sys.run('chmod', ['+x', `${w.b.main}/.git/hooks/pre-commit`], { cwd: w.b.main })
+  if (chmod.missing || chmod.code !== 0) return // no chmod (Windows): git runs the hook anyway there; nothing to prove here
+  const answer = await runMove(w.deps, w.project, null)
+  assert.equal(answer.ok, false)
+  assert.deepEqual(!answer.ok && [answer.stage, answer.error.code], ['commit', 'git'])
+  assert.equal((await w.b.git(w.b.main, 'status', '--porcelain')).trim(), '')
+  assert.equal((await moves(w)).length, 0)
+  await w.b.write(`${w.b.main}/.git/hooks/pre-commit`, '#!/bin/sh\nexit 0\n')
+  const again = await runMove(w.deps, w.project, null)
+  assert.ok(again.ok, JSON.stringify(again))
+  assert.equal((await moves(w)).length, 1)
+})
+
 test('a project another computer moved already: this computer only switches its automation off', async () => {
   const w = await world()
   // Another computer's move: the mark on origin/master.

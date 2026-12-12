@@ -366,6 +366,15 @@ export async function planMove(deps: MoveDeps, project: ProjectRef): Promise<Mov
 
 // --- the move --------------------------------------------------------------------------------------------------------
 
+/** The paths of a move that did not commit, back as HEAD has them: a file of HEAD checked out again, a new one removed. */
+async function restore(git: (args: string[]) => Promise<{ code: number }>, paths: string[]): Promise<void> {
+  for (const path of paths) {
+    await git(['reset', '--quiet', '--', path])
+    if ((await git(['cat-file', '-e', `HEAD:${path}`])).code === 0) await git(['checkout', '--quiet', 'HEAD', '--', path])
+    else await git(['clean', '--quiet', '--force', '--', path])
+  }
+}
+
 function commitMessage(rule: MoveRule['kind'], setup: string): string {
   const parts = [
     'agent-queue: проект переведён на плагин Orca «Agent Queue»',
@@ -489,21 +498,27 @@ export async function runMove(deps: MoveDeps, project: ProjectRef, choice: 'orca
         }
         const config = changedText(kit.text, [[['plugin', 'queue'], 'plugin']])
         if (configProblems(config).length > 0) stop({ code: 'invalid', problems: configProblems(config) })
-        await sys.writeText(join(main, CONFIG_PATH), config)
-        for (const e of edits) {
-          if (e.text === null) {
-            const rm = await git(['rm', '--quiet', '--force', '--', e.file])
-            if (rm.code !== 0) gitFail(`git rm ${e.file}`, rm)
-          } else await sys.writeText(join(main, e.file), e.text)
-        }
-        if (nextYaml !== null) await sys.writeText(join(main, ORCA_YAML), nextYaml)
         const written = [CONFIG_PATH, ...edits.filter((e) => e.text !== null).map((e) => e.file), ...(nextYaml !== null ? [ORCA_YAML] : [])]
         const touched = [...written, ...edits.filter((e) => e.text === null).map((e) => e.file)]
-        // The files removed are staged by git rm; the others are added: then only these paths are committed.
-        const add = await git(['add', '--', ...written])
-        if (add.code !== 0) gitFail('git add', add)
-        const made = await git(['commit', '--quiet', '-m', commitMessage(plan.kind, setupLine), '--', ...touched], 300_000)
-        if (made.code !== 0) gitFail('git commit', made)
+        try {
+          await sys.writeText(join(main, CONFIG_PATH), config)
+          for (const e of edits) {
+            if (e.text === null) {
+              const rm = await git(['rm', '--quiet', '--force', '--', e.file])
+              if (rm.code !== 0) gitFail(`git rm ${e.file}`, rm)
+            } else await sys.writeText(join(main, e.file), e.text)
+          }
+          if (nextYaml !== null) await sys.writeText(join(main, ORCA_YAML), nextYaml)
+          // The files removed are staged by git rm; the others are added: then only these paths are committed.
+          const add = await git(['add', '--', ...written])
+          if (add.code !== 0) gitFail('git add', add)
+          const made = await git(['commit', '--quiet', '-m', commitMessage(plan.kind, setupLine), '--', ...touched], 300_000)
+          if (made.code !== 0) gitFail('git commit', made)
+        } catch (error) {
+          // No commit: the files go back as they were (they had no changes of the owner), so a move again finds them clean.
+          await restore(git, touched)
+          throw error
+        }
       } else {
         setupDone = setup.kind === 'conflict' ? (choice ?? 'orca') : setup.kind
       }
