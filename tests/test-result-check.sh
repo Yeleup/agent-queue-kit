@@ -3,7 +3,8 @@
 # docs/test-result.md exactly as the document shows it, and read back by `agent-queue test-result`. Covers a full run, a
 # narrowed or skipped JavaScript collection, a filter, a dirty tree, a HEAD that moves during the run, a project
 # without JavaScript tests, a custom TEST_RESULT_JS_GLOB, terminal output, failing steps and an unwritable directory;
-# then a project with steps of its own (TEST_RESULT_STEPS, TEST_RESULT_FULL_ARGS), as the kit's tests/full.sh records.
+# then a project with steps of its own (TEST_RESULT_STEPS, TEST_RESULT_FULL_ARGS), and the kit's own tests/full.sh with its
+# steps kit and plugin.
 #
 #   bash tests/test-result-check.sh
 #
@@ -343,7 +344,10 @@ check "test-result: format 3 «full green» without required steps, with steps t
 unset TEST_RESULT_STEPS TEST_RESULT_FULL_ARGS TEST_RESULT_ARGS
 
 echo "# the kit's own tests/full.sh"
-# A copy of the kit with its own queue's config and a stand-in tests/run.sh (the real one would run this check again).
+# A copy of the kit with its own queue's config and stand-ins of tests/run.sh (the real one would run this check again)
+# and tests/plugin.sh (the real one needs the Orca CLI). Each stand-in fails (exit 7) when the recorder's settings
+# reach it, since the checks run the recorder themselves; the plugin's notes in FAKE_PLUGIN_MARK, outside the copy, that
+# it ran.
 P="$T/kit-copy"
 new_project "$P" '{"version": 1, "project": "agent-queue-kit", "repo": "acme/agent-queue-kit",
     "tests": {"full": "tests/full.sh", "recorder": "reference/test-result.sh"}, "data_rule": "No real data.",
@@ -353,35 +357,67 @@ cp "$KIT_ROOT/bin/agent-queue" "$P/bin/"
 cp "$KIT_ROOT"/lib/*.sh "$P/lib/"
 cp "$KIT_ROOT/reference/test-result.sh" "$P/reference/"
 cp "$KIT_ROOT/tests/full.sh" "$P/tests/"
-# The stand-in fails (exit 7) when the recorder's settings reach the checks: they run the recorder themselves.
 printf '#!/usr/bin/env bash\n[ -z "${TEST_RESULT_STEPS+x}${TEST_RESULT_ARGS+x}${TEST_RESULT_FULL_ARGS+x}${TEST_RESULT_JS_GLOB+x}" ] || exit 7\necho "shellcheck  ок"\necho "все проверки прошли"\nexit "${FAKE_RUN_EXIT:-0}"\n' >"$P/tests/run.sh"
+printf '#!/usr/bin/env bash\n[ -z "${TEST_RESULT_STEPS+x}${TEST_RESULT_ARGS+x}${TEST_RESULT_FULL_ARGS+x}${TEST_RESULT_JS_GLOB+x}" ] || exit 7\necho ran >>"${FAKE_PLUGIN_MARK:-/dev/null}"\necho "ok   check: ok"\necho "24 passed, 0 failed"\nexit "${FAKE_PLUGIN_EXIT:-0}"\n' >"$P/tests/plugin.sh"
 git -C "$P" add -A
 git -C "$P" commit -q -m kit
 SHA="$(git -C "$P" rev-parse HEAD)"
+export FAKE_PLUGIN_MARK="$T/plugin-ran"
 full_sh() {
     CODE=0
+    rm -f "$FAKE_PLUGIN_MARK"
     (cd "$T" && bash "$P/tests/full.sh" "$@") >/dev/null 2>"$T/err" || CODE=$?
     ERR="$(cat "$T/err")"
+    PLUGIN_RAN="$(if [ -e "$FAKE_PLUGIN_MARK" ]; then echo plugin-ran; else echo no-plugin; fi)"
 }
+STEPS='[.steps[] | "\(.name)|\(.exit)|\(.summary)"] | join(",")'
 full_sh
-same "0 3 true true \"\" [\"kit\"] kit|0|все проверки прошли" \
-    "$CODE $(field '"\(.version) \(.full) \(.green) \(.test_args | tojson) \(.required | tojson) " + ([.steps[] | "\(.name)|\(.exit)|\(.summary)"] | join(","))')" \
-    "tests/full.sh from another directory: a full green run of the step kit in the queue's cache"
+same "0 3 true true \"\" [\"kit\",\"plugin\"] kit|0|все проверки прошли,plugin|0|24 passed, 0 failed" \
+    "$CODE $(field '"\(.version) \(.full) \(.green) \(.test_args | tojson) \(.required | tojson) " + ('"$STEPS"')')" \
+    "tests/full.sh from another directory: a full green run of the steps kit and plugin in the queue's cache"
 res="$(cd "$P" && bash "$AQ" test-result "$SHA" 2>/dev/null || true)"
 same "$(newest)" "$(jq -r '.file // empty' <<<"${res:-{\}}")" "agent-queue test-result takes it"
 TEST_RESULT_JS_GLOB='*' TEST_RESULT_STEPS=php TEST_RESULT_FULL_ARGS=--compact TEST_RESULT_ARGS=x full_sh
-same "0 true [\"kit\"] 0 \"\"" "$CODE $(field '"\(.green) \(.required | tojson) \(.js.all_files) \(.test_args | tojson)"')" \
+same "0 true [\"kit\",\"plugin\"] 0 \"\"" "$CODE $(field '"\(.green) \(.required | tojson) \(.js.all_files) \(.test_args | tojson)"')" \
     "the caller's TEST_RESULT_* change neither the record of tests/full.sh nor reach its checks"
 full_sh merge
-same "0 true false merge" "$CODE $(field '"\(.filtered) \(.full) \(.test_args)"')" "tests/full.sh <word>: filtered"
+same "0 true false merge kit no-plugin" "$CODE $(field '"\(.filtered) \(.full) \(.test_args) \([.steps[].name] | join(","))"') $PLUGIN_RAN" \
+    "tests/full.sh <word>: filtered; the step plugin, whose name has no such word, does not run"
+full_sh plug
+same "0 true false kit,plugin plugin-ran" "$CODE $(field '"\(.filtered) \(.full) \([.steps[].name] | join(","))"') $PLUGIN_RAN" \
+    "tests/full.sh plug: filtered, with the step plugin"
 FAKE_RUN_EXIT=1 full_sh
-same "1 false" "$CODE $(field .green)" "failing checks: their exit code, not green"
+same "1 false kit|1|все проверки прошли,plugin|0|24 passed, 0 failed" "$CODE $(field .green) $(field "$STEPS")" \
+    "failing checks: their exit code, not green; the step plugin still runs"
+FAKE_PLUGIN_EXIT=3 full_sh
+same "3 false true 3 kit|0|все проверки прошли,plugin|3|24 passed, 0 failed" \
+    "$CODE $(field .green) $(field .full) $(field .exit) $(field "$STEPS")" \
+    "failing plugin tests: their exit code, a full run that is not green"
+res="$(cd "$P" && bash "$AQ" test-result "$SHA" 2>/dev/null || true)"
+check "agent-queue test-result never takes that run: it answers with an earlier full green one" \
+    eval '[ -n "$(jq -r ".file // empty" <<<"${res:-{\}}")" ] && [ "$(jq -r ".file // empty" <<<"${res:-{\}}")" != "$(newest)" ]'
+FAKE_RUN_EXIT=1 FAKE_PLUGIN_EXIT=3 full_sh
+same "1 false" "$CODE $(field .green)" "both steps failing: the exit code of the first, kit"
+# A full run in which the step plugin did not run is no full run: the recorder requires both steps.
+sed -i 's/^if \[ "\$plugin" = yes \]; then bash reference/if false; then bash reference/' "$P/tests/full.sh"
+full_sh
+same "0 false false plugin-less" "$CODE $(field .full) $(field .green) $(field 'if [.steps[].name] == ["kit"] then "plugin-less" else "plugin ran" end')" \
+    "a run without the step plugin: not full, not green"
+git -C "$P" checkout -q -- tests/full.sh
 before="$(count)"
 TEST_RESULT_DIR='' full_sh
-same "0 $before" "$CODE $(count)" "TEST_RESULT_DIR=: the checks run, nothing recorded"
+same "0 $before plugin-ran" "$CODE $(count) $PLUGIN_RAN" "TEST_RESULT_DIR=: both steps run, nothing recorded"
+TEST_RESULT_DIR='' FAKE_PLUGIN_EXIT=3 full_sh
+same "3 $before" "$CODE $(count)" "TEST_RESULT_DIR=: failing plugin tests give their exit code, nothing recorded"
+TEST_RESULT_DIR='' FAKE_RUN_EXIT=1 full_sh
+same "1 plugin-ran" "$CODE $PLUGIN_RAN" "TEST_RESULT_DIR=: failing checks give their exit code; the step plugin still runs"
+TEST_RESULT_DIR='' full_sh merge
+same "0 no-plugin" "$CODE $PLUGIN_RAN" "TEST_RESULT_DIR=, tests/full.sh <word>: the step plugin runs only for its word"
 rm "$P/.agent-queue/config.json"
 full_sh
-same "0 $before" "$CODE $(count)" "no config of the queue: the checks run, nothing recorded"
+same "0 $before plugin-ran" "$CODE $(count) $PLUGIN_RAN" "no config of the queue: both steps run, nothing recorded"
+FAKE_PLUGIN_EXIT=3 full_sh
+same "3 $before" "$CODE $(count)" "no config of the queue: failing plugin tests give their exit code"
 
 echo "# tests/run.sh clears the caller's settings for the checks"
 mkdir -p "$T/run-sh/tests"

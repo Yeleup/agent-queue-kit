@@ -1,1 +1,4 @@
+# The files exactly as committed on every system (no line-ending conversion): bash scripts and the Orca plugin, whose
+# content Orca installs from Git, stay the same on Windows. As in the template of `orca plugin create`.
+* -text
 VERSION export-subst
