@@ -19,6 +19,9 @@ afterEach(async () => {
   open = undefined
 })
 
+// The MCP server of the worker listens on a free port of its own here, never on the one of orca-plugin.json.
+worker.options.port = 0
+
 test('at start, the status bar item gets the tooltip of the default language (Russian)', async () => {
   const running = await mountWorker(worker)
   assert.deepEqual(running.host.callsOf('statusBar.update'), [{ id: 'queue', tooltip: texts('ru').statusTooltip }])

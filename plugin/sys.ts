@@ -44,8 +44,10 @@ export function searchDirs(env: Record<string, string | undefined>, platform: st
           join(env.APPDATA ?? join(home, 'AppData', 'Roaming'), 'npm'),
           join(env.LOCALAPPDATA ?? join(home, 'AppData', 'Local'), 'Programs')
         ]
-      : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', join(home, '.local', 'bin'), join(home, '.claude', 'local'),
-          join(home, '.npm-global', 'bin'), join(home, 'bin')]
+      : // Paths of macOS and Linux with their own separator, whatever system computes them (the tests of one run on
+        // the others); no directory of a home that is not known.
+        ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin',
+          ...(home ? ['.local/bin', '.claude/local', '.npm-global/bin', 'bin'].map((d) => `${home.replace(/\/+$/, '')}/${d}`) : [])]
   return [...new Set([...own, ...extra].filter((d) => d.length > 0))]
 }
 

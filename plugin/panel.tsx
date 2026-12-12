@@ -6,6 +6,10 @@
 // filled in; «Подключить проект» writes the config, commits and pushes it and creates the labels (plugin/project.ts).
 // A connected project — by the plugin, or of the bash kit — shows that it is connected, and «Настройки очереди» opens
 // the same form with its values, saved the same way. Its queue (screen A2) comes with the next task of the set.
+//
+// Under the heading, warnings about the MCP server of the plugin: that it did not start on this computer, and every
+// project where the rule of the queue went as a file instead (plugin/fallback.ts keeps them in the plugin's storage,
+// plugin/status.ts, which this panel reads and follows).
 import {
   Badge,
   Box,
@@ -38,6 +42,7 @@ import type { FormValues } from './config.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
 import './protocol.ts'
 import type { CheckState, ProjectRef, ProjectState, SaveAnswer, SaveError, Source } from './protocol.ts'
+import { STATUS_KEY, type McpStatus } from './status.ts'
 
 /** The language of the setting; null until it is read. */
 const language = atom<Language | null>(null)
@@ -57,6 +62,8 @@ const editing = atom(false)
 const saving = atom(false)
 const outcome = atom<{ answer: SaveAnswer; base: string; fresh: boolean } | null>(null)
 const check = atom<CheckState | null>(null)
+/** The state of the MCP server that the worker keeps in storage; null before the worker wrote one. */
+const mcp = atom<McpStatus | null>(STATUS_KEY, null, { persist: 'storage' })
 
 const errorText = (error: unknown): string => {
   const e = error as { code?: string; message?: string }
@@ -457,6 +464,39 @@ function Body({ t }: { t: Texts }) {
   return <Connected t={t} state={state} />
 }
 
+/** The warnings about the MCP server: none while it works and no project got the rule as a file. */
+function McpWarnings({ status, t }: { status: McpStatus | null; t: Texts }) {
+  if (status === null || typeof status !== 'object') return null
+  const failed = status.server?.state === 'failed'
+  const fallbacks = Array.isArray(status.fallbacks) ? status.fallbacks : []
+  if (!failed && fallbacks.length === 0) return null
+  return (
+    <Stack gap="sm">
+      {failed ? (
+        <Callout tone="warning" icon="warning" title={t.serverFailed}>
+          <Text>{status.server.reason ?? ''}</Text>
+          <Text muted>{t.serverFailedHint}</Text>
+        </Callout>
+      ) : null}
+      {fallbacks.map((fallback) => (
+        <Callout tone="warning" icon="file-text" title={`${t.ruleAsFile}: ${fallback.name}`}>
+          <Text>{`${fallback.kind === 'server' ? t.becauseServer : t.becauseConnect}${fallback.detail ? `: ${fallback.detail}` : ''}`}</Text>
+          <Text muted>
+            {fallback.error
+              ? `${t.notWritten} ${fallback.error}`
+              : fallback.files.length > 0
+                ? `${t.filesWritten} ${fallback.files.join(', ')}`
+                : t.filesSame}
+          </Text>
+          <Text muted size="xs">
+            {fallback.project}
+          </Text>
+        </Callout>
+      ))}
+    </Stack>
+  )
+}
+
 export default function Panel() {
   const now = read(language)
   if (now === null) return <Skeleton shape="text" lines={2} label="Agent Queue" />
@@ -483,6 +523,7 @@ export default function Panel() {
           </Row>
         ) : null}
       </Row>
+      <McpWarnings status={read(mcp)} t={t} />
       <Body t={t} />
     </Stack>
   )

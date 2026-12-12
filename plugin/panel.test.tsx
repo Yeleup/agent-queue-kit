@@ -1,9 +1,10 @@
 // `orca plugin test` (tests/plugin.sh runs it): the panel in the language of the setting `language`, and the form of
 // screen A1 — «Проект ещё не подключён» filled with what the worker found, «Проверить запуском», «Подключить проект»;
-// a connected project and a project of the kit, whose form opens with its values and saves the same way. The worker is
-// a stand-in here (mockHost `requests`); plugin/worker.test.ts and plugin/project.test.ts test the worker itself.
+// a connected project and a project of the kit, whose form opens with its values and saves the same way; above them, the
+// warnings of the MCP server (the state the worker keeps in storage). The worker is a stand-in here (mockHost
+// `requests`); plugin/worker.test.ts and plugin/project.test.ts test the worker itself.
 import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests, type TestPanel } from 'orca/testing'
-import { settings } from 'orca'
+import { settings, storage, type JsonValue } from 'orca'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
 import type { CheckState, ProjectState, SaveAnswer } from './protocol.ts'
@@ -312,4 +313,62 @@ test('settings Orca does not answer: the panel still shows, in the default langu
   panel = await mount(panelModule, { host })
   assert.ok(panel.find({ type: 'EmptyState', label: 'Проект не подключён' }))
   assert.deepEqual(panel.errors, [])
+})
+
+/** A stand-in worker that knows no git project of Orca. */
+const NONE: MockRequests = { 'queue.projects': { projects: [], current: null } }
+
+/** The state the worker keeps when its MCP server did not start and the rule went into a project as a file. */
+const FAILED = {
+  server: { state: 'failed', url: 'http://127.0.0.1:28647/mcp', reason: 'port 28647 of 127.0.0.1 is in use by another program', at: 1 },
+  fallbacks: [{ project: '/home/someone/shop', name: 'shop', kind: 'server', detail: 'port 28647 of 127.0.0.1 is in use by another program', at: 2, files: ['CLAUDE.md', 'AGENTS.md'] }]
+}
+
+test('a working MCP server: no warning above «Проект не подключён»', async () => {
+  panel = await mount(panelModule, { host: mockHost({ requests: NONE, storage: { mcp: { server: { state: 'running', url: 'http://127.0.0.1:28647/mcp', at: 1 }, fallbacks: [] } } }) })
+  assert.deepEqual(panel.summary(), ['Heading "Agent Queue"', 'EmptyState "Проект не подключён"'])
+})
+
+test('the server did not start and the rule went to a project as a file: the panel warns, with the files and the reason', async () => {
+  panel = await mount(panelModule, { host: mockHost({ requests: NONE, storage: { mcp: FAILED } }) })
+  assert.deepEqual(panel.summary(), [
+    'Heading "Agent Queue"',
+    'Callout warning "MCP-сервер agent-queue не запустился"',
+    'Callout warning "Правило очереди записано файлом: shop"',
+    'EmptyState "Проект не подключён"'
+  ])
+  assert.ok(panel.find({ text: /port 28647 of 127\.0\.0\.1 is in use/ }))
+  assert.ok(panel.find({ text: 'Записано, не закоммичено: CLAUDE.md, AGENTS.md' }))
+  assert.ok(panel.find({ text: /^MCP-сервер не запустился: port 28647/ }))
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+})
+
+test('Claude did not connect in time (English), and a project whose files could not be written', async () => {
+  const state: JsonValue = {
+    server: { state: 'running', url: 'http://127.0.0.1:28647/mcp', at: 1 },
+    fallbacks: [
+      { project: '/home/someone/shop', name: 'shop', kind: 'connect', at: 2, files: [] },
+      { project: '/home/someone/blog', name: 'blog', kind: 'connect', at: 3, files: [], error: 'CLAUDE.md: markers out of order' }
+    ]
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests: NONE, settings: { language: 'en' }, storage: { mcp: state } }) })
+  assert.deepEqual(panel.summary(), [
+    'Heading "Agent Queue"',
+    'Callout warning "The rule of the queue written as a file: shop"',
+    'Callout warning "The rule of the queue written as a file: blog"',
+    'EmptyState "Project not connected"'
+  ])
+  assert.ok(panel.find({ text: /^Claude, launched by Orca in the project, did not connect/ }))
+  assert.ok(panel.find({ text: 'The files held the rule already.' }))
+  assert.ok(panel.find({ text: 'Not written: CLAUDE.md: markers out of order' }))
+})
+
+test('the warning appears in an open panel as soon as the worker records it', async () => {
+  const host = mockHost({ requests: NONE })
+  panel = await mount(panelModule, { host })
+  assert.deepEqual(panel.summary(), ['Heading "Agent Queue"', 'EmptyState "Проект не подключён"'])
+  await storage.set('mcp', FAILED)
+  await panel.settled()
+  assert.ok(panel.find({ type: 'Callout', label: 'MCP-сервер agent-queue не запустился' }))
 })
