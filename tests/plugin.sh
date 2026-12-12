@@ -8,12 +8,15 @@
 # GNOME's screen reader — on a copy of the kit's files in a temporary directory, with a temporary HOME and XDG
 # directories: offline, never reaching the Orca app, writing nothing into the checkout.
 #   orca plugin validate      the plugin is valid, without errors and warnings
-#   the manifest              its entries and its access: only what this version uses (its settings and storage,
-#                             workspaces and terminals: the form of a project and «Проверить запуском»)
+#   the manifest              its entries and its access: only what this version uses — its settings and storage,
+#                             workspaces and terminals (the form of a project and «Проверить запуском»), the agents of
+#                             Orca (the MCP server's review by Codex) — and the MCP server «agent-queue» at the address
+#                             the worker serves
 #   orca plugin types + tsc   the type check: TypeScript $TYPESCRIPT through npx (Orca transpiles without checking types
 #                             and brings no compiler); npx needs Node.js and, the first time, the npm registry
 #   orca plugin test          plugin/*.test.ts(x) pass (the worker's on throw-away git repositories with a fake gh);
-#                             a copy whose worker shows the wrong language fails
+#                             a copy whose worker shows the wrong language fails, and so does one whose queue.enqueue
+#                             skips the check of the body
 #   orca plugin check         every scenario of plugin/panel.check.ts renders without issues: no project, the form
 #                             «Проект ещё не подключён», a project of the kit, no gh — in its language
 #
@@ -72,9 +75,13 @@ echo "# orca plugin validate ($("$ORCA" --version 2>/dev/null | tr -d '\r' || ec
 orca plugin validate "$P" --json
 same "0 true true [] []" "$CODE $(f .ok) $(f .result.valid) $(f '.result.errors | tojson') $(f '.result.warnings // [] | tojson')" \
     "validate: ok, valid, no errors and no warnings"
-same "trusted-worker settings:own storage:own workspace:read terminal:send terminal:read" \
+same "trusted-worker settings:own storage:own workspace:read terminal:send terminal:read agent:read agent:launch" \
     "$(f .result.plugin.grants.execution) $(f '[.result.plugin.grants.capabilities[].kind] | join(" ")')" \
-    "validate: a trusted worker with its own settings and storage, the workspaces and the terminals"
+    "validate: a trusted worker with its own settings and storage, the workspaces, the terminals and the agents"
+# What Orca shows a person before the install and in Settings → MCP servers, among the servers of plugins.
+same '{"kind":"mcpServers","name":"agent-queue","detail":"http://127.0.0.1:28647/mcp"}' \
+    "$(f '.result.plugin.grants.contributions[] | select(.kind == "mcpServers") | tojson')" \
+    "validate: the plugin gives Orca's agents the MCP server agent-queue at http://127.0.0.1:28647/mcp"
 
 echo "# the manifest"
 same "2 agent-queue Agent Queue trusted-worker 1 plugin/worker.ts" \
@@ -82,16 +89,28 @@ same "2 agent-queue Agent Queue trusted-worker 1 plugin/worker.ts" \
     "format 2, id agent-queue, name Agent Queue, a trusted worker plugin/worker.ts"
 check "version is x.y.z, the tag vX.Y.Z of a release ($(m .version))" \
     eval '[[ "$(m .version)" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-same "true" "$(m '.engines.orca | ltrimstr(">=") | split(".") | map(tonumber) | . >= [1, 4, 259]')" \
-    "engines.orca is at least 1.4.259, the first Orca with project.list ($(m .engines.orca))"
-same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read"]' "$(m '[.capabilities[].kind] | tojson')" \
-    "the access of this version: its settings and storage, the projects and workspaces, a terminal for «Проверить запуском»"
+same "true" "$(m '.engines.orca | ltrimstr(">=") | split(".") | map(tonumber) | . >= [1, 4, 276]')" \
+    "engines.orca is at least 1.4.276, the first Orca with project.list and the MCP servers of plugins ($(m .engines.orca))"
+# agent:read the status of the Codex that reviews a task (the MCP server's queue.review), agent:launch its start;
+# terminal:send also closes its terminal.
+same '["settings:own","storage:own","workspace:read","terminal:send","terminal:read","agent:read","agent:launch"]' "$(m '[.capabilities[].kind] | tojson')" \
+    "the access of this version: its settings and storage, the projects and workspaces, terminals, the reviewing Codex"
 same '[{"id":"queue","title":"Agent Queue","icon":"layers","entry":"plugin/panel.tsx","ui":"components"}]' \
     "$(m '[.contributes.panels[] | {id, title, icon, entry, ui}] | tojson')" "one components panel «Agent Queue» in the right sidebar"
 same '[{"id":"queue","text":"Agent Queue","icon":"layers","command":"queue.sidebar"}]' \
     "$(m '[.contributes.statusBarItems[] | {id, text, icon, command}] | tojson')" "one status bar item «Agent Queue»"
 same '[{"id":"queue.sidebar","action":"sidebar.right.toggle"}]' "$(m '[.contributes.commands[] | {id, action}] | tojson')" \
     "pressing the item shows or hides the right sidebar (a built-in action: no worker, no access)"
+same '[{"on":"agent.status.changed"}] [{"event":"agent.launch.before"}]' \
+    "$(m '.contributes.events | tojson') $(m '.contributes.hooks | tojson')" \
+    "the status of agents (the reviewing Codex) and the launches of agents (Claude that must connect to the server)"
+same '[{"name":"agent-queue","url":"http://127.0.0.1:28647/mcp"}]' "$(m '.contributes.mcpServers | tojson')" \
+    "one MCP server agent-queue for the agents Orca launches, on this computer only"
+# The worker serves the address and names the version of the manifest.
+WORKER="$P/plugin/worker.ts"
+same "$(m '.contributes.mcpServers[0].url | capture(":(?<p>[0-9]+)/").p') $(m .version)" \
+    "$(sed -n 's/^export const MCP_PORT = \([0-9]*\).*/\1/p' "$WORKER" | tr -d '\r') $(sed -n "s/^export const VERSION = '\(.*\)'.*/\1/p" "$WORKER" | tr -d '\r')" \
+    "plugin/worker.ts: MCP_PORT is the port of the server's address, VERSION the version of the manifest"
 # The setting of the language and plugin/i18n.ts agree: LANGUAGES is its enum, DEFAULT_LANGUAGE its default.
 I18N="$P/plugin/i18n.ts"
 languages="$(sed -n "s/^export const LANGUAGES = \[\(.*\)\] as const.*/\1/p" "$I18N" | tr -d "' " | tr -d '\r')"
@@ -116,14 +135,21 @@ fi
 echo "# orca plugin test"
 orca plugin test "$P" --json
 same "0 true 0" "$CODE $(f .ok) $(f .result.code)" "test: every test of plugin/ passes ($(err))"
-same '["plugin/check.test.ts","plugin/config.test.ts","plugin/i18n.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/worker.test.ts"]' \
-    "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: the six test files of plugin/ ran"
+same '["plugin/check.test.ts","plugin/config.test.ts","plugin/fallback.test.ts","plugin/i18n.test.ts","plugin/mcp.test.ts","plugin/panel.test.tsx","plugin/project.test.ts","plugin/review.test.ts","plugin/rulefile.test.ts","plugin/sections.test.ts","plugin/tools.test.ts","plugin/worker.test.ts"]' \
+    "$(f '.result.files // [] | map(gsub("\\\\"; "/")) | sort | tojson')" "test: every test file of plugin/ ran"
 # A worker that always shows the Russian tooltip: its test of the English setting fails, and so does the step.
 cp -R "$P" "$T/broken"
 sed 's/tooltip: texts(language).statusTooltip/tooltip: texts("ru").statusTooltip/' "$P/plugin/worker.ts" >"$T/broken/plugin/worker.ts"
 check "the broken copy really changed the worker" not cmp -s "$P/plugin/worker.ts" "$T/broken/plugin/worker.ts"
 orca plugin test "$T/broken" --json
 same "1 plugin_tests_failed" "$CODE $(f .error.code)" "test: a worker that ignores the language setting fails the tests"
+# A queue.enqueue that creates the issue without checking its body: the tests of the tool fail.
+rm -rf "$T/broken"
+cp -R "$P" "$T/broken"
+sed 's/if (problems.length > 0) {/if (problems.length < 0) {/' "$P/plugin/github.ts" >"$T/broken/plugin/github.ts"
+check "the broken copy really changed queue.enqueue" not cmp -s "$P/plugin/github.ts" "$T/broken/plugin/github.ts"
+orca plugin test "$T/broken" --json
+same "1 plugin_tests_failed" "$CODE $(f .error.code)" "test: a queue.enqueue that skips the check of the body fails the tests"
 
 echo "# orca plugin check"
 orca plugin check "$P" --json

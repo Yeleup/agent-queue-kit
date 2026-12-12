@@ -1,0 +1,317 @@
+[
+  {
+    "name": "a good task: dependencies above, the picture, points with continuation lines, a checkbox and inline code",
+    "body": "## Запрос пользователя\n\n> Сделай экспорт заказов в CSV\n\nЗависит от #12\nСвязано с #13\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Abc123\n- id: Abc123\n- Срок: 2027-01-11T13:52:39.689Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.\n\n## Готово, когда\n\n- На странице заказов есть кнопка «Скачать CSV».\n- Файл содержит номер, сумму и статус заказа\n  за выбранный период.\n- [ ] Команда `make test` зелёная.\n* Пункт со звёздочкой.\n1. Нумерованный пункт.\n2) Пункт со скобкой.\n",
+    "section": "Готово, когда",
+    "points": [
+      "На странице заказов есть кнопка «Скачать CSV».",
+      "Файл содержит номер, сумму и статус заказа\nза выбранный период.",
+      "Команда `make test` зелёная.",
+      "Пункт со звёздочкой.",
+      "Нумерованный пункт.",
+      "Пункт со скобкой."
+    ],
+    "picture": {
+      "heading": "Утверждённая картина",
+      "section": "- Ссылка: https://share.example.test/a/Abc123\n- id: Abc123\n- Срок: 2027-01-11T13:52:39.689Z\n- Раздел «Экспорт»: кнопка «Скачать CSV» на странице заказов.",
+      "link": "https://share.example.test/a/Abc123",
+      "id": "Abc123",
+      "expiry": "2027-01-11T13:52:39.689Z"
+    },
+    "doubts": [],
+    "dependencies": [
+      12
+    ]
+  },
+  {
+    "name": "no section «Готово, когда»",
+    "body": "## Запрос пользователя\n\nПросто текст задачи без пунктов.\n",
+    "section": null,
+    "points": [],
+    "picture": null,
+    "doubts": [],
+    "dependencies": []
+  },
+  {
+    "name": "only «Критерии приёмки»",
+    "body": "## Критерии приёмки\n\n- Пункт первый.\n- Пункт второй.\n",
+    "section": "Критерии приёмки",
+    "points": [
+      "Пункт первый.",
+      "Пункт второй."
+    ],
+    "picture": null,
+    "doubts": [],
+    "dependencies": []
+  },
+  {
+    "name": "the heading inside a list item",
+    "body": "## Запрос\n\nтекст\n\n- ## Готово, когда\n\n- пункт\n",
+    "section": null,
+    "points": [],
+    "picture": null,
+    "doubts": [
+      "the issue body, line 5: «- ## Готово, когда» — the heading «Готово, когда» is not a line «## <title>» at the start of the line: a heading of the task is the line «## Готово, когда» at the start of the line, outside lists, quotes, code blocks and HTML"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "the heading of another level",
+    "body": "### Готово, когда\n\n- пункт\n",
+    "section": null,
+    "points": [],
+    "picture": null,
+    "doubts": [
+      "the issue body, line 1: «### Готово, когда» — the heading «Готово, когда» is not a line «## <title>» at the start of the line: a heading of the task is the line «## Готово, когда» at the start of the line, outside lists, quotes, code blocks and HTML"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "an underlined heading",
+    "body": "Готово, когда\n-------------\n\n- пункт\n",
+    "section": null,
+    "points": [],
+    "picture": null,
+    "doubts": [
+      "the issue body, line 1: «Готово, когда» is underlined on the next line: a heading of the task is the line «## <title>» at the start of the line"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "the heading inside a code block",
+    "body": "```\n## Готово, когда\n```\n\n## Готово, когда\n\n- пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, line 2: «## Готово, когда» — the heading «Готово, когда» is inside a code block: a heading of the task is the line «## Готово, когда» at the start of the line, outside lists, quotes, code blocks and HTML"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "a code block inside the section",
+    "body": "## Готово, когда\n\n- пункт\n\n```bash\nmake test\n```\n\n- ещё пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт",
+      "ещё пункт"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, section «Готово, когда», line 5: «```bash» — a code block: a point is plain text, a command or an output goes inline in backticks"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "text after the list",
+    "body": "## Готово, когда\n\n- пункт\n\nЗависит от #5\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, section «Готово, когда», line 5: «Зависит от #5» — text that is not a point: every line of the section is a list item at the start of the line, or the next line of one with no blank line between"
+    ],
+    "dependencies": [
+      5
+    ]
+  },
+  {
+    "name": "HTML in a point",
+    "body": "## Готово, когда\n\n- пункт <b>жирный</b>\n- пункт с `<b>` в коде\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт с `<b>` в коде"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, section «Готово, когда», line 3: «- пункт <b>жирный</b>» — HTML (a tag or a comment): a point is plain text, without HTML"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "a sub-heading inside the section",
+    "body": "## Готово, когда\n\n- пункт\n\n### Подробности\n\n- ещё\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт",
+      "ещё"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, section «Готово, когда», line 5: «### Подробности» — a heading inside the section: the section holds the list only"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "an empty point and a rule",
+    "body": "## Готово, когда\n\n- \n- пункт\n\n---\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, section «Готово, когда», line 3: «-» — an empty point",
+      "the issue body, section «Готово, когда», line 6: «---» — a rule or an underline: the section holds the list only"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "a quote inside the section",
+    "body": "## Готово, когда\n\n> цитата\n- пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, section «Готово, когда», line 3: «> цитата» — a quote: a point is plain text"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "an HTML comment block in the section",
+    "body": "## Готово, когда\n\n<!--\nскрытый текст\n-->\n- пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, section «Готово, когда», line 3: «<!--» — HTML (a tag or a comment): a point is plain text, without HTML"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "the section ends at the next heading",
+    "body": "## Готово, когда\n\n- пункт один\n- пункт два\n\n## Не делаем\n\n- что-то другое\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт один",
+      "пункт два"
+    ],
+    "picture": null,
+    "doubts": [],
+    "dependencies": []
+  },
+  {
+    "name": "CRLF line ends",
+    "body": "## Готово, когда\r\n\r\n- пункт один\r\n- пункт два\r\n  продолжение\r\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт один",
+      "пункт два\nпродолжение"
+    ],
+    "picture": null,
+    "doubts": [],
+    "dependencies": []
+  },
+  {
+    "name": "a picture section without id and with a code block",
+    "body": "## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/X1\n\n```\nкод\n```\n\n## Готово, когда\n\n- пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": {
+      "heading": "Утверждённая картина",
+      "section": "- Ссылка: https://share.example.test/a/X1\n\n```\nкод\n```",
+      "link": "https://share.example.test/a/X1",
+      "id": null,
+      "expiry": null
+    },
+    "doubts": [
+      "the issue body, section «Утверждённая картина», line 5: «```» — a code block: the section of the picture is text without code blocks",
+      "the issue body, section «Утверждённая картина»: no line «id: …» — the section names the approved publication by its link («- Ссылка: <link>»), its id («- id: <id>») and what the picture shows for this task, each once"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "a picture section with only its fields",
+    "body": "## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/X1\n- id: X1\n- Срок: 2027-01-01T00:00:00Z\n- Срок: 2027-02-01T00:00:00Z\n\n## Готово, когда\n\n- пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": {
+      "heading": "Утверждённая картина",
+      "section": "- Ссылка: https://share.example.test/a/X1\n- id: X1\n- Срок: 2027-01-01T00:00:00Z\n- Срок: 2027-02-01T00:00:00Z",
+      "link": "https://share.example.test/a/X1",
+      "id": "X1",
+      "expiry": "2027-01-01T00:00:00Z"
+    },
+    "doubts": [
+      "the issue body, section «Утверждённая картина»: several lines «Срок: …», at most one expected — the section names the approved publication by its link («- Ссылка: <link>»), its id («- id: <id>») and what the picture shows for this task, each once",
+      "the issue body, section «Утверждённая картина»: no text of what the picture shows for this task (its section of the page, the screens and states) — the section names the approved publication by its link («- Ссылка: <link>»), its id («- id: <id>») and what the picture shows for this task, each once"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "a picture section indented like code",
+    "body": "## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/X1\n- id: X1\n\n    отступ как у кода\n\n## Готово, когда\n\n- пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": {
+      "heading": "Утверждённая картина",
+      "section": "- Ссылка: https://share.example.test/a/X1\n- id: X1\n\n    отступ как у кода",
+      "link": "https://share.example.test/a/X1",
+      "id": "X1",
+      "expiry": null
+    },
+    "doubts": [
+      "the issue body, section «Утверждённая картина», line 6: «отступ как у кода» — indented by 4 or more right after a blank line, as a code block: start the line at the margin"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "two sections «Готово, когда»: the last one counts",
+    "body": "## Готово, когда\n\n- старый пункт\n\n## Готово, когда\n\n- новый пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "новый пункт"
+    ],
+    "picture": null,
+    "doubts": [],
+    "dependencies": []
+  },
+  {
+    "name": "tilde fences and nested items",
+    "body": "## Готово, когда\n\n- пункт\n  - вложенный\n- второй\n\n~~~\nкод\n~~~\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт\n- вложенный",
+      "второй"
+    ],
+    "picture": null,
+    "doubts": [
+      "the issue body, section «Готово, когда», line 7: «~~~» — a code block: a point is plain text, a command or an output goes inline in backticks"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "dependency lines of every form",
+    "body": "Зависит от #17\n- [ ] **Зависит от:** #18\n1. Depends on #19, #20\n> Зависит от #21\nЗависит от https://github.com/o/r/issues/22\nНе зависит от #30\nСвязано с #31\ndepends on #23 and #24\nЗависимость #32\n\n## Готово, когда\n\n- пункт\n",
+    "section": "Готово, когда",
+    "points": [
+      "пункт"
+    ],
+    "picture": null,
+    "doubts": [],
+    "dependencies": [
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24
+    ]
+  }
+]

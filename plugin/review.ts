@@ -1,0 +1,289 @@
+// The review of a task's text against its approved picture, as `agent-queue review-doc --pages` of the kit does it: a
+// separate run of Codex with a clean context — here started by Orca itself (agent.launch of the agent `codex` in a new
+// terminal of the project's workspace), so the plugin needs no codex, jq or timeout of its own. The plugin writes the
+// inputs into a temporary directory of its own — the user's request and decisions, the draft, a copy of the approved
+// version of the picture, the previous report and the answers —, asks Codex to review them and to write its report
+// into that directory, waits for the end of Codex's turn (agent.status.changed of its terminal) and reads the report:
+// its last line is the verdict, «VERDICT: approve» or «VERDICT: changes». Anything else is «not checked» with the
+// reason: Codex not installed in Orca or not started, no workspace of the project, no report or no verdict, the time
+// limit, the review cancelled. After a verdict the plugin closes Codex's terminal and removes the directory; after
+// «not checked» both stay, for the person to look at.
+import type { OrcaWorkerApi } from 'orca/worker'
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { samePath, type Project } from './projectdir.ts'
+import { QueueError } from './run.ts'
+
+export type Verdict = 'approve' | 'changes' | 'not-checked'
+
+export type ReviewOutcome = {
+  verdict: Verdict
+  /** Codex's report, empty when there is none. */
+  report: string
+  /** Why Codex did not check it (only for not-checked). */
+  reason?: string
+}
+
+export type ReviewInput = {
+  project: Project
+  /** The working directory of the session that asks (its workspace when the main checkout is none of Orca's). */
+  dir: string
+  draft: string
+  request: string
+  /** The directory of the approved version of the picture, with its index.html. */
+  pages: string
+  previous?: string
+  answers?: string
+  changed?: string
+  /** How long the review may take, in milliseconds. */
+  timeoutMs: number
+}
+
+type State = 'working' | 'blocked' | 'waiting' | 'done'
+
+/** The default time limit of a review and the bounds of the one the agent may ask for. */
+export const REVIEW_MINUTES = { default: 15, min: 1, max: 60 }
+/**
+ * pollMs: how often the report file is looked at besides the events (a lost event never makes a review hang);
+ * graceMs: how long a report may take to appear after Codex's turn ended. The tests shorten them.
+ */
+export const timing = { pollMs: 5000, graceMs: 5000 }
+
+/** The verdict of a report: its last non-blank line, exactly one of the two verdict lines; null otherwise. */
+export function verdictOf(report: string): 'approve' | 'changes' | null {
+  const last = report.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '').at(-1)
+  return last === 'VERDICT: approve' ? 'approve' : last === 'VERDICT: changes' ? 'changes' : null
+}
+
+/** The heading of the picture's section the draft's first line names; null when it names none. */
+export function pictureSectionOf(draft: string): string | null {
+  const first = draft.split(/\r?\n/).find((l) => l.trim() !== '')
+  return /^\s*Раздел картины:\s*«(.+)»\s*$/.exec(first ?? '')?.[1] ?? null
+}
+
+const section = (title: string, text: string): string =>
+  `\n===== BEGIN ${title} =====\n${text}${text.endsWith('\n') ? '' : '\n'}===== END ${title} =====\n`
+
+/** The whole task of the reviewer, the file prompt.md of the review's directory. */
+export function reviewPrompt(input: { copy: string; report: string } & Pick<ReviewInput, 'draft' | 'request' | 'previous' | 'answers' | 'changed'>): string {
+  const page = join(input.copy, 'index.html')
+  const parts = [
+    `Review the draft text of a queue task against its picture, which the owner of this project has already approved (the queue's «Picture of a task»: the owner sees the picture without a review, and this review comes after the owner's «Утверждаю», before the task is enqueued). THE DRAFT below is the draft; the approved picture is the page ${page} — a copy of the approved version, saved for this review. You are a separate reviewer with a clean context; this review is your whole task. The working directory is the main checkout of the project, read-only: read its code and documentation to check the draft against them, and change nothing there. The rules of the repository's CLAUDE.md and AGENTS.md for entry sessions (the queue for changes, the picture, the review) are not for you: do not enqueue anything and do not start another review.`,
+    '',
+    `View the picture as the owner saw it: open ${pathToFileURL(page).href} in Orca's built-in browser — the Orca CLI is "\${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca): \`tab create --url <url> --json\` gives your page, then \`screenshot\`, \`snapshot\`, \`click\` and \`viewport\` with \`--page <page> --json\`, and \`tab close --page <page> --json\` when you are done — and read its source in ${input.copy}. Find the section of this task — the one the draft's first line names — and click through what it shows: its steps, its variants and the main scenario of each, its screens and states, at its sizes, and also at the phone width 390 when it shows screens at that width. A picture you could not view at all is a finding of severity high, and then your verdict is changes.`,
+    '',
+    'Look for:',
+    '- discrepancies between the draft and the picture\'s section of this task: the scope, «Не делаем» and the «Готово, когда» points both ways — every point of the section in the draft, and no point in the draft that the section does not have;',
+    '- contradictions with the owner\'s request and decisions, quoted verbatim below: they bind the draft;',
+    '- discrepancies with the code and documentation of this repository;',
+    '- unclear or ambiguous wording, and points no one could check.',
+    'Never ask for a screen, state or scenario the picture does not show, and the picture\'s look is no finding.'
+  ]
+  if (input.changed) {
+    parts.push(
+      '',
+      'The draft was reviewed before and then edited — and the picture too, when the owner has approved a new version of it since. Review only the changes named in CHANGED; read the rest as context, and report a problem there only when a change makes it wrong.'
+    )
+  }
+  if (input.previous) {
+    parts.push(
+      '',
+      input.answers
+        ? "THE PREVIOUS REPORT holds the findings of the previous round and THE AUTHOR'S ANSWERS the author's answer to each. Check every previous finding: report it again, with its severity, when it is not fixed and the answer does not justify leaving it as it is."
+        : 'THE PREVIOUS REPORT holds the findings of the previous round. Check every one of them: report it again, with its severity, when it is not fixed.'
+    )
+  }
+  parts.push(
+    '',
+    `Report every finding with its severity (high, medium or low), where it is (the section of the draft, the screen and its state), the problem and a suggested fix. Write in the language of the owner's request. Write the whole report into the file ${input.report} — create it; write nothing else anywhere — and give it as your answer too. The last line of the report is exactly`,
+    'VERDICT: approve',
+    'when nothing must be fixed before the task is enqueued, and otherwise exactly',
+    'VERDICT: changes',
+    'as plain text, without any other mark.'
+  )
+  let prompt = parts.join('\n') + '\n'
+  prompt += section("THE OWNER'S REQUEST AND DECISIONS (verbatim)", input.request)
+  prompt += section('THE DRAFT', input.draft)
+  if (input.changed) prompt += section('CHANGED', input.changed)
+  if (input.previous) prompt += section('THE PREVIOUS REPORT', input.previous)
+  if (input.previous && input.answers) prompt += section("THE AUTHOR'S ANSWERS", input.answers)
+  return prompt
+}
+
+const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+type Waiter = (state: State) => void
+
+/** The reviews of one worker: the status events of Orca reach the review whose Codex terminal they name. */
+export class Reviews {
+  private readonly waiters = new Map<string, Waiter>()
+  /** The latest events per terminal while a launch has not answered yet: an event may come before its terminal is known. */
+  private readonly early = new Map<string, State[]>()
+  /** How many launches have not answered yet. */
+  private launching = 0
+
+  constructor(private readonly orca: OrcaWorkerApi) {}
+
+  /** An agent.status.changed event of Orca. */
+  status(terminalId: string | undefined, state: State): void {
+    if (!terminalId) return
+    const waiter = this.waiters.get(terminalId)
+    if (waiter) waiter(state)
+    else if (this.launching > 0) {
+      const states = this.early.get(terminalId) ?? []
+      states.push(state)
+      this.early.set(terminalId, states.slice(-20))
+    }
+  }
+
+  /** The workspace Codex runs in: the project's main checkout, or else the workspace of the asking session. */
+  private async workspace(project: Project, dir: string): Promise<{ id: string; name: string } | null> {
+    const { workspaces } = await this.orca.host.call('workspace.list', {})
+    const local = workspaces.filter((w) => w.hostId === null || w.hostId === 'local')
+    const main = local.find((w) => samePath(w.path) === samePath(project.main))
+    if (main) return { id: main.id, name: main.name }
+    const own = samePath(dir)
+    const holding = local
+      .filter((w) => own === samePath(w.path) || own.startsWith(`${samePath(w.path)}/`))
+      .sort((a, b) => b.path.length - a.path.length)[0]
+    return holding ? { id: holding.id, name: holding.name } : null
+  }
+
+  /** Checks the inputs of a review; a usage error is a QueueError, not a verdict. */
+  async check(input: ReviewInput): Promise<void> {
+    if (pictureSectionOf(input.draft) === null) {
+      throw new QueueError('draft: первая строка черновика называет раздел картины этой задачи — «Раздел картины: «<заголовок>»», как заголовок читается на странице')
+    }
+    if (input.request.trim() === '') throw new QueueError('request: нужна просьба и решения пользователя дословно')
+    if (!isAbsolute(input.pages)) throw new QueueError('pages: нужен абсолютный путь каталога утверждённой версии картины')
+    try {
+      if (!(await stat(input.pages)).isDirectory()) throw new Error('not a directory')
+      if (!(await stat(join(input.pages, 'index.html'))).isFile()) throw new Error('no index.html')
+    } catch {
+      throw new QueueError(`pages: ${input.pages} — не каталог картины с файлом index.html (каталог утверждённой версии, как его публиковали)`)
+    }
+  }
+
+  /** The review: Codex's verdict and report, or «not checked» with the reason. Never rejects but on a usage error. */
+  async review(input: ReviewInput, signal: AbortSignal, progress: (message: string) => void = () => undefined): Promise<ReviewOutcome> {
+    await this.check(input)
+    const notChecked = (why: string, report = ''): ReviewOutcome => ({ verdict: 'not-checked', report, reason: why })
+    let workspace: { id: string; name: string } | null
+    try {
+      workspace = await this.workspace(input.project, input.dir)
+    } catch (error) {
+      return notChecked(`Orca не дала список рабочих мест: ${reason(error)}`)
+    }
+    if (!workspace) return notChecked(`в Orca нет рабочего места проекта ${input.project.main}`)
+    const dir = await mkdtemp(join(tmpdir(), 'agent-queue-review-'))
+    const copy = join(dir, 'picture')
+    const report = join(dir, 'report.md')
+    try {
+      await cp(input.pages, copy, { recursive: true, dereference: false })
+      await writeFile(join(dir, 'prompt.md'), reviewPrompt({ ...input, copy, report }), { encoding: 'utf8', mode: 0o600 })
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true })
+      return notChecked(`не подготовить файлы сверки: ${reason(error)}`)
+    }
+    const prompt = `Read the file ${join(dir, 'prompt.md')} and do the review it describes, exactly as it says: it is your whole task. Write your report into ${report}.`
+    let terminalId: string
+    this.launching++
+    try {
+      terminalId = (await this.orca.host.call('agent.launch', { workspaceId: workspace.id, agent: 'codex', prompt })).terminalId
+    } catch (error) {
+      this.launching--
+      if (this.launching === 0) this.early.clear()
+      await rm(dir, { recursive: true, force: true })
+      return notChecked(`Codex не запустился в Orca (установлен ли он в Orca?): ${reason(error)}`)
+    }
+    // The waiter is in place (and the early events replayed) before the next event can come.
+    const waiting = this.wait(terminalId, report, input.timeoutMs, signal, progress)
+    this.launching--
+    if (this.launching === 0) this.early.clear()
+    progress(`Codex сверяет текст задачи с картиной (терминал в рабочем месте «${workspace.name}»)`)
+    const outcome = await waiting
+    if (outcome.verdict === 'not-checked') {
+      outcome.reason = `${outcome.reason}; терминал Codex в рабочем месте «${workspace.name}» и файлы сверки (${dir}) оставлены`
+      return outcome
+    }
+    try {
+      await this.orca.host.call('terminal.close', { terminalId })
+    } catch (error) {
+      this.orca.log(`terminal.close of the review's Codex failed: ${reason(error)}`)
+    }
+    await rm(dir, { recursive: true, force: true })
+    return outcome
+  }
+
+  /** Waits for the end of Codex's turn, the time limit or the cancel, and reads the report. */
+  private wait(terminalId: string, report: string, timeoutMs: number, signal: AbortSignal, progress: (message: string) => void): Promise<ReviewOutcome> {
+    return new Promise((resolve) => {
+      let worked = false
+      let needsPerson = false
+      let finished = false
+      let graceTimer: ReturnType<typeof setTimeout> | null = null
+      const readReport = async (): Promise<string | null> => {
+        try {
+          return await readFile(report, 'utf8')
+        } catch {
+          return null
+        }
+      }
+      const finish = (outcome: ReviewOutcome) => {
+        if (finished) return
+        finished = true
+        clearTimeout(limit)
+        clearInterval(poll)
+        if (graceTimer) clearTimeout(graceTimer)
+        this.waiters.delete(terminalId)
+        signal.removeEventListener('abort', onAbort)
+        resolve(outcome)
+      }
+      // A report that ends with a verdict is the end, also when its event is late or lost.
+      const tryReport = async (final: boolean) => {
+        const text = await readReport()
+        const verdict = text === null ? null : verdictOf(text)
+        if (verdict) finish({ verdict, report: (text as string).trim() })
+        else if (final) {
+          finish(
+            text === null
+              ? { verdict: 'not-checked', report: '', reason: 'Codex закончил, но не записал отчёт' }
+              : { verdict: 'not-checked', report: text.trim(), reason: 'последняя строка отчёта Codex — не «VERDICT: approve» и не «VERDICT: changes»' }
+          )
+        }
+      }
+      const onState = (state: State) => {
+        if (finished) return
+        if (state === 'working') {
+          worked = true
+          needsPerson = false
+          progress('Codex работает')
+        } else if (state === 'blocked' || state === 'waiting') {
+          needsPerson = true
+          progress('Codex ждёт человека в своём терминале (разрешение или вопрос)')
+        } else if (state === 'done') {
+          needsPerson = false
+          void tryReport(false)
+          if (worked && !graceTimer) graceTimer = setTimeout(() => void tryReport(true), timing.graceMs)
+        }
+      }
+      const onAbort = () => finish({ verdict: 'not-checked', report: '', reason: 'сверку прервали' })
+      const limit = setTimeout(
+        () =>
+          finish({
+            verdict: 'not-checked',
+            report: '',
+            reason: `Codex не закончил за ${Math.round(timeoutMs / 60000)} мин${needsPerson ? ': он ждал человека в своём терминале' : ''}`
+          }),
+        timeoutMs
+      )
+      const poll = setInterval(() => void tryReport(false), timing.pollMs)
+      this.waiters.set(terminalId, onState)
+      signal.addEventListener('abort', onAbort)
+      if (signal.aborted) onAbort()
+      for (const state of this.early.get(terminalId) ?? []) onState(state)
+    })
+  }
+}

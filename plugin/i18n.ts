@@ -119,6 +119,22 @@ export type Texts = {
   errPush: string
   errLabels: string
   errRequest: string
+  /** The title of the warning that the MCP server of the plugin did not start on this computer. */
+  serverFailed: string
+  /** The line under it: what the plugin does instead. */
+  serverFailedHint: string
+  /** The title of the warning that the rule of the queue went into a project as a file, before the project's name. */
+  ruleAsFile: string
+  /** Why: the MCP server did not start. */
+  becauseServer: string
+  /** Why: Claude, launched by Orca in the project, did not connect to the server in time. */
+  becauseConnect: string
+  /** Before the files written. */
+  filesWritten: string
+  /** The files held the rule already. */
+  filesSame: string
+  /** Before the reason the files could not be written. */
+  notWritten: string
 }
 
 const TEXTS: Record<Language, Texts> = {
@@ -208,7 +224,15 @@ const TEXTS: Record<Language, Texts> = {
     errGit: 'Ошибка git: {detail}',
     errPush: 'Коммит есть, но push не прошёл: {detail}. Нажмите ещё раз — второго коммита не будет.',
     errLabels: 'Метки в GitHub не созданы: {detail}. Нажмите ещё раз — коммит уже есть.',
-    errRequest: 'Работник плагина не ответил: {detail}'
+    errRequest: 'Работник плагина не ответил: {detail}',
+    serverFailed: 'MCP-сервер agent-queue не запустился',
+    serverFailedHint: 'Правило очереди уходит файлом в CLAUDE.md и AGENTS.md подключённых проектов.',
+    ruleAsFile: 'Правило очереди записано файлом',
+    becauseServer: 'MCP-сервер не запустился',
+    becauseConnect: 'агент Claude, запущенный Orca в проекте, не подключился к MCP-серверу за первые минуты',
+    filesWritten: 'Записано, не закоммичено:',
+    filesSame: 'Правило в файлах уже было.',
+    notWritten: 'Не записано:'
   },
   en: {
     notConnected: 'Project not connected',
@@ -296,7 +320,15 @@ const TEXTS: Record<Language, Texts> = {
     errGit: 'git failed: {detail}',
     errPush: 'The commit is made, but the push failed: {detail}. Press again — there will be no second commit.',
     errLabels: 'The labels were not created in GitHub: {detail}. Press again — the commit is there already.',
-    errRequest: 'The worker of the plugin did not answer: {detail}'
+    errRequest: 'The worker of the plugin did not answer: {detail}',
+    serverFailed: 'The MCP server agent-queue did not start',
+    serverFailedHint: 'The rule of the queue goes as a file into CLAUDE.md and AGENTS.md of the connected projects.',
+    ruleAsFile: 'The rule of the queue written as a file',
+    becauseServer: 'the MCP server did not start',
+    becauseConnect: 'Claude, launched by Orca in the project, did not connect to the MCP server within its first minutes',
+    filesWritten: 'Written, not committed:',
+    filesSame: 'The files held the rule already.',
+    notWritten: 'Not written:'
   }
 }
 

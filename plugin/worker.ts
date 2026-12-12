@@ -5,15 +5,38 @@
 // running state lives in the plugin's storage, so a restarted worker follows the run on. The item's text and icon come
 // from the manifest; pressing it runs the declarative command `queue.sidebar`, which shows or hides Orca's right
 // sidebar, where the panel `queue` lives.
+//
+// It also serves the MCP server «agent-queue» that Orca offers to the agents it launches (`contributes.mcpServers`: the
+// address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
+// by another copy of this plugin (another Orca process on this computer), that copy serves the agents —; starts Codex
+// for the review of a task (plugin/review.ts) and hears its status (agent.status.changed); and watches Orca launch
+// Claude (the hook agent.launch.before, which only watches and never changes a launch), writing the rule as a file where
+// the server does not reach Claude (plugin/fallback.ts), which the panel shows.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { follow, startCheck, type CheckHost } from './check.ts'
+import { CONNECT_WAIT_MS, FallbackWatch } from './fallback.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, languageOf, texts, type Language } from './i18n.ts'
+import { PROTOCOL_VERSIONS, startMcpServer, type McpServer } from './mcp.ts'
 import { describe, save } from './project.ts'
 import type { CheckState, ProjectRef } from './protocol.ts'
+import { Reviews } from './review.ts'
+import { INSTRUCTIONS, SERVER } from './rule.ts'
 import { nodeSys, type Sys } from './sys.ts'
+import { queueTools } from './tools.ts'
 
 /** The id of the status bar item in orca-plugin.json. */
 export const STATUS_ITEM = 'queue'
+/** The port of the MCP server: the one of its address in orca-plugin.json (tests/plugin.sh checks they agree). */
+export const MCP_PORT = 28647
+export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
+/** The version the server names (orca-plugin.json `version`; tests/plugin.sh checks they agree). */
+export const VERSION = '0.1.0'
+
+/** What the tests change: a free port instead of MCP_PORT, a shorter wait for Claude to connect. */
+export const options = { port: MCP_PORT, connectWaitMs: CONNECT_WAIT_MS }
+
+/** The running parts of the MCP server, for deactivate and the tests. */
+export const running: { server: McpServer | null; watch: FallbackWatch | null } = { server: null, watch: null }
 
 /** What the worker runs on: this computer; the tests put their own Sys here before they mount the worker. */
 export const deps: { sys: Sys | null } = { sys: null }
@@ -81,6 +104,72 @@ async function focusedProject(orca: OrcaWorkerApi): Promise<string | null> {
 }
 
 const checkKey = (projectId: string) => `check:${projectId}`
+
+/** Whether the MCP server of this plugin answers at an address: another copy of the plugin serves it. */
+async function ownServerAt(url: string): Promise<boolean> {
+  try {
+    const answer = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: PROTOCOL_VERSIONS[0], capabilities: {}, clientInfo: { name: 'agent-queue-probe', version: VERSION } }
+      }),
+      signal: AbortSignal.timeout(3000)
+    })
+    const text = await answer.text()
+    const data = text.trimStart().startsWith('{') ? text : (/^data: (.*)$/m.exec(text)?.[1] ?? '')
+    return (JSON.parse(data) as { result?: { serverInfo?: { name?: string } } }).result?.serverInfo?.name === SERVER
+  } catch {
+    return false
+  }
+}
+
+/** Why the server could not listen, in a few words. */
+function listenError(error: unknown, port: number): string {
+  const code = (error as { code?: string }).code
+  if (code === 'EADDRINUSE') return `port ${port} of 127.0.0.1 is in use by another program`
+  if (code === 'EACCES') return `port ${port} of 127.0.0.1 is not allowed for this program`
+  return reason(error)
+}
+
+/** Starts the MCP server, or records why it did not start and writes the rule as a file instead. */
+async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
+  const reviews = new Reviews(orca)
+  const watch = new FallbackWatch(orca, MCP_URL, options.connectWaitMs)
+  running.watch = watch
+  orca.events.on('agent.status.changed', (event) => reviews.status(event.terminalId, event.state))
+  orca.hooks.on('agent.launch.before', (event) => {
+    // Only watches: nothing is returned, so the launch goes on unchanged.
+    watch.launched(event.agent, event.workspaceId)
+  })
+  await watch.load()
+  try {
+    running.server = await startMcpServer({
+      port: options.port,
+      name: SERVER,
+      version: VERSION,
+      instructions: INSTRUCTIONS,
+      tools: queueTools(reviews),
+      onInitialize: () => watch.connected(),
+      log: (message) => orca.log(message)
+    })
+    orca.log(`the MCP server ${SERVER} listens at ${running.server.url}`)
+    await watch.serverRunning(running.server.url)
+  } catch (error) {
+    const url = `http://127.0.0.1:${options.port}/mcp`
+    if ((error as { code?: string }).code === 'EADDRINUSE' && (await ownServerAt(url))) {
+      orca.log(`the MCP server ${SERVER} at ${url} is served by another copy of this plugin`)
+      await watch.serverRunning(url, true)
+      return
+    }
+    const why = listenError(error, options.port)
+    orca.log(`the MCP server ${SERVER} did not start: ${why}`)
+    await watch.serverFailed(url, why)
+  }
+}
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const sys = deps.sys ?? nodeSys()
@@ -181,11 +270,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   } catch (error) {
     orca.log(`the running checks were not read: ${reason(error)}`)
   }
+
+  await serveMcp(orca)
 }
 
 /** Stops the runs the worker follows (set by activate). */
 let stopFollowing = (): void => undefined
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   stopFollowing()
+  running.watch?.dispose()
+  running.watch = null
+  const server = running.server
+  running.server = null
+  await server?.close()
 }
