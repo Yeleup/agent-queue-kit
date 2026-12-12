@@ -313,5 +313,124 @@
       23,
       24
     ]
+  },
+  {
+    "name": "a thread: the picture of the body cancelled by a later comment «без картины»",
+    "body": "Задача.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic111\n- id: Pic111\n- Раздел «Экспорт»: кнопка на странице заказов.\n\n## Готово, когда\n\n- Кнопка есть.\n",
+    "comments": [
+      {
+        "body": "Без картины.",
+        "at": "2026-12-10T10:00:00Z"
+      }
+    ],
+    "section": "Готово, когда",
+    "points": [
+      "Кнопка есть."
+    ],
+    "picture": null,
+    "doubts": [],
+    "dependencies": []
+  },
+  {
+    "name": "a thread: a newer section of the picture in a comment after «без картины» is in force",
+    "body": "Задача.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic111\n- id: Pic111\n- Раздел «Экспорт»: кнопка.\n\n## Готово, когда\n\n- Кнопка есть.\n",
+    "comments": [
+      {
+        "body": "без   картины",
+        "at": "2026-12-10T10:00:00Z"
+      },
+      {
+        "body": "Новая версия.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт», версия 2: кнопка и окно выбора периода.\n",
+        "at": "2026-12-10T11:00:00Z"
+      }
+    ],
+    "section": "Готово, когда",
+    "points": [
+      "Кнопка есть."
+    ],
+    "picture": {
+      "heading": "Утверждённая картина",
+      "section": "- Ссылка: https://share.example.test/a/Pic222\n- id: Pic222\n- Срок: 2027-01-20T10:00:00Z\n- Раздел «Экспорт», версия 2: кнопка и окно выбора периода.",
+      "link": "https://share.example.test/a/Pic222",
+      "id": "Pic222",
+      "expiry": "2027-01-20T10:00:00Z"
+    },
+    "doubts": [],
+    "dependencies": []
+  },
+  {
+    "name": "a thread: the newest «Готово, когда» of the author counts; a 🤖 comment and a comment of someone else do not",
+    "body": "Задача.\n\n## Готово, когда\n\n- Старый пункт.\n",
+    "comments": [
+      {
+        "body": "Уточняю.\n\n## Готово, когда\n\n- Новый пункт.\n- Второй новый пункт.\n",
+        "at": "2026-12-10T10:00:00Z"
+      },
+      {
+        "body": "🤖 Самопроверка.\n\n## Готово, когда\n\n- Пункт агента.\n",
+        "at": "2026-12-10T11:00:00Z"
+      },
+      {
+        "author": "someone-else",
+        "body": "## Готово, когда\n\n- Чужой пункт.\n",
+        "at": "2026-12-10T12:00:00Z"
+      }
+    ],
+    "section": "Готово, когда",
+    "points": [
+      "Новый пункт.",
+      "Второй новый пункт."
+    ],
+    "picture": null,
+    "doubts": [],
+    "dependencies": []
+  },
+  {
+    "name": "a thread: «без картины» with more words cancels nothing; a heading of another form in a comment is a doubt",
+    "body": "Задача.\n\n## Утверждённая картина\n\n- Ссылка: https://share.example.test/a/Pic111\n- id: Pic111\n- Раздел «Экспорт»: кнопка.\n\n## Готово, когда\n\n- Кнопка есть.\n",
+    "comments": [
+      {
+        "body": "без картины, спасибо",
+        "at": "2026-12-10T10:00:00Z"
+      },
+      {
+        "body": "### Готово, когда\n\n- Пункт.\n",
+        "at": "2026-12-10T11:00:00Z"
+      }
+    ],
+    "section": "Готово, когда",
+    "points": [
+      "Кнопка есть."
+    ],
+    "picture": {
+      "heading": "Утверждённая картина",
+      "section": "- Ссылка: https://share.example.test/a/Pic111\n- id: Pic111\n- Раздел «Экспорт»: кнопка.",
+      "link": "https://share.example.test/a/Pic111",
+      "id": "Pic111",
+      "expiry": null
+    },
+    "doubts": [
+      "the comment of the issue author of 2026-12-10T11:00:00Z, line 1: «### Готово, когда» — the heading «Готово, когда» is not a line «## <title>» at the start of the line: a heading of the task is the line «## Готово, когда» at the start of the line, outside lists, quotes, code blocks and HTML"
+    ],
+    "dependencies": []
+  },
+  {
+    "name": "a thread: the points only in a comment of the author, the body without sections",
+    "body": "Сделать экспорт.\n\nЗависит от #7\n",
+    "comments": [
+      {
+        "body": "## Готово, когда\n\n- Файл скачивается.\n",
+        "at": "2026-12-10T10:00:00Z"
+      }
+    ],
+    "section": "Готово, когда",
+    "points": [
+      "Файл скачивается."
+    ],
+    "picture": null,
+    "doubts": [],
+    "dependencies": [
+      7
+    ]
   }
 ]

@@ -59,6 +59,54 @@ export type QueueView = {
   merged: QueueTask[]
 }
 
+/** A step of a task on screen A3: done (with its time), the one going on now, or still to come. */
+export type StepView = {
+  step: Step
+  state: 'done' | 'active' | 'pending'
+  /** When it was done, or since when it goes on (ms); null when not known (a task this computer does not lead). */
+  at: number | null
+  /** «картина утверждена»: the task goes without a picture («без картины», or none). */
+  noPicture?: boolean
+  /** «код и отчёт»: how many commits the branch has over the base, when the report is in. */
+  commits?: number | null
+  /** «взята» going on: the workspace is being made — Orca runs its setup before the agent starts. */
+  preparing?: boolean
+}
+
+/** The task the plugin runs on this computer, as far as it got: the states of plugin/take.ts. */
+export type RunState = 'claimed' | 'launched' | 'blocked' | 'stopped'
+
+/**
+ * A task as screen A3 of the picture shows it. `mine` — this computer leads it (its plugin took it): then the steps
+ * come with their times, the report of the agent with its points, and «Открыть агента» and «Остановить» work. A task
+ * another computer or the bash kit leads shows its step from the kit's 🤖 comments.
+ */
+export type TaskView = {
+  projectId: string
+  number: number
+  title: string
+  url: string
+  /** The agent that does the tasks, as the panel names it, and the task's branch. */
+  agent: string
+  branch: string
+  /** Where the task is in the queue: in progress, waiting for its owner, queued. */
+  status: 'working' | 'waiting' | 'queued'
+  mine: boolean
+  /** Who leads the task by its thread (the newest claim), or null. */
+  owner: string | null
+  /** The state of the task on this computer (null: it does not run it). */
+  state: RunState | null
+  steps: StepView[]
+  /** The report of the agent's self-check, when it is in: its points; `fresh` when its commit is the head of the branch. */
+  report: { fresh: boolean; sha: string; points: { text: string; met: boolean | null }[] } | null
+  /** The link of the approved picture in force, or null. */
+  picture: string | null
+  /** Why the task stopped (a block of the plugin), or null. */
+  reason: string | null
+  /** When and by whom «Остановить» stopped it. */
+  stopped: { at: number; by: string } | null
+}
+
 /** Why the queue was not read: no config, gh missing or not logged in, GitHub or gh failed. */
 export type QueueError =
   | { code: 'not-connected' }
@@ -152,11 +200,19 @@ declare module 'orca' {
     'queue.check': { input: { projectId: string; command: string }; output: CheckState }
     /** The last run of «Проверить запуском» of a project, if any. */
     'queue.checkState': { input: { projectId: string }; output: CheckState | null }
+    /** Screen A3: a task of the project's queue with its steps; null when the queue has no such open task. */
+    'queue.task': { input: { projectId: string; number: number }; output: TaskView | null }
+    /** «Остановить»: stops the agent of a task this computer runs, blocks the task and says so in its issue. */
+    'queue.stop': { input: { projectId: string; number: number }; output: TaskView }
+    /** «Открыть агента»: shows the terminal of the task's agent (its workspace) in Orca. */
+    'queue.openAgent': { input: { projectId: string; number: number }; output: { opened: boolean } }
   }
   interface PluginPanelEvents {
     /** A run of «Проверить запуском» started or ended. */
     'queue.check.changed': CheckState
     /** The worker read the queue of a project again (after an agent event of Orca, or its minute passed). */
     'queue.list.changed': { projectId: string; answer: QueueAnswer }
+    /** A task this computer runs moved on: taken, its agent's status, its report, stopped or blocked. */
+    'queue.task.changed': TaskView
   }
 }

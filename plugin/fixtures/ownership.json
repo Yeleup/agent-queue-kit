@@ -1,0 +1,58 @@
+[
+  {
+    "name": "no claim: nobody leads",
+    "comments": [],
+    "owner": null, "pending": false, "previous": null
+  },
+  {
+    "name": "the claim of a plugin, then its launch: the plugin leads",
+    "comments": [
+      {"body": "🤖 Взял в работу (plugin:aaaa1111). Ветка: `agent/issue-44`. Плагин Agent Queue, попытка 20261212T100000Z-1a2b3c4d."},
+      {"body": "🤖 Запустил агента задачи Claude (plugin:aaaa1111): рабочее место «#44 Письмо о доставке», ветка `agent/issue-44`, попытка 20261212T100000Z-1a2b3c4d. Подготовку рабочего места делает Orca (скрипт setup), агент начинает после неё."}
+    ],
+    "owner": "plugin:aaaa1111", "pending": false, "previous": null
+  },
+  {
+    "name": "two plugins at once, the later claim could not be deleted: its cancellation names the first",
+    "comments": [
+      {"body": "🤖 Взял в работу (plugin:aaaa1111). Ветка: `agent/issue-44`. Плагин Agent Queue, попытка a."},
+      {"body": "🤖 Взял в работу (plugin:bbbb2222). Ветка: `agent/issue-44`. Плагин Agent Queue, попытка b."},
+      {"body": "🤖 Повторный захват ошибочный (plugin:bbbb2222): задачу ведёт plugin:aaaa1111."}
+    ],
+    "owner": "plugin:aaaa1111", "pending": false, "previous": "plugin:bbbb2222"
+  },
+  {
+    "name": "a plugin takes a freed task from the kit: pending until its confirmation",
+    "comments": [
+      {"body": "🤖 Взял в работу (orca:term_1). Ветка: `agent/issue-44`."},
+      {"body": "🤖 Взял в работу (plugin:aaaa1111), продолжаю с существующей ветки `agent/issue-44`. Плагин Agent Queue, попытка a."}
+    ],
+    "owner": "plugin:aaaa1111", "pending": true, "previous": "orca:term_1"
+  },
+  {
+    "name": "the confirmation of the plugin ends the takeover",
+    "comments": [
+      {"body": "🤖 Взял в работу (orca:term_1). Ветка: `agent/issue-44`."},
+      {"body": "🤖 Взял в работу (plugin:aaaa1111), продолжаю с существующей ветки `agent/issue-44`. Плагин Agent Queue, попытка a."},
+      {"body": "🤖 Перехват подтверждён (plugin:aaaa1111): плагин Agent Queue, попытка a; задачу вёл orca:term_1, она была свободна."}
+    ],
+    "owner": "plugin:aaaa1111", "pending": false, "previous": "plugin:aaaa1111"
+  },
+  {
+    "name": "a stop and the kit's own takeover comment",
+    "comments": [
+      {"body": "🤖 Взял в работу (plugin:aaaa1111). Ветка: `agent/issue-44`. Плагин Agent Queue, попытка a."},
+      {"body": "🤖 Остановлено кнопкой «Остановить» в панели Agent Queue: кто — owner (plugin:aaaa1111), когда — 2026-12-12 11:05 UTC. Агент задачи остановлен; задача ждёт решения — снимите метку `agent:blocked`, чтобы вернуть её в очередь."},
+      {"body": "🤖 Предыдущий координатор молчал 3 ч: задачу забрал orca:term_9 и продолжает."}
+    ],
+    "owner": "orca:term_9", "pending": true, "previous": "plugin:aaaa1111"
+  },
+  {
+    "name": "a claim of someone else than the issue author counts for nothing",
+    "comments": [
+      {"body": "🤖 Взял в работу (plugin:aaaa1111). Ветка: `agent/issue-44`."},
+      {"author": "someone-else", "body": "🤖 Взял в работу (plugin:evil0000). Ветка: `agent/issue-44`."}
+    ],
+    "owner": "plugin:aaaa1111", "pending": false, "previous": null
+  }
+]

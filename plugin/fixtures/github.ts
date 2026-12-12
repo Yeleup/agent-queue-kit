@@ -3,8 +3,32 @@
 // no queue at all, for the other tests that mount the worker. The issues, pull requests
 // and other numbers are invented; the config files of the projects live in `files`. Orca never loads this file: no
 // entry of orca-plugin.json imports it.
+//
+// For the taking of tasks (plugin/take.ts, plugin/take.test.ts) it also keeps the threads of its issues as GitHub
+// does: labels put on and taken off (`gh issue edit`, with the time a label was taken off), comments with their ids and
+// times (`gh issue comment`, `gh api …/comments`, deleted with `gh api -X DELETE`), the thread of one issue through
+// GraphQL; and, when `git` is set, the few git commands the plugin runs in a main checkout and a workspace.
 import type { GhIssue, GhNode, GhPull } from '../queue.ts'
 import type { RunResult, Sys } from '../sys.ts'
+
+/** The git of this computer, as the plugin asks it: the config of the base branch on origin, the branches on origin, the
+ *  head of a workspace and its commits over the base. Paths are those the plugin passes as cwd. */
+export type FakeGit = {
+  /** `git show origin/<base>:.agent-queue/config.json` in a main checkout; missing: no such file there. */
+  baseConfig: Record<string, string>
+  /** Branches on origin (`git ls-remote --heads origin <branch>`). */
+  remote: Set<string>
+  /** `git rev-parse HEAD` and `git rev-list --count origin/<base>..HEAD` of a workspace. */
+  heads: Record<string, string>
+  commits: Record<string, number>
+  /** `git fetch` fails with this, when set. */
+  fetchError: string | null
+  /** Every git call: cwd and arguments. */
+  calls: { cwd: string; args: string[] }[]
+}
+
+/** A comment as GitHub keeps it in the fake: its id beside what gh lists. */
+type FakeComment = { id: number; author: { login: string }; body: string; createdAt: string }
 
 export type FakeGitHub = {
   sys: Sys
@@ -24,6 +48,20 @@ export type FakeGitHub = {
   missing: boolean
   /** Calls whose arguments start with the prefix fail, `times` times. */
   failNext(prefix: string, times: number, stderr?: string): void
+  /** Issues closed meanwhile: no longer listed. */
+  closed: Set<number>
+  /** When a label was taken off an issue (number → label → times). */
+  unlabeled: Record<number, Record<string, string[]>>
+  /** The time of the next comment; by default each comment a second after the one before. */
+  clock: () => string
+  git: FakeGit | null
+  /** The comments of an issue now, with their ids. */
+  thread(number: number): FakeComment[]
+}
+
+/** A git of this computer with the config of the base branch of a main checkout. */
+export function fakeGit(baseConfig: Record<string, string> = {}): FakeGit {
+  return { baseConfig, remote: new Set(), heads: {}, commits: {}, fetchError: null, calls: [] }
 }
 
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' })
@@ -53,7 +91,59 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
     missing: false,
     failNext(prefix, times, stderr = 'HTTP 502: Bad Gateway') {
       failures.push({ prefix, times, stderr })
+    },
+    closed: new Set(),
+    unlabeled: {},
+    clock: () => new Date(Date.parse('2026-12-12T10:00:00Z') + 1000 * ++ticks).toISOString().replace('.000Z', 'Z'),
+    git: null,
+    thread: (number) => (find(number)?.comments ?? []) as FakeComment[]
+  }
+  let ticks = 0
+  let ids = 7000
+  const find = (number: number): GhIssue | undefined =>
+    [gh.issues, ...Object.values(gh.byRepo)].flat().find((i) => i.number === number)
+  const value = (args: readonly string[], flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined)
+  const comment = (number: number, body: string): FakeComment | null => {
+    const target = find(number)
+    if (!target) return null
+    const c: FakeComment = { id: ++ids, author: { login: gh.login }, body, createdAt: gh.clock() }
+    target.comments.push(c)
+    return c
+  }
+  const threadOf = (number: number) => {
+    const i = find(number)
+    if (!i) return null
+    return {
+      number: i.number,
+      title: i.title,
+      url: i.url,
+      state: gh.closed.has(i.number) ? 'CLOSED' : 'OPEN',
+      createdAt: i.createdAt,
+      body: i.body,
+      author: i.author,
+      labels: { nodes: i.labels },
+      comments: { nodes: (i.comments as FakeComment[]).map((c) => ({ databaseId: c.id ?? 0, createdAt: c.createdAt, body: c.body, author: c.author })) },
+      timelineItems: {
+        nodes: Object.entries(gh.unlabeled[i.number] ?? {}).flatMap(([name, times]) => times.map((t) => ({ createdAt: t, label: { name } })))
+      }
     }
+  }
+  const git = (cwd: string, args: readonly string[]): RunResult => {
+    const g = gh.git
+    if (!g) return { code: 127, stdout: '', stderr: 'git: not found', missing: true }
+    g.calls.push({ cwd, args: [...args] })
+    const line = args.join(' ')
+    if (args[0] === 'fetch') return g.fetchError ? { code: 128, stdout: '', stderr: g.fetchError } : ok('')
+    if (args[0] === 'show') {
+      const text = g.baseConfig[cwd]
+      return text === undefined ? { code: 128, stdout: '', stderr: `fatal: path '.agent-queue/config.json' does not exist in '${args[1].split(':')[0]}'` } : ok(text)
+    }
+    if (args[0] === 'ls-remote') return g.remote.has(args[args.length - 1]) ? ok(`abc\trefs/heads/${args[args.length - 1]}\n`) : { code: 2, stdout: '', stderr: '' }
+    if (line === 'rev-parse --path-format=absolute --git-common-dir') return ok(`${cwd}/.git\n`)
+    if (line.startsWith('rev-parse --path-format=absolute --git-path ')) return ok(`${cwd}/.git/${args[args.length - 1]}\n`)
+    if (line === 'rev-parse HEAD') return ok(`${g.heads[cwd] ?? '0'.repeat(40)}\n`)
+    if (args[0] === 'rev-list') return ok(`${g.commits[cwd] ?? 0}\n`)
+    return { code: 1, stdout: '', stderr: `fake git: unexpected ${line}` }
   }
   const answer = (args: readonly string[]): RunResult => {
     gh.calls.push([...args])
@@ -67,7 +157,40 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
     if (args[0] === 'auth') return gh.loggedIn ? ok('Logged in to github.com\n') : { code: 1, stdout: '', stderr: 'You are not logged into any GitHub hosts. To log in, run: gh auth login' }
     if (!gh.loggedIn) return { code: 4, stdout: '', stderr: 'To get started with GitHub CLI, please run:  gh auth login' }
     if (args[0] === 'api' && args[1] === 'user') return ok(`${gh.login}\n`)
-    if (args[0] === 'issue' && args[1] === 'list') return ok(JSON.stringify(gh.byRepo[args[args.indexOf('--repo') + 1]] ?? gh.issues))
+    if (args[0] === 'issue' && args[1] === 'list')
+      return ok(JSON.stringify((gh.byRepo[args[args.indexOf('--repo') + 1]] ?? gh.issues).filter((i) => !gh.closed.has(i.number))))
+    if (args[0] === 'issue' && args[1] === 'edit') {
+      const number = Number(args[2])
+      const target = find(number)
+      if (!target) return { code: 1, stdout: '', stderr: `GraphQL: Could not resolve to an issue with the number of ${number}.` }
+      const add = value(args, '--add-label')
+      const remove = value(args, '--remove-label')
+      if (add && !target.labels.some((l) => l.name === add)) target.labels.push({ name: add })
+      if (remove && target.labels.some((l) => l.name === remove)) {
+        target.labels = target.labels.filter((l) => l.name !== remove)
+        const times = ((gh.unlabeled[number] ??= {})[remove] ??= [])
+        times.push(gh.clock())
+      }
+      return ok(`${target.url}\n`)
+    }
+    if (args[0] === 'issue' && args[1] === 'comment') {
+      const c = comment(Number(args[2]), value(args, '--body') ?? '')
+      return c ? ok(`${find(Number(args[2]))?.url}#issuecomment-${c.id}\n`) : { code: 1, stdout: '', stderr: 'no such issue' }
+    }
+    if (args[0] === 'api' && args[1] === '-X' && args[2] === 'DELETE') {
+      const id = Number(/comments\/([0-9]+)$/.exec(args[3] ?? '')?.[1])
+      for (const i of [gh.issues, ...Object.values(gh.byRepo)].flat()) i.comments = (i.comments as FakeComment[]).filter((c) => c.id !== id)
+      return ok('')
+    }
+    if (args[0] === 'api' && /^repos\/[^/]+\/[^/]+\/issues\/[0-9]+\/comments$/.test(args[1] ?? '')) {
+      const body = (args.find((a) => a.startsWith('body=')) ?? 'body=').slice(5)
+      const c = comment(Number(args[1].split('/')[4]), body)
+      return c ? ok(JSON.stringify({ id: c.id, created_at: c.createdAt })) : { code: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' }
+    }
+    if (args[0] === 'api' && args[1] === 'graphql' && args.some((a) => a.startsWith('number='))) {
+      const number = Number((args.find((a) => a.startsWith('number=')) ?? '').slice(7))
+      return ok(JSON.stringify({ data: { repository: { issue: threadOf(number) } } }))
+    }
     if (args[0] === 'pr' && args[1] === 'list') return ok(JSON.stringify(gh.pulls))
     if (args[0] === 'api' && args[1] === 'graphql') {
       const query = args.find((a) => a.startsWith('query=')) ?? ''
@@ -85,8 +208,9 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
   }
   gh.sys = {
     platform: 'linux',
-    async run(file, args) {
+    async run(file, args, _options) {
       if (file === 'gh') return answer(args)
+      if (file === 'git') return git(_options.cwd, args)
       return { code: 127, stdout: '', stderr: `${file}: not found`, missing: true }
     },
     async readText(path) {

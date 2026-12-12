@@ -11,6 +11,12 @@
 // «Очередь включена» of this computer for a project of the plugin. The worker reads the queue (plugin/queue.ts) and posts
 // it again after Orca's agent events and once a minute. «Настройки очереди» opens the form with the project's values.
 //
+// «Шаги задачи» on a task in progress opens its screen (A3): back to the queue, the task with «в работе», its agent and
+// branch, the six steps «Картина утверждена → Плагин взял задачу и создал рабочее место → Агент сделал код и отчёт
+// самопроверки → Полные тесты → Сверка с «Готово, когда» → PR и слияние» with their marks and times, the block «Готово,
+// когда — по отчёту агента» once the agent handed in its report, and «Открыть агента», «Картина», «Issue»,
+// «Остановить». The worker answers it (`queue.task`) and posts every change of a task this computer runs.
+//
 // Under the heading, warnings about the MCP server of the plugin: that it did not start on this computer, and every
 // project where the rule of the queue went as a file instead (plugin/fallback.ts keeps them in the plugin's storage,
 // plugin/status.ts, which this panel reads and follows).
@@ -19,6 +25,8 @@ import {
   Box,
   Button,
   Callout,
+  Card,
+  Checkbox,
   Code,
   Collapsible,
   Field,
@@ -44,11 +52,12 @@ import {
   read,
   set,
   settings,
+  shell,
   storage,
   type PanelContext
 } from 'orca'
 import type { FormValues } from './config.ts'
-import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, clockText, durationText, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
+import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, clockText, commitsText, durationText, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
 import { STEPS } from './protocol.ts'
 import type {
   CheckState,
@@ -61,7 +70,9 @@ import type {
   SaveAnswer,
   SaveError,
   Source,
-  Step
+  Step,
+  StepView,
+  TaskView
 } from './protocol.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
 
@@ -96,6 +107,14 @@ const filter = atom<Filter>('all')
 const baseline = atom<Record<string, number[] | null>>({})
 /** The time now, for «14 мин»: set when a queue comes — the worker posts it at least once a minute. */
 const clock = atom(Date.now())
+/** The task whose screen (A3) is open, its view from the worker (null while it is read), and the last error of a
+ *  button of that screen. */
+const opened = atom<number | null>(null)
+const taskView = atom<TaskView | null>(null)
+const taskFailure = atom<string | null>(null)
+/** The worker has no such open task (it was closed meanwhile). */
+const taskMissing = atom(false)
+const stopping = atom(false)
 
 const seenKey = (projectId: string) => `seen:${projectId}`
 const connected = (state: ProjectState | null) => state !== null && (state.status === 'kit' || state.status === 'plugin')
@@ -153,7 +172,69 @@ async function loadQueue(id: string): Promise<void> {
   }
 }
 
+/** Opens the screen of a task (A3), or reads it again. */
+async function loadTask(number: number): Promise<void> {
+  const id = read(picked)
+  if (!id) return
+  if (read(opened) !== number) {
+    set(opened, number)
+    set(taskView, null)
+    set(taskFailure, null)
+    set(taskMissing, false)
+  }
+  try {
+    const view = await plugin.request('queue.task', { projectId: id, number }, { timeoutMs: 60_000 })
+    if (read(opened) !== number || read(picked) !== id) return
+    set(taskView, view)
+    set(taskMissing, view === null)
+  } catch (error) {
+    if (read(opened) === number) set(taskFailure, errorText(error))
+  }
+}
+
+function closeTask(): void {
+  set(opened, null)
+  set(taskView, null)
+  set(taskFailure, null)
+  set(taskMissing, false)
+}
+
+async function stopTask(view: TaskView): Promise<void> {
+  if (read(stopping)) return
+  set(stopping, true)
+  set(taskFailure, null)
+  const t = texts(read(language) ?? DEFAULT_LANGUAGE)
+  try {
+    const next = await plugin.request('queue.stop', { projectId: view.projectId, number: view.number }, { timeoutMs: 120_000 })
+    if (read(opened) === view.number) set(taskView, next)
+  } catch (error) {
+    set(taskFailure, fill(t.stopFailed, { detail: errorText(error) }))
+  } finally {
+    set(stopping, false)
+  }
+}
+
+async function openAgent(view: TaskView): Promise<void> {
+  const t = texts(read(language) ?? DEFAULT_LANGUAGE)
+  set(taskFailure, null)
+  try {
+    await plugin.request('queue.openAgent', { projectId: view.projectId, number: view.number })
+  } catch (error) {
+    set(taskFailure, fill(t.openFailed, { detail: errorText(error) }))
+  }
+}
+
+async function openLink(url: string): Promise<void> {
+  const t = texts(read(language) ?? DEFAULT_LANGUAGE)
+  try {
+    await shell.openExternal(url)
+  } catch (error) {
+    set(taskFailure, fill(t.openFailed, { detail: errorText(error) }))
+  }
+}
+
 async function loadProject(id: string): Promise<void> {
+  closeTask()
   set(project, null)
   set(values, null)
   set(before, null)
@@ -199,7 +280,18 @@ export function setup(ctx: PanelContext): void {
       if (state.projectId === read(picked)) set(check, state)
     }),
     plugin.on('queue.list.changed', ({ projectId, answer }) => {
-      if (connected(read(project)) && read(project)?.project.id === projectId) showQueue(projectId, answer)
+      if (connected(read(project)) && read(project)?.project.id === projectId) {
+        showQueue(projectId, answer)
+        // A task another computer or the kit leads moves on with the queue's 🤖 comments.
+        const number = read(opened)
+        if (number !== null && read(taskView)?.mine !== true) void loadTask(number)
+      }
+    }),
+    plugin.on('queue.task.changed', (view) => {
+      if (view.projectId === read(picked) && view.number === read(opened)) {
+        set(clock, Date.now())
+        set(taskView, view)
+      }
     })
   )
   void readLanguage()
@@ -572,6 +664,11 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
   else if (task.waits && task.waits.length > 0) line = fill(t.waitsFor, { deps: task.waits.join(', ') })
   else if (task.deferredUntil != null) line = fill(t.deferredTill, { time: clockText(task.deferredUntil) })
   else line = t.inQueue
+  // A task in progress opens its screen with its steps (A3).
+  const steps =
+    kind === 'working' ? (
+      <IconButton icon="next" label={t.openTask} tooltip={t.openTask} variant="ghost" size="sm" onPress={() => loadTask(task.number)} />
+    ) : null
   return (
     <Box border={fresh ? 'accent' : false} background={fresh ? 'muted' : 'none'} radius="md" paddingX="sm" paddingY="xs">
       <Stack gap="xs">
@@ -580,7 +677,10 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
             {mark}
             <Link href={task.url}>{`#${task.number} ${task.title}`}</Link>
           </Row>
-          {badge}
+          <Row gap="xs" align="center">
+            {badge}
+            {steps}
+          </Row>
         </Row>
         <Text muted size="sm">
           {line}
@@ -642,7 +742,161 @@ function QueueList({ t, view, seen }: { t: Texts; view: QueueView; seen: number[
   )
 }
 
+/** The texts of a step of screen A3: its label, and what goes on its right (a time, the commits, how long it goes). */
+function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now: number): { label: string; detail: string } {
+  const time = step.at !== null ? clockText(step.at) : ''
+  const going = step.at !== null ? fill(t.taskGoing, { time: durationText(lang, step.at, now) }) : ''
+  switch (step.step) {
+    case 'picture':
+      return { label: step.noPicture ? t.taskNoPicture : t.taskPicture, detail: step.noPicture ? '' : time }
+    case 'taken':
+      if (step.state === 'done') return { label: t.taskTaken, detail: time }
+      return { label: t.taskTaken, detail: step.state === 'active' ? (step.preparing ? t.taskPreparing : t.taskTaking) : '' }
+    case 'code':
+      if (step.state === 'done')
+        return { label: t.taskCodeDone, detail: [step.commits != null ? commitsText(lang, step.commits) : '', time].filter(Boolean).join(' · ') }
+      return { label: t.taskCode, detail: step.state === 'active' ? (step.preparing ? t.taskPreparing : going) : '' }
+    case 'tests':
+      return { label: view.report?.fresh ? `${t.taskTests} · ${view.report.sha.slice(0, 7)}` : t.taskTests, detail: step.state === 'active' ? going : '' }
+    case 'review':
+      return { label: t.taskReview, detail: step.state === 'active' ? going : '' }
+    case 'merge':
+      return { label: t.taskMerge, detail: step.state === 'active' ? going : '' }
+  }
+}
+
+/** The screen of a task (A3): its steps, the points of the agent's report and the buttons. */
+function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
+  const number = read(opened) as number
+  const view = read(taskView)
+  const failed = read(taskFailure)
+  const lang = read(language) ?? DEFAULT_LANGUAGE
+  const now = read(clock)
+  const back = (
+    <Row gap="sm" align="center">
+      <Text muted>←</Text>
+      <Link onPress={() => closeTask()}>{fill(t.taskBack, { project: state.project.name })}</Link>
+    </Row>
+  )
+  if (view === null)
+    return (
+      <Stack gap="md">
+        {back}
+        {failed ? (
+          <Callout tone="danger" title={t.loadFailed} icon="error">
+            <Stack gap="sm">
+              <Text>{failed}</Text>
+              <Button variant="outline" icon="refresh" onPress={() => loadTask(number)}>
+                {t.reload}
+              </Button>
+            </Stack>
+          </Callout>
+        ) : read(taskMissing) ? (
+          <EmptyState icon="layers" title={fill(t.taskNotFound, { number })} />
+        ) : (
+          <Skeleton shape="text" lines={6} label={`#${number}`} />
+        )}
+      </Stack>
+    )
+  const status = view.status === 'working' ? t.taskWorking : view.status === 'waiting' ? t.taskWaiting : t.taskQueued
+  const tone = view.status === 'working' ? 'success' : view.status === 'waiting' ? 'warning' : 'neutral'
+  const live = view.mine && (view.state === 'launched' || view.state === 'claimed')
+  return (
+    <Stack gap="md">
+      {back}
+      <Stack gap="xs">
+        <Heading level={3}>{`#${view.number} ${view.title}`}</Heading>
+        <Row gap="sm" align="center" wrap>
+          <Badge tone={tone}>{status}</Badge>
+          <Text muted size="sm">
+            {fill(t.taskAgentBranch, { agent: view.agent, branch: view.branch })}
+          </Text>
+        </Row>
+      </Stack>
+      <Stack gap="xs">
+        {view.steps.map((step, i) => {
+          const { label, detail } = stepTexts(t, lang, view, step, now)
+          const mark =
+            step.state === 'done' ? (
+              <Text tone="success">✓</Text>
+            ) : step.state === 'active' ? (
+              <Spinner label={label} labelHidden />
+            ) : (
+              <Text muted>{String(i + 1)}</Text>
+            )
+          return (
+            <Row key={step.step} gap="sm" align="center" justify="between">
+              <Row gap="sm" align="center">
+                {mark}
+                <Text muted={step.state === 'pending'} weight={step.state === 'active' ? 'medium' : 'regular'}>
+                  {label}
+                </Text>
+              </Row>
+              <Text muted size="sm">
+                {detail}
+              </Text>
+            </Row>
+          )
+        })}
+      </Stack>
+      {view.mine ? (
+        <Card title={t.reportTitle}>
+          {view.report === null ? (
+            <Text muted size="sm">
+              {t.reportNone}
+            </Text>
+          ) : (
+            <Stack gap="xs">
+              {view.report.points.map((point, i) => (
+                <Checkbox key={String(i)} label={point.text} checked={point.met === true} disabled />
+              ))}
+              {view.report.fresh ? null : (
+                <Text tone="warning" size="sm">
+                  {fill(t.reportStale, { sha: view.report.sha.slice(0, 7) })}
+                </Text>
+              )}
+            </Stack>
+          )}
+        </Card>
+      ) : (
+        <Text muted size="sm">
+          {fill(t.taskOther, { owner: view.owner ?? '—' })}
+        </Text>
+      )}
+      {view.stopped ? (
+        <Callout tone="warning" icon="stop" title={t.taskBlocked}>
+          <Text>{fill(t.stopped, { who: view.stopped.by, time: clockText(view.stopped.at) })}</Text>
+        </Callout>
+      ) : view.reason ? (
+        <Callout tone="warning" icon="warning" title={t.taskBlocked}>
+          <Text>{view.reason}</Text>
+        </Callout>
+      ) : null}
+      {failed ? (
+        <Text tone="danger" size="sm">
+          {failed}
+        </Text>
+      ) : null}
+      <Row gap="sm" wrap>
+        <Button variant="outline" icon="agent" disabled={!view.mine || !live} onPress={() => openAgent(view)}>
+          {t.openAgent}
+        </Button>
+        <Button variant="outline" icon="link" disabled={view.picture === null} onPress={() => view.picture && openLink(view.picture)}>
+          {t.picture}
+        </Button>
+        <Button variant="outline" icon="open-external" onPress={() => openLink(view.url)}>
+          {t.issue}
+        </Button>
+        <Button variant="outline" tone="danger" icon="stop" disabled={!live || read(stopping)} onPress={() => stopTask(view)}>
+          {t.stop}
+        </Button>
+      </Row>
+    </Stack>
+  )
+}
+
 function Connected({ t, state }: { t: Texts; state: ProjectState }) {
+  if (read(opened) !== null) return <TaskScreen t={t} state={state} />
   const answer = read(queue)
   const seen = read(baseline)[state.project.id] ?? null
   let body

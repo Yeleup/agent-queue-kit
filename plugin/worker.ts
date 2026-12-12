@@ -11,6 +11,13 @@
 // item runs the declarative command `queue.sidebar`, which shows or hides Orca's right sidebar, where the panel `queue`
 // lives.
 //
+// After each read of a project it takes the project's tasks itself (plugin/take.ts): the tasks this computer runs go on
+// — their agents are followed through `agent.status.changed`, one that is gone is started again with its session — and,
+// while the project may take new tasks (a project of the plugin by the config of its base branch, its queue switched on
+// here), the next task is claimed and an Orca workspace made for it with the project's agent; the hook
+// workspace.create.before names the branch of that workspace. The panel's screen of a task (A3) asks for it with
+// `queue.task`, «Остановить» is `queue.stop`, «Открыть агента» `queue.openAgent`.
+//
 // It also serves the MCP server «agent-queue» that Orca offers to the agents it launches (`contributes.mcpServers`: the
 // address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
 // by another copy of this plugin (another Orca process on this computer), that copy serves the agents —; starts Codex
@@ -24,10 +31,11 @@ import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, tex
 import { PROTOCOL_VERSIONS, startMcpServer, type McpServer } from './mcp.ts'
 import { describe, save } from './project.ts'
 import type { CheckState, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView } from './protocol.ts'
-import { connection, ghLogin, queueEnabled, readQueue, setQueueEnabled } from './queue.ts'
+import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, type GhIssue } from './queue.ts'
 import { Reviews } from './review.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
 import { nodeSys, type Sys } from './sys.ts'
+import { Runs, type Fetcher } from './take.ts'
 import { queueTools } from './tools.ts'
 
 /** The id of the status bar item in orca-plugin.json. */
@@ -44,8 +52,9 @@ export const options = { port: MCP_PORT, connectWaitMs: CONNECT_WAIT_MS }
 /** The running parts of the MCP server, for deactivate and the tests. */
 export const running: { server: McpServer | null; watch: FallbackWatch | null } = { server: null, watch: null }
 
-/** What the worker runs on: this computer and its clock; the tests put their own here before they mount the worker. */
-export const deps: { sys: Sys | null; now: () => number } = { sys: null, now: () => Date.now() }
+/** What the worker runs on: this computer, its clock and the web (the links of approved pictures); the tests put their
+ *  own here before they mount the worker. */
+export const deps: { sys: Sys | null; now: () => number; fetch: Fetcher | null } = { sys: null, now: () => Date.now(), fetch: null }
 
 /** How often the queues are read again, and how long after an agent event (the events of one change come in bursts). */
 export const REFRESH = { everyMs: 60_000, afterEventMs: 3_000 }
@@ -202,6 +211,13 @@ async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const sys = deps.sys ?? nodeSys()
+  const runs = new Runs(orca, sys, {
+    now: () => deps.now(),
+    fetch: deps.fetch ?? ((url) => fetch(url, { signal: AbortSignal.timeout(30_000) })),
+    changed: (view) => orca.panels.post('queue.task.changed', view)
+  })
+  /** The open issues of each project's last read, and the states of their other numbers: what a round takes from. */
+  const lastRead = new Map<string, { issues: GhIssue[]; states: Record<number, string>; login: string }>()
   const following = new Set<string>()
   /** The last answer of each connected project, and its last queue read. */
   const answers = new Map<string, QueueAnswer>()
@@ -264,6 +280,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const now = deps.now()
     const read = await readQueue(sys, { main: project.path, repo: connected.repo, login: who.login, now })
     if (!read.ok) return { ok: false, error: read.error, queue: last ? { ...last, enabled } : null }
+    lastRead.set(project.id, { issues: read.issues, states: read.states, login: who.login })
     const queue: QueueView = {
       projectId: project.id,
       repo: connected.repo,
@@ -319,7 +336,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           const login = connected.length > 0 ? await ghLogin(sys, connected[0].path) : undefined
           for (const project of connected) {
             if (!active) return
+            lastRead.delete(project.id)
             keep(project, await readOne(project, login))
+            const read = lastRead.get(project.id)
+            if (!read || !active) continue
+            try {
+              // A task taken changes the queue: the round after this one shows it in progress.
+              if (await runs.round(project, read, () => mayTakeNew(sys, orca.storage, project))) again = true
+            } catch (error) {
+              orca.log(`the tasks of ${project.name} were not taken: ${reason(error)}`)
+            }
           }
           if (active) await recount(names)
         } catch (error) {
@@ -343,7 +369,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     )
   }
 
-  orca.events.on('agent.status.changed', () => refreshSoon())
+  orca.events.on('agent.status.changed', (event) => {
+    void runs.status(event).catch((error) => orca.log(`an agent event was not taken: ${reason(error)}`))
+    refreshSoon()
+  })
+
+  // The workspace of a task gets the task's branch (agent/issue-N): Orca would name it after the workspace, with its prefix.
+  orca.hooks.on('workspace.create.before', (event, next) => {
+    const branch = runs.branchFor(event.projectId, event.name)
+    if (branch !== undefined) return next({ ...event, branch })
+  })
 
   orca.settings.onDidChange(({ key }) => {
     if (key === LANGUAGE_SETTING) void show()
@@ -377,6 +412,27 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const queue = lastGood.get(projectId)
     if (queue) lastGood.set(projectId, { ...queue, enabled })
     return { enabled: await queueEnabled(orca.storage, projectId) }
+  })
+
+  orca.panels.handle('queue.task', async ({ projectId, number }) => {
+    const project = await projectById(orca, projectId)
+    const connected = await connection(sys, project)
+    const agent = connected.status === 'kit' || connected.status === 'plugin' ? connected.agent : 'Claude'
+    const issue = lastRead.get(projectId)?.issues.find((i) => i.number === number) ?? null
+    return runs.view(project, issue, agent, number)
+  })
+
+  orca.panels.handle('queue.stop', async ({ projectId, number }) => {
+    const project = await projectById(orca, projectId)
+    const who = await ghLogin(sys, project.path)
+    const view = await runs.stop(projectId, number, 'login' in who ? who.login : 'owner')
+    refreshSoon()
+    return view
+  })
+
+  orca.panels.handle('queue.openAgent', async ({ projectId, number }) => {
+    await projectById(orca, projectId)
+    return { opened: await runs.openAgent(projectId, number) }
   })
 
   orca.panels.handle('queue.checkState', async ({ projectId }) => {

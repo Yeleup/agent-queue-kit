@@ -18,7 +18,9 @@
     { "kind": "terminal:send" },
     { "kind": "terminal:read" },
     { "kind": "agent:read" },
-    { "kind": "agent:launch" }
+    { "kind": "agent:launch" },
+    { "kind": "workspace:create" },
+    { "kind": "workspace:write" }
   ],
   "contributes": {
     "panels": [
@@ -45,7 +47,8 @@
       { "on": "agent.status.changed" }
     ],
     "hooks": [
-      { "event": "agent.launch.before" }
+      { "event": "agent.launch.before" },
+      { "event": "workspace.create.before" }
     ],
     "mcpServers": [
       { "name": "agent-queue", "url": "http://127.0.0.1:28647/mcp" }

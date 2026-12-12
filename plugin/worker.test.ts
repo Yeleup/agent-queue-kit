@@ -2,7 +2,8 @@
 // `language`, with the counts of the connected projects' queues, and answers the panel: the projects of Orca, the form of
 // a project and its save (on a real git repository with a fake gh, plugin/fixtures/repo.ts), «Проверить запуском» in a
 // terminal of the main checkout, the queue of a project (a stand-in GitHub, plugin/fixtures/github.ts) and its switch;
-// it reads the queues again after Orca's agent events and once a minute.
+// it reads the queues again after Orca's agent events and once a minute; and it takes the tasks of a project of the
+// plugin itself (plugin/take.ts): the workspace through its hook, a restart, «Остановить».
 import { afterEach, assert, beforeEach, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
 import { settings } from 'orca'
 import * as worker from './worker.ts'
@@ -11,8 +12,9 @@ import { texts } from './i18n.ts'
 import { CHECK_LIMITS, checkLine } from './check.ts'
 import { DATA_RULE_TEMPLATE } from './config.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
-import { configOf, fakeGitHub, issue, quiet } from './fixtures/github.ts'
-import type { CheckState, QueueAnswer } from './protocol.ts'
+import { configOf, fakeGit, fakeGitHub, issue, quiet, type FakeGitHub } from './fixtures/github.ts'
+import { ORCA_METHODS, fakeOrca, type FakeOrca } from './fixtures/orca.ts'
+import type { CheckState, QueueAnswer, TaskView } from './protocol.ts'
 
 
 const DEFAULT_REFRESH = { ...worker.REFRESH }
@@ -22,6 +24,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   worker.deps.sys = null
+  worker.deps.fetch = null
   Object.assign(worker.REFRESH, DEFAULT_REFRESH)
   await open?.done()
   open = undefined
@@ -388,5 +391,114 @@ test('gh not logged in: the queue says so, the last list stays; the status bar n
   assert.deepEqual(answer.queue?.working.map((t) => t.number), [41, 42])
   const item = lastStatus(host)
   assert.ok(item.tooltip.includes('Очередь не прочитана: my-shop.'), item.tooltip)
+  await running.deactivate()
+})
+
+// --- the taking of tasks (plugin/take.ts) --------------------------------------------------------------------------------
+
+/** The queue bench with Orca's workspaces and agents (plugin/fixtures/orca.ts) behind the worker's host, and the git of
+ *  the main checkout: my-shop is a project of the plugin on origin/master, crm a project of the kit. (The test kit runs
+ *  a hook only while the worker waits for nothing, so the branch the hook gives a workspace being created is checked in
+ *  plugin/take.test.ts, on the function the hook calls.) */
+function takeBench(storage: Record<string, unknown> = {}, o: FakeOrca = fakeOrca()) {
+  const { gh } = queueBench()
+  gh.git = fakeGit({ '/work/my-shop': configOf('plugin'), '/work/crm': configOf('kit', { project: 'crm', repo: 'acme/crm' }) })
+  worker.deps.fetch = async () => ({ status: 404, text: async () => '' })
+  let running: Awaited<ReturnType<typeof mountWorker>> | null = null
+  const host = mockHost({
+    storage: storage as Record<string, never>,
+    results: {
+      'project.list': {
+        projects: [
+          { id: 'p1', name: 'my-shop', kind: 'git', hostId: 'local', path: '/work/my-shop' },
+          { id: 'p3', name: 'crm', kind: 'git', hostId: 'local', path: '/work/crm' }
+        ],
+        truncated: false
+      },
+      'workspace.readContext': null,
+      ...Object.fromEntries(ORCA_METHODS.map((m) => [m, (params: Record<string, unknown>) => o.orca.host.call(m as never, params as never)]))
+    }
+  })
+  gh.byRepo['acme/crm'].push(issue(9, 'Отчёт по сделкам', ['agent']))
+  const mount = async () => {
+    running = await mountWorker(worker, { host })
+    return running
+  }
+  return { gh, host, o, mount }
+}
+
+const labelsOf = (gh: FakeGitHub, repo: string, n: number) => gh.byRepo[repo].find((i) => i.number === n)!.labels.map((l) => l.name).sort()
+
+test('the worker takes the next task of a project of the plugin: its workspace on agent/issue-N, the agent of the project; never a task of the kit', async () => {
+  const { gh, o, mount } = takeBench()
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mount()
+  await until(() => (o.agents.length === 1 ? true : undefined))
+  assert.deepEqual(labelsOf(gh, 'acme/my-shop', 44), ['agent', 'agent:in-progress'])
+  assert.deepEqual(o.workspaces.map((w) => [w.name, w.projectId]), [['#44 Письмо о доставке', 'p1']])
+  assert.deepEqual(o.callsOf('workspace.create').map((p) => [p.name, p.baseBranch, p.agent]), [['agent-issue-44', 'origin/master', 'claude']])
+  // The hook workspace.create.before leaves every other workspace as Orca names it.
+  const other = { kind: 'worktree' as const, projectId: 'p1', name: 'feature-x' }
+  assert.deepEqual(await running.hooks.fire('workspace.create.before', other), { kind: 'continue', event: other })
+  // The task #45 waits for #44, the kit's crm is the kit's.
+  assert.deepEqual(labelsOf(gh, 'acme/my-shop', 45), ['agent'])
+  assert.deepEqual(labelsOf(gh, 'acme/crm', 9), ['agent'])
+  assert.ok(!gh.calls.some((c) => c.includes('acme/crm') && c[0] === 'issue' && c[1] === 'edit'))
+  // The panel's screen of the task: its steps, posted as it moved on.
+  const view = await running.request('queue.task', { projectId: 'p1', number: 44 })
+  assert.deepEqual([view?.mine, view?.status, view?.agent, view?.branch], [true, 'working', 'Claude', 'agent/issue-44'])
+  assert.deepEqual(view?.steps.map((s) => s.state), ['done', 'done', 'active', 'pending', 'pending', 'pending'])
+  assert.ok(running.posts.some((p) => p.event === 'queue.task.changed' && (p.payload as TaskView).number === 44))
+  // A task another computer leads: its steps from the thread.
+  const led = await running.request('queue.task', { projectId: 'p1', number: 41 })
+  assert.deepEqual([led?.mine, led?.owner], [false, 'orca:t1'])
+  assert.deepEqual(running.refusals, [])
+  await running.deactivate()
+})
+
+test('after a restart of the worker the task goes on: no second workspace, a gone agent resumed with its session', async () => {
+  const first = takeBench()
+  worker.REFRESH.everyMs = 3_600_000
+  const one = await first.mount()
+  await until(() => (first.o.agents.length === 1 ? true : undefined))
+  const agent = first.o.agents[0]
+  await one.emit('agent.status.changed', {
+    workspaceId: 'ws-1',
+    paneKey: 'pane-1',
+    terminalId: agent.terminalId,
+    state: 'working',
+    receivedAt: Date.now(),
+    sessionId: agent.sessionId!
+  })
+  await one.deactivate()
+  // Orca restarts: the plugin's storage and the workspace stay, the agent is gone.
+  first.o.stopAgent(agent.terminalId)
+  const now = { t: Date.now() }
+  worker.deps.now = () => now.t
+  const second = takeBench(first.host.data().storage, first.o)
+  second.gh.byRepo['acme/my-shop'] = first.gh.byRepo['acme/my-shop']
+  worker.REFRESH.everyMs = 40
+  const two = await second.mount()
+  await until(() => (first.o.callsOf('agents.list').length >= 2 ? true : undefined))
+  now.t += 31_000
+  await until(() => (first.o.callsOf('agent.resume').length === 1 ? true : undefined))
+  assert.deepEqual(first.o.callsOf('agent.resume'), [{ workspaceId: 'ws-1', agent: 'claude', sessionId: agent.sessionId }])
+  assert.equal(first.o.callsOf('workspace.create').length, 1)
+  await two.deactivate()
+  worker.deps.now = () => Date.now()
+})
+
+test('«Остановить» from the panel: the agent stops, the task is blocked, the issue says who stopped it and when', async () => {
+  const { gh, o, mount } = takeBench()
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mount()
+  await until(() => (o.agents.length === 1 ? true : undefined))
+  const view = await running.request('queue.stop', { projectId: 'p1', number: 44 })
+  assert.deepEqual([view.state, view.status, view.stopped?.by], ['stopped', 'waiting', 'owner'])
+  assert.deepEqual(o.agents, [])
+  assert.deepEqual(labelsOf(gh, 'acme/my-shop', 44), ['agent', 'agent:blocked'])
+  assert.match(gh.thread(44).at(-1)!.body, /^🤖 Остановлено кнопкой «Остановить» в панели Agent Queue: кто — owner \(plugin:[a-z0-9]{8}\), когда — \d{4}-\d\d-\d\d \d\d:\d\d UTC\./)
+  // «Открыть агента» of a stopped task has nothing to show; of a task this computer does not run, an error.
+  await assert.rejects(running.request('queue.stop', { projectId: 'p1', number: 41 }))
   await running.deactivate()
 })

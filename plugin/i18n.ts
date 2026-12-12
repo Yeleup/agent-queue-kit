@@ -172,6 +172,42 @@ export type Texts = {
   queueStale: string
   queueReadAt: string
 
+  // The screen of a task (A3).
+  openTask: string
+  taskBack: string
+  taskWorking: string
+  taskWaiting: string
+  taskQueued: string
+  taskAgentBranch: string
+  taskPicture: string
+  taskNoPicture: string
+  taskTaken: string
+  taskTaking: string
+  taskPreparing: string
+  taskCodeDone: string
+  taskCode: string
+  taskTests: string
+  taskReview: string
+  taskMerge: string
+  taskGoing: string
+  /** «6 коммитов»: one, few (2–4, Russian), many. */
+  commitsOne: string
+  commitsFew: string
+  commitsMany: string
+  reportTitle: string
+  reportNone: string
+  reportStale: string
+  openAgent: string
+  picture: string
+  issue: string
+  stop: string
+  stopped: string
+  stopFailed: string
+  openFailed: string
+  taskBlocked: string
+  taskOther: string
+  taskNotFound: string
+
   // The status bar item.
   statusWorking: string
   statusWaitingOne: string
@@ -312,6 +348,40 @@ const TEXTS: Record<Language, Texts> = {
     queueStale: 'Список от {time}: обновить не вышло ({detail}).',
     queueReadAt: 'Обновлено в {time}',
 
+    openTask: 'Шаги задачи',
+    taskBack: 'Очередь {project}',
+    taskWorking: 'в работе',
+    taskWaiting: 'ждёт тебя',
+    taskQueued: 'в очереди',
+    taskAgentBranch: '{agent} · ветка {branch}',
+    taskPicture: 'Картина утверждена',
+    taskNoPicture: 'Без картины',
+    taskTaken: 'Плагин взял задачу и создал рабочее место',
+    taskTaking: 'берёт задачу',
+    taskPreparing: 'Orca готовит рабочее место',
+    taskCodeDone: 'Агент сделал код и отчёт самопроверки',
+    taskCode: 'Агент делает код и отчёт самопроверки',
+    taskTests: 'Полные тесты',
+    taskReview: 'Сверка с «Готово, когда»',
+    taskMerge: 'PR и слияние',
+    taskGoing: 'идёт {time}',
+    commitsOne: '{count} коммит',
+    commitsFew: '{count} коммита',
+    commitsMany: '{count} коммитов',
+    reportTitle: 'Готово, когда — по отчёту агента',
+    reportNone: 'Агент ещё не сдал отчёт самопроверки.',
+    reportStale: 'Отчёт о коммите {sha}: после него в ветке есть новые коммиты — агент пишет отчёт заново.',
+    openAgent: 'Открыть агента',
+    picture: 'Картина',
+    issue: 'Issue',
+    stop: 'Остановить',
+    stopped: 'Остановлено: {who}, {time}',
+    stopFailed: 'Не остановлено: {detail}',
+    openFailed: 'Не открыто: {detail}',
+    taskBlocked: 'Задача остановлена',
+    taskOther: 'Задачу ведёт {owner}: шаги — по её комментариям в issue.',
+    taskNotFound: 'Задачи #{number} нет среди открытых задач очереди.',
+
     statusWorking: '{count} в работе',
     statusWaitingOne: '{count} ждёт тебя',
     statusWaitingMany: '{count} ждут тебя',
@@ -449,6 +519,40 @@ const TEXTS: Record<Language, Texts> = {
     queueStale: 'The list of {time}: it could not be read again ({detail}).',
     queueReadAt: 'Updated at {time}',
 
+    openTask: 'Steps of the task',
+    taskBack: 'Queue {project}',
+    taskWorking: 'in progress',
+    taskWaiting: 'waiting for you',
+    taskQueued: 'queued',
+    taskAgentBranch: '{agent} · branch {branch}',
+    taskPicture: 'Picture approved',
+    taskNoPicture: 'No picture',
+    taskTaken: 'The plugin took the task and made the workspace',
+    taskTaking: 'taking the task',
+    taskPreparing: 'Orca prepares the workspace',
+    taskCodeDone: 'The agent made the code and the self-check report',
+    taskCode: 'The agent makes the code and the self-check report',
+    taskTests: 'Full tests',
+    taskReview: 'Check against «Готово, когда»',
+    taskMerge: 'PR and merge',
+    taskGoing: 'for {time}',
+    commitsOne: '{count} commit',
+    commitsFew: '{count} commits',
+    commitsMany: '{count} commits',
+    reportTitle: 'Done when — by the agent’s report',
+    reportNone: 'The agent has not handed in its self-check report yet.',
+    reportStale: 'The report is of commit {sha}: the branch has newer commits — the agent writes it again.',
+    openAgent: 'Open the agent',
+    picture: 'Picture',
+    issue: 'Open the issue',
+    stop: 'Stop',
+    stopped: 'Stopped: {who}, {time}',
+    stopFailed: 'Not stopped: {detail}',
+    openFailed: 'Not opened: {detail}',
+    taskBlocked: 'The task stopped',
+    taskOther: '{owner} leads the task: its steps from its comments in the issue.',
+    taskNotFound: 'Task #{number} is not among the open tasks of the queue.',
+
     statusWorking: '{count} working',
     statusWaitingOne: '{count} waiting for you',
     statusWaitingMany: '{count} waiting for you',
@@ -468,6 +572,17 @@ export function statusCounts(language: Language, working: number, waiting: numbe
   const one = language === 'ru' ? waiting % 10 === 1 && waiting % 100 !== 11 : waiting === 1
   const waits = fill(one ? t.statusWaitingOne : t.statusWaitingMany, { count: waiting })
   return `${fill(t.statusWorking, { count: working })} · ${waits}`
+}
+
+/** «6 коммитов»: the number of commits with its word, as the language counts it. */
+export function commitsText(language: Language, count: number): string {
+  const t = texts(language)
+  const n10 = count % 10
+  const n100 = count % 100
+  if (language === 'en') return fill(count === 1 ? t.commitsOne : t.commitsMany, { count })
+  if (n10 === 1 && n100 !== 11) return fill(t.commitsOne, { count })
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return fill(t.commitsFew, { count })
+  return fill(t.commitsMany, { count })
 }
 
 /** How long ago `since` was, at `now`, in minutes, hours and days. */
