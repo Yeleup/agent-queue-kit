@@ -1,12 +1,12 @@
 // The worker's side of the queue of a project (screen A2 of the picture): what the panel shows of a connected project,
-// read from GitHub through gh by the same rules as `agent-queue list` of the kit (lib/queue.sh), and the switch
+// read from GitHub through gh by the same rules as `agent-queue list` of the kit, and the switch
 // «Очередь включена» of this computer.
 //
 //   connection(sys, project)          whether a project is connected: its config, its repository and agent
 //   readQueue(sys, input)             the queue of a repository now: the groups of screen A2, or why it was not read
 //   groupQueue(issues, ...)           the groups of the open issues (pure: the tests give it issues as gh answers them)
 //   stepOf(issue)                     the step of a task in progress, by the kit's 🤖 comments
-//   depsOf(body), deferredUntil(...)  the dependency lines and the deferral of an issue, read as lib/queue.sh reads them
+//   depsOf(body)                      the dependency lines of an issue, read as the kit reads them
 //   queueEnabled, setQueueEnabled     the switch «Очередь включена» of a project, in the plugin's storage on this computer
 //   baseConfig(sys, project)          the config of the project's base branch on origin, after a fetch
 //   mayTakeNew(sys, storage, project) whether the plugin may take new tasks of a project, and the settings it takes them
@@ -15,10 +15,9 @@
 // The queue: the open issues of the author gh is logged in as (`gh api user`), with any of the labels agent,
 // agent:in-progress, agent:blocked; their author's comments that start with 🤖 tell the step and the times. «Ждёт тебя» —
 // agent:blocked (it outweighs agent:in-progress); «В работе» — agent:in-progress; «Очередь» — the others, by the time of
-// creation: «следующая» is the first one the kit could take (label agent, not deferred, no open dependency), and a task
-// whose dependency is open waits for it; «Влито сегодня» — the issues of the queue whose PR was merged today on this
-// computer's clock (the PR's closing references, or its branch agent/issue-<N>). A task held by an MVP under the
-// autopilot is not told apart: the autopilot is the second set of tasks.
+// creation: «следующая» is the first one that can be taken (label agent, no open dependency), and a task whose
+// dependency is open waits for it; «Влито сегодня» — the issues of the queue whose PR was merged today on this
+// computer's clock (the PR's closing references, or its branch agent/issue-<N>).
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CONFIG_PATH, configProblems, formOf, type Json } from './config.ts'
 import { moveHolds, movedLately } from './move.ts'
@@ -74,7 +73,7 @@ const lastLine = (s: string): string =>
 
 // --- one issue -------------------------------------------------------------------------------------------------------
 
-/** A line of a body as lib/queue.sh reads it: the Markdown of emphasis, quotes, headings, lists and checkboxes dropped. */
+/** A line of a body as the kit reads it: the Markdown of emphasis, quotes, headings, lists and checkboxes dropped. */
 function plainLine(line: string): string {
   return line
     .replace(/\r$/, '')
@@ -84,7 +83,7 @@ function plainLine(line: string): string {
     .replace(/^\[[ xX]\]\s*/, '')
 }
 
-/** The issues a body depends on: «Зависит от #N» / «Depends on #N» lines, several numbers allowed (lib/queue.sh deps). */
+/** The issues a body depends on: «Зависит от #N» / «Depends on #N» lines, several numbers allowed (as the kit reads them). */
 export function depsOf(body: string | null): number[] {
   const out = new Set<number>()
   for (const raw of (body ?? '').split('\n')) {
@@ -102,16 +101,6 @@ function ownComments(issue: GhIssue): { body: string; at: number }[] {
     .filter((c) => author !== undefined && c.author?.login === author && (c.body ?? '').startsWith('🤖'))
     .map((c) => ({ body: c.body ?? '', at: time(c.createdAt) }))
     .sort((a, b) => a.at - b.at)
-}
-
-/** The time of the author's last «🤖 Отложено до <time>» (the autopilot's deferral), or null. */
-export function deferredUntil(issue: GhIssue): number | null {
-  let at: number | null = null
-  for (const c of ownComments(issue)) {
-    const m = /^🤖 Отложено до ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)/.exec(c.body)
-    if (m) at = time(m[1])
-  }
-  return at
 }
 
 /** The kit's 🤖 comments that move a task to a step of screen A3 (the comments of the skill agent-queue). */
@@ -151,7 +140,7 @@ export function lastNoteAt(issue: GhIssue): number | null {
  * and pull requests the dependencies name (a number missing from both is no issue of the repository); `merged` — the
  * tasks merged today.
  */
-export function groupQueue(issues: GhIssue[], states: Record<number, string>, merged: QueueTask[], now: number): Groups {
+export function groupQueue(issues: GhIssue[], states: Record<number, string>, merged: QueueTask[]): Groups {
   const open = new Set(issues.map((i) => i.number))
   const task = (i: GhIssue): QueueTask => ({ number: i.number, title: i.title, url: i.url, createdAt: time(i.createdAt) })
   const order = (a: QueueTask, b: QueueTask) => a.createdAt - b.createdAt || a.number - b.number
@@ -166,8 +155,7 @@ export function groupQueue(issues: GhIssue[], states: Record<number, string>, me
       const waits = depsOf(issue.body)
         .filter((d) => d !== issue.number)
         .flatMap((d) => (open.has(d) || states[d] === 'OPEN' ? [`#${d}`] : states[d] === undefined ? [`#${d}?`] : []))
-      const until = deferredUntil(issue)
-      groups.queued.push({ ...task(issue), waits, deferredUntil: until !== null && until > now ? until : null, next: false })
+      groups.queued.push({ ...task(issue), waits, next: false })
     }
   }
   groups.waiting.sort(order)
@@ -175,7 +163,7 @@ export function groupQueue(issues: GhIssue[], states: Record<number, string>, me
   groups.queued.sort(order)
   const byNumber = new Map(issues.map((i) => [i.number, i]))
   const next = groups.queued.find(
-    (t) => (t.waits ?? []).length === 0 && t.deferredUntil === null && byNumber.get(t.number)?.labels.some((l) => l.name === LABEL_QUEUED)
+    (t) => (t.waits ?? []).length === 0 && byNumber.get(t.number)?.labels.some((l) => l.name === LABEL_QUEUED)
   )
   if (next) next.next = true
   return groups
@@ -318,7 +306,7 @@ export async function readQueue(sys: Sys, input: { main: string; repo: string; l
     if (!(node.labels?.nodes ?? []).some((l) => queueLabels.has(l.name))) continue
     done.push({ number: n, title: node.title ?? '', url: node.url ?? '', createdAt: 0, mergedAt: at })
   }
-  return { ok: true, groups: groupQueue(issues, states, done, now), issues, states }
+  return { ok: true, groups: groupQueue(issues, states, done), issues, states }
 }
 
 // --- the switch «Очередь включена» ---------------------------------------------------------------------------------

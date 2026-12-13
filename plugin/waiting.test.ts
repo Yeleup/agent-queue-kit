@@ -1,4 +1,4 @@
-// `orca plugin test` (tests/plugin.sh runs it): the pure parts of «Ждёт тебя» (plugin/waiting.ts) — the agent's
+// `orca plugin test`: the pure parts of «Ждёт тебя» (plugin/waiting.ts) — the agent's
 // question read from the newest lines of its terminal, whether an answer typed there is in it after the question, the
 // newest 🤖 comment of the issue, and which tasks of «Ждёт тебя» get a notification. The screens and texts are invented.
 import { assert, test } from 'orca/testing'

@@ -1,18 +1,13 @@
 # Orca (https://github.com/stablyai/orca) hooks for git worktrees of agent-queue-kit, a project of its own agent queue.
 #
-# The kit needs nothing installed into a worktree: its checks (tests/run.sh) build throw-away repositories with fake gh,
-# orca, docker and systemctl in a temporary directory and remove them (the stand of review-app-check is a bash handler
-# under systemd-socket-activate). setup only checks that the host has the tools, so that a missing one stops the worker
-# start with a clear message instead of failing the tests later. archive has nothing to clean up. The repository
-# setting "Command source" must include orca.yaml.
+# The kit is the Orca plugin «Agent Queue»: its tests are Orca's own commands (`orca plugin check .` and `orca plugin
+# test .`), which bring the Node they run on, and they build throw-away git repositories with a fake gh in a temporary
+# directory. A worktree needs nothing installed: setup only checks that the host has git, so that a missing one stops
+# the agent's start with a clear message instead of failing the tests later. archive has nothing to clean up. The
+# repository setting "Command source" must include orca.yaml.
 scripts:
   setup: |
-    missing=""
-    for tool in bash git gh jq flock tar make script systemd-escape systemd-socket-activate; do
-      command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
-    done
-    command -v shellcheck >/dev/null 2>&1 || command -v docker >/dev/null 2>&1 || missing="$missing shellcheck-or-docker"
-    if [ -n "$missing" ]; then echo "agent-queue-kit worktree: missing tools:$missing" >&2; exit 1; fi
+    command -v git >/dev/null 2>&1 || { echo "agent-queue-kit worktree: missing tools: git" >&2; exit 1; }
   archive: |
     exit 0
 setupAgentStartupPolicy: wait-for-setup

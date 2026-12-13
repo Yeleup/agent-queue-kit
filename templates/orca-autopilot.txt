@@ -1,4 +1,0 @@
-orca automations create --name {{name}} --trigger {{trigger}} --provider claude \
-  --workspace path:{{main}} --workspace-mode existing --fresh-session --enabled \
-  --precheck '"$HOME/.local/bin/agent-queue" autopilot has-work' \
-  --prompt "Ты драйвер автопилота MVP этого проекта. Прочитай ~/.claude/skills/agent-queue/references/autopilot-driver.md навыка agent-queue и сделай по нему один проход драйвера; шагов координатора из SKILL.md не выполняй."

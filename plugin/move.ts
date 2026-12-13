@@ -4,8 +4,8 @@
 // and has-work, from the version that reads it) reads the config of origin/<base> after a fetch and takes nothing of a
 // project with the mark, on every computer; the plugin takes its tasks once every step below is done.
 //
-//   planMove(deps, project)            what the move will do: the kit's automation, the rule, the worktree setup, an
-//                                      open MVP that holds it, a move of this computer left unfinished
+//   planMove(deps, project)            what the move will do: the kit's automation, the rule, the worktree setup, a
+//                                      move of this computer left unfinished
 //   runMove(deps, project, choice)     the move, step by step; again after a failure, only what is left
 //   moveHolds(storage, projectId, now) whether a move of this computer holds the taking of new tasks of the project
 //
@@ -14,31 +14,27 @@
 //      очередь агентов») switched off — `automation.update`; Orca asks the person first (the plugin did not create it):
 //      declined, or not asked, the move stops;
 //   2. one commit into the base branch of the main checkout, with the trailer `Agent-Queue: move`: the mark in the
-//      config; the kit's rule — taken out of CLAUDE.md and AGENTS.md (entry_rule files: its block; boost: the guideline
-//      .ai/guidelines/agent-queue.md and its section in Boost's frame of both files) when the plugin's MCP server is
-//      proved here: it runs on this computer, a Claude of this project has connected to it on this computer
-//      (plugin/fallback.ts records it), and the workflow `plugin` of the tag v<version> of this plugin is green on
-//      Linux, macOS and Windows (the tests of the rule through the server, task 7); otherwise the plugin's file rule
-//      takes its place (plugin/rule.ts, `file`: no claim by bash at «сразу»); the kit's worktree setup
+//      config; the short block of the plugin (plugin/rule.ts, SHORT_RULE) in place of the kit's rule, always — in
+//      CLAUDE.md and AGENTS.md (entry_rule files: the block between the markers; boost: the guideline
+//      .ai/guidelines/agent-queue.md and its section in Boost's frame of both files), so that Claude takes the rule of
+//      the queue from the plugin's MCP server (task #94); the kit's worktree setup
 //      (`worktree_setup.run`, `<main>` → "$ORCA_ROOT_PATH") into `scripts.setup` of orca.yaml, with
 //      `setupAgentStartupPolicy: wait-for-setup` when orca.yaml does not say otherwise, so that the agent of a task
 //      starts in a prepared workspace, as with the kit; another setup already there — only after the owner's choice;
 //   3. a push of exactly that commit to origin/<base>.
-// The main checkout must be on the base branch and not diverged from origin (behind only: a fast-forward first), the
-// files the move writes without uncommitted changes, and the project without an open MVP (agent:mvp): its autopilot is
-// the kit's. A move again after a failure checks every step — the automation, the mark on origin/<base>, its own commit
-// not pushed yet — and does what is missing without a second commit. While a move of this computer is unfinished, and
+// The main checkout must be on the base branch and not diverged from origin (behind only: a fast-forward first), and
+// the files the move writes without uncommitted changes. A move again after a failure checks every step — the
+// automation, the mark on origin/<base>, its own commit not pushed yet — and does what is missing without a second
+// commit. While a move of this computer is unfinished, and
 // MOVE_GRACE_MS after its push — or after the push of a move by another computer (the time of the commit of the move on
 // origin/<base>, movedLately) —, the plugin takes no new task of the project: a claim of the kit that read the config
 // right before the push has labelled its task by then, so that task keeps one executor.
 import type { JsonValue } from 'orca/worker'
 import { CONFIG_PATH, changedText, configProblems, type Json } from './config.ts'
 import { ghState, orcaSetup } from './project.ts'
-import type { MoveAnswer, MoveError, MovePlan, MoveRecord, MoveRule, MoveSetup, MoveStage, ProjectRef } from './protocol.ts'
-import { samePath, type Project } from './projectdir.ts'
-import { KIT_REPO, ruleText } from './rule.ts'
-import { FILES, GUIDELINE, ruleEdits } from './rulefile.ts'
-import { STATUS_KEY, type McpStatus } from './status.ts'
+import type { MoveAnswer, MoveError, MovePlan, MoveRecord, MoveSetup, MoveStage, ProjectRef } from './protocol.ts'
+import { SHORT_RULE } from './rule.ts'
+import { ruleEdits, ruleFiles } from './rulefile.ts'
 import type { Sys } from './sys.ts'
 import type { Host } from './take.ts'
 
@@ -46,10 +42,7 @@ import type { Host } from './take.ts'
 export const MOVE_TRAILER = 'Agent-Queue: move'
 /** How long after the push of a move the plugin takes no new task of the project. */
 export const MOVE_GRACE_MS = 2 * 60_000
-/** The jobs of the workflow `plugin` (.github/workflows/plugin.yml) that prove a version on the three systems. */
-export const CHECK_RUNS = ['plugin (ubuntu-latest)', 'plugin (macos-latest)', 'plugin (windows-latest)'] as const
 export const ORCA_YAML = 'orca.yaml'
-const LABEL_MVP = 'agent:mvp'
 const POLICY = 'setupAgentStartupPolicy'
 
 export const moveKey = (projectId: string): string => `move:${projectId}`
@@ -58,8 +51,6 @@ export type MoveDeps = {
   sys: Sys
   orca: Host
   now(): number
-  /** The version of this plugin (orca-plugin.json): its tag v<version> must be green. */
-  version: string
 }
 
 type Store = Pick<Host['storage'], 'get' | 'set'>
@@ -119,20 +110,6 @@ async function readKit(sys: Sys, main: string): Promise<Kit> {
     moved: (value.plugin as { queue?: unknown } | undefined)?.queue === 'plugin'
   }
 }
-
-/** The project as the rule of the plugin names it (plugin/rule.ts). */
-const ruleProject = (main: string, kit: Kit): Project => ({
-  main,
-  repo: kit.repo,
-  baseBranch: kit.base,
-  testsFull: String((kit.value.tests as { full?: unknown } | undefined)?.full ?? ''),
-  dataRule:
-    typeof kit.value.data_rule === 'string' && kit.value.data_rule.trim() !== ''
-      ? kit.value.data_rule.trim()
-      : 'The issue never contains data of the project: names, phone numbers, message texts, ids of real customers, tokens or keys.',
-  entryRule: kit.entryRule,
-  pluginQueue: true
-})
 
 // --- the worktree setup ----------------------------------------------------------------------------------------------
 
@@ -200,51 +177,6 @@ export function withOrcaSetup(text: string | null, command: string, policy: bool
   return out
 }
 
-// --- the rule --------------------------------------------------------------------------------------------------------
-
-/** Whether the workflow `plugin` of the tag v<version> is green on the three systems; why not, when it is not. */
-export async function versionChecked(sys: Sys, cwd: string, version: string): Promise<{ ok: true } | { ok: false; detail: string }> {
-  const r = await sys.run(
-    'gh',
-    ['api', `repos/${KIT_REPO}/commits/v${version}/check-runs?per_page=100`, '--jq', '.check_runs[] | [.name, .status, (.conclusion // ""), (.started_at // "")] | @tsv'],
-    { cwd, timeoutMs: 60_000 }
-  )
-  if (r.code !== 0) {
-    if (/HTTP 404|HTTP 422|No commit found/i.test(r.stderr)) return { ok: false, detail: `нет тега v${version}` }
-    return { ok: false, detail: `gh api: ${lastLine(r.stderr || r.stdout) || `exit ${r.code}`}` }
-  }
-  const runs = r.stdout
-    .split(/\r?\n/)
-    .filter((l) => l.trim() !== '')
-    .map((l) => {
-      const [name, status, conclusion, started] = l.split('\t')
-      return { name, status, conclusion, started }
-    })
-  const missing: string[] = []
-  for (const name of CHECK_RUNS) {
-    const newest = runs.filter((x) => x.name === name).sort((a, b) => b.started.localeCompare(a.started))[0]
-    if (!newest || newest.status !== 'completed' || newest.conclusion !== 'success') missing.push(name)
-  }
-  return missing.length === 0 ? { ok: true } : { ok: false, detail: `v${version}: не зелёные ${missing.join(', ')}` }
-}
-
-/** Whether a Claude of the project, launched by Orca on this computer, has connected to the server (plugin/fallback.ts
- *  records it in the state of the server). */
-export function connectedHere(status: McpStatus | null, main: string): boolean {
-  return (status?.connected ?? []).some((c) => samePath(c.project) === samePath(main))
-}
-
-/** Whether the kit's rule goes, or the plugin's file rule takes its place, and why. */
-export async function rulePlan(deps: MoveDeps, main: string): Promise<MoveRule> {
-  const why: ('server' | 'connect' | 'checks')[] = []
-  const status = (await deps.orca.storage.get(STATUS_KEY).catch(() => null)) as McpStatus | null
-  if (status?.server?.state !== 'running') why.push('server')
-  if (!connectedHere(status, main)) why.push('connect')
-  const checked = await versionChecked(deps.sys, main, deps.version)
-  if (!checked.ok) why.push('checks')
-  return why.length === 0 ? { kind: 'remove' } : { kind: 'file', why, detail: checked.ok ? null : checked.detail }
-}
-
 // --- reading the state -----------------------------------------------------------------------------------------------
 
 type Automation = { id: string; name: string; projectId: string | null; enabled: boolean }
@@ -253,19 +185,6 @@ type Automation = { id: string; name: string; projectId: string | null; enabled:
 async function automations(orca: Host, project: ProjectRef, name: string): Promise<Automation[]> {
   const { automations: all } = await orca.host.call('automation.list', {})
   return all.filter((a) => a.name === name && (a.projectId === null || a.projectId === project.id))
-}
-
-/** The open issues of an MVP (agent:mvp): the move waits for them (the autopilot is the kit's). */
-async function openMvps(sys: Sys, main: string, repo: string): Promise<number[]> {
-  const r = await sys.run('gh', ['issue', 'list', '--repo', repo, '--label', LABEL_MVP, '--state', 'open', '--limit', '100', '--json', 'number', '--jq', '.[].number'], {
-    cwd: main,
-    timeoutMs: 60_000
-  })
-  if (r.code !== 0) return stop({ code: 'git', detail: `gh issue list: ${lastLine(r.stderr || r.stdout) || `exit ${r.code}`}` })
-  return r.stdout
-    .split(/\r?\n/)
-    .map((l) => Number(l.trim()))
-    .filter((n) => Number.isInteger(n) && n > 0)
 }
 
 /** Whether the config of origin/<base> says plugin.queue «plugin»; `fetch` — after a fetch of the base branch. */
@@ -327,7 +246,6 @@ export async function planMove(deps: MoveDeps, project: ProjectRef): Promise<Mov
       blocked,
       automation: { name: '', found: false, enabled: false },
       entryRule: 'files',
-      rule: { kind: 'file', why: [], detail: null },
       setup: { kind: 'none' },
       record: kept,
       pending: kept !== null && kept.stage !== 'done'
@@ -341,14 +259,6 @@ export async function planMove(deps: MoveDeps, project: ProjectRef): Promise<Mov
   let blocked: MoveError | null = null
   const gh = await ghState(deps.sys, main)
   if (!gh.ok) blocked = { code: gh.problem === 'missing' ? 'gh-missing' : 'gh-auth', detail: gh.detail }
-  else if (!moved && !kit.moved) {
-    try {
-      const mvps = await openMvps(deps.sys, main, kit.repo)
-      if (mvps.length > 0) blocked = { code: 'mvp', issues: mvps }
-    } catch (error) {
-      blocked = error instanceof MoveFailure ? error.error : { code: 'git', detail: reason(error) }
-    }
-  }
   const enabled = autos.some((a) => a.enabled)
   return {
     projectId: project.id,
@@ -356,7 +266,6 @@ export async function planMove(deps: MoveDeps, project: ProjectRef): Promise<Mov
     blocked,
     automation: { name: kit.automation, found: autos.length > 0, enabled },
     entryRule: kit.entryRule,
-    rule: await rulePlan(deps, main),
     setup: setupPlan(kit.setup, orcaYaml),
     record: kept,
     // Left to do here: a move that stopped, the kit's automation still on in a moved project, the mark not pushed.
@@ -375,14 +284,12 @@ async function restore(git: (args: string[]) => Promise<{ code: number }>, paths
   }
 }
 
-function commitMessage(rule: MoveRule['kind'], setup: string): string {
+function commitMessage(setup: string): string {
   const parts = [
     'agent-queue: проект переведён на плагин Orca «Agent Queue»',
     '',
     'В .agent-queue/config.json признак plugin.queue: plugin — задачи проекта берёт плагин, bash-кит их больше не берёт.',
-    rule === 'remove'
-      ? 'Правило кита убрано из CLAUDE.md и AGENTS.md: правило очереди даёт MCP-сервер плагина.'
-      : 'На месте правила кита — файловое правило плагина.',
+    'На месте правила кита — короткий блок: правило очереди Claude берёт у MCP-сервера плагина.',
     ...(setup === '' ? [] : [setup]),
     '',
     MOVE_TRAILER
@@ -405,7 +312,7 @@ export async function runMove(deps: MoveDeps, project: ProjectRef, choice: 'orca
   const gitFail = (what: string, r: { code: number; stdout: string; stderr: string }): never =>
     stop({ code: 'git', detail: `${what}: ${lastLine(r.stderr || r.stdout) || `exit ${r.code}`}` })
   let automation: 'disabled' | 'off' | 'missing' = 'missing'
-  let rule: MoveRule['kind'] | 'kept' = 'kept'
+  let rule: 'block' | 'kept' = 'kept'
   let setupDone: Extract<MoveAnswer, { ok: true }>['setup'] = 'none'
   let pushed = false
   try {
@@ -416,11 +323,7 @@ export async function runMove(deps: MoveDeps, project: ProjectRef, choice: 'orca
     const moved = await originMoved(sys, main, kit.base, true)
     const orcaYaml = await sys.readText(join(main, ORCA_YAML))
     const setup = setupPlan(kit.setup, orcaYaml)
-    if (!moved && !kit.moved) {
-      const mvps = await openMvps(sys, main, kit.repo)
-      if (mvps.length > 0) stop({ code: 'mvp', issues: mvps })
-      if (setup.kind === 'conflict' && choice === null) stop({ code: 'setup-choice' })
-    }
+    if (!moved && !kit.moved && setup.kind === 'conflict' && choice === null) stop({ code: 'setup-choice' })
 
     // 1. The kit's automation of this computer, off.
     rec.stage = 'automation'
@@ -467,8 +370,8 @@ export async function runMove(deps: MoveDeps, project: ProjectRef, choice: 'orca
       if (c.ahead > 1 || (c.ahead === 1 && !reuse)) stop({ code: 'ahead', base, ...c })
       if (!reuse) {
         // What the move writes: the config, the rule files, orca.yaml — none of them with changes of the owner.
-        const ruleFiles = kit.entryRule === 'boost' ? [GUIDELINE, ...FILES] : [...FILES]
-        const paths = [CONFIG_PATH, ...ruleFiles, ORCA_YAML]
+        const files = ruleFiles(kit.entryRule)
+        const paths = [CONFIG_PATH, ...files, ORCA_YAML]
         const status = await git(['status', '--porcelain', '--untracked-files=all', '--', ...paths])
         if (status.code !== 0) gitFail('git status', status)
         const dirty = status.stdout
@@ -477,10 +380,9 @@ export async function runMove(deps: MoveDeps, project: ProjectRef, choice: 'orca
           .map((l) => l.slice(3))
         if (dirty.length > 0) stop({ code: 'dirty', files: dirty })
         const texts: Record<string, string | null> = {}
-        for (const f of ruleFiles) texts[f] = await sys.readText(join(main, f))
-        const plan = await rulePlan(deps, main)
-        rule = plan.kind
-        const edits = ruleEdits(kit.entryRule, plan.kind, ruleText(ruleProject(main, kit), 'file'), texts)
+        for (const f of files) texts[f] = await sys.readText(join(main, f))
+        rule = 'block'
+        const edits = ruleEdits(kit.entryRule, SHORT_RULE, texts)
         let setupLine = ''
         let nextYaml: string | null = null
         const take = setup.kind === 'add' || setup.kind === 'same' || (setup.kind === 'conflict' && choice === 'kit')
@@ -498,21 +400,15 @@ export async function runMove(deps: MoveDeps, project: ProjectRef, choice: 'orca
         }
         const config = changedText(kit.text, [[['plugin', 'queue'], 'plugin']])
         if (configProblems(config).length > 0) stop({ code: 'invalid', problems: configProblems(config) })
-        const written = [CONFIG_PATH, ...edits.filter((e) => e.text !== null).map((e) => e.file), ...(nextYaml !== null ? [ORCA_YAML] : [])]
-        const touched = [...written, ...edits.filter((e) => e.text === null).map((e) => e.file)]
+        const touched = [CONFIG_PATH, ...edits.map((e) => e.file), ...(nextYaml !== null ? [ORCA_YAML] : [])]
         try {
           await sys.writeText(join(main, CONFIG_PATH), config)
-          for (const e of edits) {
-            if (e.text === null) {
-              const rm = await git(['rm', '--quiet', '--force', '--', e.file])
-              if (rm.code !== 0) gitFail(`git rm ${e.file}`, rm)
-            } else await sys.writeText(join(main, e.file), e.text)
-          }
+          for (const e of edits) await sys.writeText(join(main, e.file), e.text)
           if (nextYaml !== null) await sys.writeText(join(main, ORCA_YAML), nextYaml)
-          // The files removed are staged by git rm; the others are added: then only these paths are committed.
-          const add = await git(['add', '--', ...written])
+          // Added, then only these paths are committed.
+          const add = await git(['add', '--', ...touched])
           if (add.code !== 0) gitFail('git add', add)
-          const made = await git(['commit', '--quiet', '-m', commitMessage(plan.kind, setupLine), '--', ...touched], 300_000)
+          const made = await git(['commit', '--quiet', '-m', commitMessage(setupLine), '--', ...touched], 300_000)
           if (made.code !== 0) gitFail('git commit', made)
         } catch (error) {
           // No commit: the files go back as they were (they had no changes of the owner), so a move again finds them clean.

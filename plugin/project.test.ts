@@ -1,4 +1,4 @@
-// `orca plugin test` (tests/plugin.sh runs it): what the worker finds in a project by itself, and «Подключить» /
+// `orca plugin test`: what the worker finds in a project by itself, and «Подключить» /
 // «Сохранить» end to end — on real git repositories (a bare origin and its clone, the main checkout) with a fake gh
 // (plugin/fixtures/repo.ts): the file written, the one commit pushed into the base branch, the labels created, and the
 // refusals that commit nothing.

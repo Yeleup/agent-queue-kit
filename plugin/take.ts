@@ -2,7 +2,7 @@
 // Orca automation and the Claude coordinator of the bash kit, the worker takes the next task of a project of the plugin,
 // makes an Orca workspace for it with the project's agent and follows that agent through Orca's events.
 //
-//   candidates(issues, states, now)  the tasks that may be taken, in the kit's order: the issue number
+//   candidates(issues, states)       the tasks that may be taken, in the kit's order: the issue number
 //   abandoned(issues, now)           the tasks of the kit that the kit's own rule lets another take over
 //   readIssue(sys, …)                the thread of an issue now: labels, comments with their ids, when it was last freed
 //   ownership(thread)                who leads a task by its thread, as `agent-queue owner` of the kit reads it
@@ -14,8 +14,8 @@
 //
 // Which tasks: the open issues of the author gh is logged in as, with the label agent and without agent:in-progress and
 // agent:blocked, whose dependencies («Зависит от #N») are closed issues or pull requests of the repository (an open one
-// or a number that is neither holds the task) and that no «🤖 Отложено до …» defers — by issue number (the kit takes
-// them by the time of creation: the same order, and no two issues share a number). Only while the project may take new
+// or a number that is neither holds the task) — by issue number (the kit takes them by the time of creation: the same
+// order, and no two issues share a number). Only while the project may take new
 // tasks (mayTakeNew of plugin/queue.ts: a project of the plugin by the config of its base branch, its queue switched on
 // on this computer) and fewer of its tasks are in progress (agent:in-progress, on any computer) than its «Задач
 // одновременно» (`plugin.max_in_progress`, none: no limit); one task a round.
@@ -84,7 +84,7 @@
 // in the thread, as the kit's block asks the owner to do.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { isAbsolute, join, resolve } from 'node:path'
-import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, deferredUntil, depsOf, stepOf, type GhIssue, type TakeConfig } from './queue.ts'
+import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, depsOf, stepOf, type GhIssue, type TakeConfig } from './queue.ts'
 import { ATTEMPTS_DIR, Delivery, REPORT_FILE, type AfterRun, type MergeRun, type TestsRun } from './deliver.ts'
 import { DEFAULT_LANGUAGE, type Language } from './i18n.ts'
 import { STEPS, type AnswerOutcome, type AnswerRoute, type ProjectRef, type RunState, type StepView, type TaskView, type WaitingView } from './protocol.ts'
@@ -107,9 +107,7 @@ export const REPORT_PATH = REPORT_FILE
  *  looks for an agent started for an answer (a second apart, and a second and a half). */
 export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, missingMs: 30_000, answerTries: 3, seenChecks: 5, startChecks: 10 }
 
-/** The label of the issue of an MVP (the kit's autopilot): its owner answers it in a Claude session, never here. */
-export const LABEL_MVP = 'agent:mvp'
-/** The kit's rule of an abandoned task (STALE_HOURS of lib/queue.sh): in progress, no comment of its author for 3 h. */
+/** The kit's rule of an abandoned task: in progress, no comment of its author for 3 h. */
 export const STALE_MS = 3 * 3600_000
 
 export const branchOf = (number: number): string => `agent/issue-${number}`
@@ -269,16 +267,14 @@ function pick(all: readonly AgentRow[], run: Pick<Run, 'sessionId' | 'terminalId
 // --- which tasks -----------------------------------------------------------------------------------------------------
 
 /** The tasks that may be taken now, by issue number: label agent, not in progress or blocked, every dependency a
- *  closed issue or pull request of the repository, not deferred. */
-export function candidates(issues: GhIssue[], states: Record<number, string>, now: number): GhIssue[] {
+ *  closed issue or pull request of the repository. */
+export function candidates(issues: GhIssue[], states: Record<number, string>): GhIssue[] {
   const open = new Set(issues.map((i) => i.number))
   return issues
     .filter((issue) => {
       const labels = new Set(issue.labels.map((l) => l.name))
       if (!labels.has(LABEL_QUEUED) || labels.has(LABEL_ACTIVE) || labels.has(LABEL_BLOCKED)) return false
-      const held = depsOf(issue.body).some((d) => d !== issue.number && (open.has(d) || states[d] !== 'CLOSED'))
-      const until = deferredUntil(issue)
-      return !held && !(until !== null && until > now)
+      return !depsOf(issue.body).some((d) => d !== issue.number && (open.has(d) || states[d] !== 'CLOSED'))
     })
     .sort((a, b) => a.number - b.number)
 }
@@ -391,7 +387,7 @@ export function claimOwner(body: string): string | null {
   )
 }
 
-/** Who leads a task by its thread, as `agent-queue owner` of the kit reads it (OWNERSHIP_JQ of lib/queue.sh): the
+/** Who leads a task by its thread, as the kit reads it (`agent-queue owner`): the
  *  newest claim, confirmation or cancellation of the issue author; `pending` — a claim that took the task from another
  *  owner and is not confirmed yet. */
 export function ownership(thread: { author: string | null; comments: { author: string | null; body: string }[] }): {
@@ -439,7 +435,7 @@ export const claimText = (owner: string, branch: string, attempt: string, resume
     ? `🤖 Взял в работу (${owner}), продолжаю с существующей ветки \`${branch}\`. Плагин Agent Queue, попытка ${attempt}.`
     : `🤖 Взял в работу (${owner}). Ветка: \`${branch}\`. Плагин Agent Queue, попытка ${attempt}.`
 
-/** The claim of a task the kit abandoned, in the kit's text of a takeover (lib/queue.sh, claim of a stale task). */
+/** The claim of a task the kit abandoned, in the kit's text of a takeover (the claim of a stale task). */
 export const takeoverText = (owner: string, branch: string, attempt: string, resumed: boolean): string =>
   `🤖 Предыдущий координатор молчал больше ${STALE_MS / 3600_000} ч — задачу забрал ${owner} и продолжает${resumed ? ` с ветки \`${branch}\`` : ''}. Плагин Agent Queue, попытка ${attempt}.`
 
@@ -585,13 +581,11 @@ export async function checkPicture(fetch: Fetcher, picture: Pick<Picture, 'link'
 // --- «Ждёт тебя» -----------------------------------------------------------------------------------------------------
 
 /**
- * How an answer from the panel reaches a waiting task (protocol.ts, AnswerRoute): the issue of an MVP is answered in a
- * Claude session; a task this computer runs — its claim leads the thread — through its agent (`chat` while the agent
- * waits, otherwise `restart`); a task another computer of the plugin leads, there; any other (the kit's, or nobody's)
- * by a comment and back to the queue.
+ * How an answer from the panel reaches a waiting task (protocol.ts, AnswerRoute): a task this computer runs — its claim
+ * leads the thread — through its agent (`chat` while the agent waits, otherwise `restart`); a task another computer of
+ * the plugin leads, there; any other (the kit's, or nobody's) by a comment and back to the queue.
  */
-export function routeOf(run: Pick<Run, 'owner' | 'state'> | null, labels: readonly string[], owner: string | null, machine: string): AnswerRoute {
-  if (labels.includes(LABEL_MVP)) return 'mvp'
+export function routeOf(run: Pick<Run, 'owner' | 'state'> | null, owner: string | null, machine: string): AnswerRoute {
   if (run && owner === run.owner) return run.state === 'waiting' ? 'chat' : 'restart'
   if (owner !== null && owner.startsWith('plugin:') && owner !== machine) return 'other'
   return 'queue'
@@ -736,11 +730,11 @@ export const MERGED_KEPT_MS = 24 * 3600_000
 /** What a round of a project knows: its open issues of the queue and the states of their other numbers. */
 export type ProjectRead = { issues: GhIssue[]; states: Record<number, string>; login: string }
 
-/** The kit's texts for a task it cannot do (lib/queue.sh, the skill agent-queue): the owner answers them the same way. */
+/** The kit's texts for a task it cannot do: the owner answers them the same way. */
 const NO_POINTS =
-  '🤖 В задаче нет раздела «Готово, когда» (у задачи MVP — «Критерии приёмки»): без пунктов самопроверки задачу не веду. Добавьте раздел с проверяемыми пунктами (тело задачи или комментарий) и снимите метку `agent:blocked`.'
+  '🤖 В задаче нет раздела «Готово, когда»: без пунктов самопроверки задачу не веду. Добавьте раздел с проверяемыми пунктами (тело задачи или комментарий) и снимите метку `agent:blocked`.'
 const doubtsText = (doubts: string[]) =>
-  `🤖 Разделы задачи не читаются однозначно: ${doubts.join('; ')}. Перепишите их простым Markdown: заголовок — строка \`## <название>\` с начала строки, вне блоков кода и HTML; пункты «Готово, когда» и «Критерии приёмки» — обычный список (\`- пункт\`, продолжение — следующей строкой без пустой между ними), без блоков кода и HTML (код в обратных кавычках можно); раздел картины — без блоков кода и HTML. Затем снимите метку \`agent:blocked\`.`
+  `🤖 Разделы задачи не читаются однозначно: ${doubts.join('; ')}. Перепишите их простым Markdown: заголовок — строка \`## <название>\` с начала строки, вне блоков кода и HTML; пункты «Готово, когда» — обычный список (\`- пункт\`, продолжение — следующей строкой без пустой между ними), без блоков кода и HTML (код в обратных кавычках можно); раздел картины — без блоков кода и HTML. Затем снимите метку \`agent:blocked\`.`
 const pictureText = (why: string) =>
   `🤖 Утверждённой картины нет в Orca: ${why}. Без неё задачу не веду: покажите картину заново и добавьте комментарием новый раздел «Утверждённая картина» (правило входа) или ответьте «без картины», затем снимите метку \`agent:blocked\`.`
 
@@ -846,7 +840,7 @@ export class Runs {
       }
     }
     const now = this.options.now()
-    const list = candidates(read.issues, read.states, now)
+    const list = candidates(read.issues, read.states)
     const left = abandoned(read.issues, now)
     if ((list.length === 0 && left.length === 0) || take === null) return false
     const working = read.issues.filter((i) => i.labels.some((l) => l.name === LABEL_ACTIVE) && !i.labels.some((l) => l.name === LABEL_BLOCKED)).length
@@ -1371,8 +1365,8 @@ export class Runs {
 
   /**
    * «Ответить агенту» on screen A4: the answer to a waiting task. A task this computer runs gets it through its agent
-   * (continueAnswer); a task of the kit or of nobody by a comment and agent:blocked off — back to the queue. The issue
-   * of an MVP and a task another computer leads are not answered here.
+   * (continueAnswer); a task of the kit or of nobody by a comment and agent:blocked off — back to the queue. A task
+   * another computer leads is not answered here.
    */
   async answer(project: ProjectRef, input: { repo: string; number: number; text: string; login: string }): Promise<AnswerOutcome> {
     const { repo, number, login } = input
@@ -1388,8 +1382,7 @@ export class Runs {
         }
         return { done: true, view: run ? this.viewOf(run, thread) : null }
       }
-      const route = routeOf(run, thread.labels, ownership(thread).owner, await this.machine())
-      if (route === 'mvp') throw Object.assign(new Error(`#${number} is the issue of an MVP: its owner answers it in a Claude session of the project`), { code: 'conflict' })
+      const route = routeOf(run, ownership(thread).owner, await this.machine())
       if (route === 'other') throw Object.assign(new Error(`#${number} is led by ${ownership(thread).owner}: answer it there`), { code: 'conflict' })
       if (run === null || route === 'queue') {
         if (text === '') throw Object.assign(new Error('the answer is empty'), { code: 'invalid_params' })
@@ -1597,7 +1590,7 @@ export class Runs {
         ? {
             since: note?.at ?? null,
             question: note && note.text !== '' ? { text: note.text, from: 'issue' } : null,
-            route: routeOf(null, [...labels], owner, await this.machine()),
+            route: routeOf(null, owner, await this.machine()),
             canOpen: false,
             answer: null
           }
@@ -1703,13 +1696,12 @@ function waitingOf(run: Run, issue: GhIssue | Thread | null): WaitingView {
   const author = issue === null ? null : typeof issue.author === 'string' || issue.author === null ? issue.author : (issue.author?.login ?? null)
   const note = noteOf(comments, author) ?? (run.reason ? { text: run.reason.replace(/^🤖\s*/u, ''), at: run.stopped?.at ?? 0 } : null)
   const asked = run.state === 'waiting' && run.question ? run.question : null
-  const labels = issue === null ? [LABEL_BLOCKED] : issue.labels.map((l) => (typeof l === 'string' ? l : l.name))
   const owner = issue === null ? run.owner : 'freedAt' in issue ? ownership(issue).owner : ownership(issueThread(issue)).owner
   const a = run.answer ?? null
   return {
     since: asked?.at ?? (note && note.at > 0 ? note.at : null),
     question: asked?.text ? { text: asked.text, from: 'agent' } : note && note.text !== '' ? { text: note.text, from: 'issue' } : null,
-    route: routeOf(run, labels, owner, run.owner),
+    route: routeOf(run, owner, run.owner),
     canOpen: run.workspaceId !== null,
     answer: a === null ? null : { text: a.text, stage: a.commentId === null ? 'comment' : a.delivered ? 'labels' : 'agent', error: a.error }
   }

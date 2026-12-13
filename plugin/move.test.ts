@@ -1,22 +1,23 @@
-// `orca plugin test` (tests/plugin.sh runs it): «Перевести на плагин» (plugin/move.ts) end to end — on real git
-// repositories (a bare origin and its clone, the main checkout of a project of the bash kit) with a fake gh and a fake
+// `orca plugin test`: «Перевести на плагин» (plugin/move.ts) end to end — on real git
+// repositories (a bare origin and its clone, the main checkout of a project of the kit) with a fake gh and a fake
 // Orca (its automations, the plugin's storage): the kit's automation switched off, one commit with the mark, the rule and
-// orca.yaml pushed into the base branch; a failure between every two steps and the move again, which finishes it without
-// a second commit while the plugin takes no task; an open MVP, a setup of orca.yaml the owner has to choose, the rule of
-// a project the server is not proved for, a Boost project. Names, paths and texts are invented.
+// orca.yaml pushed into the base branch — the short block of the plugin always in place of the kit's rule, with no check
+// of a version tag, of Claude's connection or of an open MVP; a failure between every two steps and the move again,
+// which finishes it without a second commit while the plugin takes no task; a setup of orca.yaml the owner has to
+// choose, a Boost project. Names, paths and texts are invented.
 import { afterEach, assert, test } from 'orca/testing'
 import { CONFIG_PATH } from './config.ts'
 import { configOf } from './fixtures/github.ts'
 import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
-import { CHECK_RUNS, MOVE_GRACE_MS, MOVE_TRAILER, ORCA_YAML, moveHolds, moveKey, planMove, runMove, setupPlan, versionChecked, withOrcaSetup, type MoveDeps } from './move.ts'
+import { MOVE_GRACE_MS, MOVE_TRAILER, ORCA_YAML, moveHolds, moveKey, planMove, runMove, setupPlan, withOrcaSetup, type MoveDeps } from './move.ts'
 import { orcaSetup } from './project.ts'
 import type { MoveRecord, ProjectRef } from './protocol.ts'
 import { mayTakeNew } from './queue.ts'
-import { RULE_MARK } from './rule.ts'
-import { BEGIN, BOOST_SECTION, GUIDELINE, boostSection, fileBlock, ruleEdits, withBlock, withBoostSection, withoutBlock } from './rulefile.ts'
+import { RULE_MARK, SHORT_RULE } from './rule.ts'
+import { BEGIN, BOOST_SECTION, END, GUIDELINE, KIT_BEGIN, boostSection, fileBlock, ruleEdits, withBoostSection } from './rulefile.ts'
 import { STATUS_KEY } from './status.ts'
-import type { RunResult, Sys } from './sys.ts'
+import type { Sys } from './sys.ts'
 
 let open: Bench | undefined
 afterEach(async () => {
@@ -24,8 +25,11 @@ afterEach(async () => {
   open = undefined
 })
 
-/** The kit's rule as `agent-queue rules` writes it (the first line names its version). */
+/** The kit's rule as the kit wrote it (the first line names its version), and a file with it in the kit's block. */
 const KIT = '<!-- agent-queue rule v12 -->\n# Agent Task Queue\n\nКод меняют через очередь задач.'
+const kitFile = (before: string): string => `${before}${before === '' ? '' : '\n'}${KIT_BEGIN}\n${KIT}\n${END}\n`
+/** The short block as the move writes it. */
+const SHORT_BLOCK = `${BEGIN}\n${SHORT_RULE}\n${END}\n`
 const NAME = 'my-shop: очередь агентов'
 const SETUP = 'composer install --no-interaction\ncp <main>/.env .env'
 
@@ -35,17 +39,15 @@ type World = {
   project: ProjectRef
   deps: MoveDeps
   clock: { t: number }
-  /** What the fake gh answers for the move: the open MVP issues, the check runs of the tag (null: no tag). */
-  mvps: number[]
-  runs: { name: string; status: string; conclusion: string; started: string }[] | null
+  /** Every gh call of the move. */
   ghCalls: string[][]
 }
 
-async function world(options: { files?: Record<string, string>; config?: Record<string, unknown>; proved?: boolean } = {}): Promise<World> {
+async function world(options: { files?: Record<string, string>; config?: Record<string, unknown> } = {}): Promise<World> {
   const files: Record<string, string> = {
     [CONFIG_PATH]: configOf('kit', { worktree_setup: { run: SETUP }, ...(options.config ?? {}) }),
-    'CLAUDE.md': withBlock('# my-shop\n\nПроект магазина.\n', KIT, 'CLAUDE.md'),
-    'AGENTS.md': withBlock(null, KIT, 'AGENTS.md'),
+    'CLAUDE.md': kitFile('# my-shop\n\nПроект магазина.\n'),
+    'AGENTS.md': kitFile(''),
     ...(options.files ?? {})
   }
   open = await bench({ base: 'master', files })
@@ -61,32 +63,17 @@ async function world(options: { files?: Record<string, string>; config?: Record<
     project: { id: 'p1', name: 'my-shop', path: b.main },
     // The real time: the commit of a move holds the taking of tasks by its own time (movedLately).
     clock: { t: Date.now() },
-    mvps: [],
-    runs: CHECK_RUNS.map((name) => ({ name, status: 'completed', conclusion: 'success', started: '2026-12-11T09:00:00Z' })),
     ghCalls: [],
     deps: null as unknown as MoveDeps
-  }
-  const answer = (args: readonly string[]): RunResult | null => {
-    if (args[0] === 'issue' && args[1] === 'list' && args.includes('agent:mvp')) return { code: 0, stdout: w.mvps.map((n) => `${n}\n`).join(''), stderr: '' }
-    if (args[0] === 'api' && /check-runs/.test(args[1] ?? '')) {
-      if (w.runs === null) return { code: 1, stdout: '', stderr: 'gh: No commit found for SHA: v0.1.0 (HTTP 422)' }
-      return { code: 0, stdout: w.runs.map((r) => [r.name, r.status, r.conclusion, r.started].join('\t') + '\n').join(''), stderr: '' }
-    }
-    return null
   }
   const sys: Sys = {
     ...b.sys,
     async run(file, args, opts) {
-      if (file === 'gh') {
-        w.ghCalls.push([...args])
-        const r = answer(args)
-        if (r) return r
-      }
+      if (file === 'gh') w.ghCalls.push([...args])
       return b.sys.run(file, args, opts)
     }
   }
-  w.deps = { sys, orca: o.orca, now: () => w.clock.t, version: '0.1.0' }
-  if (options.proved !== false) o.storage.set(STATUS_KEY, { server: { state: 'running', url: 'http://127.0.0.1:1/mcp', at: 0 }, fallbacks: [], connected: [{ project: b.main, at: 0 }] })
+  w.deps = { sys, orca: o.orca, now: () => w.clock.t }
   return w
 }
 
@@ -136,43 +123,27 @@ test('orca.yaml with the kit\'s setup: a new file, a file with another setup and
   assert.throws(() => withOrcaSetup('scripts: { setup: npm ci }\n', 'make setup', true), /not a block of keys/)
 })
 
-test('the rule files of the move: the kit\'s block out, a file of nothing else removed; or the plugin\'s rule in its place', () => {
-  const claude = withBlock('# my-shop\n\nПроект.\n', KIT, 'CLAUDE.md')
-  const agents = withBlock(null, KIT, 'AGENTS.md')
-  assert.equal(withoutBlock(claude, 'CLAUDE.md'), '# my-shop\n\nПроект.\n')
-  assert.equal(withoutBlock(agents, 'AGENTS.md'), null)
-  assert.equal(withoutBlock('a\n\n' + `${BEGIN}\nx\n<!-- agent-queue:end -->` + '\n\nb\n', 'CLAUDE.md'), 'a\n\nb\n')
-  assert.deepEqual(ruleEdits('files', 'remove', 'RULE', { 'CLAUDE.md': claude, 'AGENTS.md': agents }), [
-    { file: 'CLAUDE.md', text: '# my-shop\n\nПроект.\n' },
-    { file: 'AGENTS.md', text: null }
+test('the rule files of the move: the short block in place of the kit\'s, the rest of each file kept; for Boost the guideline and the section', () => {
+  const claude = kitFile('# my-shop\n\nПроект.\n')
+  const agents = kitFile('')
+  const edits = ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': claude, 'AGENTS.md': agents })
+  assert.deepEqual(edits, [
+    { file: 'CLAUDE.md', text: `# my-shop\n\nПроект.\n\n${SHORT_BLOCK}` },
+    { file: 'AGENTS.md', text: SHORT_BLOCK }
   ])
-  const filed = ruleEdits('files', 'file', `${RULE_MARK}\nплагин`, { 'CLAUDE.md': claude, 'AGENTS.md': agents })
-  assert.deepEqual(filed.map((e) => e.file), ['CLAUDE.md', 'AGENTS.md'])
-  for (const e of filed) assert.equal(fileBlock(e.text, e.file)?.trim(), `${RULE_MARK}\nплагин`)
-  assert.ok(filed[0].text?.startsWith('# my-shop\n\nПроект.\n'))
+  // Files without a block get it appended (a missing file is created); a file with the block already changes nothing.
+  assert.deepEqual(ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': '# Notes\n', 'AGENTS.md': null }), [
+    { file: 'CLAUDE.md', text: `# Notes\n\n${SHORT_BLOCK}` },
+    { file: 'AGENTS.md', text: SHORT_BLOCK }
+  ])
+  assert.deepEqual(ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': SHORT_BLOCK, 'AGENTS.md': SHORT_BLOCK }), [])
   // Boost: the guideline and the section in Boost's frame of both files.
   const framed = withBoostSection('# my-shop\n\n<laravel-boost-guidelines>\n=== foundation rules ===\n\nBoost.\n</laravel-boost-guidelines>\n', KIT)
-  const removed = ruleEdits('boost', 'remove', 'RULE', { [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': framed, 'AGENTS.md': framed })
-  assert.deepEqual(removed.map((e) => [e.file, e.text === null]), [[GUIDELINE, true], ['CLAUDE.md', false], ['AGENTS.md', false]])
-  assert.equal(removed[1].text, '# my-shop\n\n<laravel-boost-guidelines>\n=== foundation rules ===\n\nBoost.\n</laravel-boost-guidelines>\n')
-  const boosted = ruleEdits('boost', 'file', `${RULE_MARK}\nплагин`, { [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': framed, 'AGENTS.md': framed })
-  assert.equal(boosted[0].text, `${RULE_MARK}\nплагин\n`)
-  assert.equal(boostSection(boosted[1].text)?.trim(), `${RULE_MARK}\nплагин`)
-  assert.ok(boosted[1].text?.includes(BOOST_SECTION) && boosted[1].text.includes('=== foundation rules ==='))
-})
-
-test('the tests of this version: green on Linux, macOS and Windows; a job not green, or no tag, is not proved', async () => {
-  const w = await world()
-  assert.deepEqual(await versionChecked(w.deps.sys, w.b.main, '0.1.0'), { ok: true })
-  // A rerun of a job that failed counts by its newest run.
-  w.runs = [
-    ...CHECK_RUNS.map((name) => ({ name, status: 'completed', conclusion: 'success', started: '2026-12-11T09:00:00Z' })),
-    { name: 'plugin (windows-latest)', status: 'completed', conclusion: 'failure', started: '2026-12-11T10:00:00Z' }
-  ]
-  assert.deepEqual(await versionChecked(w.deps.sys, w.b.main, '0.1.0'), { ok: false, detail: 'v0.1.0: не зелёные plugin (windows-latest)' })
-  w.runs = null
-  assert.deepEqual(await versionChecked(w.deps.sys, w.b.main, '0.1.0'), { ok: false, detail: 'нет тега v0.1.0' })
-  assert.ok(w.ghCalls.some((c) => c[0] === 'api' && c[1].startsWith('repos/Yeleup/agent-queue-kit/commits/v0.1.0/check-runs')))
+  const boosted = ruleEdits('boost', SHORT_RULE, { [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': framed, 'AGENTS.md': framed })
+  assert.deepEqual(boosted.map((e) => e.file), [GUIDELINE, 'CLAUDE.md', 'AGENTS.md'])
+  assert.equal(boosted[0].text, `${SHORT_RULE}\n`)
+  assert.equal(boostSection(boosted[1].text)?.trim(), SHORT_RULE)
+  assert.ok(boosted[1].text.includes(BOOST_SECTION) && boosted[1].text.includes('=== foundation rules ===') && !boosted[1].text.includes('rule v12'))
 })
 
 // --- the move --------------------------------------------------------------------------------------------------------
@@ -181,23 +152,23 @@ test('«Перевести на плагин»: the kit\'s automation off, one c
   const w = await world()
   const plan = await planMove(w.deps, w.project)
   assert.deepEqual(
-    [plan.moved, plan.blocked, plan.automation, plan.entryRule, plan.rule, plan.setup.kind, plan.pending],
-    [false, null, { name: NAME, found: true, enabled: true }, 'files', { kind: 'remove' }, 'add', false]
+    [plan.moved, plan.blocked, plan.automation, plan.entryRule, plan.setup.kind, plan.pending],
+    [false, null, { name: NAME, found: true, enabled: true }, 'files', 'add', false]
   )
   const answer = await runMove(w.deps, w.project, null)
   assert.ok(answer.ok, JSON.stringify(answer))
-  assert.deepEqual([answer.pushed, answer.automation, answer.rule, answer.setup], [true, 'disabled', 'remove', 'add'])
+  assert.deepEqual([answer.pushed, answer.automation, answer.rule, answer.setup], [true, 'disabled', 'block', 'add'])
   // Orca switched the kit's automation of this project off, and only it.
   assert.deepEqual([automation(w, 'a1'), automation(w, 'a2')], [false, true])
   assert.deepEqual(w.o.callsOf('automation.update'), [{ automationId: 'a1', enabled: false }])
-  // One commit on origin/master: the mark, the rule out of CLAUDE.md (AGENTS.md held only it), the setup in orca.yaml.
+  // One commit on origin/master: the mark, the short block in place of the kit's rule, the setup in orca.yaml.
   const made = await moves(w)
   assert.equal(made.length, 1)
   assert.deepEqual(made[0].files, ['.agent-queue/config.json', 'AGENTS.md', 'CLAUDE.md', 'orca.yaml'])
   assert.ok(made[0].message.split('\n').includes(MOVE_TRAILER), made[0].message)
   assert.equal((JSON.parse((await originFile(w, CONFIG_PATH)) ?? '{}') as { plugin?: { queue?: string } }).plugin?.queue, 'plugin')
-  assert.equal(await originFile(w, 'CLAUDE.md'), '# my-shop\n\nПроект магазина.\n')
-  assert.equal(await originFile(w, 'AGENTS.md'), null)
+  assert.equal(await originFile(w, 'CLAUDE.md'), `# my-shop\n\nПроект магазина.\n\n${SHORT_BLOCK}`)
+  assert.equal(await originFile(w, 'AGENTS.md'), SHORT_BLOCK)
   const yaml = (await originFile(w, ORCA_YAML)) ?? ''
   assert.equal(orcaSetup(yaml), 'composer install --no-interaction\ncp "$ORCA_ROOT_PATH"/.env .env')
   assert.ok(yaml.includes('setupAgentStartupPolicy: wait-for-setup'))
@@ -297,15 +268,23 @@ test('a project another computer moved already: this computer only switches its 
   assert.equal((await w.b.git(w.b.main, 'rev-parse', 'HEAD')).trim(), (await w.b.git(w.b.main, 'rev-parse', 'origin/master')).trim())
 })
 
-test('an open MVP: no move — the panel says why; nothing is switched off or committed', async () => {
-  const w = await world()
-  w.mvps = [12]
+test('no check before the move: no tag of the version, no connection of Claude, no open MVP — the MCP server not even running', async () => {
+  const w = await world({ config: { worktree_setup: null } })
+  // The server of this computer did not start, and no Claude of the project ever connected to it.
+  w.o.storage.set(STATUS_KEY, { server: { state: 'failed', url: 'http://127.0.0.1:1/mcp', reason: 'EADDRINUSE', at: 0 } })
   const plan = await planMove(w.deps, w.project)
-  assert.deepEqual(plan.blocked, { code: 'mvp', issues: [12] })
+  assert.deepEqual([plan.blocked, plan.setup.kind, 'rule' in plan], [null, 'none', false])
   const answer = await runMove(w.deps, w.project, null)
-  assert.deepEqual(answer, { ok: false, error: { code: 'mvp', issues: [12] }, stage: 'automation' })
-  assert.deepEqual([automation(w, 'a1'), (await moves(w)).length], [true, 0])
-  assert.deepEqual(w.o.callsOf('automation.update'), [])
+  assert.ok(answer.ok, JSON.stringify(answer))
+  assert.deepEqual([answer.rule, answer.setup], ['block', 'none'])
+  assert.deepEqual((await moves(w))[0].files, ['.agent-queue/config.json', 'AGENTS.md', 'CLAUDE.md'])
+  for (const file of ['CLAUDE.md', 'AGENTS.md']) {
+    const block = fileBlock(await originFile(w, file), file) ?? ''
+    assert.equal(block, SHORT_RULE, file)
+    assert.ok(!block.includes(RULE_MARK) && !block.includes('agent-queue rule v12'))
+  }
+  // gh was asked neither about check runs of a tag nor about issues of an MVP.
+  assert.deepEqual(w.ghCalls.filter((c) => c.some((a) => /check-runs|agent:mvp/.test(a))), [])
 })
 
 test('orca.yaml with another setup: no move before the owner chooses; «оставить» keeps it, «взять из кита» puts the kit\'s', async () => {
@@ -328,43 +307,22 @@ test('orca.yaml with another setup: no move before the owner chooses; «оста
   }
 })
 
-test('the server not proved here — not running, no Claude of the project connected, or the version not green: the plugin\'s file rule replaces the kit\'s', async () => {
-  const w = await world({ proved: false, config: { worktree_setup: null } })
-  const plan = await planMove(w.deps, w.project)
-  assert.deepEqual(plan.rule, { kind: 'file', why: ['server', 'connect'], detail: null })
-  assert.equal(plan.setup.kind, 'none')
-  const answer = await runMove(w.deps, w.project, null)
-  assert.ok(answer.ok, JSON.stringify(answer))
-  assert.deepEqual([answer.rule, answer.setup], ['file', 'none'])
-  const made = await moves(w)
-  assert.deepEqual(made[0].files, ['.agent-queue/config.json', 'AGENTS.md', 'CLAUDE.md'])
-  for (const file of ['CLAUDE.md', 'AGENTS.md']) {
-    const block = (fileBlock(await originFile(w, file), file) ?? '').trim()
-    assert.ok(block.startsWith(RULE_MARK), `${file}: ${block.slice(0, 60)}`)
-    assert.ok(!block.includes('agent-queue rule v12'))
-  }
-  assert.ok((await originFile(w, 'CLAUDE.md'))?.startsWith('# my-shop\n\nПроект магазина.\n'))
-  // Running and connected, but its tag not green: the file rule still.
-  const v = await world({ config: { worktree_setup: null } })
-  v.runs = null
-  assert.deepEqual((await planMove(v.deps, v.project)).rule, { kind: 'file', why: ['checks'], detail: 'нет тега v0.1.0' })
-})
-
-test('a Boost project (boost.json, no entry_rule): the guideline and its section in Boost\'s frame go', async () => {
+test('a Boost project (boost.json, no entry_rule): the short block in the guideline and in its section in Boost\'s frame', async () => {
   const framed = withBoostSection('# my-shop\n\n<laravel-boost-guidelines>\n=== foundation rules ===\n\nBoost.\n</laravel-boost-guidelines>\n', KIT)
   const w = await world({
     files: { 'boost.json': '{}\n', [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': framed, 'AGENTS.md': framed },
     config: { worktree_setup: null }
   })
   const plan = await planMove(w.deps, w.project)
-  assert.deepEqual([plan.entryRule, plan.rule.kind], ['boost', 'remove'])
+  assert.equal(plan.entryRule, 'boost')
   const answer = await runMove(w.deps, w.project, null)
   assert.ok(answer.ok, JSON.stringify(answer))
+  assert.equal(answer.rule, 'block')
   assert.deepEqual((await moves(w))[0].files, ['.agent-queue/config.json', '.ai/guidelines/agent-queue.md', 'AGENTS.md', 'CLAUDE.md'])
-  assert.equal(await originFile(w, GUIDELINE), null)
+  assert.equal(await originFile(w, GUIDELINE), `${SHORT_RULE}\n`)
   for (const file of ['CLAUDE.md', 'AGENTS.md']) {
     const text = (await originFile(w, file)) ?? ''
-    assert.equal(boostSection(text), null)
-    assert.ok(text.includes('=== foundation rules ==='))
+    assert.equal(boostSection(text)?.trim(), SHORT_RULE)
+    assert.ok(text.includes('=== foundation rules ===') && !text.includes('rule v12'))
   }
 })

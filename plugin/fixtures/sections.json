@@ -33,13 +33,10 @@
     "dependencies": []
   },
   {
-    "name": "only «Критерии приёмки»",
+    "name": "«Критерии приёмки» is no section of points (MVP tasks are gone)",
     "body": "## Критерии приёмки\n\n- Пункт первый.\n- Пункт второй.\n",
-    "section": "Критерии приёмки",
-    "points": [
-      "Пункт первый.",
-      "Пункт второй."
-    ],
+    "section": null,
+    "points": [],
     "picture": null,
     "doubts": [],
     "dependencies": []

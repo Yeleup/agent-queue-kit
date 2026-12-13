@@ -30,8 +30,6 @@ export type QueueTask = {
   next?: boolean
   /** «Очередь»: «#N» for each open dependency, «#N?» for one that is no issue of the repository. */
   waits?: string[]
-  /** «Очередь»: deferred until (ms), by the last «🤖 Отложено до <time>» of its author. */
-  deferredUntil?: number | null
   /** «Влито сегодня»: when its PR was merged (ms). */
   mergedAt?: number
 }
@@ -89,10 +87,10 @@ export type RunState = 'claimed' | 'launched' | 'waiting' | 'testing' | 'merging
  * How an answer from the panel reaches a waiting task (screen A4): `chat` — into its agent's chat (the agent of this
  * computer waits); `restart` — this computer starts the task's agent again (its session, or anew) with the answer;
  * `queue` — a comment, and agent:blocked off: the task goes back to the queue, and the agent that takes it reads the
- * answer in the thread (a task of the kit); `other` — another computer of the plugin leads it, `mvp` — the issue of an
- * MVP (agent:mvp, answered in a Claude session): no answer from this panel.
+ * answer in the thread (a task of the kit); `other` — another computer of the plugin leads it: no answer from this
+ * panel.
  */
-export type AnswerRoute = 'chat' | 'restart' | 'queue' | 'other' | 'mvp'
+export type AnswerRoute = 'chat' | 'restart' | 'queue' | 'other'
 
 /** An answer from the panel on its way: the step it is at (the comment in the issue, the agent, the labels) and the
  *  last error, if any. */
@@ -239,17 +237,8 @@ export type MoveSetup =
   | { kind: 'same'; command: string }
   | { kind: 'conflict'; kit: string; orca: string }
 
-/**
- * What the move does with the kit's rule in CLAUDE.md and AGENTS.md: `remove` — it goes, Claude gets the plugin's rule
- * from its MCP server; `file` — the plugin's file rule takes its place, because the server is not proved here: it does
- * not run on this computer (`server`), no Claude of this project has connected to it on this computer yet (`connect`),
- * or the tests of this version of the plugin are not green on Linux, macOS and Windows (`checks`, `detail`: why).
- */
-export type MoveRule = { kind: 'remove' } | { kind: 'file'; why: ('server' | 'connect' | 'checks')[]; detail: string | null }
-
 /** Why the move stopped, or why it cannot start; what the panel tells the owner. */
 export type MoveError =
-  | { code: 'mvp'; issues: number[] }
   | { code: 'setup-choice' }
   | { code: 'automation'; reason: string }
   | { code: 'dirty'; files: string[] }
@@ -275,12 +264,12 @@ export type MovePlan = {
   projectId: string
   /** The config of the base branch on origin says `plugin.queue` «plugin»: the move is committed (by any computer). */
   moved: boolean
-  /** Why the move cannot start now (an open MVP, gh), or null. */
+  /** Why the move cannot start now (gh), or null. */
   blocked: MoveError | null
   /** The kit's automation «<project>: очередь агентов» on this computer: whether Orca has it, and whether it is on. */
   automation: { name: string; found: boolean; enabled: boolean }
+  /** Where the short block of the rule goes: CLAUDE.md and AGENTS.md, or for Boost also .ai/guidelines/agent-queue.md. */
   entryRule: 'files' | 'boost'
-  rule: MoveRule
   setup: MoveSetup
   /** The move of this computer, when one started; `pending` — a step is left to do on this computer (its automation
    *  still on, the commit not pushed, a move that stopped). */
@@ -288,10 +277,53 @@ export type MovePlan = {
   pending: boolean
 }
 
-/** The outcome of «Перевести на плагин»: what it did, or why it stopped (nothing after that step was done). */
+/** The outcome of «Перевести на плагин»: what it did (`rule`: the short block written, or kept — origin had the move
+ *  already), or why it stopped (nothing after that step was done). */
 export type MoveAnswer =
-  | { ok: true; commit: string | null; pushed: boolean; automation: 'disabled' | 'off' | 'missing'; rule: MoveRule['kind'] | 'kept'; setup: MoveSetup['kind'] | 'kit' | 'orca' }
+  | { ok: true; commit: string | null; pushed: boolean; automation: 'disabled' | 'off' | 'missing'; rule: 'block' | 'kept'; setup: MoveSetup['kind'] | 'kit' | 'orca' }
   | { ok: false; error: MoveError; stage: MoveStage }
+
+/**
+ * Why «Обновить правило» stopped (screen Б of the picture of task #94, the list «Отказы»): the main checkout not on the
+ * base branch, uncommitted changes in the files of the rule, the base branch diverged from origin or ahead of it, the
+ * push failed (its commit stays, unpushed), the commit of a failed push no longer fits on origin/<base>.
+ */
+export type RuleError =
+  | { code: 'not-plugin' }
+  | { code: 'dirty'; files: string[] }
+  | { code: 'push'; detail: string; commit: string }
+  | { code: 'push-diverged'; base: string; commit: string }
+  | SaveError
+
+/** The update of the rule of this computer that left its commit unpushed (`push`), or pushed it (`done`, kept until a
+ *  panel showed it once): the plugin's storage, key `rule:<project id>`. */
+export type RuleRecord = {
+  stage: 'push' | 'done'
+  /** The commit of the update (40 hex), the base branch it went into, the files it changed. */
+  commit: string
+  base: string
+  files: string[]
+  at: number
+  error: RuleError | null
+}
+
+/** «Обновить правило» for a project of the plugin: the files of its main checkout that still hold the full copy of the
+ *  plugin's rule (`old`; empty: nothing to update), the files the update writes, and the record of an update of this
+ *  computer, if any. */
+export type RulePlan = {
+  projectId: string
+  base: string
+  entryRule: 'files' | 'boost'
+  old: string[]
+  files: string[]
+  record: RuleRecord | null
+}
+
+/** The outcome of «Обновить правило»: its commit in the base branch (null: none was needed — the files of origin hold
+ *  no copy any more), or why it stopped. */
+export type RuleAnswer =
+  | { ok: true; commit: string | null; base: string; files: string[] }
+  | { ok: false; error: RuleError }
 
 declare module 'orca' {
   interface PluginRequests {
@@ -325,6 +357,11 @@ declare module 'orca' {
      *  branch; again after a failure, it does only what is left. `setup` — the owner's choice when orca.yaml has another
      *  setup: keep orca.yaml's, or take the kit's command. */
     'queue.move': { input: { projectId: string; setup: 'orca' | 'kit' | null }; output: MoveAnswer }
+    /** What «Обновить правило» will do for a project of the plugin (and an update of this computer left unpushed). */
+    'queue.rulePlan': { input: { projectId: string }; output: RulePlan }
+    /** «Обновить правило» (or «Повторить»): one commit of the short block into the base branch, pushed; again after a
+     *  failed push, the same commit. */
+    'queue.ruleUpdate': { input: { projectId: string }; output: RuleAnswer }
   }
   interface PluginPanelEvents {
     /** A run of «Проверить запуском» started or ended. */

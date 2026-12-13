@@ -1,14 +1,12 @@
-// The sections of a queue task, read as the kit reads them: a port of the kit's reading of a task (SELF_CHECK_JQ and
-// the dependency lines of JQ_DEFS in lib/queue.sh, the simple format of 30.11.2026). queue.enqueue checks the issue body
-// with it before the issue exists, so that the agent of the task can read its points («Готово, когда») and its picture
-// («Утверждённая картина») for sure; the plugin reads the whole thread with it (readThread) when it takes a task: the
-// points and the picture in force that go into the agent's assignment (plugin/take.ts). plugin/fixtures/sections.json
-// holds the examples — a body, and a thread with the author's comments — on which this port and the kit's own reading
-// must agree (plugin/sections.test.ts here, tests/sections-check.sh there). The texts of the problems are the kit's,
-// word for word.
+// The sections of a queue task, read as the kit read them (the simple format of 30.11.2026). queue.enqueue checks the
+// issue body with it before the issue exists, so that the agent of the task can read its points («Готово, когда») and
+// its picture («Утверждённая картина») for sure; the plugin reads the whole thread with it (readThread) when it takes a
+// task: the points and the picture in force that go into the agent's assignment (plugin/take.ts).
+// plugin/fixtures/sections.json holds the examples — a body, and a thread with the author's comments — with what their
+// reading gives (plugin/sections.test.ts). The texts of the problems are the kit's, word for word.
 
 /** The titles of the sections of a task. */
-export const TITLES = ['Готово, когда', 'Критерии приёмки', 'Утверждённая картина'] as const
+export const TITLES = ['Готово, когда', 'Утверждённая картина'] as const
 export const READY = 'Готово, когда'
 export const PICTURE = 'Утверждённая картина'
 
@@ -260,7 +258,7 @@ function sectionText(lines: Line[]): string {
 export type Picture = { heading: string; section: string; link: string | null; id: string | null; expiry: string | null }
 
 export type Reading = {
-  /** The section of the points: «Готово, когда», or «Критерии приёмки» when the text has no «Готово, когда»; null with neither. */
+  /** The section of the points, «Готово, когда»; null without it. */
   section: string | null
   points: string[]
   picture: Picture | null
@@ -272,9 +270,7 @@ export type Reading = {
 export function readTask(body: string): Reading {
   const where = 'the issue body'
   const lines = zoned(body)
-  const ready = found(lines, where, [READY])
-  const criteria = found(lines, where, ['Критерии приёмки'])
-  const p = ready.at(-1) ?? criteria.at(-1) ?? null
+  const p = found(lines, where, [READY]).at(-1) ?? null
   const pic = found(lines, where, [PICTURE]).at(-1) ?? null
   const scan = p === null ? { points: [], problems: [] } : scanPoints(p)
   const doubts = [
@@ -327,10 +323,8 @@ export type ThreadReading = Reading & { pictureAt: string | null }
 
 /**
  * The reading of the task as the kit reads its thread now (SELF_CHECK_JQ `expected`): the body, then the comments of
- * the issue author that do not start with 🤖, oldest first. The points: the newest section «Готово, когда» («Критерии
- * приёмки» only when there is none; the other way round for a task of an MVP plan, whose body starts with
- * «<!-- agent-queue:mvp-task »). The picture: the newest section «Утверждённая картина», unless a later source says just
- * «без картины». The doubts: every heading of the task in another form, in any source, and the problems of the two
+ * the issue author that do not start with 🤖, oldest first. The points: the newest section «Готово, когда». The
+ * picture: the newest section «Утверждённая картина», unless a later source says just «без картины». The doubts: every heading of the task in another form, in any source, and the problems of the two
  * sections in force.
  */
 export function readThread(body: string, comments: ThreadComment[], author: string | null): ThreadReading {
@@ -338,8 +332,7 @@ export function readThread(body: string, comments: ThreadComment[], author: stri
   const zonedSources = src.map((s) => ({ s, lines: zoned(s.text) }))
   const all = (titles: readonly string[]): (Found & { source: number })[] =>
     zonedSources.flatMap(({ s, lines }, source) => found(lines, whereOf(s), titles).map((f) => ({ ...f, source })))
-  const order = /^\s*<!-- agent-queue:mvp-task /.test(body) ? ['Критерии приёмки', READY] : [READY, 'Критерии приёмки']
-  const p = all([order[0]]).at(-1) ?? all([order[1]]).at(-1) ?? null
+  const p = all([READY]).at(-1) ?? null
   const last = all([PICTURE]).at(-1) ?? null
   const pic = last !== null && src.slice(last.source + 1).some((s) => cancelsPicture(s.text)) ? null : last
   const scan = p === null ? { points: [], problems: [] } : scanPoints(p)

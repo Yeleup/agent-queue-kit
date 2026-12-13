@@ -1,9 +1,7 @@
-// The self-check of a task as the kit checks it (SELF_CHECK_JQ of lib/queue.sh, `agent-queue self-check` and `merge`):
-// the plugin checks the report the agent handed in against the task now (plugin/take.ts, step «Сверка с «Готово,
-// когда»» of screen A3) and puts the section «Самопроверка» it makes from it into the pull request. A port, word for
-// word in its problems, of the jq definitions `problems` and of `self_check_section`; plugin/fixtures/selfcheck.json
-// holds the examples on which both must agree (plugin/selfcheck.test.ts here, tests/selfcheck-check.sh with the kit's
-// own jq).
+// The self-check of a task as the kit checked it: the plugin checks the report the agent handed in against the task now
+// (plugin/take.ts, step «Сверка с «Готово, когда»» of screen A3) and puts the section «Самопроверка» it makes from it
+// into the pull request. The problems are the kit's, word for word; plugin/fixtures/selfcheck.json holds the examples
+// (plugin/selfcheck.test.ts).
 //
 //   reportProblems(report, expected, number, sha)   why a report is not the self-check of the task now, one text each
 //   selfCheckSection(report, summary)               the section «## Самопроверка» of the PR body for a valid report
@@ -31,7 +29,7 @@ export function reportProblems(report: unknown, expected: Expected, number: numb
   if (!isObj(report)) return ['not a JSON object']
   if (expected.doubts.length > 0) return [...expected.doubts]
   if (expected.section === null || expected.points.length === 0)
-    return ['the task has no points: no section «Готово, когда» or «Критерии приёмки» with a list in it — the owner adds one']
+    return ['the task has no points: no section «Готово, когда» with a list in it — the owner adds one']
   const out: string[] = []
   const r = report
   if (str(r.issue) !== String(number)) out.push(`issue: ${json(r.issue)}, expected ${number}`)

@@ -64,7 +64,7 @@ export function queueTools(reviews: Reviews): Tool[] {
               structured: { project: project.main, repo: project.repo, ledBy: 'kit' }
             }
           }
-          return { text: ruleText(project, 'server'), structured: { project: project.main, repo: project.repo, ledBy: 'plugin' } }
+          return { text: ruleText(project), structured: { project: project.main, repo: project.repo, ledBy: 'plugin' } }
         })
     },
     {

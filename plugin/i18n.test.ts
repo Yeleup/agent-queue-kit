@@ -1,5 +1,5 @@
-// `orca plugin test` (tests/plugin.sh runs it): the languages and their texts. That the setting `language` of
-// orca-plugin.json offers exactly LANGUAGES with DEFAULT_LANGUAGE as its default, tests/plugin.sh checks.
+// `orca plugin test`: the languages and their texts. That the setting `language` of orca-plugin.json offers exactly
+// LANGUAGES with DEFAULT_LANGUAGE as its default, plugin/manifest.test.ts checks.
 import { assert, test } from 'orca/testing'
 import { DEFAULT_LANGUAGE, LANGUAGES, languageOf, texts } from './i18n.ts'
 

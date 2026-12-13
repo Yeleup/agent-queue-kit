@@ -1,18 +1,19 @@
-// `orca plugin test` (tests/plugin.sh runs it): the panel in the language of the setting `language`; the form of
+// `orca plugin test`: the panel in the language of the setting `language`; the form of
 // screen A1 — «Проект ещё не подключён» filled with what the worker found, «Проверить запуском», «Подключить проект»;
 // the queue of a connected project, screen A2 — the groups «Ждёт тебя», «В работе», «Очередь», «Влито сегодня», the
 // filter, the step and time of a task in progress, «новая», the switch «Очередь включена»; a project of the kit, whose
 // queue shows the same way and whose form opens with its values; the screen of a task in progress, A3 — its steps, the
 // points of the agent's report, «Открыть агента», «Картина», «Issue», «Остановить»; the screen of a task that waits
-// for its owner, A4 — the agent's question, «Твой ответ», «Ответить агенту», «Открыть агента»; above them, the warnings
-// of the MCP server (the state
-// the worker keeps in storage). The worker is a stand-in here (mockHost `requests`); plugin/worker.test.ts,
+// for its owner, A4 — the agent's question, «Твой ответ», «Ответить агенту», «Открыть агента»; «Перевести на плагин»
+// with the short block in place of the kit's rule; «Обновить правило» of a project of the plugin whose files hold the
+// full copy of the rule (screens Б and В of task #94) and each refusal with «Повторить»; above them, the warning that
+// the MCP server did not start (the state the worker keeps in storage). The worker is a stand-in here (mockHost `requests`); plugin/worker.test.ts,
 // plugin/queue.test.ts and plugin/project.test.ts test the worker itself.
 import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests, type TestPanel } from 'orca/testing'
 import { settings, storage, type JsonValue } from 'orca'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
-import type { AnswerOutcome, CheckState, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, SaveAnswer, TaskView } from './protocol.ts'
+import type { AnswerOutcome, CheckState, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, RuleAnswer, RulePlan, SaveAnswer, TaskView } from './protocol.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -70,8 +71,8 @@ const view = (over: Partial<QueueView> = {}): QueueView => {
       { number: 42, title: 'Экспорт заказов в CSV', url: `${URL}42`, createdAt: 2, step: 'code', since: now - MIN - 10_000 }
     ],
     queued: [
-      { number: 44, title: 'Письмо о доставке', url: `${URL}44`, createdAt: 4, next: true, waits: [], deferredUntil: null },
-      { number: 45, title: 'Скидка по промокоду', url: `${URL}45`, createdAt: 5, next: false, waits: ['#44'], deferredUntil: null }
+      { number: 44, title: 'Письмо о доставке', url: `${URL}44`, createdAt: 4, next: true, waits: [] },
+      { number: 45, title: 'Скидка по промокоду', url: `${URL}45`, createdAt: 5, next: false, waits: ['#44'] }
     ],
     merged: [
       { number: 38, title: 'Кнопка «Повторить заказ»', url: `${URL}38`, createdAt: 0, mergedAt: new Date(2026, 11, 12, 9, 40).getTime() },
@@ -93,6 +94,8 @@ function worker(
     plan?: MovePlan | (() => MovePlan)
     move?: MoveAnswer
     moved?: ProjectState
+    rule?: RulePlan | (() => RulePlan)
+    ruleUpdate?: RuleAnswer | (() => RuleAnswer)
   } = {}
 ) {
   const calls: { name: string; input: unknown }[] = []
@@ -105,9 +108,19 @@ function worker(
     },
     'queue.move': (input) => {
       calls.push({ name: 'queue.move', input })
-      const answer = options.move ?? { ok: true, commit: '9f8e7d6c5b4a3210', pushed: true, automation: 'disabled', rule: 'remove', setup: 'add' }
+      const answer = options.move ?? { ok: true, commit: '9f8e7d6c5b4a3210', pushed: true, automation: 'disabled', rule: 'block', setup: 'add' }
       if (answer.ok && options.moved) state = options.moved
       return answer
+    },
+    'queue.rulePlan': (input) => {
+      calls.push({ name: 'queue.rulePlan', input })
+      const r = options.rule ?? rulePlan()
+      return typeof r === 'function' ? r() : r
+    },
+    'queue.ruleUpdate': (input) => {
+      calls.push({ name: 'queue.ruleUpdate', input })
+      const r = options.ruleUpdate ?? { ok: true, commit: '5d4c3b2a19087f6e', base: 'master', files: ['CLAUDE.md', 'AGENTS.md'] }
+      return typeof r === 'function' ? r() : r
     },
     'queue.projects': () => ({
       projects: [
@@ -146,17 +159,27 @@ function worker(
 
 const button = (text: string | RegExp) => ({ type: 'Button', text })
 
-/** What «Перевести на плагин» will do for my-shop (invented): the automation on, the rule out, the setup into orca.yaml. */
+/** What «Перевести на плагин» will do for my-shop (invented): the automation on, the short block, the setup into orca.yaml. */
 const movePlan = (over: Partial<MovePlan> = {}): MovePlan => ({
   projectId: 'p1',
   moved: false,
   blocked: null,
   automation: { name: 'my-shop: очередь агентов', found: true, enabled: true },
   entryRule: 'files',
-  rule: { kind: 'remove' },
   setup: { kind: 'add', command: 'make setup' },
   record: null,
   pending: false,
+  ...over
+})
+
+/** What «Обновить правило» will do for my-shop (invented): by default, nothing — no full copy in its files. */
+const rulePlan = (over: Partial<RulePlan> = {}): RulePlan => ({
+  projectId: 'p1',
+  base: 'master',
+  entryRule: 'files',
+  old: [],
+  files: [],
+  record: null,
   ...over
 })
 
@@ -343,7 +366,7 @@ test('a project of the kit: «Перевести на плагин» with what i
   const shown = textsOf(panel, 'Text')
   for (const line of [
     'Автоматизация «my-shop: очередь агентов» на этом компьютере выключится — Orca спросит разрешение.',
-    'Правило кита уйдёт из CLAUDE.md и AGENTS.md: правило очереди агенты получают от MCP-сервера плагина.',
+    'Вместо правила кита в CLAUDE.md и AGENTS.md встанет короткий блок: правило очереди Claude берёт у плагина.',
     'Подготовка worktree кита станет скриптом setup в orca.yaml:',
     'Один коммит в master: признак перевода, правило и orca.yaml. Кит на всех компьютерах перестаёт брать задачи проекта, открытые задачи доводит плагин.'
   ])
@@ -358,21 +381,18 @@ test('a project of the kit: «Перевести на плагин» with what i
   assert.ok(panel.find({ type: 'Switch' }))
 })
 
-test('an open MVP: «Перевести на плагин» unavailable, the panel says why; the rule as a file and no setup otherwise', async () => {
-  const { requests } = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, plan: movePlan({ blocked: { code: 'mvp', issues: [12] } }) })
-  panel = await mount(panelModule, { host: mockHost({ requests }) })
-  assert.ok(panel.find({ type: 'Text', text: 'Открыт MVP #12: его автопилот ведёт кит — переведите проект после приёмки MVP.' }))
-  assert.ok(panel.find(button('Перевести на плагин'))?.disabled)
-  panel.unmount()
-  const filed = movePlan({ rule: { kind: 'file', why: ['connect', 'checks'], detail: 'нет тега v0.1.0' }, setup: { kind: 'none' }, automation: { name: 'my-shop: очередь агентов', found: false, enabled: false } })
-  panel = await mount(panelModule, { host: mockHost({ requests: worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, plan: filed }).requests }) })
+test('a Boost project without the kit\'s automation and setup: the short block in the guideline too; nothing blocks the move', async () => {
+  const plan = movePlan({ entryRule: 'boost', setup: { kind: 'none' }, automation: { name: 'my-shop: очередь агентов', found: false, enabled: false } })
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, plan }).requests }) })
   const shown = textsOf(panel, 'Text')
   for (const line of [
     'Автоматизации «my-shop: очередь агентов» на этом компьютере нет — выключать нечего.',
-    'Вместо правила кита в CLAUDE.md и AGENTS.md встанет файловое правило плагина: Claude этого проекта ещё не подключался к нему на этом компьютере; тесты этой версии плагина не зелёные на Linux, macOS и Windows (нет тега v0.1.0).',
+    'Вместо правила кита в .ai/guidelines/agent-queue.md и в CLAUDE.md и AGENTS.md встанет короткий блок: правило очереди Claude берёт у плагина.',
     'У кита нет подготовки worktree — orca.yaml не меняется.'
   ])
     assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
+  assert.equal(panel.find(button('Перевести на плагин'))?.disabled, false)
+  assert.ok(!shown.some((l) => /MVP|тег|подключался|файловое правило/.test(l ?? '')), JSON.stringify(shown))
 })
 
 test('orca.yaml with another setup: «Перевести на плагин» waits for the owner\'s choice and sends it', async () => {
@@ -423,7 +443,7 @@ test('«Перевести на плагин» in English', async () => {
   panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' } }) })
   assert.ok(panel.find({ type: 'Callout', label: 'A project of the kit' }))
   assert.ok(panel.find(button('Move to the plugin')))
-  assert.ok(textsOf(panel, 'Text').includes("The kit's rule leaves CLAUDE.md and AGENTS.md: the agents get the queue's rule from the plugin's MCP server."))
+  assert.ok(textsOf(panel, 'Text').includes("A short block takes the place of the kit's rule in CLAUDE.md and AGENTS.md: Claude takes the rule of the queue from the plugin."))
 })
 
 test('«Отмена» closes the form of a connected project without saving', async () => {
@@ -573,7 +593,7 @@ test('the first opening marks nothing «новая»; a task the worker brings w
   panel = await mount(panelModule, { host: mockHost({ requests }) })
   assert.deepEqual(textsOf(panel, 'Badge'), ['ответить'])
   const next = view()
-  next.queued = [...next.queued, { number: 46, title: 'Отчёт по складу', url: `${URL}46`, createdAt: 6, next: false, waits: [], deferredUntil: null }]
+  next.queued = [...next.queued, { number: 46, title: 'Отчёт по складу', url: `${URL}46`, createdAt: 6, next: false, waits: [] }]
   await panel.post('queue.list.changed', { projectId: 'p1', answer: { ok: true, queue: next } })
   assert.deepEqual(textsOf(panel, 'Badge'), ['ответить', 'новая'])
   assert.deepEqual(textsOf(panel, 'Tab'), ['Все', 'Ждут 1', 'В работе 2', 'Очередь 3'])
@@ -670,48 +690,34 @@ const NONE: MockRequests = { 'queue.projects': { projects: [], current: null } }
 
 /** The state the worker keeps when its MCP server did not start and the rule went into a project as a file. */
 const FAILED = {
-  server: { state: 'failed', url: 'http://127.0.0.1:28647/mcp', reason: 'port 28647 of 127.0.0.1 is in use by another program', at: 1 },
-  fallbacks: [{ project: '/home/someone/shop', name: 'shop', kind: 'server', detail: 'port 28647 of 127.0.0.1 is in use by another program', at: 2, files: ['CLAUDE.md', 'AGENTS.md'] }]
+  server: { state: 'failed', url: 'http://127.0.0.1:28647/mcp', reason: 'port 28647 of 127.0.0.1 is in use by another program', at: 1 }
 }
 
 test('a working MCP server: no warning above «Проект не подключён»', async () => {
-  panel = await mount(panelModule, { host: mockHost({ requests: NONE, storage: { mcp: { server: { state: 'running', url: 'http://127.0.0.1:28647/mcp', at: 1 }, fallbacks: [] } } }) })
+  panel = await mount(panelModule, { host: mockHost({ requests: NONE, storage: { mcp: { server: { state: 'running', url: 'http://127.0.0.1:28647/mcp', at: 1 } } } }) })
   assert.deepEqual(panel.summary(), ['Heading "Agent Queue"', 'EmptyState "Проект не подключён"'])
 })
 
-test('the server did not start and the rule went to a project as a file: the panel warns, with the files and the reason', async () => {
+test('the server did not start: the panel warns with the reason, and shows no copy of the rule in any project', async () => {
   panel = await mount(panelModule, { host: mockHost({ requests: NONE, storage: { mcp: FAILED } }) })
-  assert.deepEqual(panel.summary(), [
-    'Heading "Agent Queue"',
-    'Callout warning "MCP-сервер agent-queue не запустился"',
-    'Callout warning "Правило очереди записано файлом: shop"',
-    'EmptyState "Проект не подключён"'
-  ])
+  assert.deepEqual(panel.summary(), ['Heading "Agent Queue"', 'Callout warning "MCP-сервер agent-queue не запустился"', 'EmptyState "Проект не подключён"'])
   assert.ok(panel.find({ text: /port 28647 of 127\.0\.0\.1 is in use/ }))
-  assert.ok(panel.find({ text: 'Записано, не закоммичено: CLAUDE.md, AGENTS.md' }))
-  assert.ok(panel.find({ text: /^MCP-сервер не запустился: port 28647/ }))
+  assert.equal(panel.find({ text: /файлом|CLAUDE\.md/ }), null)
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.warnings, [])
 })
 
-test('Claude did not connect in time (English), and a project whose files could not be written', async () => {
+test('a state written by an earlier version (its list of the rule as a file): only the server counts, in English too', async () => {
   const state: JsonValue = {
     server: { state: 'running', url: 'http://127.0.0.1:28647/mcp', at: 1 },
-    fallbacks: [
-      { project: '/home/someone/shop', name: 'shop', kind: 'connect', at: 2, files: [] },
-      { project: '/home/someone/blog', name: 'blog', kind: 'connect', at: 3, files: [], error: 'CLAUDE.md: markers out of order' }
-    ]
+    fallbacks: [{ project: '/home/someone/shop', name: 'shop', kind: 'connect', at: 2, files: ['CLAUDE.md'] }],
+    connected: [{ project: '/home/someone/shop', at: 3 }]
   }
   panel = await mount(panelModule, { host: mockHost({ requests: NONE, settings: { language: 'en' }, storage: { mcp: state } }) })
-  assert.deepEqual(panel.summary(), [
-    'Heading "Agent Queue"',
-    'Callout warning "The rule of the queue written as a file: shop"',
-    'Callout warning "The rule of the queue written as a file: blog"',
-    'EmptyState "Project not connected"'
-  ])
-  assert.ok(panel.find({ text: /^Claude, launched by Orca in the project, did not connect/ }))
-  assert.ok(panel.find({ text: 'The files held the rule already.' }))
-  assert.ok(panel.find({ text: 'Not written: CLAUDE.md: markers out of order' }))
+  assert.deepEqual(panel.summary(), ['Heading "Agent Queue"', 'EmptyState "Project not connected"'])
+  panel.unmount()
+  panel = await mount(panelModule, { host: mockHost({ requests: NONE, settings: { language: 'en' }, storage: { mcp: { ...FAILED, fallbacks: state.fallbacks } } }) })
+  assert.deepEqual(panel.summary(), ['Heading "Agent Queue"', 'Callout warning "The MCP server agent-queue did not start"', 'EmptyState "Project not connected"'])
 })
 
 test('the warning appears in an open panel as soon as the worker records it', async () => {
@@ -721,6 +727,130 @@ test('the warning appears in an open panel as soon as the worker records it', as
   await storage.set('mcp', FAILED)
   await panel.settled()
   assert.ok(panel.find({ type: 'Callout', label: 'MCP-сервер agent-queue не запустился' }))
+})
+
+// --- «Обновить правило» (screens Б and В of task #94) --------------------------------------------------------------
+
+const OLD = ['CLAUDE.md', 'AGENTS.md']
+const UPDATED = '5d4c3b2a19087f6e'
+
+test('screen Б: «Старое правило в файлах проекта» over the queue of a project of the plugin whose files hold the full copy', async () => {
+  const { calls, requests } = worker(plugged(), { rule: rulePlan({ old: OLD, files: OLD }) })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.equal(panel.summary()[1], 'Callout neutral "Старое правило в файлах проекта"')
+  const shown = textsOf(panel, 'Text')
+  for (const line of [
+    'В CLAUDE.md и AGENTS.md лежит полная копия правила очереди. Плагин заменит её коротким блоком, а само правило Claude возьмёт у плагина.',
+    'Один коммит в master: CLAUDE.md и AGENTS.md.'
+  ])
+    assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
+  assert.equal(panel.find(button('Обновить правило'))?.disabled, false)
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.rulePlan').map((c) => c.input), [{ projectId: 'p1' }])
+  assert.ok(panel.find({ type: 'Switch' }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('no full copy, or a project of the kit: no plaque of the rule, and the kit\'s project is not even asked', async () => {
+  const plugin = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests: plugin.requests }) })
+  assert.equal(panel.find(button('Обновить правило')), null)
+  assert.equal(panel.find({ type: 'Callout', label: /Правило/ }), null)
+  panel.unmount()
+  const ofKit = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, rule: rulePlan({ old: OLD, files: OLD }) })
+  panel = await mount(panelModule, { host: mockHost({ requests: ofKit.requests }) })
+  assert.equal(panel.find(button('Обновить правило')), null)
+  assert.deepEqual(ofKit.calls.filter((c) => c.name === 'queue.rulePlan'), [])
+})
+
+test('the press: one request, then screen В «Правило обновлено: коммит … в master» and no button; gone at the next opening', async () => {
+  let updated = false
+  const { calls, requests } = worker(plugged(), {
+    rule: () => (updated ? rulePlan({ record: { stage: 'done', commit: UPDATED, base: 'master', files: OLD, at: 1, error: null } }) : rulePlan({ old: OLD, files: OLD })),
+    ruleUpdate: () => {
+      updated = true
+      return { ok: true, commit: UPDATED, base: 'master', files: OLD }
+    }
+  })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press(button('Обновить правило'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleUpdate').map((c) => c.input), [{ projectId: 'p1' }])
+  assert.equal(panel.summary()[1], 'Callout success "Правило обновлено: коммит 5d4c3b2 в master"')
+  assert.ok(panel.find({ type: 'Text', text: 'В CLAUDE.md и AGENTS.md теперь короткий блок.' }))
+  assert.equal(panel.find(button('Обновить правило')), null)
+  assert.equal(panel.find(button('Повторить')), null)
+  panel.unmount()
+  // The worker shows a done update once; the next opening finds nothing to do.
+  const next = worker(plugged())
+  panel = await mount(panelModule, { host: mockHost({ requests: next.requests }) })
+  assert.equal(panel.find({ type: 'Callout', label: /Правило/ }), null)
+})
+
+test('screen В of an update the worker did while no panel showed it (its record, read once)', async () => {
+  const done = rulePlan({ record: { stage: 'done', commit: UPDATED, base: 'main', files: ['.ai/guidelines/agent-queue.md', 'CLAUDE.md', 'AGENTS.md'], at: 1, error: null } })
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: done }).requests, settings: { language: 'en' } }) })
+  assert.equal(panel.summary()[1], 'Callout success "Rule updated: commit 5d4c3b2 to main"')
+  assert.ok(panel.find({ type: 'Text', text: 'There is the short block in .ai/guidelines/agent-queue.md, CLAUDE.md and AGENTS.md now.' }))
+})
+
+test('each refusal of «Обновить правило»: «Правило не обновлено», the reason and «Повторить», which asks again', async () => {
+  const refusals: [RuleAnswer & { ok: false }, string][] = [
+    [{ ok: false, error: { code: 'not-on-base', branch: 'feature/x', base: 'master' } }, 'Основная копия на ветке feature/x, а нужна master: переключите её на master и нажмите ещё раз.'],
+    [{ ok: false, error: { code: 'dirty', files: ['CLAUDE.md'] } }, 'В основной копии незакоммиченные правки в CLAUDE.md: закоммитьте или уберите их и нажмите ещё раз.'],
+    [{ ok: false, error: { code: 'diverged', base: 'master', ahead: 1, behind: 2 } }, 'Ветка master основной копии разошлась с origin/master (своих коммитов 1, чужих 2): сведите их и нажмите ещё раз.'],
+    [{ ok: false, error: { code: 'ahead', base: 'master', ahead: 1, behind: 0 } }, 'Основная копия опережает origin/master своими коммитами (1): отправьте или уберите их и нажмите ещё раз.'],
+    [
+      { ok: false, error: { code: 'push', detail: 'rejected', commit: UPDATED } },
+      'Push не прошёл (rejected): коммит 5d4c3b2 остался в основной копии неотправленным. «Повторить» отправит его же — второго коммита не будет.'
+    ],
+    [
+      { ok: false, error: { code: 'push-diverged', base: 'master', commit: UPDATED } },
+      'Базовая ветка разошлась с origin: коммит 5d4c3b2 не ложится на origin/master. Сведите master с origin/master руками и нажмите «Повторить».'
+    ],
+    [{ ok: false, error: { code: 'not-plugin' } }, 'Проект не переведён на плагин: правило в его файлах ведёт кит.']
+  ]
+  for (const [answer, line] of refusals) {
+    const { calls, requests } = worker(plugged(), { rule: rulePlan({ old: OLD, files: OLD }), ruleUpdate: answer })
+    panel = await mount(panelModule, { host: mockHost({ requests }) })
+    await panel.press(button('Обновить правило'))
+    assert.equal(panel.summary()[1], 'Callout danger "Правило не обновлено"', answer.error.code)
+    assert.ok(panel.find({ type: 'Text', text: line }), `${answer.error.code}: ${JSON.stringify(textsOf(panel, 'Text'))}`)
+    assert.equal(panel.find(button('Обновить правило')), null)
+    await panel.press(button('Повторить'))
+    assert.equal(calls.filter((c) => c.name === 'queue.ruleUpdate').length, 2, answer.error.code)
+    panel.unmount()
+  }
+  panel = undefined
+})
+
+test('a commit of the update left unpushed (its record): «Правило не обновлено» at the opening, and «Повторить» sends it, then В', async () => {
+  let pushed = false
+  const record = { stage: 'push' as const, commit: UPDATED, base: 'master', files: OLD, at: 1, error: { code: 'push' as const, detail: 'network', commit: UPDATED } }
+  const { calls, requests } = worker(plugged(), {
+    rule: () => (pushed ? rulePlan() : rulePlan({ record })),
+    ruleUpdate: () => {
+      pushed = true
+      return { ok: true, commit: UPDATED, base: 'master', files: OLD }
+    }
+  })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.equal(panel.summary()[1], 'Callout danger "Правило не обновлено"')
+  assert.ok(panel.find({ type: 'Text', text: /^Push не прошёл \(network\): коммит 5d4c3b2/ }))
+  assert.equal(panel.find(button('Обновить правило')), null)
+  await panel.press(button('Повторить'))
+  assert.equal(calls.filter((c) => c.name === 'queue.ruleUpdate').length, 1)
+  assert.equal(panel.summary()[1], 'Callout success "Правило обновлено: коммит 5d4c3b2 в master"')
+})
+
+test('the worker does not answer the press: the refusal says so, with «Повторить»', async () => {
+  const { requests } = worker(plugged(), { rule: rulePlan({ old: OLD, files: OLD }) })
+  requests['queue.ruleUpdate'] = () => {
+    throw hostError('timeout', 'no answer in time')
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press(button('Обновить правило'))
+  assert.equal(panel.summary()[1], 'Callout danger "Правило не обновлено"')
+  assert.ok(panel.find({ type: 'Text', text: /^Работник плагина не ответил/ }))
+  assert.ok(panel.find(button('Повторить')))
 })
 
 // --- the screen of a task (A3) ---------------------------------------------------------------------------------------
@@ -1091,12 +1221,11 @@ test('the agent answered in its chat while A4 is open: the worker posts the task
   assert.deepEqual(textsOf(panel, 'Badge'), ['в работе'])
 })
 
-test('A4 of a task without a live agent, of the kit, of another computer and of an MVP: what the answer does, or where to answer', async () => {
+test('A4 of a task without a live agent, of the kit and of another computer: what the answer does, or where to answer', async () => {
   const cases: [Partial<NonNullable<TaskView['waiting']>>, Partial<TaskView>, string, string[]][] = [
     [{ route: 'restart', canOpen: false }, {}, 'Ответ уйдёт комментарием в issue #43, а плагин снова запустит агента задачи и передаст ему ответ в чат.', ['Ответить агенту', 'Открыть агента']],
     [{ route: 'queue', canOpen: false, question: { text: 'Нужен ответ: какой формат?', from: 'issue' } }, { mine: false, owner: 'orca:term_5', state: null }, 'Ответ уйдёт комментарием в issue #43, метка agent:blocked снимется — задача вернётся в очередь, и агент прочитает ответ в issue.', ['Ответить агенту', 'Открыть агента']],
-    [{ route: 'other', canOpen: false, question: null }, { mine: false, owner: 'plugin:zzzz9999', state: null }, 'Задачу ведёт plugin:zzzz9999: ответьте на том компьютере или в issue.', ['Issue']],
-    [{ route: 'mvp', canOpen: false }, { mine: false, owner: null, state: null }, 'Это задача MVP: ответ на неё — в сессии Claude проекта.', ['Issue']]
+    [{ route: 'other', canOpen: false, question: null }, { mine: false, owner: 'plugin:zzzz9999', state: null }, 'Задачу ведёт plugin:zzzz9999: ответьте на том компьютере или в issue.', ['Issue']]
   ]
   for (const [over, task, line, buttons] of cases) {
     const { requests } = waitingWorker(waitingOf(over, task))

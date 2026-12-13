@@ -273,10 +273,7 @@
       "automation.name: a name expected",
       "automation.trigger: a cron expression of 5 fields expected",
       "entry_rule: boost or files expected",
-      "worktree_dependencies: own or shared expected",
-      "autopilot.app.url: the address of the stand, http://127.0.0.1:<port> or http://localhost:<port> (a path may follow), expected",
-      "autopilot.app.down: the command that stops the stand expected",
-      "autopilot.app.setup: a command expected"
+      "worktree_dependencies: own or shared expected"
     ],
     "warnings": []
   },
@@ -523,10 +520,38 @@
       "worktree_setup.wait",
       "worktree_cleanup.when",
       "automation.agent",
-      "autopilot.mode",
-      "autopilot.app.port",
       "after_merge[0].who"
     ]
+  },
+  {
+    "name": "the key autopilot of the kit's MVP: accepted without a warning, nothing in it checked",
+    "config": {
+      "version": 1,
+      "project": "old-shop",
+      "repo": "acme/old-shop",
+      "tests": {
+        "full": "make test"
+      },
+      "data_rule": "No real data.",
+      "automation": {
+        "name": "old-shop: очередь агентов",
+        "trigger": "*/5 * * * *"
+      },
+      "autopilot": {
+        "app": {
+          "up": "",
+          "url": "http://example.com:80\nx",
+          "down": 3,
+          "port": 3000
+        },
+        "mode": "x"
+      },
+      "plugin": {
+        "queue": "plugin"
+      }
+    },
+    "problems": [],
+    "warnings": []
   },
   {
     "name": "not JSON",

@@ -40,8 +40,8 @@ function waiting(): { tool: Tool; aborted: Promise<void> } {
   }
 }
 
-async function server(tools: Tool[] = [echo], onInitialize?: () => void) {
-  return startMcpServer({ port: 0, name: 'agent-queue', version: '0.1.0', instructions: 'Call queue.rule first.', tools, onInitialize })
+async function server(tools: Tool[] = [echo]) {
+  return startMcpServer({ port: 0, name: 'agent-queue', version: '0.1.0', instructions: 'Call queue.rule first.', tools })
 }
 
 const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -76,8 +76,7 @@ function raw(port: number, headers: Record<string, string>): Promise<number> {
 }
 
 test('initialize: the server names itself, offers tools and gives the instructions; a session id; the protocol of the client', async () => {
-  let connected = 0
-  const mcp = await server([echo], () => connected++)
+  const mcp = await server([echo])
   try {
     assert.match(mcp.url, /^http:\/\/127\.0\.0\.1:[0-9]+\/mcp$/)
     const response = await post(mcp.url, {
@@ -92,7 +91,6 @@ test('initialize: the server names itself, offers tools and gives the instructio
     assert.deepEqual(reply.result.serverInfo, { name: 'agent-queue', title: 'Agent Queue', version: '0.1.0' })
     assert.deepEqual(reply.result.capabilities, { tools: { listChanged: false } })
     assert.equal(reply.result.instructions, 'Call queue.rule first.')
-    assert.equal(connected, 1)
     const unknown = await messages(await post(mcp.url, { jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } }))
     assert.equal(unknown[0].result.protocolVersion, PROTOCOL_VERSIONS[0])
   } finally {

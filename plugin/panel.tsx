@@ -17,9 +17,14 @@
 // когда — по отчёту агента» once the agent handed in its report, and «Открыть агента», «Картина», «Issue»,
 // «Остановить». The worker answers it (`queue.task`) and posts every change of a task this computer runs.
 //
-// Under the heading, warnings about the MCP server of the plugin: that it did not start on this computer, and every
-// project where the rule of the queue went as a file instead (plugin/fallback.ts keeps them in the plugin's storage,
-// plugin/status.ts, which this panel reads and follows).
+// A project of the kit shows «Проект на ките» over its queue, with what «Перевести на плагин» will do (plugin/move.ts).
+// A project of the plugin whose files still hold the full copy of the rule shows «Старое правило в файлах проекта» over
+// its queue (screen Б of the picture of task #94) with «Обновить правило» (plugin/ruleupdate.ts): after it «Правило
+// обновлено: коммит … в …» (screen В), gone at the next opening of the panel; a refusal — «Правило не обновлено» with
+// its reason and «Повторить», which stays while a commit of the update is left unpushed.
+//
+// Under the heading, a warning when the MCP server of the plugin did not start on this computer (the worker keeps its
+// state in the plugin's storage, plugin/status.ts, which this panel reads and follows).
 import {
   Badge,
   Box,
@@ -57,7 +62,7 @@ import {
   type PanelContext
 } from 'orca'
 import type { FormValues } from './config.ts'
-import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, clockText, commitsText, durationText, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
+import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, clockText, commitsText, durationText, filesText, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
 import { STEPS } from './protocol.ts'
 import type {
   CheckState,
@@ -70,6 +75,9 @@ import type {
   QueueError,
   QueueTask,
   QueueView,
+  RuleAnswer,
+  RuleError,
+  RulePlan,
   SaveAnswer,
   SaveError,
   Source,
@@ -130,6 +138,10 @@ const movePlanError = atom<string | null>(null)
 const moveChoice = atom<'orca' | 'kit' | null>(null)
 const moving = atom(false)
 const moveOutcome = atom<{ answer: MoveAnswer; base: string } | null>(null)
+/** «Обновить правило» of a project of the plugin: what it will do, the press going on, what the press did. */
+const rulePlan = atom<RulePlan | null>(null)
+const ruleRunning = atom(false)
+const ruleOutcome = atom<RuleAnswer | null>(null)
 
 const seenKey = (projectId: string) => `seen:${projectId}`
 const connected = (state: ProjectState | null) => state !== null && (state.status === 'kit' || state.status === 'plugin')
@@ -311,12 +323,43 @@ async function runMove(id: string, base: string): Promise<void> {
   await loadMovePlan(id)
 }
 
+/** Reads whether a project of the plugin still holds the full copy of the rule (and an update of this computer left
+ *  unpushed, or done and not shown yet). A plan not read leaves the plaque out. */
+async function loadRulePlan(id: string): Promise<void> {
+  try {
+    const plan = await plugin.request('queue.rulePlan', { projectId: id }, { timeoutMs: 60_000 })
+    if (read(picked) === id) set(rulePlan, plan)
+  } catch {
+    if (read(picked) === id) set(rulePlan, null)
+  }
+}
+
+/** «Обновить правило» or «Повторить»: the worker commits the short block and pushes it (or pushes the commit of a failed
+ *  push again); the panel keeps the outcome and reads the plan again. */
+async function runRuleUpdate(id: string): Promise<void> {
+  if (read(ruleRunning)) return
+  set(ruleRunning, true)
+  let answer: RuleAnswer
+  try {
+    answer = await plugin.request('queue.ruleUpdate', { projectId: id }, { timeoutMs: 120_000 })
+  } catch (error) {
+    answer = { ok: false, error: { code: 'request', detail: errorText(error) } }
+  } finally {
+    set(ruleRunning, false)
+  }
+  if (read(picked) !== id) return
+  set(ruleOutcome, answer)
+  await loadRulePlan(id)
+}
+
 async function loadProject(id: string): Promise<void> {
   closeTask()
   set(movePlan, null)
   set(movePlanError, null)
   set(moveChoice, null)
   set(moveOutcome, null)
+  set(rulePlan, null)
+  set(ruleOutcome, null)
   set(project, null)
   set(values, null)
   set(before, null)
@@ -335,6 +378,7 @@ async function loadProject(id: string): Promise<void> {
     set(check, last)
     if (connected(state)) {
       void loadMovePlan(id)
+      if (state.status === 'plugin') void loadRulePlan(id)
       await loadQueue(id)
     }
   } catch (error) {
@@ -478,8 +522,6 @@ function errorOf(t: Texts, error: SaveError): string {
 
 function moveErrorOf(t: Texts, error: MoveError, plan: MovePlan | null): string {
   switch (error.code) {
-    case 'mvp':
-      return fill(t.moveMvp, { issues: error.issues.map((n) => `#${n}`).join(', ') })
     case 'setup-choice':
       return t.errMoveChoice
     case 'automation':
@@ -509,11 +551,9 @@ function MoveOutcome({ t, state }: { t: Texts; state: ProjectState }) {
     <Callout tone="danger" title={t.moveFailedTitle} icon="error">
       <Stack gap="sm">
         <Text>{moveErrorOf(t, answer.error, read(movePlan))}</Text>
-        {answer.error.code === 'mvp' ? null : (
-          <Button variant="outline" icon="refresh" disabled={read(moving)} onPress={() => runMove(state.project.id, now.base)}>
-            {t.moveContinue}
-          </Button>
-        )}
+        <Button variant="outline" icon="refresh" disabled={read(moving)} onPress={() => runMove(state.project.id, now.base)}>
+          {t.moveContinue}
+        </Button>
       </Stack>
     </Callout>
   )
@@ -538,13 +578,7 @@ function MovePlanView({ t, state }: { t: Texts; state: ProjectState }) {
   }
   const a = plan.automation
   const automation = !a.found ? t.moveAutomationNone : a.enabled ? t.moveAutomationOff : t.moveAutomationAlready
-  const boost = plan.entryRule === 'boost'
-  const why = plan.rule.kind === 'file'
-    ? plan.rule.why
-        .map((w) => (w === 'server' ? t.moveWhyServer : w === 'connect' ? t.moveWhyConnect : fill(t.moveWhyChecks, { detail: plan.rule.kind === 'file' ? (plan.rule.detail ?? '?') : '' })))
-        .join('; ')
-    : ''
-  const rule = plan.rule.kind === 'remove' ? (boost ? t.moveRuleRemoveBoost : t.moveRuleRemove) : fill(boost ? t.moveRuleFileBoost : t.moveRuleFile, { why })
+  const rule = plan.entryRule === 'boost' ? t.moveRuleBoost : t.moveRule
   const s = plan.setup
   const choice = read(moveChoice)
   return (
@@ -604,6 +638,80 @@ function MovePending({ t, state }: { t: Texts; state: ProjectState }) {
         <Button variant="outline" icon="refresh" disabled={read(moving)} onPress={() => runMove(state.project.id, base)}>
           {t.moveFinish}
         </Button>
+      </Stack>
+    </Callout>
+  )
+}
+
+function ruleErrorOf(t: Texts, error: RuleError): string {
+  switch (error.code) {
+    case 'not-plugin':
+      return t.errRuleNotPlugin
+    case 'dirty':
+      return fill(t.errMoveDirty, { files: error.files.join(', ') })
+    case 'push':
+      return 'commit' in error ? fill(t.errRulePush, { detail: error.detail, commit: error.commit.slice(0, 7) }) : errorOf(t, error)
+    case 'push-diverged':
+      return fill(t.errRulePushDiverged, { base: error.base, commit: error.commit.slice(0, 7) })
+    default:
+      return errorOf(t, error)
+  }
+}
+
+/**
+ * «Обновить правило» over the queue of a project of the plugin: screen Б while its files hold the full copy of the rule,
+ * screen В once the update is done (the outcome of the press, or an update the worker did and no panel showed yet), the
+ * refusal with «Повторить» (the outcome of the press, or a commit of the update left unpushed); nothing otherwise.
+ */
+function RuleView({ t, state }: { t: Texts; state: ProjectState }) {
+  const plan = read(rulePlan)
+  const outcome = read(ruleOutcome)
+  const lang = read(language) ?? DEFAULT_LANGUAGE
+  const id = state.project.id
+  const running = read(ruleRunning)
+  const record = plan?.record ?? null
+  const done = outcome?.ok ? outcome : record?.stage === 'done' && !outcome ? { commit: record.commit, base: record.base, files: record.files } : null
+  if (done) {
+    if (done.commit === null) return null
+    return (
+      <Callout tone="success" title={fill(t.ruleDone, { commit: done.commit.slice(0, 7), base: done.base })} icon="check">
+        <Text muted>{fill(t.ruleDoneHint, { files: filesText(lang, done.files) })}</Text>
+      </Callout>
+    )
+  }
+  const error = outcome && !outcome.ok ? outcome.error : record?.stage === 'push' ? record.error : null
+  if (error || record?.stage === 'push') {
+    const why = error ? ruleErrorOf(t, error) : fill(t.errRulePush, { detail: '—', commit: record!.commit.slice(0, 7) })
+    return (
+      <Callout tone="danger" title={t.ruleFailedTitle} icon="error">
+        <Stack gap="sm">
+          <Text>{why}</Text>
+          {running ? (
+            <Spinner label={t.ruleRunning} />
+          ) : (
+            <Button variant="outline" icon="refresh" onPress={() => runRuleUpdate(id)}>
+              {t.ruleRetry}
+            </Button>
+          )}
+        </Stack>
+      </Callout>
+    )
+  }
+  if (plan === null || plan.old.length === 0) return null
+  return (
+    <Callout tone="neutral" title={t.ruleOldTitle} icon="info">
+      <Stack gap="sm">
+        <Text>{fill(t.ruleOldHint, { files: filesText(lang, plan.old) })}</Text>
+        <Text size="sm" muted>
+          {fill(t.ruleCommit, { base: plan.base, files: filesText(lang, plan.files) })}
+        </Text>
+        {running ? (
+          <Spinner label={t.ruleRunning} />
+        ) : (
+          <Button variant="solid" icon="refresh" onPress={() => runRuleUpdate(id)}>
+            {t.ruleButton}
+          </Button>
+        )}
       </Stack>
     </Callout>
   )
@@ -880,7 +988,6 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
     mark = <Text tone="success">✓</Text>
   } else if (task.next) line = t.next
   else if (task.waits && task.waits.length > 0) line = fill(t.waitsFor, { deps: task.waits.join(', ') })
-  else if (task.deferredUntil != null) line = fill(t.deferredTill, { time: clockText(task.deferredUntil) })
   else line = t.inQueue
   // A task in progress opens its screen with its steps (A3); a task waiting for its owner the screen of its question
   // and the answer (A4).
@@ -1209,7 +1316,7 @@ function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: stri
       ) : (
         <Stack gap="sm">
           <Text muted size="sm">
-            {waiting.route === 'mvp' ? t.answerMvp : fill(t.answerOther, { owner: view.owner ?? '—' })}
+            {fill(t.answerOther, { owner: view.owner ?? '—' })}
           </Text>
           <Row gap="sm" wrap>
             <Button variant="outline" icon="open-external" onPress={() => openLink(view.url)}>
@@ -1272,6 +1379,7 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
       ) : (
         <MovePending t={t} state={state} />
       )}
+      {state.status === 'plugin' ? <RuleView t={t} state={state} /> : null}
       <Outcome t={t} />
       {body}
       <Button variant="ghost" icon="settings" onPress={() => set(editing, true)}>
@@ -1304,36 +1412,13 @@ function Body({ t }: { t: Texts }) {
   return <Connected t={t} state={state} />
 }
 
-/** The warnings about the MCP server: none while it works and no project got the rule as a file. */
+/** The warning that the MCP server did not start on this computer, with its reason; none while it works. */
 function McpWarnings({ status, t }: { status: McpStatus | null; t: Texts }) {
-  if (status === null || typeof status !== 'object') return null
-  const failed = status.server?.state === 'failed'
-  const fallbacks = Array.isArray(status.fallbacks) ? status.fallbacks : []
-  if (!failed && fallbacks.length === 0) return null
+  if (status === null || typeof status !== 'object' || status.server?.state !== 'failed') return null
   return (
-    <Stack gap="sm">
-      {failed ? (
-        <Callout tone="warning" icon="warning" title={t.serverFailed}>
-          <Text>{status.server.reason ?? ''}</Text>
-          <Text muted>{t.serverFailedHint}</Text>
-        </Callout>
-      ) : null}
-      {fallbacks.map((fallback) => (
-        <Callout tone="warning" icon="file-text" title={`${t.ruleAsFile}: ${fallback.name}`}>
-          <Text>{`${fallback.kind === 'server' ? t.becauseServer : t.becauseConnect}${fallback.detail ? `: ${fallback.detail}` : ''}`}</Text>
-          <Text muted>
-            {fallback.error
-              ? `${t.notWritten} ${fallback.error}`
-              : fallback.files.length > 0
-                ? `${t.filesWritten} ${fallback.files.join(', ')}`
-                : t.filesSame}
-          </Text>
-          <Text muted size="xs">
-            {fallback.project}
-          </Text>
-        </Callout>
-      ))}
-    </Stack>
+    <Callout tone="warning" icon="warning" title={t.serverFailed}>
+      <Text>{status.server.reason ?? ''}</Text>
+    </Callout>
   )
 }
 

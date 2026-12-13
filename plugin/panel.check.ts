@@ -1,12 +1,13 @@
-// `orca plugin check` renders the panel once per scenario, each with the worker on a fresh host (tests/plugin.sh reads
-// what each one drew): Orca without git projects in the default language and in each language of the setting
+// `orca plugin check` renders the panel once per scenario, each with the worker on a fresh host, and fails on a scenario
+// that does not draw: Orca without git projects in the default language and in each language of the setting
 // `language`; the form «Проект ещё не подключён» of screen A1; the queue of a connected project, screen A2, in both
-// languages; a project of the kit with «Перевести на плагин» and what the move will do; a computer without gh. The
-// worker's answers about a project, its queue and its move are stand-ins (`requests`, invented tasks): a check never runs
-// git or gh on this computer.
+// languages; a project of the kit with «Перевести на плагин» and what the move will do; a project of the plugin whose
+// files hold the full copy of the rule, with «Обновить правило» (screen Б of task #94), and the same project after the
+// update (screen В), in both languages; a computer without gh. The worker's answers about a project, its queue, its
+// move and its rule are stand-ins (`requests`, invented tasks): a check never runs git or gh on this computer.
 import { defineCheck } from 'orca/testing'
 import { DATA_RULE_TEMPLATE } from './config.ts'
-import type { MovePlan, ProjectState, QueueAnswer, QueueView } from './protocol.ts'
+import type { MovePlan, ProjectState, QueueAnswer, QueueView, RulePlan } from './protocol.ts'
 
 const NONE = { 'queue.projects': { projects: [], current: null } }
 const PROJECT = { id: 'p1', name: 'my-shop', path: '/work/my-shop' }
@@ -49,8 +50,8 @@ const queue = (kit: boolean): QueueAnswer => {
       { number: 42, title: 'Экспорт заказов в CSV', url: `${ISSUE}42`, createdAt: 2, step: 'code', since: NOW - MIN }
     ],
     queued: [
-      { number: 44, title: 'Письмо о доставке', url: `${ISSUE}44`, createdAt: 4, next: true, waits: [], deferredUntil: null },
-      { number: 45, title: 'Скидка по промокоду', url: `${ISSUE}45`, createdAt: 5, next: false, waits: ['#44'], deferredUntil: null }
+      { number: 44, title: 'Письмо о доставке', url: `${ISSUE}44`, createdAt: 4, next: true, waits: [] },
+      { number: 45, title: 'Скидка по промокоду', url: `${ISSUE}45`, createdAt: 5, next: false, waits: ['#44'] }
     ],
     merged: [
       { number: 38, title: 'Кнопка «Повторить заказ»', url: `${ISSUE}38`, createdAt: 0, mergedAt: today(9, 40) },
@@ -60,7 +61,7 @@ const queue = (kit: boolean): QueueAnswer => {
   return { ok: true, queue: view }
 }
 
-const project = (state: ProjectState) => ({
+const project = (state: ProjectState, rule: RulePlan = rulePlan([], null)) => ({
   'queue.projects': {
     projects: [
       { ...PROJECT, connected: state.status !== 'none' },
@@ -72,7 +73,8 @@ const project = (state: ProjectState) => ({
   'queue.checkState': null,
   'queue.list': queue(state.status === 'kit'),
   'queue.setEnabled': { enabled: true },
-  'queue.movePlan': movePlan(state.status === 'kit')
+  'queue.movePlan': movePlan(state.status === 'kit'),
+  'queue.rulePlan': rule
 })
 /** What «Перевести на плагин» will do: the kit's automation off, the rule out, the kit's setup into orca.yaml. */
 const movePlan = (kit: boolean): MovePlan => ({
@@ -81,12 +83,25 @@ const movePlan = (kit: boolean): MovePlan => ({
   blocked: null,
   automation: { name: 'my-shop: очередь агентов', found: true, enabled: kit },
   entryRule: 'files',
-  rule: { kind: 'remove' },
   setup: { kind: 'add', command: 'make setup' },
   record: null,
   pending: false
 })
 const plugged: ProjectState = { ...found, status: 'plugin', sources: { baseBranch: 'config', testsFull: 'config' } }
+/** «Обновить правило»: the files with the full copy of the rule, and an update this computer did (invented commit). */
+const RULE_FILES = ['CLAUDE.md', 'AGENTS.md']
+const rulePlan = (old: string[], record: RulePlan['record']): RulePlan => ({
+  projectId: 'p1',
+  base: 'master',
+  entryRule: 'files',
+  old,
+  files: old,
+  record
+})
+/** Screen Б: the files hold the full copy. */
+const ruleOld = rulePlan(RULE_FILES, null)
+/** Screen В: the update done, shown once. */
+const ruleDone = rulePlan([], { stage: 'done', commit: '7b3f0d1c2e4a5968b7c6d5e4f3a2b1c0d9e8f7a6', base: 'master', files: RULE_FILES, at: NOW, error: null })
 
 export default defineCheck({
   default: { requests: NONE },
@@ -96,6 +111,10 @@ export default defineCheck({
   'connect en': { settings: { language: 'en' }, requests: project(found) },
   queue: { requests: project(plugged) },
   'queue en': { settings: { language: 'en' }, requests: project(plugged) },
+  'rule old': { requests: project(plugged, ruleOld) },
+  'rule old en': { settings: { language: 'en' }, requests: project(plugged, ruleOld) },
+  'rule updated': { requests: project(plugged, ruleDone) },
+  'rule updated en': { settings: { language: 'en' }, requests: project(plugged, ruleDone) },
   kit: {
     requests: project({
       ...found,

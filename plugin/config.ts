@@ -1,27 +1,28 @@
 // The project config of the agent queue, .agent-queue/config.json, as the plugin reads and writes it: the same file and
-// format as the bash kit's (README.md, «Настройки проекта»). Pure functions, no Orca and no Node: the worker
+// format as the kit's (README.md, «Настройки проекта»). Pure functions, no Orca and no Node: the worker
 // (plugin/project.ts) reads the files and runs git, these decide what the file says.
 //
-//   configProblems(text)     the problems of a config text, one line each, in the words and the order of
-//                            aq_config_check of lib/config.sh; [] for a valid config (git's check of base_branch is
-//                            branchProblem here, and the worker runs git check-ref-format before a commit too)
-//   unknownKeys(value)       the keys the kit does not know (aq_config_warnings)
-//   projectName(name)        a project name by the rule of agent-queue init (lib/setup.sh, project_name)
+//   configProblems(text)     the problems of a config text, one line each, in the words and the order of the kit's
+//                            check; [] for a valid config (git's check of base_branch is branchProblem here, and the
+//                            worker runs git check-ref-format before a commit too)
+//   unknownKeys(value)       the keys the kit does not know (its warnings)
+//   projectName(name)        a project name by the kit's rule of a new project
 //   newConfig(...)           the config a new connection writes
 //   formOf(value)            the values of the form for a config
 //   changedText(text, ...)   the config text with only the changed fields replaced, everything else as written
 //
-// plugin/fixtures/configs.json holds configs with the problems lib/config.sh finds in them: tests/config-check.sh
-// checks them with the bash kit, plugin/config.test.ts with this file — both must agree.
+// The key `autopilot` (the MVP autopilot of the kit, removed by task #94) stays a known key, so that the projects that
+// have it get no warning, but nothing in it is checked or read. plugin/fixtures/configs.json holds configs with the
+// problems and warnings the check finds in them (plugin/config.test.ts).
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 type Obj = { [key: string]: Json }
 
-/** The data rule of the kit's template (templates/config.json; tests/plugin.sh checks that they are the same). */
+/** The data rule a new connection writes (the kit's template had the same). */
 export const DATA_RULE_TEMPLATE =
   'The issue never contains data from the local database or real conversations (names, phone numbers, addresses, ids of real customers, tokens or keys).'
 
-/** The schedule of the queue's automation, as agent-queue init writes it (the plugin creates no automation). */
+/** The schedule of the kit's automation of the queue (the plugin creates no automation). */
 export const AUTOMATION_TRIGGER = '*/5 * * * *'
 
 /** The path of the config in a project. */
@@ -83,7 +84,7 @@ function regexOk(v: unknown): boolean {
 type Path = (string | number)[]
 const pathName = (p: Path): string => p.map((k) => (typeof k === 'number' ? `[${k}]` : `.${k}`)).join('').replace(/^\./, '')
 
-/** Every key the kit does not know, as a path (unknown_paths of lib/config.sh). */
+/** Every key the kit does not know, as a path; nothing inside `autopilot` is looked at. */
 function unknownPaths(v: Json): Path[] {
   if (!isObj(v)) return []
   const extra = (o: Json, known: string[]): string[] => (isObj(o) ? Object.keys(o).filter((k) => !known.includes(k)) : [])
@@ -95,8 +96,6 @@ function unknownPaths(v: Json): Path[] {
   for (const k of extra(v.worktree_setup, ['run'])) out.push(['worktree_setup', k])
   for (const k of extra(v.worktree_cleanup, ['run', 'report_if', 'hint'])) out.push(['worktree_cleanup', k])
   for (const k of extra(v.automation, ['name', 'trigger'])) out.push(['automation', k])
-  for (const k of extra(v.autopilot, ['app'])) out.push(['autopilot', k])
-  if (isObj(v.autopilot)) for (const k of extra(v.autopilot.app, ['setup', 'up', 'url', 'down'])) out.push(['autopilot', 'app', k])
   if (Array.isArray(v.after_merge))
     v.after_merge.forEach((step, i) => {
       for (const k of extra(step, ['run', 'note', 'if_changed', 'if_running'])) out.push(['after_merge', i, k])
@@ -124,9 +123,12 @@ function without(v: Json, paths: Path[]): Json {
   return copy
 }
 
+/** The key whose content is not checked: the kit's MVP autopilot, gone with task #94. */
+const IGNORED: Path = ['autopilot']
+
 function controlProblems(v: Obj): string[] {
   const out: string[] = []
-  for (const [p, s] of stringPaths(v)) if (nul(s)) out.push(`${pathName(p)}: a NUL character is not allowed`)
+  for (const [p, s] of stringPaths(without(v, [IGNORED]))) if (nul(s)) out.push(`${pathName(p)}: a NUL character is not allowed`)
   const multiline = (p: Path) => {
     const last = p[p.length - 1]
     return (
@@ -136,11 +138,10 @@ function controlProblems(v: Obj): string[] {
       (p[0] === 'tests' && (p[1] === 'full' || p[1] === 'filtered')) ||
       (p.length === 2 && p[0] === 'worktree_cleanup' && p[1] === 'run') ||
       (p.length === 2 && p[0] === 'worktree_setup' && p[1] === 'run') ||
-      (p[0] === 'after_merge' && p.length === 4 && p[2] === 'run') ||
-      (p[0] === 'autopilot' && p[1] === 'app' && (p[2] === 'setup' || p[2] === 'up' || p[2] === 'down'))
+      (p[0] === 'after_merge' && p.length === 4 && p[2] === 'run')
     )
   }
-  for (const [p, s] of stringPaths(without(v, unknownPaths(v)))) {
+  for (const [p, s] of stringPaths(without(v, [...unknownPaths(v), IGNORED]))) {
     const name = pathName(p)
     if (nul(s)) continue
     if (multiline(p)) {
@@ -175,7 +176,7 @@ function stepProblems(step: Json, at: string): string[] {
   return out
 }
 
-/** The problems of a parsed config, as `problems` of lib/config.sh. */
+/** The problems of a parsed config, as the kit's check finds them. */
 function valueProblems(v: Json): string[] {
   if (!isObj(v)) return ['not a JSON object']
   const out: string[] = []
@@ -229,33 +230,6 @@ function valueProblems(v: Json): string[] {
   }
   opt('entry_rule', (x) => x === 'boost' || x === 'files', 'boost or files expected')
   opt('worktree_dependencies', (x) => x === 'own' || x === 'shared', 'own or shared expected')
-  if (has(v, 'autopilot')) {
-    const ap = v.autopilot
-    if (!isObj(ap)) out.push('autopilot: an object expected (with app: the stand of the acceptance)')
-    else if (has(ap, 'app')) {
-      const app = ap.app
-      if (!isObj(app)) out.push('autopilot.app: an object {up, url, down} expected (setup optional)')
-      else {
-        if (!text(app.up)) out.push('autopilot.app.up: the command that starts the stand expected')
-        const url = app.url
-        const port = text(url) ? /:([0-9]+)/.exec(url) : null
-        if (
-          !(
-            text(url) &&
-            /^http:\/\/(127\.0\.0\.1|localhost):[0-9]{1,5}(\/[^\s]*)?$/.test(url) &&
-            port !== null &&
-            Number(port[1]) >= 1 &&
-            Number(port[1]) <= 65535
-          )
-        )
-          out.push(
-            'autopilot.app.url: the address of the stand, http://127.0.0.1:<port> or http://localhost:<port> (a path may follow), expected'
-          )
-        if (!text(app.down)) out.push('autopilot.app.down: the command that stops the stand expected')
-        if (has(app, 'setup') && !text(app.setup)) out.push('autopilot.app.setup: a command expected')
-      }
-    }
-  }
   if (has(v, 'plugin')) {
     const p = v.plugin
     if (!isObj(p)) out.push('plugin: an object expected (the settings of the Orca plugin Agent Queue)')
@@ -297,7 +271,7 @@ export function branchProblem(name: string): boolean {
   return name.split('/').some((part) => part.startsWith('.') || part.endsWith('.lock'))
 }
 
-/** The problems of a config text, as aq_config_check of lib/config.sh prints them; [] when the kit takes it. */
+/** The problems of a config text, as the kit's check prints them; [] when the kit takes it. */
 export function configProblems(src: string): string[] {
   let value: Json
   try {
@@ -313,7 +287,7 @@ export function configProblems(src: string): string[] {
   return []
 }
 
-/** The keys the kit does not know, as aq_config_warnings prints them. */
+/** The keys the kit does not know, as its warnings print them. */
 export function unknownKeys(value: Json): string[] {
   return unknownPaths(value).map(pathName)
 }

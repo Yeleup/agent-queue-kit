@@ -22,7 +22,9 @@
 //
 // «Перевести на плагин» (task 8 of the set, plugin/move.ts): `queue.movePlan` — what the move of a project of the kit
 // will do, `queue.move` — the move: the kit's automation of this computer off, one commit (the mark plugin.queue, the
-// rule, orca.yaml) pushed into the base branch.
+// short block of the rule, orca.yaml) pushed into the base branch. «Обновить правило» (task #94, plugin/ruleupdate.ts):
+// `queue.rulePlan` — whether a project of the plugin still holds the full copy of the rule in its files, `queue.ruleUpdate`
+// — one commit of the short block in its place, pushed (again after a failed push: the same commit).
 //
 // «Ждёт тебя» (screen A4): a task that went to «Ждёт тебя» since the project's last read — its agent waits for a
 // person, or a 🤖 comment blocked it — gets a notification of Orca, once per block (plugin/waiting.ts); «Ответить
@@ -30,39 +32,40 @@
 //
 // It also serves the MCP server «agent-queue» that Orca offers to the agents it launches (`contributes.mcpServers`: the
 // address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
-// by another copy of this plugin (another Orca process on this computer), that copy serves the agents —; starts Codex
-// for the review of a task (plugin/review.ts) and hears its status (agent.status.changed); and watches Orca launch
-// Claude (the hook agent.launch.before, which only watches and never changes a launch), writing the rule as a file where
-// the server does not reach Claude (plugin/fallback.ts), which the panel shows.
+// by another copy of this plugin (another Orca process on this computer), that copy serves the agents —, and keeps its
+// state in the plugin's storage (plugin/status.ts), which the panel shows: a server that did not start is a warning,
+// and nothing is written into the projects; starts Codex for the review of a task (plugin/review.ts) and hears its
+// status (agent.status.changed).
 import type { OrcaWorkerApi } from 'orca/worker'
 import { follow, startCheck, type CheckHost } from './check.ts'
-import { CONNECT_WAIT_MS, FallbackWatch } from './fallback.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
 import { PROTOCOL_VERSIONS, startMcpServer, type McpServer } from './mcp.ts'
 import { planMove, runMove } from './move.ts'
 import { describe, save } from './project.ts'
-import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView } from './protocol.ts'
+import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAnswer } from './protocol.ts'
 import { notifiedKey, toNotify } from './waiting.ts'
 import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, type GhIssue } from './queue.ts'
 import { Reviews } from './review.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
+import { planRuleUpdate, runRuleUpdate } from './ruleupdate.ts'
+import { STATUS_KEY, type McpStatus } from './status.ts'
 import { nodeSys, type Sys } from './sys.ts'
 import { Runs, type Fetcher } from './take.ts'
 import { queueTools } from './tools.ts'
 
 /** The id of the status bar item in orca-plugin.json. */
 export const STATUS_ITEM = 'queue'
-/** The port of the MCP server: the one of its address in orca-plugin.json (tests/plugin.sh checks they agree). */
+/** The port of the MCP server: the one of its address in orca-plugin.json (plugin/manifest.test.ts checks they agree). */
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
-/** The version the server names (orca-plugin.json `version`; tests/plugin.sh checks they agree). */
-export const VERSION = '0.1.1'
+/** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
+export const VERSION = '0.2.0'
 
-/** What the tests change: a free port instead of MCP_PORT, a shorter wait for Claude to connect. */
-export const options = { port: MCP_PORT, connectWaitMs: CONNECT_WAIT_MS }
+/** What the tests change: a free port instead of MCP_PORT. */
+export const options = { port: MCP_PORT }
 
-/** The running parts of the MCP server, for deactivate and the tests. */
-export const running: { server: McpServer | null; watch: FallbackWatch | null } = { server: null, watch: null }
+/** The running MCP server, for deactivate and the tests. */
+export const running: { server: McpServer | null } = { server: null }
 
 /** What the worker runs on: this computer, its clock and the web (the links of approved pictures); the tests put their
  *  own here before they mount the worker. */
@@ -186,17 +189,23 @@ function listenError(error: unknown, port: number): string {
   return reason(error)
 }
 
-/** Starts the MCP server, or records why it did not start and writes the rule as a file instead. */
+/** Keeps the state of the MCP server in the plugin's storage, for the panel (an earlier version kept more there: it
+ *  goes). */
+async function keepServer(orca: OrcaWorkerApi, server: McpStatus['server']): Promise<void> {
+  try {
+    const state: McpStatus = { server }
+    await orca.storage.set(STATUS_KEY, state)
+  } catch (error) {
+    orca.log(`the MCP state was not stored: ${reason(error)}`)
+  }
+}
+
+/** Starts the MCP server, or records why it did not start; nothing is written into the projects either way. */
 async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
   const reviews = new Reviews(orca)
-  const watch = new FallbackWatch(orca, MCP_URL, options.connectWaitMs)
-  running.watch = watch
   orca.events.on('agent.status.changed', (event) => reviews.status(event.terminalId, event.state))
-  orca.hooks.on('agent.launch.before', (event) => {
-    // Only watches: nothing is returned, so the launch goes on unchanged.
-    watch.launched(event.agent, event.workspaceId)
-  })
-  await watch.load()
+  const url = `http://127.0.0.1:${options.port}/mcp`
+  await keepServer(orca, { state: 'starting', url, at: Date.now() })
   try {
     running.server = await startMcpServer({
       port: options.port,
@@ -204,21 +213,19 @@ async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
       version: VERSION,
       instructions: INSTRUCTIONS,
       tools: queueTools(reviews),
-      onInitialize: (client) => watch.connected(client.name),
       log: (message) => orca.log(message)
     })
     orca.log(`the MCP server ${SERVER} listens at ${running.server.url}`)
-    await watch.serverRunning(running.server.url)
+    await keepServer(orca, { state: 'running', url: running.server.url, at: Date.now() })
   } catch (error) {
-    const url = `http://127.0.0.1:${options.port}/mcp`
     if ((error as { code?: string }).code === 'EADDRINUSE' && (await ownServerAt(url))) {
       orca.log(`the MCP server ${SERVER} at ${url} is served by another copy of this plugin`)
-      await watch.serverRunning(url, true)
+      await keepServer(orca, { state: 'running', url, shared: true, at: Date.now() })
       return
     }
     const why = listenError(error, options.port)
     orca.log(`the MCP server ${SERVER} did not start: ${why}`)
-    await watch.serverFailed(url, why)
+    await keepServer(orca, { state: 'failed', url, reason: why, at: Date.now() })
   }
 }
 
@@ -441,7 +448,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('queue.save', async ({ projectId, before, values }) => save(sys, await projectById(orca, projectId), before, values))
 
   // «Перевести на плагин» (plugin/move.ts): one move of a project at a time; a press while it runs waits for it.
-  const moveDeps = { sys, orca, now: () => deps.now(), version: VERSION }
+  const moveDeps = { sys, orca, now: () => deps.now() }
   const moving = new Map<string, Promise<MoveAnswer>>()
   orca.panels.handle('queue.movePlan', async ({ projectId }) => planMove(moveDeps, await projectById(orca, projectId)))
   orca.panels.handle('queue.move', async ({ projectId, setup }) => {
@@ -453,6 +460,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const answer = await move
     refreshSoon()
     return answer
+  })
+
+  // «Обновить правило» (plugin/ruleupdate.ts): one update of a project at a time; a press while it runs waits for it.
+  const updating = new Map<string, Promise<RuleAnswer>>()
+  orca.panels.handle('queue.rulePlan', async ({ projectId }) => planRuleUpdate(moveDeps, await projectById(orca, projectId)))
+  orca.panels.handle('queue.ruleUpdate', async ({ projectId }) => {
+    const project = await projectById(orca, projectId)
+    const going = updating.get(projectId)
+    if (going) return going
+    const update = runRuleUpdate(moveDeps, project).finally(() => updating.delete(projectId))
+    updating.set(projectId, update)
+    return update
   })
 
   orca.panels.handle('queue.list', async ({ projectId }) => {
@@ -585,8 +604,6 @@ let stop = (): void => undefined
 
 export async function deactivate(): Promise<void> {
   stop()
-  running.watch?.dispose()
-  running.watch = null
   const server = running.server
   running.server = null
   await server?.close()

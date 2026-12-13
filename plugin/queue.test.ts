@@ -1,4 +1,4 @@
-// `orca plugin test` (tests/plugin.sh runs it): the queue of a project as the panel shows it (screen A2) — read from
+// `orca plugin test`: the queue of a project as the panel shows it (screen A2) — read from
 // GitHub by the rules of `agent-queue list` (a stand-in gh, plugin/fixtures/github.ts), grouped by the labels and the
 // state of the issues, with the step and the times of a task from the kit's 🤖 comments — and the switch «Очередь
 // включена» of this computer and the config of the project's base branch on origin, the only way the plugin may take
@@ -118,7 +118,7 @@ test('the groups: agent:blocked waits for you (it outweighs agent:in-progress), 
     }),
     issue(40, 'Только метка блокировки', [B])
   ]
-  const groups = groupQueue(issues, {}, [], NOW)
+  const groups = groupQueue(issues, {}, [])
   assert.deepEqual(groups.waiting.map((t) => [t.number, t.since]), [
     [40, null],
     [43, at('2026-12-10T11:55:00Z')]
@@ -134,28 +134,27 @@ test('the groups: agent:blocked waits for you (it outweighs agent:in-progress), 
   assert.equal(groups.waiting[1].url, 'https://github.com/acme/my-shop/issues/43')
 })
 
-test('the queue: by the time of creation; «следующая» is the first the kit could take — no open dependency, not deferred', () => {
+test('the queue: by the time of creation; «следующая» is the first that can be taken — no open dependency', () => {
   const issues = [
     issue(50, 'Ждёт закрытую', [Q], { createdAt: '2026-12-09T08:00:00Z', body: 'Зависит от #30' }),
-    issue(48, 'Отложена', [Q], {
+    // A comment of the kit's old autopilot holds nothing back any more.
+    issue(48, 'С комментарием «Отложено»', [Q], {
       createdAt: '2026-12-08T08:00:00Z',
       comments: [{ body: '🤖 Отложено до 2026-12-10T15:00:00Z: лимиты агента', at: '2026-12-10T10:00:00Z' }]
     }),
     issue(47, 'Ждёт несуществующую', [Q], { createdAt: '2026-12-07T08:00:00Z', body: 'Зависит от #999' }),
     issue(46, 'Ждёт открытую вне очереди', [Q], { createdAt: '2026-12-06T08:00:00Z', body: 'Зависит от #31' }),
-    issue(49, 'Отложена в прошлом', [Q], {
-      createdAt: '2026-12-09T09:00:00Z',
-      comments: [{ body: '🤖 Отложено до 2026-12-10T09:00:00Z', at: '2026-12-10T08:00:00Z' }]
-    })
+    issue(49, 'Ещё одна', [Q], { createdAt: '2026-12-09T09:00:00Z' })
   ]
-  const groups = groupQueue(issues, { 30: 'CLOSED', 31: 'OPEN' }, [], NOW)
-  assert.deepEqual(groups.queued.map((t) => [t.number, t.next, t.waits, t.deferredUntil]), [
-    [46, false, ['#31'], null],
-    [47, false, ['#999?'], null],
-    [48, false, [], at('2026-12-10T15:00:00Z')],
-    [50, true, [], null],
-    [49, false, [], null]
+  const groups = groupQueue(issues, { 30: 'CLOSED', 31: 'OPEN' }, [])
+  assert.deepEqual(groups.queued.map((t) => [t.number, t.next, t.waits]), [
+    [46, false, ['#31']],
+    [47, false, ['#999?']],
+    [48, true, []],
+    [50, false, []],
+    [49, false, []]
   ])
+  assert.equal(groups.queued.some((t) => 'deferredUntil' in t), false)
 })
 
 // --- reading GitHub -----------------------------------------------------------------------------------------------

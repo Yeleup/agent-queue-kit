@@ -1,6 +1,6 @@
-// The few parts of Node.js the worker and the tests of the plugin use, typed for `tsc -p .` (tests/plugin.sh): the
-// plugin has no package.json and no @types/node — Orca runs the worker and `orca plugin test` in Node, and these are the
-// signatures of Node's own modules.
+// The few parts of Node.js the worker and the tests of the plugin use, typed for `tsc -p .` (tsconfig.json, for an
+// editor or a check by hand): the plugin has no package.json and no @types/node — Orca runs the worker and
+// `orca plugin test` in Node, and these are the signatures of Node's own modules.
 
 declare module 'node:child_process' {
   export type ExecFileOptions = {
