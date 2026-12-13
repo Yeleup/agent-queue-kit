@@ -839,6 +839,41 @@ test('a step that fails is tried again from it: one comment, the answer typed on
   assert.deepEqual(c.o.screens.get(agent.terminalId)!.filter((l) => l.includes('Да, как в')).length, 1)
 })
 
+test('the answer while Orca shows another workspace: the press opens the task\'s workspace, then types; the plugin\'s own tries again never switch the window', async () => {
+  const { gh, c, agent } = await asking()
+  c.o.workspaces.push({ id: 'ws-9', kind: 'worktree', name: 'blog', projectId: 'p2', path: '/work/blog', branch: 'main', hostId: 'local' })
+  c.o.focused = 'ws-9'
+  const moves = () => c.o.calls.filter((x) => x.method === 'workspace.open' || x.method === 'terminal.sendText').map((x) => `${x.method} ${String(x.params.workspaceId ?? x.params.terminalId)}`)
+  // The press: the task's workspace opened first, as a click in the sidebar — then the answer typed; Orca does not
+  // answer the typing this time.
+  c.o.typing = 'fails'
+  let outcome = await answer(c, 'Да, как в отчётах')
+  assert.deepEqual(moves(), ['workspace.open ws-1', `terminal.sendText ${agent.terminalId}`])
+  assert.deepEqual([outcome.done, outcome.view?.waiting?.answer?.stage, c.o.focused], [false, 'agent', 'ws-1'])
+  // The owner goes to another workspace; the plugin tries again by itself: the window stays, Orca refuses the text,
+  // and the panel asks for a press.
+  c.o.focused = 'ws-9'
+  c.o.typing = 'shows'
+  await round(c, gh)
+  assert.deepEqual([c.o.callsOf('workspace.open').length, c.o.focused], [1, 'ws-9'])
+  const stuck = c.views.at(-1)?.waiting?.answer
+  assert.deepEqual([stuck?.stage, stuck?.error], ['agent', 'action_failed: terminal is outside the active worktree'])
+  assert.equal(c.o.screens.get(agent.terminalId)!.some((l) => l.includes('Да, как в')), false)
+  // The next press opens the workspace again and types the answer once: the agent has it, the task goes back to work.
+  outcome = await answer(c, '')
+  assert.equal(outcome.done, true)
+  const send = `terminal.sendText ${agent.terminalId}`
+  assert.deepEqual(moves(), ['workspace.open ws-1', send, send, 'workspace.open ws-1', send])
+  assert.deepEqual(c.o.screens.get(agent.terminalId)!.filter((l) => l.includes('Да, как в')).length, 1)
+  assert.equal(bodies(gh, 44).filter((b) => b === 'Да, как в отчётах').length, 1)
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  // A press while the task's workspace is open already types at once: no window opened for it.
+  const again = await asking()
+  again.c.o.focused = 'ws-1'
+  assert.equal((await answer(again.c, 'Да')).done, true)
+  assert.deepEqual([again.c.o.callsOf('workspace.open').length, again.c.o.callsOf('terminal.sendText').length], [0, 1])
+})
+
 test('labels that fail after the agent got the answer are put right by the next round, without a second comment or typing', async () => {
   const { gh, c } = await asking()
   gh.failNext('issue edit 44', 1)

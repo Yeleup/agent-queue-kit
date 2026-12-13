@@ -10,7 +10,7 @@ import { settings } from 'orca'
 import * as worker from './worker.ts'
 import * as panelModule from './panel.tsx'
 import { texts } from './i18n.ts'
-import { CHECK_LIMITS, checkLine } from './check.ts'
+import { CHECK_LIMITS, checkLine, startLine } from './check.ts'
 import { CONFIG_PATH, DATA_RULE_TEMPLATE } from './config.ts'
 import { RULE_MARK } from './rule.ts'
 import { END, KIT_BEGIN } from './rulefile.ts'
@@ -179,56 +179,125 @@ test('«Обновить правило» goes through the worker: the plan with
   await running.deactivate()
 })
 
-test('«Проверить запуском»: a terminal of the main checkout, the line typed at its prompt, the outcome posted and kept', async () => {
+/** Orca's terminals as «Проверить запуском» meets them: one opened with a line runs it in the shell (the mark of its
+ *  start unless `starts` is off); text is refused, as Orca refuses it outside the workspace open in its window. */
+function checkTerminals(options: { starts?: boolean } = {}) {
+  const created: { workspaceId: string; title: string; command?: string }[] = []
+  const closed: string[] = []
+  let screen: string[] = []
+  return {
+    created,
+    closed,
+    screen: () => screen,
+    handlers: {
+      'terminal.create': (params: { workspaceId: string; title: string; command?: string }) => {
+        created.push(params)
+        const mark = /^echo "(aq-check-[a-z0-9]+)-"start; /.exec(params.command ?? '')?.[1]
+        screen = [`owner@pc:/work/my-shop$ ${params.command ?? ''}`, ...(mark && options.starts !== false ? [`${mark}-start`, 'running the tests'] : [])]
+        return { terminalId: 't1' }
+      },
+      'terminal.sendText': () => {
+        throw hostError('action_failed', 'terminal is outside the active worktree')
+      },
+      'terminal.read': () => ({ lines: [...screen], truncated: false }),
+      'terminal.close': (params: { terminalId: string }) => {
+        closed.push(params.terminalId)
+        return { closed: true }
+      }
+    }
+  }
+}
+
+test('«Проверить запуском»: a terminal of the main checkout opened with its line — nothing typed —, the outcome posted and kept', async () => {
   CHECK_LIMITS.pollMs = 5
   worker.deps.sys = quiet
-  const created: unknown[] = []
-  const sent: string[] = []
-  let screen: string[] = []
-  const host = orcaOf('/work/my-shop', {
-    'terminal.create': (params: unknown) => {
-      created.push(params)
-      screen = ['owner@pc:/work/my-shop$']
-      return { terminalId: 't1' }
-    },
-    'terminal.sendText': (params: { text: string }) => {
-      sent.push(params.text)
-      screen.push(`owner@pc:/work/my-shop$ ${params.text}`, 'running the tests')
-      return { accepted: true }
-    },
-    'terminal.read': () => ({ lines: [...screen], truncated: false })
-  })
+  const terminals = checkTerminals()
+  const host = orcaOf('/work/my-shop', terminals.handlers)
   const running = await mountWorker(worker, { host })
   const state = await running.request('queue.check', { projectId: 'p1', command: 'make -C <main> test' })
   assert.equal(state.state, 'running')
-  assert.deepEqual(created, [{ workspaceId: 'w-main', title: texts('ru').checkTerminal }])
-  assert.deepEqual(sent, [checkLine('make -C <main> test', '/work/my-shop', 'posix', String(state.marker))])
-  assert.ok(sent[0].startsWith("make -C '/work/my-shop' test && "))
+  const marker = String(state.marker)
+  const line = startLine(checkLine('make -C <main> test', '/work/my-shop', 'posix', marker), 'posix', marker)
+  assert.deepEqual(terminals.created, [{ workspaceId: 'w-main', title: texts('ru').checkTerminal, command: line }])
+  assert.equal(line, `echo "${marker}-"start; make -C '/work/my-shop' test && echo "${marker}-"pass || echo "${marker}-"fail`)
+  assert.deepEqual(host.callsOf('terminal.sendText'), [])
+  // Its start seen, the state kept says so.
+  const began = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).began === true))
+  assert.equal((began.payload as CheckState).state, 'running')
 
-  screen.push(`${state.marker}-fail`)
+  terminals.screen().push(`${state.marker}-fail`)
   const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
   assert.equal((end.payload as CheckState).state, 'failed')
   assert.equal((end.payload as CheckState).command, 'make -C <main> test')
   assert.equal((host.data().storage['check:p1'] as CheckState).state, 'failed')
   assert.equal((await running.request('queue.checkState', { projectId: 'p1' }))?.state, 'failed')
+  // A terminal of failed tests stays open: its output is what the owner reads.
+  assert.deepEqual(terminals.closed, [])
   await running.deactivate()
+})
+
+test('«Проверить запуском» whose line does not begin: its terminal is closed, the outcome unknown («not started»)', async () => {
+  CHECK_LIMITS.pollMs = 5
+  const startMs = CHECK_LIMITS.startMs
+  CHECK_LIMITS.startMs = 30
+  try {
+    worker.deps.sys = quiet
+    const terminals = checkTerminals({ starts: false })
+    const host = orcaOf('/work/my-shop', terminals.handlers)
+    const running = await mountWorker(worker, { host })
+    await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+    const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
+    assert.deepEqual([(end.payload as CheckState).state, (end.payload as CheckState).detail], ['unknown', 'not started'])
+    assert.deepEqual(terminals.closed, ['t1'])
+    await running.deactivate()
+  } finally {
+    CHECK_LIMITS.startMs = startMs
+  }
+})
+
+test('«Проверить запуском» with the fake Orca of the other tests, another workspace open in its window: the check passes, nothing typed; a line that does not begin — its terminal closed', async () => {
+  CHECK_LIMITS.pollMs = 5
+  const startMs = CHECK_LIMITS.startMs
+  worker.deps.sys = quiet
+  const o = fakeOrca()
+  o.workspaces.push(
+    { id: 'w-main', kind: 'worktree', name: 'my-shop', projectId: 'p1', path: '/work/my-shop', branch: 'master', hostId: 'local' },
+    { id: 'w-blog', kind: 'worktree', name: 'blog', projectId: 'p2', path: '/work/blog', branch: 'main', hostId: 'local' }
+  )
+  o.focused = 'w-blog'
+  const via = (m: string) => [m, (params: Record<string, unknown>) => o.orca.host.call(m as never, params as never)]
+  const host = orcaOf('/work/my-shop', Object.fromEntries(['terminal.create', 'terminal.read', 'terminal.close', 'terminal.sendText'].map(via)))
+  const running = await mountWorker(worker, { host })
+  try {
+    const first = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+    const ended = (marker: unknown) => until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).marker === marker && (p.payload as CheckState).state !== 'running'))
+    assert.equal(((await ended(first.marker)).payload as CheckState).state, 'passed')
+    const terminal = o.terminal(texts('ru').checkTerminal)!
+    assert.deepEqual([terminal.workspaceId, terminal.sent.length, terminal.closed, o.focused], ['w-main', 1, false, 'w-blog'])
+    assert.deepEqual(o.callsOf('terminal.sendText'), [])
+    // Text typed into that terminal would be refused, as the real Orca refuses it.
+    await assert.rejects(o.orca.host.call('terminal.sendText', { terminalId: terminal.id, text: 'make test', enter: true }), /terminal is outside the active worktree/)
+    // The next press: its line does not begin — the terminal is closed, the outcome unknown.
+    CHECK_LIMITS.startMs = 30
+    o.starts = () => false
+    const second = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+    const end = (await ended(second.marker)).payload as CheckState
+    assert.deepEqual([end.state, end.detail], ['unknown', 'not started'])
+    assert.deepEqual(o.terminals.map((t) => t.closed), [false, true])
+  } finally {
+    CHECK_LIMITS.startMs = startMs
+    await running.deactivate()
+  }
 })
 
 test('«Проверить запуском» that passes', async () => {
   CHECK_LIMITS.pollMs = 5
   worker.deps.sys = quiet
-  let screen: string[] = []
-  const host = orcaOf('/work/my-shop', {
-    'terminal.create': () => {
-      screen = ['$']
-      return { terminalId: 't1' }
-    },
-    'terminal.sendText': () => ({ accepted: true }),
-    'terminal.read': () => ({ lines: [...screen], truncated: false })
-  })
+  const terminals = checkTerminals()
+  const host = orcaOf('/work/my-shop', terminals.handlers)
   const running = await mountWorker(worker, { host })
   const state = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
-  screen.push('ok', `${state.marker}-pass`)
+  terminals.screen().push('ok', `${state.marker}-pass`)
   const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
   assert.equal((end.payload as CheckState).state, 'passed')
   await running.deactivate()

@@ -200,11 +200,13 @@ export type CheckState = {
   projectId: string
   command: string
   state: 'running' | 'passed' | 'failed' | 'unknown'
-  /** Why the outcome is unknown: the terminal closed, Orca refused it. */
+  /** Why the outcome is unknown: the terminal closed, Orca refused it, the line did not begin («not started»). */
   detail?: string
   terminalId?: string
-  /** The mark the terminal prints at the end: `<marker>-pass` or `<marker>-fail`. */
+  /** The mark of the run: `<marker>-start` before the command, `<marker>-pass` or `<marker>-fail` at its end. */
   marker?: string
+  /** The line began in its terminal (its mark of the start was seen); absent in a state an older version kept. */
+  began?: boolean
   startedAt: number
   endedAt?: number
 }
