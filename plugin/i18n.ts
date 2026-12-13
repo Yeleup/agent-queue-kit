@@ -1,6 +1,7 @@
 // The languages of the Agent Queue plugin and its interface texts. The person picks the language in Orca's Settings, under
 // the plugin (the setting `language` of orca-plugin.json: its enum and default are LANGUAGES and DEFAULT_LANGUAGE here,
-// tests/plugin.sh checks that they agree); the panel and the worker read it with settings.get and follow its changes.
+// plugin/manifest.test.ts checks that they agree); the panel and the worker read it with settings.get and follow its
+// changes.
 // A text with {name} in it is filled by `fill`.
 
 /** The key of the language setting in orca-plugin.json (`contributes.settings`). */
@@ -109,17 +110,12 @@ export type Texts = {
   moveButton: string
   moveChecking: string
   movePlanFailed: string
-  moveMvp: string
   moveAutomationOff: string
   moveAutomationAlready: string
   moveAutomationNone: string
-  moveRuleRemove: string
-  moveRuleRemoveBoost: string
-  moveRuleFile: string
-  moveRuleFileBoost: string
-  moveWhyServer: string
-  moveWhyConnect: string
-  moveWhyChecks: string
+  /** The line of the plan about the rule: the short block in place of the kit's rule (for Boost, with the guideline). */
+  moveRule: string
+  moveRuleBoost: string
   moveSetupAdd: string
   moveSetupSame: string
   moveSetupNone: string
@@ -152,6 +148,22 @@ export type Texts = {
   savedEdit: string
   savedNothing: string
   labelsCreated: string
+  // «Обновить правило» (a project of the plugin whose files hold the full copy of the rule, plugin/ruleupdate.ts):
+  // screen Б — the plaque, its lines and its button; screen В — done; the refusals.
+  ruleOldTitle: string
+  ruleOldHint: string
+  ruleCommit: string
+  ruleButton: string
+  ruleRunning: string
+  ruleDone: string
+  ruleDoneHint: string
+  ruleFailedTitle: string
+  ruleRetry: string
+  errRuleNotPlugin: string
+  errRulePush: string
+  errRulePushDiverged: string
+  /** The last joint of a list of files: «a, b и c». */
+  listAnd: string
 
   // Why a save stopped.
   errorTitle: string
@@ -168,22 +180,8 @@ export type Texts = {
   errPush: string
   errLabels: string
   errRequest: string
-  /** The title of the warning that the MCP server of the plugin did not start on this computer. */
+  /** The title of the warning that the MCP server of the plugin did not start on this computer (its reason under it). */
   serverFailed: string
-  /** The line under it: what the plugin does instead. */
-  serverFailedHint: string
-  /** The title of the warning that the rule of the queue went into a project as a file, before the project's name. */
-  ruleAsFile: string
-  /** Why: the MCP server did not start. */
-  becauseServer: string
-  /** Why: Claude, launched by Orca in the project, did not connect to the server in time. */
-  becauseConnect: string
-  /** Before the files written. */
-  filesWritten: string
-  /** The files held the rule already. */
-  filesSame: string
-  /** Before the reason the files could not be written. */
-  notWritten: string
 
   // The queue of a connected project (screen A2).
   queueEnabled: string
@@ -207,7 +205,6 @@ export type Texts = {
   stepOf: string
   next: string
   waitsFor: string
-  deferredTill: string
   inQueue: string
   mergedAt: string
   isNew: string
@@ -279,7 +276,6 @@ export type Texts = {
   answerHintRestart: string
   answerHintQueue: string
   answerOther: string
-  answerMvp: string
   answerOnWay: string
   answerStageComment: string
   answerStageAgent: string
@@ -373,17 +369,11 @@ const TEXTS: Record<Language, Texts> = {
     moveButton: 'Перевести на плагин',
     moveChecking: 'Проверяю, что сделает перевод…',
     movePlanFailed: 'Не удалось проверить перевод: {detail}',
-    moveMvp: 'Открыт MVP {issues}: его автопилот ведёт кит — переведите проект после приёмки MVP.',
     moveAutomationOff: 'Автоматизация «{name}» на этом компьютере выключится — Orca спросит разрешение.',
     moveAutomationAlready: 'Автоматизация «{name}» на этом компьютере уже выключена.',
     moveAutomationNone: 'Автоматизации «{name}» на этом компьютере нет — выключать нечего.',
-    moveRuleRemove: 'Правило кита уйдёт из CLAUDE.md и AGENTS.md: правило очереди агенты получают от MCP-сервера плагина.',
-    moveRuleRemoveBoost: 'Правило кита уйдёт: .ai/guidelines/agent-queue.md и его раздел в CLAUDE.md и AGENTS.md; правило очереди агенты получают от MCP-сервера плагина.',
-    moveRuleFile: 'Вместо правила кита в CLAUDE.md и AGENTS.md встанет файловое правило плагина: {why}.',
-    moveRuleFileBoost: 'Вместо правила кита в .ai/guidelines/agent-queue.md и в CLAUDE.md и AGENTS.md встанет файловое правило плагина: {why}.',
-    moveWhyServer: 'MCP-сервер плагина не работает на этом компьютере',
-    moveWhyConnect: 'Claude этого проекта ещё не подключался к нему на этом компьютере',
-    moveWhyChecks: 'тесты этой версии плагина не зелёные на Linux, macOS и Windows ({detail})',
+    moveRule: 'Вместо правила кита в CLAUDE.md и AGENTS.md встанет короткий блок: правило очереди Claude берёт у плагина.',
+    moveRuleBoost: 'Вместо правила кита в .ai/guidelines/agent-queue.md и в CLAUDE.md и AGENTS.md встанет короткий блок: правило очереди Claude берёт у плагина.',
     moveSetupAdd: 'Подготовка worktree кита станет скриптом setup в orca.yaml:',
     moveSetupSame: 'В orca.yaml та же подготовка, что у кита.',
     moveSetupNone: 'У кита нет подготовки worktree — orca.yaml не меняется.',
@@ -416,6 +406,19 @@ const TEXTS: Record<Language, Texts> = {
     savedEdit: 'Сохранено: коммит {commit} в {base}.',
     savedNothing: 'Изменений нет: файл уже такой.',
     labelsCreated: 'Созданы метки в GitHub: {labels}.',
+    ruleOldTitle: 'Старое правило в файлах проекта',
+    ruleOldHint: 'В {files} лежит полная копия правила очереди. Плагин заменит её коротким блоком, а само правило Claude возьмёт у плагина.',
+    ruleCommit: 'Один коммит в {base}: {files}.',
+    ruleButton: 'Обновить правило',
+    ruleRunning: 'Обновляю правило…',
+    ruleDone: 'Правило обновлено: коммит {commit} в {base}',
+    ruleDoneHint: 'В {files} теперь короткий блок.',
+    ruleFailedTitle: 'Правило не обновлено',
+    ruleRetry: 'Повторить',
+    errRuleNotPlugin: 'Проект не переведён на плагин: правило в его файлах ведёт кит.',
+    errRulePush: 'Push не прошёл ({detail}): коммит {commit} остался в основной копии неотправленным. «Повторить» отправит его же — второго коммита не будет.',
+    errRulePushDiverged: 'Базовая ветка разошлась с origin: коммит {commit} не ложится на origin/{base}. Сведите {base} с origin/{base} руками и нажмите «Повторить».',
+    listAnd: ' и ',
 
     errorTitle: 'Не сохранено',
     errNotOnBase: 'Основная копия на ветке {branch}, а нужна {base}: переключите её на {base} и нажмите ещё раз.',
@@ -432,13 +435,6 @@ const TEXTS: Record<Language, Texts> = {
     errLabels: 'Метки в GitHub не созданы: {detail}. Нажмите ещё раз — коммит уже есть.',
     errRequest: 'Работник плагина не ответил: {detail}',
     serverFailed: 'MCP-сервер agent-queue не запустился',
-    serverFailedHint: 'Правило очереди уходит файлом в CLAUDE.md и AGENTS.md подключённых проектов.',
-    ruleAsFile: 'Правило очереди записано файлом',
-    becauseServer: 'MCP-сервер не запустился',
-    becauseConnect: 'агент Claude, запущенный Orca в проекте, не подключился к MCP-серверу за первые минуты',
-    filesWritten: 'Записано, не закоммичено:',
-    filesSame: 'Правило в файлах уже было.',
-    notWritten: 'Не записано:',
 
     queueEnabled: 'очередь включена',
     queueFilter: 'Какие задачи показать',
@@ -461,7 +457,6 @@ const TEXTS: Record<Language, Texts> = {
     stepOf: 'шаг {step} из {count}',
     next: 'следующая',
     waitsFor: 'ждёт {deps}',
-    deferredTill: 'отложена до {time}',
     inQueue: 'в очереди',
     mergedAt: 'PR влит · {time}',
     isNew: 'новая',
@@ -525,7 +520,6 @@ const TEXTS: Record<Language, Texts> = {
     answerHintRestart: 'Ответ уйдёт комментарием в issue #{number}, а плагин снова запустит агента задачи и передаст ему ответ в чат.',
     answerHintQueue: 'Ответ уйдёт комментарием в issue #{number}, метка agent:blocked снимется — задача вернётся в очередь, и агент прочитает ответ в issue.',
     answerOther: 'Задачу ведёт {owner}: ответьте на том компьютере или в issue.',
-    answerMvp: 'Это задача MVP: ответ на неё — в сессии Claude проекта.',
     answerOnWay: 'Ответ «{text}» в пути: {stage}. Плагин доведёт его сам; «Ответить агенту» — попробовать сейчас.',
     answerStageComment: 'комментарий в issue',
     answerStageAgent: 'записан в issue, агент его ещё не получил',
@@ -616,17 +610,11 @@ const TEXTS: Record<Language, Texts> = {
     moveButton: 'Move to the plugin',
     moveChecking: 'Checking what the move will do…',
     movePlanFailed: 'The move could not be checked: {detail}',
-    moveMvp: 'The MVP {issues} is open: its autopilot is the kit\'s — move the project after the MVP is accepted.',
     moveAutomationOff: 'The automation «{name}» on this computer will be switched off — Orca asks for permission.',
     moveAutomationAlready: 'The automation «{name}» on this computer is off already.',
     moveAutomationNone: 'No automation «{name}» on this computer — nothing to switch off.',
-    moveRuleRemove: "The kit's rule leaves CLAUDE.md and AGENTS.md: the agents get the queue's rule from the plugin's MCP server.",
-    moveRuleRemoveBoost: "The kit's rule leaves: .ai/guidelines/agent-queue.md and its section in CLAUDE.md and AGENTS.md; the agents get the queue's rule from the plugin's MCP server.",
-    moveRuleFile: "The plugin's file rule takes the place of the kit's rule in CLAUDE.md and AGENTS.md: {why}.",
-    moveRuleFileBoost: "The plugin's file rule takes the place of the kit's rule in .ai/guidelines/agent-queue.md and in CLAUDE.md and AGENTS.md: {why}.",
-    moveWhyServer: "the plugin's MCP server does not run on this computer",
-    moveWhyConnect: "no Claude of this project has connected to it on this computer yet",
-    moveWhyChecks: 'the tests of this version of the plugin are not green on Linux, macOS and Windows ({detail})',
+    moveRule: "A short block takes the place of the kit's rule in CLAUDE.md and AGENTS.md: Claude takes the rule of the queue from the plugin.",
+    moveRuleBoost: "A short block takes the place of the kit's rule in .ai/guidelines/agent-queue.md and in CLAUDE.md and AGENTS.md: Claude takes the rule of the queue from the plugin.",
     moveSetupAdd: "The kit's worktree setup becomes the setup script of orca.yaml:",
     moveSetupSame: "orca.yaml has the kit's setup already.",
     moveSetupNone: 'The kit has no worktree setup — orca.yaml stays as it is.',
@@ -659,6 +647,19 @@ const TEXTS: Record<Language, Texts> = {
     savedEdit: 'Saved: commit {commit} to {base}.',
     savedNothing: 'Nothing changed: the file says it already.',
     labelsCreated: 'Labels created in GitHub: {labels}.',
+    ruleOldTitle: 'An old rule in the project files',
+    ruleOldHint: 'There is a full copy of the rule of the queue in {files}. The plugin replaces it with a short block, and Claude takes the rule itself from the plugin.',
+    ruleCommit: 'One commit to {base}: {files}.',
+    ruleButton: 'Update the rule',
+    ruleRunning: 'Updating the rule…',
+    ruleDone: 'Rule updated: commit {commit} to {base}',
+    ruleDoneHint: 'There is the short block in {files} now.',
+    ruleFailedTitle: 'Rule not updated',
+    ruleRetry: 'Retry',
+    errRuleNotPlugin: 'The project is not moved to the plugin: the kit leads the rule in its files.',
+    errRulePush: 'The push failed ({detail}): the commit {commit} stays unpushed in the main checkout. «Retry» pushes that same commit — there will be no second one.',
+    errRulePushDiverged: 'The base branch diverged from origin: the commit {commit} does not fit on origin/{base}. Reconcile {base} with origin/{base} by hand and press «Retry».',
+    listAnd: ' and ',
 
     errorTitle: 'Not saved',
     errNotOnBase: 'The main checkout is on {branch}, not on {base}: switch it to {base} and press again.',
@@ -675,13 +676,6 @@ const TEXTS: Record<Language, Texts> = {
     errLabels: 'The labels were not created in GitHub: {detail}. Press again — the commit is there already.',
     errRequest: 'The worker of the plugin did not answer: {detail}',
     serverFailed: 'The MCP server agent-queue did not start',
-    serverFailedHint: 'The rule of the queue goes as a file into CLAUDE.md and AGENTS.md of the connected projects.',
-    ruleAsFile: 'The rule of the queue written as a file',
-    becauseServer: 'the MCP server did not start',
-    becauseConnect: 'Claude, launched by Orca in the project, did not connect to the MCP server within its first minutes',
-    filesWritten: 'Written, not committed:',
-    filesSame: 'The files held the rule already.',
-    notWritten: 'Not written:',
 
     queueEnabled: 'queue on',
     queueFilter: 'Which tasks to show',
@@ -704,7 +698,6 @@ const TEXTS: Record<Language, Texts> = {
     stepOf: 'step {step} of {count}',
     next: 'next',
     waitsFor: 'waits for {deps}',
-    deferredTill: 'deferred until {time}',
     inQueue: 'queued',
     mergedAt: 'PR merged · {time}',
     isNew: 'new',
@@ -768,7 +761,6 @@ const TEXTS: Record<Language, Texts> = {
     answerHintRestart: "The answer goes as a comment in issue #{number}, and the plugin starts the task's agent again and gives it the answer in its chat.",
     answerHintQueue: 'The answer goes as a comment in issue #{number}, the label agent:blocked comes off — the task goes back to the queue, and its agent reads the answer in the issue.',
     answerOther: '{owner} leads the task: answer on that computer or in the issue.',
-    answerMvp: 'This is a task of an MVP: it is answered in a Claude session of the project.',
     answerOnWay: 'The answer «{text}» is on its way: {stage}. The plugin takes it on itself; «Answer the agent» tries now.',
     answerStageComment: 'the comment in the issue',
     answerStageAgent: 'in the issue, not with the agent yet',
@@ -825,6 +817,12 @@ export function durationText(language: Language, since: number, now: number): st
 export function clockText(at: number): string {
   const d = new Date(at)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/** Files as a list in a sentence: «CLAUDE.md и AGENTS.md», «a, b и c». */
+export function filesText(language: Language, files: readonly string[]): string {
+  if (files.length <= 1) return files.join('')
+  return `${files.slice(0, -1).join(', ')}${texts(language).listAnd}${files[files.length - 1]}`
 }
 
 /** A text with each {name} replaced by its value. */

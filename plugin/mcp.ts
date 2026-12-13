@@ -48,8 +48,6 @@ export type McpOptions = {
   version: string
   instructions: string
   tools: readonly Tool[]
-  /** Called on every `initialize`: an agent connected. */
-  onInitialize?: (client: { name?: string; version?: string }) => void
   log?: (message: string) => void
 }
 
@@ -102,8 +100,6 @@ export function startMcpServer(options: McpOptions): Promise<McpServer> {
     switch (method) {
       case 'initialize': {
         const asked = typeof params.protocolVersion === 'string' ? params.protocolVersion : ''
-        const clientInfo = (params.clientInfo ?? {}) as { name?: string; version?: string }
-        options.onInitialize?.(clientInfo)
         return result(id, {
           protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },

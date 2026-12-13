@@ -21,7 +21,7 @@ import {
 import type { AgentChoice, GhState, ProjectRef, ProjectState, SaveAnswer, SaveError, SetupInfo, Source } from './protocol.ts'
 import type { Sys } from './sys.ts'
 
-/** The labels of the queue, as `agent-queue setup-labels` of the kit creates them (lib/queue.sh). */
+/** The labels of the queue, as the kit created them. */
 export const LABELS = [
   { name: 'agent', color: '1d76db', description: 'Очередь агентов: задача ждёт координатора' },
   { name: 'agent:in-progress', color: 'fbca04', description: 'Очередь агентов: задача в работе у координатора' },

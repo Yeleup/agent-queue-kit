@@ -1,6 +1,6 @@
-// `orca plugin test` (tests/plugin.sh runs it): the config of the kit as the plugin reads and writes it. The schema check
-// agrees with lib/config.sh on every config of plugin/fixtures/configs.json (tests/config-check.sh checks the bash side
-// on the same file); a new connection writes a config the kit takes; a change rewrites only its own fields.
+// `orca plugin test`: the config of the queue as the plugin reads and writes it. The schema check finds in every config
+// of plugin/fixtures/configs.json exactly its problems and warnings (the key autopilot of the kit's MVP is accepted and
+// not looked into); a new connection writes a config the check takes; a change rewrites only its own fields.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -37,7 +37,7 @@ const values = (over: Partial<FormValues> = {}): FormValues => ({
   ...over
 })
 
-test('the schema check finds exactly what lib/config.sh finds, in its words and order', async () => {
+test('the schema check finds exactly the problems and unknown keys of each fixture, in its words and order', async () => {
   const all = await cases()
   assert.ok(all.length >= 15, 'the fixture holds the cases')
   for (const c of all) {
@@ -71,16 +71,21 @@ test('a new connection: the project name by the rule of init, the data rule of t
   assert.equal(newConfig('o/p', values({ dataRule: 'Only invented names.' })).data_rule, 'Only invented names.')
 })
 
-test('the data rule and the trigger of a new connection are those of the kit\'s template (templates/config.json)', async () => {
-  const template = JSON.parse(await readFile(fileURLToPath(new URL('../templates/config.json', import.meta.url)), 'utf8')) as {
-    data_rule: string
-    automation: { trigger: string }
-  }
-  assert.equal(DATA_RULE_TEMPLATE, template.data_rule)
-  assert.equal(AUTOMATION_TRIGGER, template.automation.trigger)
+test('the data rule and the trigger of a new connection are those of the fixture of a new connection', async () => {
+  const fixture = (await cases()).find((c) => c.name === 'the config a new connection writes')?.config as { data_rule: string; automation: { trigger: string } }
+  assert.equal(DATA_RULE_TEMPLATE, fixture.data_rule)
+  assert.equal(AUTOMATION_TRIGGER, fixture.automation.trigger)
 })
 
-test('projectName is the tr/sed of agent-queue init', () => {
+test('the key autopilot of the kit\'s MVP: no problem and no warning, whatever it holds', () => {
+  for (const autopilot of [{ app: { up: 'make up', url: 'http://127.0.0.1:8080', down: 'make down' } }, { app: 'x', mode: 1 }, 'on', null, [1, '\u0001']]) {
+    const config = { version: 1, project: 'p', repo: 'o/p', tests: { full: 't' }, data_rule: 'd', automation: { name: 'n', trigger: '* * * * *' }, autopilot }
+    assert.deepEqual(configProblems(JSON.stringify(config)), [], JSON.stringify(autopilot))
+    assert.deepEqual(unknownKeys(config as Json), [], JSON.stringify(autopilot))
+  }
+})
+
+test('projectName: lower case, runs of other characters a single dash, no dash at the ends', () => {
   assert.equal(projectName('satu-plus'), 'satu-plus')
   assert.equal(projectName('My Shop'), 'my-shop')
   assert.equal(projectName('--Über_App.v2'), 'ber-app-v2')

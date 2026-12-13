@@ -1,4 +1,4 @@
-// `orca plugin test` (tests/plugin.sh runs it): the plugin takes the tasks of a project itself (plugin/take.ts) — in the
+// `orca plugin test`: the plugin takes the tasks of a project itself (plugin/take.ts) — in the
 // kit's order, one computer per task, the workspace «#N <title>» on agent/issue-N with the project's agent and its
 // assignment, the task's state kept over a restart, «Остановить», «Ждёт тебя» — the question of an agent that waits for
 // a person and the answer from the panel or from its chat. GitHub, git and Orca are stand-ins
@@ -111,7 +111,8 @@ const runOf = async (c: Computer, n: number) => (await c.runs.get('p1', n)) as R
 
 // --- which task ------------------------------------------------------------------------------------------------------
 
-test('the next tasks in the kit order: by issue number, without the ones in progress, blocked, held by a dependency or deferred', () => {
+test('the next tasks in the kit order: by issue number, without the ones in progress, blocked or held by a dependency', () => {
+  // A comment of the kit's old autopilot «🤖 Отложено до …» defers nothing any more.
   const later = '🤖 Отложено до 2026-12-12T12:00:00Z: лимиты агента.'
   const issues = [
     issue(47, 'Седьмая', [Q]),
@@ -124,9 +125,7 @@ test('the next tasks in the kit order: by issue number, without the ones in prog
     issue(48, 'Без метки очереди', [A])
   ]
   // #40 is closed; #41 is open (in progress); #99 is no issue of the repository.
-  assert.deepEqual(candidates(issues, { 40: 'CLOSED' }, NOW).map((i) => i.number), [44, 47])
-  // After the deferral the task is a candidate again, in its place.
-  assert.deepEqual(candidates(issues, { 40: 'CLOSED' }, Date.parse('2026-12-12T12:00:01Z')).map((i) => i.number), [43, 44, 47])
+  assert.deepEqual(candidates(issues, { 40: 'CLOSED' }).map((i) => i.number), [43, 44, 47])
 })
 
 test('who leads a task, as `agent-queue owner` reads the thread: the newest claim, confirmation or cancellation', () => {
@@ -146,7 +145,7 @@ test('who leads a task, as `agent-queue owner` reads the thread: the newest clai
   assert.equal(ownership(t(['someone', '🤖 Взял в работу (plugin:evil0000).'])).owner, null)
 })
 
-test('who leads a task, as plugin/fixtures/ownership.json says — the examples tests/ownership-check.sh reads with the kit', async () => {
+test('who leads a task, as plugin/fixtures/ownership.json says — the examples of the kit\'s reading of a thread', async () => {
   type Case = { name: string; comments: { author?: string; body: string }[]; owner: string | null; pending: boolean; previous: string | null }
   const cases = JSON.parse(await readFile(fileURLToPath(new URL('./fixtures/ownership.json', import.meta.url)), 'utf8')) as Case[]
   assert.ok(cases.length >= 5)
@@ -911,11 +910,10 @@ test('its workspace gone: the task is launched anew with the answer in the agent
   assert.deepEqual(labels(gh, 44), [Q, A].sort())
 })
 
-test('a task of the kit is answered by a comment and agent:blocked off; an MVP and a task of another computer are not answered here', async () => {
+test('a task of the kit is answered by a comment and agent:blocked off; a task of another computer is not answered here', async () => {
   const kit = '🤖 Нужен ответ: какой формат даты показывать? Ответьте в комментарии и снимите метку `agent:blocked` — задача вернётся в очередь.'
   const gh = github([
     issue(41, 'Фильтр по дате', [Q, B], { comments: [{ body: '🤖 Взял в работу (orca:term_5). Ветка: `agent/issue-41`.', at: '2026-12-12T09:00:00Z' }, { body: kit, at: '2026-12-12T09:30:00Z' }] }),
-    issue(42, 'План MVP', [Q, B, 'agent:mvp'], { comments: [{ body: '🤖 MVP готов к вашей приёмке.', at: '2026-12-12T09:00:00Z' }] }),
     issue(43, 'Экспорт', [Q, B], { comments: [{ body: '🤖 Взял в работу (plugin:zzzz9999). Ветка: `agent/issue-43`.', at: '2026-12-12T09:00:00Z' }] })
   ])
   const c = computer(gh)
@@ -932,11 +930,9 @@ test('a task of the kit is answered by a comment and agent:blocked off; an MVP a
   // A press again (the answer's request lost): it waits no more — nothing written twice.
   await answer(c, 'ДД.ММ.ГГГГ', 41)
   assert.equal(bodies(gh, 41).filter((b) => b === 'ДД.ММ.ГГГГ').length, 1)
-  assert.equal((await c.runs.view(PROJECT, gh.issues[1], 'Claude', 42))?.waiting?.route, 'mvp')
-  await assert.rejects(answer(c, 'ок', 42), /MVP/)
-  assert.equal((await c.runs.view(PROJECT, gh.issues[2], 'Claude', 43))?.waiting?.route, 'other')
+  assert.equal((await c.runs.view(PROJECT, gh.issues[1], 'Claude', 43))?.waiting?.route, 'other')
   await assert.rejects(answer(c, 'ок', 43), /led by plugin:zzzz9999/)
-  assert.deepEqual([labels(gh, 42), labels(gh, 43)], [[Q, B, 'agent:mvp'].sort(), [Q, B].sort()])
+  assert.deepEqual(labels(gh, 43), [Q, B].sort())
 })
 
 test('the comment of a kit task\'s answer is not written twice when taking agent:blocked off failed', async () => {

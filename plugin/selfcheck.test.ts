@@ -1,8 +1,7 @@
-// `orca plugin test` (tests/plugin.sh runs it): the plugin checks the report of an agent as `agent-queue self-check`
-// checks a self-check file, and builds the section «Самопроверка» of the PR the same way (plugin/selfcheck.ts, a port of
-// `problems` and `self_check_section` of lib/queue.sh). Every example of plugin/fixtures/selfcheck.json — a thread, the
-// tested SHA and a report — holds what the kit's jq says of it, every problem word for word, and for a valid report the
-// section; tests/selfcheck-check.sh checks the examples against the kit as it is now. The texts are invented.
+// `orca plugin test`: the plugin checks the report of an agent as the kit checked a self-check file, and builds the
+// section «Самопроверка» of the PR the same way (plugin/selfcheck.ts). Every example of plugin/fixtures/selfcheck.json —
+// a thread, the tested SHA and a report — holds what the check says of it, every problem word for word, and for a valid
+// report the section. The texts are invented.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'

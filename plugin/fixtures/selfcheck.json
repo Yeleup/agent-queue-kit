@@ -114,7 +114,7 @@
     "report": {
       "issue": 45,
       "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "section": "Критерии приёмки",
+      "section": "Запрос пользователя",
       "points": [
         {
           "text": "Первый пункт.",
@@ -132,7 +132,7 @@
     "summary": "`make test` — зелёный, плагин Agent Queue",
     "problems": [
       "issue: 45, expected 44",
-      "section: \"Критерии приёмки\", the task's points are in «Готово, когда»"
+      "section: \"Запрос пользователя\", the task's points are in «Готово, когда»"
     ],
     "section": null
   },
@@ -442,7 +442,7 @@
     },
     "summary": "`make test` — зелёный, плагин Agent Queue",
     "problems": [
-      "the task has no points: no section «Готово, когда» or «Критерии приёмки» with a list in it — the owner adds one"
+      "the task has no points: no section «Готово, когда» with a list in it — the owner adds one"
     ],
     "section": null
   },

@@ -1,4 +1,4 @@
-// `orca plugin test` (tests/plugin.sh runs it): the line «Проверить запуском» types into a terminal for each shell, the
+// `orca plugin test`: the line «Проверить запуском» types into a terminal for each shell, the
 // shell told by its prompt, and the outcome read from the mark the shell prints — never from the echo of the typed line.
 import { assert, test } from 'orca/testing'
 import { checkLine, outcomeOf, quotePath, shellOf } from './check.ts'

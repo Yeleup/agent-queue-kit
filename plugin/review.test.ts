@@ -3,7 +3,7 @@
 // directory, waits for the end of its turn (agent.status.changed, and the report file itself), reads its report and
 // gives the verdict approve or changes, or «не проверил» with the reason. Orca is a mock host here; «Codex» is the
 // mock's answer to agent.launch, which writes the report where the prompt says. The same on Linux, macOS and Windows
-// (tests/plugin.sh in GitHub Actions).
+// (`orca plugin test` in GitHub Actions, .github/workflows/plugin.yml).
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'

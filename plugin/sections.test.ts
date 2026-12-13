@@ -1,8 +1,7 @@
-// `orca plugin test`: the plugin's reading of a task body and of its whole thread (plugin/sections.ts) is the kit's own.
-// Every example of plugin/fixtures/sections.json holds what the kit's jq reading (SELF_CHECK_JQ and the dependency lines
-// of lib/queue.sh) gives for its body, or for its thread when it has comments — tests/sections-check.sh checks that
-// against the kit itself —, and the port must give the same: the section, the points, the picture, every problem word
-// for word, and the dependencies.
+// `orca plugin test`: the plugin's reading of a task body and of its whole thread (plugin/sections.ts), the kit's reading
+// of a task. Every example of plugin/fixtures/sections.json holds what that reading gives for its body, or for its
+// thread when it has comments — the section, the points, the picture, every problem word for word, and the
+// dependencies.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'

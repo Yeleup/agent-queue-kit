@@ -1,4 +1,0 @@
-orca automations create --name {{automation.name}} --trigger {{automation.trigger}} --provider claude \
-  --workspace path:{{main}} --workspace-mode existing --fresh-session --enabled \
-  --precheck '"$HOME/.local/bin/agent-queue" has-work' \
-  --prompt "Ты запускаешь задачи очереди этого проекта. Выполни навык agent-queue: возьми следующую задачу из очереди и запусти её единственного агента задачи — дальше задачу ведёт он, сам и один."

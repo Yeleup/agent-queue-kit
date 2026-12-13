@@ -1,6 +1,7 @@
-# The tests of the Orca plugin «Agent Queue» (tests/plugin.sh: orca plugin validate, the manifest, the type check,
-# orca plugin test and check) on Linux, macOS and Windows, with the Orca CLI of a fixed Orca release. The bash kit's
-# own checks (tests/run.sh) need Linux and run on the queue's machine only (tests/full.sh).
+# The tests of the Orca plugin «Agent Queue» on Linux, macOS and Windows, with the Orca CLI of a fixed Orca release: the
+# same two Orca commands the kit's queue runs as its full tests (.agent-queue/config.json) — `orca plugin check .`
+# (the plugin is valid, the panel renders in every scenario of plugin/panel.check.ts) and `orca plugin test .` (every
+# plugin/*.test.ts(x), the manifest's own checks in plugin/manifest.test.ts among them). No scripts of the repository.
 name: plugin
 
 on:
@@ -29,7 +30,7 @@ jobs:
       run:
         shell: bash
     steps:
-      # The files exactly as committed, LF line endings on Windows too (bash scripts, the plugin's content).
+      # The files exactly as committed, LF line endings on Windows too (the plugin's content).
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
       - name: Orca CLI ${{ env.ORCA_VERSION }}
@@ -64,5 +65,7 @@ jobs:
           cli="$(cd "$(dirname "$cli")" && pwd)/$(basename "$cli")"
           "$cli" --version
           echo "ORCA_CLI_COMMAND=$cli" >>"$GITHUB_ENV"
-      - name: tests/plugin.sh
-        run: bash tests/plugin.sh
+      - name: orca plugin check
+        run: '"$ORCA_CLI_COMMAND" plugin check .'
+      - name: orca plugin test
+        run: '"$ORCA_CLI_COMMAND" plugin test .'

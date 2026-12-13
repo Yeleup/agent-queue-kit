@@ -1,4 +1,4 @@
-// `orca plugin test` (tests/plugin.sh runs it): the worker keeps the status bar item in the language of the setting
+// `orca plugin test`: the worker keeps the status bar item in the language of the setting
 // `language`, with the counts of the connected projects' queues, and answers the panel: the projects of Orca, the form of
 // a project and its save (on a real git repository with a fake gh, plugin/fixtures/repo.ts), «Проверить запуском» in a
 // terminal of the main checkout, the queue of a project (a stand-in GitHub, plugin/fixtures/github.ts) and its switch;
@@ -11,7 +11,9 @@ import * as worker from './worker.ts'
 import * as panelModule from './panel.tsx'
 import { texts } from './i18n.ts'
 import { CHECK_LIMITS, checkLine } from './check.ts'
-import { DATA_RULE_TEMPLATE } from './config.ts'
+import { CONFIG_PATH, DATA_RULE_TEMPLATE } from './config.ts'
+import { RULE_MARK } from './rule.ts'
+import { END, KIT_BEGIN } from './rulefile.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
 import { configOf, fakeGit, fakeGitHub, issue, quiet, type FakeGitHub } from './fixtures/github.ts'
 import { ORCA_METHODS, fakeOrca, type FakeOrca } from './fixtures/orca.ts'
@@ -157,6 +159,23 @@ test('the form of a project and «Подключить» go through the worker t
   assert.equal(answer.pushed, true)
   assert.equal((await open.git(open.origin, 'log', '-1', '--format=%H', 'main')).trim(), answer.commit)
   assert.equal((await running.request('queue.project', { projectId: 'p1' })).status, 'plugin')
+  await running.deactivate()
+})
+
+test('«Обновить правило» goes through the worker: the plan with the full copy, one commit pushed, then the plan says done once', async () => {
+  const copy = `${KIT_BEGIN}\n${RULE_MARK}\n# Agent Task Queue\n\nThe full rule.\n${END}\n`
+  open = await bench({ base: 'master', files: { [CONFIG_PATH]: configOf('plugin'), 'CLAUDE.md': copy, 'AGENTS.md': copy } })
+  worker.deps.sys = open.sys
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mountWorker(worker, { host: orcaOf(open.main) })
+  const plan = await running.request('queue.rulePlan', { projectId: 'p1' })
+  assert.deepEqual([plan.base, plan.old, plan.files, plan.record], ['master', ['CLAUDE.md', 'AGENTS.md'], ['CLAUDE.md', 'AGENTS.md'], null])
+  const answer = await running.request('queue.ruleUpdate', { projectId: 'p1' })
+  assert.ok(answer.ok && answer.commit !== null, JSON.stringify(answer))
+  assert.equal((await open.git(open.origin, 'log', '-1', '--format=%H', 'master')).trim(), answer.ok ? answer.commit : '')
+  const after = await running.request('queue.rulePlan', { projectId: 'p1' })
+  assert.deepEqual([after.old, after.record?.stage], [[], 'done'])
+  assert.equal((await running.request('queue.rulePlan', { projectId: 'p1' })).record, null)
   await running.deactivate()
 })
 

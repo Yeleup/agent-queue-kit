@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "agent-queue",
   "name": "Agent Queue",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "MIT",
   "description": "Очередь агентов в Orca: задачи — issues GitHub, каждую делает один агент. Agent queue in Orca: GitHub issues, each done by one agent.",
   "repository": "https://github.com/Yeleup/agent-queue-kit",
@@ -51,7 +51,6 @@
       { "on": "agent.status.changed" }
     ],
     "hooks": [
-      { "event": "agent.launch.before" },
       { "event": "workspace.create.before" }
     ],
     "mcpServers": [

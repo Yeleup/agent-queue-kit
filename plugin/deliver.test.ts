@@ -1,4 +1,4 @@
-// `orca plugin test` (tests/plugin.sh runs it): steps 4–6 of a task the plugin runs (plugin/deliver.ts) — the hand-in
+// `orca plugin test`: steps 4–6 of a task the plugin runs (plugin/deliver.ts) — the hand-in
 // of the agent, the full tests in the plugin's terminal of the task's workspace, the check of the report against
 // «Готово, когда», the PR and its merge as `agent-queue merge` merges it, the main checkout and the steps after the
 // merge in a terminal of Orca, the notification and the removal of the workspace; the returns to the agent and the

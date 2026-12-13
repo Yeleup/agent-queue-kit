@@ -1,8 +1,9 @@
 // The project of the queue that a directory belongs to, for the tools of the MCP server (plugin/project.ts connects a
 // project): the main checkout of its git repository (also from a worktree of it) and the queue's settings there,
 // `.agent-queue/config.json` in the kit's format. A project with that file is in the queue; the plugin leads it when its
-// config says so (`plugin.queue` is `plugin`: connected by the plugin, README «Конфиг») and its CLAUDE.md and AGENTS.md
-// hold no rule of the kit (plugin/rulefile.ts) — otherwise the bash kit leads it, and its rule applies as before.
+// config says so (`plugin.queue` is `plugin`: connected by the plugin, README «Настройки проекта») and its CLAUDE.md
+// and AGENTS.md hold no rule of the kit (plugin/rulefile.ts) — otherwise the bash kit leads it, and its rule applies as
+// before.
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { QueueError, system, tail } from './run.ts'
@@ -83,7 +84,7 @@ export async function readProject(main: string): Promise<Project | null> {
       typeof config.data_rule === 'string' && config.data_rule.trim() !== ''
         ? config.data_rule.trim()
         : 'The issue never contains data of the project: names, phone numbers, message texts, ids of real customers, tokens or keys.',
-    // As the kit resolves it (lib/config.sh): the config's entry_rule, else boost when the project has Laravel Boost.
+    // As the kit resolved it: the config's entry_rule, else boost when the project has Laravel Boost.
     entryRule: config.entry_rule === 'boost' || (config.entry_rule === undefined && (await exists(join(main, 'boost.json')))) ? 'boost' : 'files',
     pluginQueue: (config.plugin as { queue?: unknown } | null | undefined)?.queue === 'plugin'
   }
