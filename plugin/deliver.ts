@@ -7,7 +7,9 @@
 //             commit and the branch on origin too — otherwise the task goes back to the agent.
 //   tests     the full tests of the config of the base branch (`tests.full`) on that commit, in a terminal of their
 //             own «Тесты #N · плагин» in the task's workspace, where the owner sees them; their outcome is the exit code
-//             of the command (the mark of plugin/check.ts). The start and the outcome are comments of the issue.
+//             of the command (the mark of plugin/check.ts). The start and the outcome are comments of the issue. One
+//             run of the tests a commit: a hand-in of the same commit again — the next round, a new report, a new turn
+//             of the agent, a restart of the plugin — follows that run, or takes its outcome.
 //   review    the report checked against «Готово, когда» of the task now, as the kit's self-check checks it
 //             (plugin/selfcheck.ts): the same points by text, each met and with evidence, the comparison with exactly
 //             the picture in force. The full run is the plugin's own, of the same commit.
@@ -20,16 +22,29 @@
 //   after     the main checkout moves forward as the kit's sync-main moves it (on the base and clean: fast-forward; on
 //             another branch: only the local ref of the base), the steps of `after_merge` that apply (`if_changed`,
 //             `if_running`) run in the order of the config in a terminal of the main checkout «После слияния #N ·
-//             плагин»; then Orca removes the task's workspace there (`orca worktree rm --run-hooks`), a notification
+//             плагин», one line for all of them — a step that fails does not stop the next ones —; then Orca removes
+//             the task's workspace there (`orca worktree rm --run-hooks`, the end of the same line), a notification
 //             «#N влито» comes, and the issue gets the final comment with the notes and every step that failed.
 //
 // Red tests, a point not met, a workspace not clean or not pushed — the task goes back to its agent: the reason as a
-// message typed into the agent's terminal and as a comment, and the report it handed in moves to the archive of attempts
+// message to the agent (typed into its chat, or the agent started again with it: `tell`) and as a comment, and the
+// report it handed in moves to the archive of attempts
 // (agent-queue/attempts/ beside it: a report belongs to one attempt); after three returns the next failure blocks the task
 // (agent:blocked: «Ждёт тебя»). A base that moved on, or a head of the branch that changed after the tests, is no return:
 // the agent is asked to update its branch, and nothing is merged without a new green run and a new review of the new
 // commit; a conflict with the base the same, and the comment names its files.
-import { checkLine, newMarker, outcomeOf, quotePath, shellOf, type Shell } from './check.ts'
+//
+// The terminals of the tests and of the steps after the merge are opened with their line (`terminal.create` with
+// `command`): Orca types it into the shell it starts there (plugin/check.ts: the shell, the marks), in any workspace —
+// it takes text the plugin types (`terminal.sendText`) only for a terminal of the workspace open in its window, and
+// the plugin never switches the window. The record of a run is kept before its terminal opens, so an answer of Orca
+// that is lost, or a restart in between, never opens a second terminal for it: the run's terminal is the one of the
+// workspace whose output holds the run's mark — Orca types the line right after the terminal opens, long before the
+// outcome. A line that does not begin within DELIVER_LIMITS.startMs (no mark of its start) is a failed start, not red
+// tests: its terminal is closed and the record dropped; the next hand-in of the commit opens a new one, and the steps
+// after the merge get a new terminal (a few times at most). A terminal of red tests stays open: the comments point to
+// its output.
+import { CHECK_LIMITS, Shells, checkLine, newMarker, outcomeOf, quotePath, startLine, startedIn, type CheckHost, type Shell } from './check.ts'
 import { fill, texts, type Language } from './i18n.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, baseConfig, type AfterMergeStep } from './queue.ts'
 import { readThread } from './sections.ts'
@@ -37,21 +52,25 @@ import { reportProblems, selfCheckSection } from './selfcheck.ts'
 import type { RunResult, Sys } from './sys.ts'
 import type { Host, Run, Thread } from './take.ts'
 
-/** Returns to the agent before the next failure blocks; requests to update the branch before a block; how long the
- *  tests and a step after the merge may run; how long a new terminal's prompt is waited for. */
 /** The report of the agent's self-check, in the git directory of the task's workspace, and the archive of the reports
  *  of earlier attempts beside it. */
 export const REPORT_FILE = 'agent-queue/report.json'
 export const ATTEMPTS_DIR = 'agent-queue/attempts'
-export const DELIVER_LIMITS = { returns: 3, updates: 5, runMs: 6 * 3600_000, promptMs: 15_000, tries: 3 }
+/** Returns to the agent before the next failure blocks; requests to update the branch before a block; how long the
+ *  tests and a step after the merge may run; how long the line of a new terminal may take to begin; the tries of a
+ *  merge and the terminals opened for the steps after the merge. */
+export const DELIVER_LIMITS = { returns: 3, updates: 5, runMs: 6 * 3600_000, startMs: CHECK_LIMITS.startMs, tries: 3 }
 
 /** The plugin's run of the full tests of a commit, in its terminal of the task's workspace. */
 export type TestsRun = {
   sha: string
   command: string
-  terminalId: string
+  /** The run's terminal; null until Orca names it (an answer of Orca lost: the terminal is looked for by the mark). */
+  terminalId: string | null
   marker: string
   startedAt: number
+  /** The line began in the terminal (its mark of the start was seen); the start of the tests is then a comment. */
+  began: boolean
   endedAt: number | null
   outcome: 'passed' | 'failed' | null
   /** Why a run ended without the outcome of the command (too long, the terminal gone). */
@@ -74,13 +93,25 @@ export type AfterRun = {
   /** The commands of `after_merge` that apply, in the order of the config; the notes that apply. */
   steps: string[]
   notes: string[]
-  /** The step running now; steps.length — the removal of the workspace. */
+  /** The step followed now; steps.length — the removal of the workspace. */
   index: number
+  /** The terminal of the main checkout opened with the line of the steps from `from` on and the removal, its shell and
+   *  the mark of the line (`<marker>-start`, `<marker>-<step>-…`, `<marker>-rm-…`); null before it opens. */
   terminalId: string | null
   shell: Shell | null
   marker: string | null
-  /** When the command running now was typed. */
+  from: number
+  /** The line began in the terminal; how many terminals were opened for the steps (one whose line does not begin is
+   *  closed and another opened, DELIVER_LIMITS.tries at most). */
+  began: boolean
+  opens: number
+  /** When the step followed now began, as the plugin saw it: its line opened, or the step before it ended. */
   sentAt: number | null
+  /** The mark of the one command an older version typed into the terminal (`<typed>-pass`): the steps after it get a
+   *  terminal of their own. */
+  typed?: string | null
+  /** Orca's error of the last `terminal.create` of the steps, its outcome unknown: the terminal is looked for. */
+  openError?: string | null
   failed: string[]
   removal: 'pending' | 'running' | 'done' | 'failed' | 'skipped'
   removalDetail: string | null
@@ -154,6 +185,24 @@ export function markedLine(command: string, cwd: string | null, main: string, sh
   return checkLine(`${cwd ? `cd /d ${quotePath(cwd, shell)} && ` : ''}${command}`, main, shell, marker)
 }
 
+/** The line the terminal of the full tests opens with: the mark of its start, the banner, the command, the mark of its
+ *  exit code. */
+export function testsLine(banner: string, command: string, main: string, shell: Shell, marker: string): string {
+  return startLine(bannerLine(banner, command, null, main, shell, marker), shell, marker)
+}
+
+/** Orca's removal of the task's workspace, from a terminal of the main checkout (never of that workspace). */
+const removalCommand = (path: string, shell: Shell): string => `orca worktree rm --worktree ${quotePath(`path:${path}`, shell)} --run-hooks --json`
+
+/** The line the terminal of the steps after the merge opens with, from step `from` on: the mark of its start; each
+ *  step in the main checkout (whatever the one before did) with the mark of its exit code, `<marker>-<step>`; then the
+ *  removal of the task's workspace at `removal`, `<marker>-rm`. A step that fails does not stop the next ones. */
+export function afterLine(steps: readonly string[], from: number, removal: string | null, main: string, shell: Shell, marker: string): string {
+  const parts = steps.slice(from).map((step, k) => markedLine(step, main, main, shell, `${marker}-${from + k}`))
+  if (removal !== null) parts.push(markedLine(removalCommand(removal, shell), null, main, shell, `${marker}-rm`))
+  return startLine(parts.join(shell === 'cmd' ? '& ' : '; '), shell, marker)
+}
+
 /** The steps of `after_merge` for the change old..new of the main checkout, as after_merge_plan of the kit decides
  *  them: a step with `if_changed` only when old..new changes one of its paths, with `if_running` only while a container
  *  of exactly that name runs (`docker ps`); its commands in order, its note. A condition that cannot be decided skips
@@ -217,8 +266,24 @@ type Why = { ru: string; en: string }
 export class Delivery {
   /** One merge of a project at a time on this computer: its main checkout and its base are shared. */
   private readonly merging = new Map<string, Promise<unknown>>()
+  /** The plugin's terminals: opened with their line, read, closed (plugin/check.ts). */
+  private readonly terminals: CheckHost
+  private readonly shells: Shells
 
-  constructor(private readonly ctx: DeliverCtx) {}
+  constructor(private readonly ctx: DeliverCtx) {
+    this.terminals = {
+      create: async (workspaceId, title, command) =>
+        (await ctx.orca.host.call('terminal.create', command === undefined ? { workspaceId, title } : { workspaceId, title, command })).terminalId,
+      read: async (terminalId) => {
+        const { lines, truncated } = await ctx.orca.host.call('terminal.read', { terminalId, maxLines: 400 })
+        return { lines, truncated }
+      },
+      close: async (terminalId) => {
+        await ctx.orca.host.call('terminal.close', { terminalId })
+      }
+    }
+    this.shells = new Shells(this.terminals, ctx.sys.platform, { now: () => ctx.now(), wait: (ms) => ctx.wait(ms) })
+  }
 
   /** The report of one attempt goes to the archive of attempts when the task goes back to its agent: the next hand-in
    *  is a report written anew, never the one already taken. In the git directory of the workspace, beside the report:
@@ -301,6 +366,12 @@ export class Delivery {
         en: `the branch ${run.branch} on origin is ${remote === null ? 'missing' : `at ${short(remote)}`}, the report is of ${short(sha)}: push it — git push origin HEAD:${run.branch}`
       })
     }
+    // One run of the full tests a commit: its hand-in again follows that run, or takes its outcome.
+    if (run.tests?.sha === sha) {
+      run.handed = { sha, digest: hash, turn: run.turns }
+      await this.again(run, run.tests)
+      return true
+    }
     const config = await this.config(run)
     if (!config.ok) throw new Error(`the config of the base branch: ${config.why}`)
     if (config.tests.trim() === '') {
@@ -312,6 +383,21 @@ export class Delivery {
     return true
   }
 
+  /** A hand-in of a commit whose full tests run or ran: never a second run of them, nor a second terminal. Running —
+   *  followed on; green — the check and the merge; red — back to the agent with the same reason. */
+  private async again(run: Run, tests: TestsRun): Promise<void> {
+    if (tests.outcome === null) {
+      run.state = 'testing'
+      return this.ctx.save(run)
+    }
+    if (tests.outcome === 'failed') {
+      run.state = 'launched'
+      await this.giveBack(run, tests.sha, run.handed?.digest ?? '', await this.red(run, tests))
+      return
+    }
+    return this.toMerge(run, tests.sha)
+  }
+
   /** The commit of the task's branch on origin now, or null when it is not there. */
   private async originSha(run: Run): Promise<string | null> {
     const r = await this.git(run.main, ['ls-remote', 'origin', `refs/heads/${run.branch}`])
@@ -319,35 +405,54 @@ export class Delivery {
     return /^([0-9a-f]{40})\s/.exec(r.stdout)?.[1] ?? null
   }
 
-  /** Opens a terminal of a workspace and waits for its prompt: its id and the shell it runs. */
-  private async terminal(workspaceId: string, title: string): Promise<{ terminalId: string; shell: Shell }> {
-    const { terminalId } = await this.ctx.orca.host.call('terminal.create', { workspaceId, title })
-    let lines: string[] = []
-    const until = this.ctx.now() + DELIVER_LIMITS.promptMs
-    for (let i = 0; i < 60; i++) {
-      lines = (await this.ctx.orca.host.call('terminal.read', { terminalId, maxLines: 50 })).lines
-      if (lines.some((l) => l.trim() !== '') || this.ctx.now() >= until) break
-      await this.ctx.wait(250)
-    }
-    return { terminalId, shell: shellOf(lines, this.ctx.sys.platform) }
-  }
-
+  /** Text typed into a terminal (the agent's chat): Orca takes it only for a terminal of the workspace open in its window. */
   private async send(terminalId: string, text: string): Promise<void> {
     const { accepted } = await this.ctx.orca.host.call('terminal.sendText', { terminalId, text, enter: true })
     if (!accepted) throw new Error('the terminal did not take the command')
   }
 
-  /** The full tests of the commit in their own terminal of the task's workspace. */
+  /**
+   * The full tests of the commit in their own terminal of the task's workspace, opened with their line. The record of
+   * the run is kept first: when Orca's answer is lost, followTests looks for the terminal by the run's mark and never
+   * opens a second one.
+   */
   private async startTests(run: Run, sha: string, command: string): Promise<void> {
     const t = await this.t()
-    const title = fill(t.testsTerminal, { number: run.number })
-    const { terminalId, shell } = await this.terminal(run.workspaceId as string, title)
+    const workspaceId = run.workspaceId as string
+    const shell = await this.shells.of(run.projectId, workspaceId)
     const marker = newMarker()
-    await this.send(terminalId, bannerLine(fill(t.testsBanner, { sha: short(sha) }), command, null, run.main, shell, marker))
-    run.tests = { sha, command, terminalId, marker, startedAt: this.ctx.now(), endedAt: null, outcome: null, detail: null }
+    const tests: TestsRun = { sha, command, terminalId: null, marker, startedAt: this.ctx.now(), began: false, endedAt: null, outcome: null, detail: null }
+    run.tests = tests
     run.state = 'testing'
     await this.ctx.save(run)
-    await this.comment(run, `🤖 Полные тесты на \`${short(sha)}\`: \`${command}\` в терминале «${title}» рабочего места задачи (${run.owner}).`)
+    try {
+      tests.terminalId = await this.terminals.create(
+        workspaceId,
+        fill(t.testsTerminal, { number: run.number }),
+        testsLine(fill(t.testsBanner, { sha: short(sha) }), command, run.main, shell, marker)
+      )
+      await this.ctx.save(run)
+    } catch (error) {
+      this.ctx.orca.log(`#${run.number}: the terminal of the full tests did not answer (${reason(error)}): it is looked for by the mark of the run`)
+    }
+  }
+
+  /** The terminal of a run whose `terminal.create` gave no answer: the one of the workspace whose output holds the
+   *  run's mark (the echo of its line, or the mark of its start) — Orca types the line right after the terminal
+   *  opens, long before its outcome. 'unknown' when Orca does not list the terminals now. */
+  private async findTerminal(workspaceId: string, marker: string): Promise<string | null | 'unknown'> {
+    let listed: { id: string }[]
+    try {
+      listed = (await this.ctx.orca.host.call('terminal.list', { workspaceId })).terminals
+    } catch (error) {
+      this.ctx.orca.log(`terminal.list of ${workspaceId}: ${reason(error)}`)
+      return 'unknown'
+    }
+    for (const terminal of listed) {
+      const read = await this.read(terminal.id)
+      if (read?.lines.some((l) => l.includes(marker))) return terminal.id
+    }
+    return null
   }
 
   // --- the tests going on ------------------------------------------------------------------------------------------------
@@ -358,21 +463,48 @@ export class Delivery {
     if (run.state === 'merged' && run.after && run.after.endedAt === null) return this.followAfter(run)
   }
 
-  private async read(terminalId: string): Promise<string[] | null> {
+  /** The newest lines of a terminal, or null when it cannot be read (it is closed). */
+  private async read(terminalId: string): Promise<{ lines: string[]; truncated: boolean } | null> {
     try {
-      return (await this.ctx.orca.host.call('terminal.read', { terminalId, maxLines: 400 })).lines
+      return await this.terminals.read(terminalId)
     } catch {
       return null
     }
   }
 
+  /** Whether the line of a terminal began: the mark of its start, an outcome of it, or more output than a read gives. */
+  private static began(read: { lines: string[]; truncated: boolean }, marks: string[]): boolean {
+    return read.truncated || marks.some((m) => startedIn(read.lines, m) || outcomeOf(read.lines, m) !== null)
+  }
+
   private async followTests(run: Run): Promise<void> {
     const tests = run.tests as TestsRun
-    const lines = await this.read(tests.terminalId)
     const now = this.ctx.now()
-    let outcome = lines === null ? null : outcomeOf(lines, tests.marker)
+    if (tests.terminalId === null) {
+      const found = await this.findTerminal(run.workspaceId as string, tests.marker)
+      if (typeof found !== 'string') {
+        const limit = found === 'unknown' ? DELIVER_LIMITS.runMs : DELIVER_LIMITS.startMs
+        if (now - tests.startedAt > limit) return this.notStarted(run, 'Orca named no terminal of it')
+        return
+      }
+      tests.terminalId = found
+      await this.ctx.save(run)
+    }
+    const read = await this.read(tests.terminalId)
+    const t = await this.t()
+    const terminal = fill(t.testsTerminal, { number: run.number })
+    if (!tests.began) {
+      if (read === null || !Delivery.began(read, [tests.marker])) {
+        if (read !== null && now - tests.startedAt <= DELIVER_LIMITS.startMs) return
+        return this.notStarted(run, read === null ? 'its terminal is gone' : `no mark of its start in ${minutes(DELIVER_LIMITS.startMs)}`)
+      }
+      tests.began = true
+      await this.ctx.save(run)
+      await this.comment(run, `🤖 Полные тесты на \`${short(tests.sha)}\`: \`${tests.command}\` в терминале «${terminal}» рабочего места задачи (${run.owner}).`)
+    }
+    let outcome = read === null ? null : outcomeOf(read.lines, tests.marker)
     if (outcome === null) {
-      if (lines === null) tests.detail = 'терминал тестов закрыт до их конца'
+      if (read === null) tests.detail = 'терминал тестов закрыт до их конца'
       else if (now - tests.startedAt > DELIVER_LIMITS.runMs) tests.detail = `тесты не закончились за ${minutes(DELIVER_LIMITS.runMs)}`
       else return
       outcome = 'failed'
@@ -380,14 +512,10 @@ export class Delivery {
     tests.outcome = outcome
     tests.endedAt = now
     const took = minutes(now - tests.startedAt)
-    const t = await this.t()
-    const terminal = fill(t.testsTerminal, { number: run.number })
     if (outcome === 'failed') {
+      // Its terminal stays: the comments point to its output.
       run.state = 'launched'
-      await this.giveBack(run, tests.sha, run.handed?.digest ?? '', {
-        ru: `полные тесты на \`${short(tests.sha)}\` красные (\`${tests.command}\`, ${took}${tests.detail ? `; ${tests.detail}` : ''}) — их вывод в терминале «${terminal}» рабочего места задачи`,
-        en: `the full tests (${tests.command}) failed at ${short(tests.sha)}${tests.detail ? ` (${tests.detail})` : ''}; their output is in the terminal «${terminal}» of this workspace`
-      })
+      await this.giveBack(run, tests.sha, run.handed?.digest ?? '', await this.red(run, tests))
       return
     }
     // Green: the commit must still be the head of the workspace and of the branch on origin.
@@ -400,11 +528,42 @@ export class Delivery {
       return
     }
     await this.comment(run, `🤖 Полные тесты на \`${short(tests.sha)}\` зелёные: \`${tests.command}\`, ${took}, терминал «${terminal}».`)
+    await this.toMerge(run, tests.sha)
+  }
+
+  /** Green tests of the commit: the check of the report and the merge. */
+  private async toMerge(run: Run, sha: string): Promise<void> {
     run.state = 'merging'
     run.tries = 0
-    run.merge = { sha: tests.sha, startedAt: now, pr: run.merge?.sha === tests.sha ? run.merge.pr : null, prUrl: null, at: null, commit: null }
+    run.merge = { sha, startedAt: this.ctx.now(), pr: run.merge?.sha === sha ? run.merge.pr : null, prUrl: null, at: null, commit: null }
     await this.ctx.save(run)
     await this.merge(run)
+  }
+
+  /** Why red tests go back to the agent: the same words for every hand-in of the commit. */
+  private async red(run: Run, tests: TestsRun): Promise<Why> {
+    const t = await this.t()
+    const terminal = fill(t.testsTerminal, { number: run.number })
+    const took = minutes((tests.endedAt ?? this.ctx.now()) - tests.startedAt)
+    return {
+      ru: `полные тесты на \`${short(tests.sha)}\` красные (\`${tests.command}\`, ${took}${tests.detail ? `; ${tests.detail}` : ''}) — их вывод в терминале «${terminal}» рабочего места задачи`,
+      en: `the full tests (${tests.command}) failed at ${short(tests.sha)}${tests.detail ? ` (${tests.detail})` : ''}; their output is in the terminal «${terminal}» of this workspace. The plugin runs the full tests of a commit once: a new run needs a new commit of the branch`
+    }
+  }
+
+  /** The line of the tests did not begin: its terminal is closed and the run dropped; the next hand-in of the commit
+   *  (the next round) opens a new terminal, the shell asked again. */
+  private async notStarted(run: Run, why: string): Promise<void> {
+    const tests = run.tests as TestsRun
+    if (tests.terminalId !== null) {
+      await this.terminals.close(tests.terminalId).catch((error) => this.ctx.orca.log(`#${run.number}: terminal.close: ${reason(error)}`))
+    }
+    this.shells.forget(run.projectId)
+    this.ctx.orca.log(`#${run.number}: the full tests of ${short(tests.sha)} did not begin (${why}): their terminal is closed, the next hand-in opens a new one`)
+    run.tests = null
+    run.handed = null
+    run.state = 'launched'
+    await this.ctx.save(run)
   }
 
   // --- back to the agent ---------------------------------------------------------------------------------------------
@@ -446,7 +605,10 @@ export class Delivery {
     await this.tell(run, `Agent Queue plugin: ${why.en}. Update the branch: git fetch origin && git rebase origin/${run.base}, resolve the conflicts if any, run the tests, push with --force-with-lease to ${run.branch} and write the report anew for the new head; the plugin then runs the full tests and checks the report again. Nothing is merged before that.`)
   }
 
-  /** A message typed into the agent's terminal; an agent whose terminal is gone is started again with it. */
+  /** A message typed into the agent's chat. Orca takes it only while the task's workspace is the one open in its window,
+   *  and the plugin never switches the window: when Orca does not take it, or the agent's terminal is gone, the agent
+   *  is started again with the message and the prompt that names its assignment (the text of the task stays in that
+   *  file). */
   private async tell(run: Run, message: string): Promise<void> {
     if (!run.workspaceId) return
     // Only into a terminal where the agent runs: a terminal whose agent has exited holds a shell.
@@ -740,7 +902,11 @@ export class Delivery {
       terminalId: null,
       shell: null,
       marker: null,
+      from: 0,
+      began: false,
+      opens: 0,
       sentAt: null,
+      typed: null,
       failed: [],
       removal: 'pending',
       removalDetail: null,
@@ -749,90 +915,170 @@ export class Delivery {
     }
     run.after = after
     await this.ctx.save(run)
-    // A terminal of the main checkout: the steps, then the removal of the task's workspace (Orca refuses it from a
-    // terminal of that very workspace).
+    await this.openAfter(run)
+  }
+
+  /** The workspace of the main checkout in Orca, or undefined. */
+  private async mainWorkspace(run: Run): Promise<{ id: string } | undefined> {
     const { workspaces } = await this.ctx.orca.host.call('workspace.list', {})
     const norm = (p: string) => {
       const n = p.replace(/\\/g, '/').replace(/\/+$/, '')
       return this.ctx.sys.platform === 'win32' ? n.toLowerCase() : n
     }
-    const main = workspaces.find((w) => (w.projectId ?? null) === run.projectId && norm(w.path) === norm(run.main))
-    if (!main) {
-      after.failed.push(...after.steps)
-      after.notes.push('⚠ в Orca нет рабочего места основной копии: шаги после слияния не запущены')
-      after.removal = 'skipped'
-      after.removalDetail = 'нет рабочего места основной копии в Orca'
-      return this.finishAfter(run)
-    }
-    try {
-      const t = await this.t()
-      const opened = await this.terminal(main.id, fill(t.afterTerminal, { number: run.number }))
-      after.terminalId = opened.terminalId
-      after.shell = opened.shell
-    } catch (error) {
-      after.failed.push(...after.steps)
-      after.notes.push(`⚠ терминал основной копии не открылся (${reason(error)}): шаги после слияния не запущены`)
-      after.removal = 'skipped'
-      after.removalDetail = `терминал основной копии не открылся (${reason(error)})`
-      return this.finishAfter(run)
-    }
-    await this.next(run)
+    return workspaces.find((w) => (w.projectId ?? null) === run.projectId && norm(w.path) === norm(run.main))
   }
 
-  /** Types the next command of the steps after the merge, or the removal of the workspace, or ends. */
-  private async next(run: Run): Promise<void> {
+  /**
+   * Opens the terminal of the main checkout «После слияния #N · плагин» with the line of the steps from the one
+   * followed now, then the removal of the task's workspace (Orca refuses it from a terminal of that very workspace) —
+   * or ends when nothing is left. The record of the terminal is kept before it opens: when `terminal.create` errs, or
+   * the worker stops in between, followAfter looks for the terminal by its mark. The main checkout not found in Orca
+   * ends the steps after the merge, as not run.
+   */
+  private async openAfter(run: Run): Promise<void> {
     const after = run.after as AfterRun
-    const shell = after.shell ?? 'posix'
-    after.marker = newMarker()
-    after.sentAt = this.ctx.now()
-    let line: string
-    if (after.index < after.steps.length) line = markedLine(after.steps[after.index], run.main, run.main, shell, after.marker)
-    else if (after.removal === 'pending' && run.path) {
-      after.removal = 'running'
-      line = markedLine(`orca worktree rm --worktree ${quotePath(`path:${run.path}`, shell)} --run-hooks --json`, null, run.main, shell, after.marker)
-    } else {
-      if (after.removal === 'pending') {
-        after.removal = 'skipped'
-        after.removalDetail = 'путь рабочего места не известен'
-      }
-      return this.finishAfter(run)
+    if (after.removal === 'pending' && !run.path) {
+      after.removal = 'skipped'
+      after.removalDetail = 'путь рабочего места не известен'
     }
+    const removal = after.removal === 'pending' || after.removal === 'running' ? run.path : null
+    if (after.index >= after.steps.length && removal === null) return this.finishAfter(run)
+    let main: { id: string } | undefined
+    let shell: Shell
     try {
-      await this.send(after.terminalId as string, line)
-    } catch (error) {
-      if (after.removal === 'running') {
-        after.removal = 'failed'
-        after.removalDetail = `терминал не принял команду (${reason(error)})`
-      } else {
+      main = await this.mainWorkspace(run)
+      if (!main) {
         after.failed.push(...after.steps.slice(after.index))
         after.index = after.steps.length
-        after.notes.push(`⚠ терминал основной копии не принял команду (${reason(error)})`)
+        after.notes.push('⚠ в Orca нет рабочего места основной копии: шаги после слияния не запущены')
         after.removal = 'skipped'
-        after.removalDetail = 'терминал основной копии не принял команду'
+        after.removalDetail = 'нет рабочего места основной копии в Orca'
+        return this.finishAfter(run)
       }
-      return this.finishAfter(run)
+      shell = await this.shells.of(run.projectId, main.id)
+    } catch (error) {
+      return this.notOpened(run, reason(error))
+    }
+    const marker = newMarker()
+    Object.assign(after, { terminalId: null, shell, marker, from: after.index, began: false, opens: after.opens + 1, sentAt: this.ctx.now(), typed: null, openError: null })
+    if (removal !== null) after.removal = 'running'
+    await this.ctx.save(run)
+    const t = await this.t()
+    try {
+      after.terminalId = await this.terminals.create(main.id, fill(t.afterTerminal, { number: run.number }), afterLine(after.steps, after.index, removal, run.main, shell, marker))
+    } catch (error) {
+      after.openError = reason(error)
+      this.ctx.orca.log(`#${run.number}: the terminal of the steps after the merge did not answer (${after.openError}): it is looked for by the mark of its line`)
     }
     await this.ctx.save(run)
   }
 
+  /** No terminal of the main checkout for the steps after the merge: the steps left are written as not run. */
+  private async notOpened(run: Run, why: string): Promise<void> {
+    const after = run.after as AfterRun
+    after.failed.push(...after.steps.slice(after.index))
+    after.index = after.steps.length
+    after.notes.push(`⚠ терминал основной копии не открылся (${why}): шаги после слияния не запущены`)
+    after.removal = 'skipped'
+    after.removalDetail = `терминал основной копии не открылся (${why})`
+    return this.finishAfter(run)
+  }
+
+  /** The mark of step `i` (steps.length: the removal) in the terminal of the steps now. */
+  private static markOf(after: AfterRun, i: number): string {
+    if (after.typed) return after.typed
+    return i < after.steps.length ? `${after.marker}-${i}` : `${after.marker}-rm`
+  }
+
+  /** Reads the outcomes of the steps after the merge in their terminal, in order, then the removal of the workspace. */
   private async followAfter(run: Run): Promise<void> {
     const after = run.after as AfterRun
-    if (!after.terminalId || !after.marker) return this.finishAfter(run)
-    const lines = await this.read(after.terminalId)
-    let outcome = lines === null ? null : outcomeOf(lines, after.marker)
-    if (outcome === null) {
-      if (lines !== null && this.ctx.now() - (after.sentAt ?? after.startedAt) <= DELIVER_LIMITS.runMs) return
-      outcome = 'failed'
+    const now = this.ctx.now()
+    const since = after.sentAt ?? after.startedAt
+    if (!after.marker) return this.openAfter(run)
+    if (!after.terminalId) {
+      // Kept before Orca answered (its answer lost, or the worker stopped in between): the terminal holding the mark.
+      const main = await this.mainWorkspace(run)
+      const found = main ? await this.findTerminal(main.id, after.marker) : null
+      if (typeof found !== 'string') {
+        if (now - since > (found === 'unknown' ? DELIVER_LIMITS.runMs : DELIVER_LIMITS.startMs)) return this.afterNotStarted(run)
+        return
+      }
+      after.terminalId = found
+      await this.ctx.save(run)
     }
-    if (after.removal === 'running') {
-      const gone = !(await this.ctx.orca.host.call('workspace.list', {})).workspaces.some((w) => w.id === run.workspaceId)
-      after.removal = outcome === 'passed' && gone ? 'done' : 'failed'
-      if (after.removal === 'failed') after.removalDetail = lines === null ? 'терминал основной копии закрыт' : 'Orca не убрала его: ответ — в терминале «После слияния»'
+    const read = await this.read(after.terminalId)
+    if (!after.began) {
+      const marks = [after.marker, ...Array.from({ length: after.steps.length + 1 - after.index }, (_, k) => Delivery.markOf(after, after.index + k))]
+      if (read === null || !Delivery.began(read, marks)) {
+        if (read !== null && now - since <= DELIVER_LIMITS.startMs) return
+        return this.afterNotStarted(run)
+      }
+      after.began = true
+      await this.ctx.save(run)
+    }
+    if (read === null) {
+      // The terminal closed before the end: the steps not seen through count as failed, the workspace not removed.
+      after.failed.push(...after.steps.slice(after.index))
+      after.index = after.steps.length
+      if (after.removal === 'running') {
+        after.removal = 'failed'
+        after.removalDetail = 'терминал основной копии закрыт'
+      }
       return this.finishAfter(run)
     }
-    if (outcome === 'failed') after.failed.push(after.steps[after.index])
-    after.index += 1
-    await this.next(run)
+    let moved = false
+    for (;;) {
+      const i = after.index
+      if (i >= after.steps.length && after.removal !== 'running') return this.finishAfter(run)
+      let outcome = outcomeOf(read.lines, Delivery.markOf(after, i))
+      // A later mark there: this one went out of the lines a read gives — its step ended, its outcome unknown.
+      if (outcome === null && !after.typed) {
+        for (let j = i + 1; j <= after.steps.length && outcome === null; j++) if (outcomeOf(read.lines, Delivery.markOf(after, j)) !== null) outcome = 'failed'
+      }
+      if (outcome === null) {
+        if (now - (after.sentAt ?? after.startedAt) <= DELIVER_LIMITS.runMs) return moved ? this.ctx.save(run) : undefined
+        outcome = 'failed'
+      }
+      if (i < after.steps.length) {
+        if (outcome === 'failed') after.failed.push(after.steps[i])
+        after.index += 1
+        after.sentAt = now
+        moved = true
+        // An older version typed this one step alone: the steps after it, and the removal, get a terminal of their own.
+        if (after.typed) return this.openAfter(run)
+        continue
+      }
+      const gone = !(await this.ctx.orca.host.call('workspace.list', {})).workspaces.some((w) => w.id === run.workspaceId)
+      after.removal = outcome === 'passed' && gone ? 'done' : 'failed'
+      if (after.removal === 'failed') after.removalDetail = 'Orca не убрала его: ответ — в терминале «После слияния»'
+      return this.finishAfter(run)
+    }
+  }
+
+  /** The line of the steps did not begin: its terminal is closed and another opened — DELIVER_LIMITS.tries terminals at
+   *  most, then the steps not run are written as failed. */
+  private async afterNotStarted(run: Run): Promise<void> {
+    const after = run.after as AfterRun
+    if (after.terminalId !== null) {
+      await this.terminals.close(after.terminalId).catch((error) => this.ctx.orca.log(`#${run.number}: terminal.close: ${reason(error)}`))
+    }
+    this.shells.forget(run.projectId)
+    this.ctx.orca.log(`#${run.number}: the steps after the merge did not begin in their terminal (${after.opens} of ${DELIVER_LIMITS.tries}): it is closed`)
+    Object.assign(after, { terminalId: null, marker: null, began: false })
+    if (after.opens < DELIVER_LIMITS.tries) {
+      await this.ctx.save(run)
+      return this.openAfter(run)
+    }
+    if (after.openError) return this.notOpened(run, after.openError)
+    after.failed.push(...after.steps.slice(after.index))
+    after.index = after.steps.length
+    after.notes.push(`⚠ терминал основной копии не принял команду (она не началась за ${minutes(DELIVER_LIMITS.startMs)})`)
+    if (after.removal === 'running' || after.removal === 'pending') {
+      after.removal = 'skipped'
+      after.removalDetail = 'терминал основной копии не принял команду'
+    }
+    return this.finishAfter(run)
   }
 
   /** The end: the notification «#N влито» and the final comment; the run stays, as merged, for the panel. */

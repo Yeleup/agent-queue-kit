@@ -1,26 +1,44 @@
 // «Проверить запуском»: the full test command runs in a terminal of Orca in the main checkout of the project, where the
 // owner sees it, and the panel learns how it ended — by the exit code of the command.
 //
-// The plugin opens the terminal (terminal.create), waits for the shell's prompt, types the command (terminal.sendText)
-// followed by a mark the shell prints by the exit code — `<marker>-pass` after 0, `<marker>-fail` otherwise — and reads
-// the terminal (terminal.read) until the mark appears on a line of its own. The typed line never holds the mark as it is
-// printed (the shell joins it from two pieces), so the echo of the command is never taken for the outcome. Which shell
-// the terminal runs Orca's settings decide: on Linux and macOS a POSIX shell or fish, on Windows PowerShell (Orca's
-// default), cmd, or Git Bash and WSL, told apart by the prompt. `<main>` in the command is the path of the main
-// checkout, quoted for that shell; the form and the config keep `<main>` as written.
+// The plugin opens the terminal with its line (terminal.create with `command`): Orca types the line into the shell it
+// starts there, in any workspace of the project — the one open in its window or another. The plugin itself never types
+// into it: Orca takes a plugin's text (terminal.sendText) only for a terminal of the workspace open in its window. The
+// line prints a mark of its start first — `<marker>-start` —, then runs the command, followed by a mark the shell
+// prints by the exit code — `<marker>-pass` after 0, `<marker>-fail` otherwise —; the plugin reads the terminal
+// (terminal.read) until the mark appears on a line of its own. The line never holds a mark as it is printed (the shell
+// joins it from two pieces), so the echo of the line is never taken for the start or the outcome. A terminal whose
+// command did not begin — no mark of its start, nor more output than a read gives, within CHECK_LIMITS.startMs — is
+// closed (terminal.close), and the outcome is unknown («not started»); the next press opens a new one.
+//
+// The shell. Orca types the line into the shell it starts in a new terminal: on Linux and macOS the login shell — a
+// POSIX shell (checked on a real Orca: bash got the line after its prompt), or fish —, on Windows the one of Orca's
+// settings — PowerShell (its default), cmd, Git Bash, or the shell of WSL in a WSL project. A terminal opened with its
+// command shows no prompt before the line, so the line is written for the shell before the terminal opens: on Linux
+// and macOS for a POSIX shell at once; on Windows the plugin opens a terminal without a command once per project,
+// tells the shell by its prompt (`PS C:\…>` PowerShell, `C:\…>` cmd, anything else POSIX: shellOf), closes it, and
+// keeps the answer until a line of that project does not begin (Shells). `<main>` in the command is the path of the
+// main checkout, quoted for that shell; the form and the config keep `<main>` as written.
 import type { CheckState } from './protocol.ts'
 
 export type Shell = 'posix' | 'powershell' | 'cmd'
 
-/** The host calls the run needs (the worker's `orca.host.call`). */
+/** The host calls the plugin's terminals need (the worker's `orca.host.call`). */
 export type CheckHost = {
-  create(workspaceId: string, title: string): Promise<string>
-  send(terminalId: string, text: string): Promise<void>
-  read(terminalId: string): Promise<string[]>
+  /** Opens a terminal of a workspace — with `command`, the line Orca types into its shell —; its id. */
+  create(workspaceId: string, title: string, command?: string): Promise<string>
+  /** The newest lines of a terminal; `truncated` when it holds more than a read gives. */
+  read(terminalId: string): Promise<{ lines: string[]; truncated: boolean }>
+  /** Closes a terminal the plugin opened, stopping what runs in it. */
+  close(terminalId: string): Promise<void>
 }
 
-/** How long a run is followed, and how often its terminal is read. */
-export const CHECK_LIMITS = { promptMs: 15_000, pollMs: 2_000, runMs: 6 * 3600_000 }
+/** How long a new terminal's prompt is waited for, how often a run's terminal is read, how long its line may take to
+ *  begin, and how long a run is followed. */
+export const CHECK_LIMITS = { promptMs: 15_000, pollMs: 2_000, startMs: 60_000, runMs: 6 * 3600_000 }
+
+/** The title of the terminal that tells the shell on Windows: open for a moment, without a command. */
+export const SHELL_PROBE_TITLE = 'Agent Queue'
 
 /** A path quoted for a shell. */
 export function quotePath(path: string, shell: Shell): string {
@@ -29,12 +47,19 @@ export function quotePath(path: string, shell: Shell): string {
   return `'${path.replace(/'/g, `'\\''`)}'`
 }
 
-/** The line typed into the terminal: the command with `<main>` replaced, then the mark of its exit code. */
+/** The command with `<main>` replaced, then the mark of its exit code. */
 export function checkLine(command: string, main: string, shell: Shell, marker: string): string {
   const cmd = command.replace(/<main>/g, quotePath(main, shell))
   if (shell === 'powershell') return `${cmd}; if ($?) { '${marker}-' + 'pass' } else { '${marker}-' + 'fail' }`
   if (shell === 'cmd') return `${cmd} && echo ${marker}-^pass || echo ${marker}-^fail`
   return `${cmd} && echo "${marker}-"pass || echo "${marker}-"fail`
+}
+
+/** The line a terminal opens with: the mark of its start (`<marker>-start`, joined from two pieces), then `line`. */
+export function startLine(line: string, shell: Shell, marker: string): string {
+  if (shell === 'powershell') return `'${marker}-' + 'start'; ${line}`
+  if (shell === 'cmd') return `echo ${marker}-^start& ${line}`
+  return `echo "${marker}-"start; ${line}`
 }
 
 /** The shell of a terminal on Windows, by its prompt: `PS C:\…>` PowerShell, `C:\…>` cmd, anything else POSIX. */
@@ -56,6 +81,11 @@ export function outcomeOf(lines: readonly string[], marker: string): 'passed' | 
   return null
 }
 
+/** Whether the line of a run began in its terminal: the mark of its start is there on a line of its own. */
+export function startedIn(lines: readonly string[], marker: string): boolean {
+  return lines.some((l) => l.trim() === `${marker}-start`)
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /** A fresh mark for a run. */
@@ -64,41 +94,97 @@ export function newMarker(): string {
 }
 
 /**
- * Starts a run: opens the terminal, waits for its prompt (at most CHECK_LIMITS.promptMs), types the line. Resolves with
- * the running state; `follow` then reads the terminal until the mark.
+ * The shell Orca starts in the new terminals of a project's workspaces (see the head of this file): POSIX on Linux
+ * and macOS; on Windows told by the prompt of a terminal opened without a command and closed at once — once per
+ * project, until `forget` (a line of the project that did not begin: it may have been written for another shell).
+ */
+export class Shells {
+  private readonly known = new Map<string, Shell>()
+
+  constructor(
+    private readonly host: CheckHost,
+    private readonly platform: string,
+    private readonly clock: { now(): number; wait(ms: number): Promise<void> } = { now: () => Date.now(), wait: sleep }
+  ) {}
+
+  async of(projectId: string, workspaceId: string): Promise<Shell> {
+    if (this.platform !== 'win32') return 'posix'
+    const kept = this.known.get(projectId)
+    if (kept) return kept
+    const terminalId = await this.host.create(workspaceId, SHELL_PROBE_TITLE)
+    let lines: string[] = []
+    try {
+      const until = this.clock.now() + CHECK_LIMITS.promptMs
+      for (let i = 0; i < 60; i++) {
+        lines = (await this.host.read(terminalId)).lines
+        if (lines.some((l) => l.trim() !== '') || this.clock.now() >= until) break
+        await this.clock.wait(250)
+      }
+    } finally {
+      await this.host.close(terminalId).catch(() => undefined)
+    }
+    const shell = shellOf(lines, this.platform)
+    this.known.set(projectId, shell)
+    return shell
+  }
+
+  forget(projectId: string): void {
+    this.known.delete(projectId)
+  }
+}
+
+/**
+ * Starts a run: opens the terminal of the main checkout with its line. Resolves with the running state; `follow` then
+ * reads the terminal until the mark.
  */
 export async function startCheck(
   host: CheckHost,
-  run: { projectId: string; workspaceId: string; main: string; command: string; platform: string; title: string }
+  shells: Shells,
+  run: { projectId: string; workspaceId: string; main: string; command: string; title: string }
 ): Promise<CheckState> {
+  const shell = await shells.of(run.projectId, run.workspaceId)
   const marker = newMarker()
-  const terminalId = await host.create(run.workspaceId, run.title)
-  let lines: string[] = []
-  const until = Date.now() + CHECK_LIMITS.promptMs
-  while (Date.now() < until) {
-    lines = await host.read(terminalId)
-    if (lines.some((l) => l.trim() !== '')) break
-    await sleep(Math.min(500, CHECK_LIMITS.pollMs))
-  }
-  await host.send(terminalId, checkLine(run.command, run.main, shellOf(lines, run.platform), marker))
-  return { projectId: run.projectId, command: run.command, state: 'running', terminalId, marker, startedAt: Date.now() }
+  const terminalId = await host.create(run.workspaceId, run.title, startLine(checkLine(run.command, run.main, shell, marker), shell, marker))
+  return { projectId: run.projectId, command: run.command, state: 'running', terminalId, marker, startedAt: Date.now(), began: false }
 }
 
-/** Reads the terminal of a running check until its mark appears, the terminal goes, or the run is too long. */
-export async function follow(host: CheckHost, state: CheckState, stopped: () => boolean): Promise<CheckState> {
+/**
+ * Reads the terminal of a running check until its mark appears, the terminal goes, the run is too long — or its line
+ * does not begin in time: then its terminal is closed. `keep` stores the state once the line began.
+ */
+export async function follow(
+  host: CheckHost,
+  state: CheckState,
+  stopped: () => boolean,
+  options: { keep?: (state: CheckState) => Promise<void>; shells?: Shells } = {}
+): Promise<CheckState> {
   if (!state.terminalId || !state.marker) return { ...state, state: 'unknown', detail: 'no terminal', endedAt: Date.now() }
+  const terminalId = state.terminalId
+  const marker = state.marker
+  let now = state
   while (!stopped()) {
-    let lines: string[]
+    let read: { lines: string[]; truncated: boolean }
     try {
-      lines = await host.read(state.terminalId)
+      read = await host.read(terminalId)
     } catch (error) {
       const code = (error as { code?: string }).code ?? 'error'
-      return { ...state, state: 'unknown', detail: `terminal: ${code}`, endedAt: Date.now() }
+      return { ...now, state: 'unknown', detail: `terminal: ${code}`, endedAt: Date.now() }
     }
-    const outcome = outcomeOf(lines, state.marker)
-    if (outcome) return { ...state, state: outcome, endedAt: Date.now() }
-    if (Date.now() - state.startedAt > CHECK_LIMITS.runMs) return { ...state, state: 'unknown', detail: 'too long', endedAt: Date.now() }
+    const outcome = outcomeOf(read.lines, marker)
+    if (outcome) return { ...now, state: outcome, endedAt: Date.now() }
+    // A state an older version kept has no `began`: it typed the command into the terminal itself.
+    if (now.began === false) {
+      if (startedIn(read.lines, marker) || read.truncated) {
+        now = { ...now, began: true }
+        await options.keep?.(now)
+      } else if (Date.now() - now.startedAt > CHECK_LIMITS.startMs) {
+        await host.close(terminalId).catch(() => undefined)
+        options.shells?.forget(now.projectId)
+        return { ...now, state: 'unknown', detail: 'not started', endedAt: Date.now() }
+      }
+    }
+    if (Date.now() - now.startedAt > CHECK_LIMITS.runMs) return { ...now, state: 'unknown', detail: 'too long', endedAt: Date.now() }
     await sleep(CHECK_LIMITS.pollMs)
   }
-  return state
+  return now
 }

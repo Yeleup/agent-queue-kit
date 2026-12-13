@@ -2,7 +2,8 @@
 // of the agent, the full tests in the plugin's terminal of the task's workspace, the check of the report against
 // «Готово, когда», the PR and its merge as `agent-queue merge` merges it, the main checkout and the steps after the
 // merge in a terminal of Orca, the notification and the removal of the workspace; the returns to the agent and the
-// requests to update the branch. Git is real (a bare origin, the main checkout and the task's worktree:
+// requests to update the branch. Orca's window shows another workspace meanwhile, and Orca, as the real one, types a
+// plugin's text only into a terminal of the workspace open there: the plugin's terminals open with their line. Git is real (a bare origin, the main checkout and the task's worktree:
 // plugin/fixtures/repo.ts), and so is the merge of a PR on that origin (plugin/fixtures/pulls.ts); GitHub's issues and
 // Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts). The issues, names and commands are invented.
 import { afterEach, assert, test } from 'orca/testing'
@@ -12,10 +13,10 @@ import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
 import { withPulls, type Pulls } from './fixtures/pulls.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
 import { readdir } from 'node:fs/promises'
-import { ATTEMPTS_DIR, DELIVER_LIMITS, afterMergePlan, bannerLine, markedLine, prBody } from './deliver.ts'
+import { ATTEMPTS_DIR, DELIVER_LIMITS, afterLine, afterMergePlan, bannerLine, markedLine, prBody, testsLine } from './deliver.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED } from './queue.ts'
 import type { Sys } from './sys.ts'
-import { REPORT_PATH, Runs, runKey, type Run } from './take.ts'
+import { REPORT_PATH, Runs, promptOf, runKey, type Run } from './take.ts'
 import type { TaskView } from './protocol.ts'
 
 const Q = LABEL_QUEUED
@@ -68,8 +69,11 @@ async function stand(over: { afterMerge?: unknown[] } = {}): Promise<Stand> {
   const o = fakeOrca({ storage })
   o.workspaces.push(
     { id: 'ws-main', kind: 'worktree', name: 'my-shop', projectId: 'p1', path: b.main, branch: 'master', hostId: 'local' },
-    { id: 'ws-1', kind: 'worktree', name: `#44 ${TITLE}`, projectId: 'p1', path: W, branch: 'agent/issue-44', hostId: 'local' }
+    { id: 'ws-1', kind: 'worktree', name: `#44 ${TITLE}`, projectId: 'p1', path: W, branch: 'agent/issue-44', hostId: 'local' },
+    { id: 'ws-9', kind: 'worktree', name: 'blog', projectId: 'p2', path: join(b.root, 'blog'), branch: 'main', hostId: 'local' }
   )
+  // The owner looks at another project in Orca's window: neither the task's workspace nor the main checkout is open.
+  o.focused = 'ws-9'
   o.agents.push({ terminalId: 'term-1', agent: 'claude', state: 'working', sessionId: 'session-1', workspaceId: 'ws-1' })
   storage.set('machine', OWNER)
   const run: Run = {
@@ -169,26 +173,42 @@ const labels = (s: Stand) => s.gh.issues[0].labels.map((l) => l.name).sort()
 const runOf = async (s: Stand) => (await s.runs.get('p1', 44)) as Run
 const originHas = async (s: Stand, sha: string) => (await s.b.sys.run('git', ['merge-base', '--is-ancestor', sha, 'refs/heads/master'], { cwd: s.b.origin })).code === 0
 const short = (sha: string) => sha.slice(0, 7)
+const testsTerminals = (s: Stand) => s.o.terminals.filter((t) => t.title === 'Тесты #44 · плагин')
+const afterTerminals = (s: Stand) => s.o.terminals.filter((t) => t.title === 'После слияния #44 · плагин')
+/** The prompts the agent was started again with: Orca typed nothing outside its open workspace, so a message to the
+ *  agent comes with a new start of it — the message, then the prompt that names its assignment. */
+const launches = (s: Stand) => s.o.callsOf('agent.launch').map((p) => String(p.prompt))
+/** The agent's turn ends as Orca's list of agents shows it (the rounds read it there). */
+const idle = (s: Stand) => {
+  for (const a of s.o.agents) if (a.workspaceId === 'ws-1') a.state = 'done'
+}
+const started = (s: Stand, sha: string) => `🤖 Полные тесты на \`${short(sha)}\`: \`make test\` в терминале «Тесты #44 · плагин» рабочего места задачи (${OWNER}).`
 
 // --- the whole way ------------------------------------------------------------------------------------------------------
 
-test('the agent hands in: the full tests in the plugin\'s terminal of the task\'s workspace, the check, the PR merged as the kit merges it, the main checkout, the steps after the merge, «#44 влито», the workspace removed', async () => {
+test('the agent hands in while Orca shows another workspace: the full tests in a terminal of the task\'s workspace opened with their line, the check, the PR merged as the kit merges it, the main checkout, the steps after the merge, «#44 влито», the workspace removed', async () => {
   const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
   const sha = await work(s)
   await done(s)
-  // The tests run in a terminal of their own in the task's workspace, on that commit; the issue says so.
+  // The tests run in a terminal of their own in the task's workspace, on that commit, opened with their line: the mark
+  // of its start, the banner, the command, the mark of its exit code.
   const tests = s.o.terminal('Тесты #44 · плагин')
   assert.ok(tests)
   assert.equal(tests.workspaceId, 'ws-1')
   assert.equal(tests.sent.length, 1)
-  assert.ok(tests.sent[0].startsWith(`echo 'agent-queue: полные тесты на ${short(sha)}'; (make test) && echo "aq-check-`), tests.sent[0])
-  assert.equal(bodies(s).at(-1), `🤖 Полные тесты на \`${short(sha)}\`: \`make test\` в терминале «Тесты #44 · плагин» рабочего места задачи (${OWNER}).`)
+  const mark = /^echo "(aq-check-[a-z0-9]+)-"start; /.exec(tests.sent[0])?.[1]
+  assert.equal(tests.sent[0], `echo "${mark}-"start; echo 'agent-queue: полные тесты на ${short(sha)}'; (make test) && echo "${mark}-"pass || echo "${mark}-"fail`)
+  // Its start seen, the issue says so.
+  await ticks(s, 1)
+  assert.equal(bodies(s).at(-1), started(s, sha))
   let view = s.views.at(-1)!
   assert.deepEqual(
     [view.state, view.steps.map((x) => x.state), view.steps[3].sha, view.tests?.state],
     ['testing', ['done', 'done', 'done', 'active', 'pending', 'pending'], sha, 'running']
   )
   // The tests end green: the report checked, the PR made and merged, the issue closed.
+  s.o.finish(tests.id, 'pass')
   await ticks(s)
   const comments = bodies(s)
   assert.ok(comments.includes(`🤖 Полные тесты на \`${short(sha)}\` зелёные: \`make test\`, меньше минуты, терминал «Тесты #44 · плагин».`), comments.join('\n'))
@@ -208,17 +228,27 @@ test('the agent hands in: the full tests in the plugin\'s terminal of the task\'
   const master = (await s.b.git(s.b.origin, 'rev-parse', 'refs/heads/master')).trim()
   assert.equal((await s.b.git(s.b.main, 'rev-parse', 'HEAD')).trim(), master)
   assert.equal(pr.mergeCommit, master)
-  // The steps after the merge that apply, in the order of the config, in a terminal of the main checkout; then Orca
-  // removes the task's workspace there.
+  // The steps after the merge that apply, in the order of the config, in a terminal of the main checkout opened with
+  // their line, each with the mark of its exit code; then Orca removes the task's workspace there.
   const after = s.o.terminal('После слияния #44 · плагин')
   assert.ok(after)
   assert.equal(after.workspaceId, 'ws-main')
   const q = `'${s.b.main}'`
-  assert.deepEqual(
-    after.sent.map((line) => line.replace(/ && echo "aq-check-.*$/, '')),
-    [`(cd ${q} && make restart-mail)`, `(cd ${q} && make cache-clear)`, `(cd ${q} && make warm)`, `(orca worktree rm --worktree 'path:${s.W}' --run-hooks --json)`]
-  )
+  const m = /^echo "(aq-check-[a-z0-9]+)-"start; /.exec(after.sent[0])?.[1]
+  const marked = (line: string, k: string) => `${line} && echo "${m}-${k}-"pass || echo "${m}-${k}-"fail`
+  assert.deepEqual(after.sent, [
+    [
+      `echo "${m}-"start`,
+      marked(`(cd ${q} && make restart-mail)`, '0'),
+      marked(`(cd ${q} && make cache-clear)`, '1'),
+      marked(`(cd ${q} && make warm)`, '2'),
+      marked(`(orca worktree rm --worktree 'path:${s.W}' --run-hooks --json)`, 'rm')
+    ].join('; ')
+  ])
   assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+  // Nothing was typed, no window switched; one terminal of the tests, still open.
+  assert.deepEqual([s.o.callsOf('terminal.sendText').length, s.o.callsOf('workspace.open').length, s.o.focused], [0, 0, 'ws-9'])
+  assert.deepEqual(testsTerminals(s).map((t) => t.closed), [false])
   assert.deepEqual(s.o.notifications, [{ title: '#44 влито', body: TITLE }])
   assert.equal(
     bodies(s).at(-1),
@@ -235,49 +265,68 @@ test('the agent hands in: the full tests in the plugin\'s terminal of the task\'
   )
   view = s.views.at(-1)!
   assert.deepEqual([view.status, view.state, view.steps.map((x) => x.state), view.steps[5].pr], ['merged', 'merged', ['done', 'done', 'done', 'done', 'done', 'done'], 101])
-  // Nothing more on the next rounds and ticks: one merge, one final comment.
+  // Nothing more on the next rounds and ticks: one merge, one final comment, one comment of the start of the tests.
   const count = bodies(s).length
   await round(s)
   await ticks(s, 3)
   assert.equal(bodies(s).length, count)
+  assert.equal(bodies(s).filter((b) => b === started(s, sha)).length, 1)
   assert.equal(s.pulls.prs.length, 1)
 })
 
 // --- back to the agent ---------------------------------------------------------------------------------------------------
 
-test('red tests: the task goes back to its agent with the reason, a message in its terminal; after three returns the next failure blocks it', async () => {
+test('red tests: one run of a commit — each hand-in of it goes back to the agent with the same reason, no new terminal; the agent is started again with the message; after three returns the next failure blocks it', async () => {
   const s = await stand()
   s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
   const sha = await work(s)
+  const red = `полные тесты на \`${short(sha)}\` красные (\`make test\`, меньше минуты) — их вывод в терминале «Тесты #44 · плагин» рабочего места задачи`
   for (let k = 1; k <= DELIVER_LIMITS.returns; k++) {
     if (k > 1) await report(s, sha)
     await done(s)
     await ticks(s, 2)
-    assert.equal(
-      bodies(s).at(-1),
-      `🤖 Вернул задачу агенту (${k} из ${DELIVER_LIMITS.returns}): полные тесты на \`${short(sha)}\` красные (\`make test\`, меньше минуты) — их вывод в терминале «Тесты #44 · плагин» рабочего места задачи.`
-    )
-    assert.ok(s.o.messages.at(-1)!.text.startsWith(`Agent Queue plugin: your work at ${short(sha)} goes back to you (${k} of 3): the full tests (make test) failed at ${short(sha)}`))
+    assert.equal(bodies(s).at(-1), `🤖 Вернул задачу агенту (${k} из ${DELIVER_LIMITS.returns}): ${red}.`)
+    // Orca types nothing into the agent's chat while the window shows another workspace: the agent is started again
+    // with the message and its assignment; the window stays.
+    const prompt = launches(s).at(-1) ?? ''
+    assert.ok(prompt.startsWith(`Agent Queue plugin: your work at ${short(sha)} goes back to you (${k} of 3): the full tests (make test) failed at ${short(sha)}`), prompt)
+    assert.ok(prompt.includes('The plugin runs the full tests of a commit once: a new run needs a new commit of the branch.'), prompt)
+    assert.ok(prompt.endsWith(promptOf(44, '/work/task.md')), prompt)
+    assert.equal(launches(s).length, k)
     assert.deepEqual([(await runOf(s)).state, labels(s)], ['launched', [Q, A].sort()])
     // The report of that attempt went to the archive of attempts: the agent writes a new one.
     const kept = await attempts(s)
     assert.deepEqual([kept.archived.length, kept.report], [k, false])
     assert.ok(kept.archived.every((name) => /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}\.json$/.test(name)), kept.archived.join(' '))
+    // One terminal of the tests of the commit, left open: the comments point to its output.
+    assert.deepEqual(testsTerminals(s).map((t) => t.closed), [false])
     s.clock.now += 60_000
   }
   // No report, or the same hand-in without a new turn of the agent: nothing is taken.
   await done(s)
   await round(s)
-  assert.equal(s.o.terminals.filter((t) => t.title === 'Тесты #44 · плагин').length, DELIVER_LIMITS.returns)
   await report(s, sha)
   await round(s)
-  assert.equal(s.o.terminals.filter((t) => t.title === 'Тесты #44 · плагин').length, DELIVER_LIMITS.returns)
+  assert.equal(launches(s).length, DELIVER_LIMITS.returns)
   await done(s)
   await ticks(s, 2)
   assert.deepEqual(labels(s), [Q, B].sort())
-  assert.ok(bodies(s).at(-1)!.startsWith(`🤖 Задача возвращалась агенту 3 раза, и снова: полные тесты на \`${short(sha)}\` красные`))
+  assert.equal(bodies(s).at(-1), `🤖 Задача возвращалась агенту 3 раза, и снова: ${red}. Дальше без вас не веду: посмотрите агента в рабочем месте «#44 ${TITLE}» и снимите метку \`agent:blocked\`.`)
   assert.equal(s.pulls.prs.length, 0)
   assert.equal((await runOf(s)).state, 'blocked')
+  // Orca refused the text each time (the plugin tries the chat first): nothing reached it, the window stayed.
+  assert.deepEqual([testsTerminals(s).length, s.o.messages.length, s.o.callsOf('workspace.open').length, s.o.focused], [1, 0, 0, 'ws-9'])
+})
+
+test('a message to the agent while Orca shows the task\'s workspace is typed into its chat: no new start of the agent', async () => {
+  const s = await stand()
+  s.o.focused = 'ws-1'
+  s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
+  const sha = await work(s)
+  await done(s)
+  await ticks(s, 2)
+  assert.ok(s.o.messages.at(-1)!.text.startsWith(`Agent Queue plugin: your work at ${short(sha)} goes back to you (1 of 3): the full tests (make test) failed at ${short(sha)}`))
+  assert.deepEqual([launches(s).length, s.o.callsOf('workspace.open').length, (await runOf(s)).terminalId], [0, 0, 'term-1'])
 })
 
 test('a point not met: the check of the report sends the task back; the report written anew passes and the PR is merged', async () => {
@@ -286,14 +335,17 @@ test('a point not met: the check of the report sends the task back; the report w
   await done(s)
   await ticks(s)
   assert.ok(bodies(s).at(-1)!.startsWith('🤖 Вернул задачу агенту (1 из 3): отчёт не сходится с «Готово, когда» задачи: points[0]: not met (met must be true)'), bodies(s).at(-1))
-  assert.ok(s.o.messages.at(-1)!.text.includes('your report does not hold against «Готово, когда» of the task now: points[0]: not met'))
+  assert.ok(launches(s).at(-1)!.includes('your report does not hold against «Готово, когда» of the task now: points[0]: not met'))
   assert.equal(s.pulls.prs.length, 0)
-  // The agent checks the point and writes its report anew (the same commit): taken again, merged.
+  // The agent checks the point and writes its report anew (the same commit): taken again — its green run, not a new
+  // one —, merged.
   await report(s, sha, true)
   await done(s)
   await ticks(s)
   assert.equal(s.pulls.prs[0]?.state, 'MERGED')
   assert.equal(await originHas(s, sha), true)
+  assert.equal(testsTerminals(s).length, 1)
+  assert.equal(bodies(s).filter((b) => b.startsWith(`🤖 Полные тесты на \`${short(sha)}\` зелёные`)).length, 1)
 })
 
 test('a workspace with uncommitted files, or work not pushed, goes back to the agent before any test', async () => {
@@ -338,7 +390,7 @@ test('a conflict with the base: no merge — the agent is asked to update its br
     bodies(s).at(-1),
     `🤖 Попросил агента обновить ветку: ветка конфликтует с \`master\`, ушедшей вперёд после \`${short(sha)}\` (конфликт в app.txt). Не вливаю: после обновления — новый полный прогон и сверка нового коммита.`
   )
-  assert.ok(s.o.messages.at(-1)!.text.includes(`the branch conflicts with origin/master, which moved on after ${short(sha)} (conflicts in app.txt)`))
+  assert.ok(launches(s).at(-1)!.includes(`the branch conflicts with origin/master, which moved on after ${short(sha)} (conflicts in app.txt)`))
   assert.equal(s.pulls.prs.filter((p) => p.state === 'MERGED').length, 0)
   const run = await runOf(s)
   assert.deepEqual([run.state, run.returns, run.updates], ['launched', 0, 1])
@@ -349,7 +401,7 @@ test('a conflict with the base: no merge — the agent is asked to update its br
   await done(s)
   await ticks(s)
   assert.deepEqual(
-    s.o.terminals.filter((t) => t.title === 'Тесты #44 · плагин').map((t) => t.sent[0].split(';')[0]),
+    testsTerminals(s).map((t) => t.sent[0].split('; ')[1]),
     [`echo 'agent-queue: полные тесты на ${short(sha)}'`, `echo 'agent-queue: полные тесты на ${short(next)}'`]
   )
   assert.equal((await attempts(s)).archived.length, 1)
@@ -464,8 +516,109 @@ test('a restart while the tests run: the new worker reads the same terminal on a
   s.o.finish(tests.id, 'pass')
   for (let i = 0; i < 12; i++) await again.tick()
   assert.equal(s.pulls.prs[0].state, 'MERGED')
-  assert.equal(s.o.terminals.filter((t) => t.title === 'Тесты #44 · плагин').length, 1)
+  assert.equal(testsTerminals(s).length, 1)
   assert.equal(await originHas(s, sha), true)
+})
+
+// --- one terminal of the tests a commit --------------------------------------------------------------------------------
+
+test('a hand-in of the same commit while its tests run, a round, a restart: the same terminal followed, never a second one', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  const sha = await work(s)
+  await done(s)
+  await ticks(s, 2)
+  // A new report of the commit and a new turn of the agent; the rounds; a new worker.
+  await report(s, sha)
+  await done(s)
+  idle(s)
+  await round(s)
+  const again = new Runs(s.o.orca, s.pulls.sys, { now: () => s.clock.now, fetch: async () => ({ status: 404, text: async () => '' }), changed: () => undefined, wait: async () => undefined })
+  await again.status({ workspaceId: 'ws-1', terminalId: 'term-1', sessionId: 'session-1', state: 'done' })
+  await again.round(s.project, readOf(s.gh), null)
+  for (let i = 0; i < 3; i++) await again.tick()
+  assert.deepEqual([testsTerminals(s).length, (await runOf(s)).state], [1, 'testing'])
+  s.o.finish(testsTerminals(s)[0].id, 'pass')
+  for (let i = 0; i < 12; i++) await again.tick()
+  assert.equal(s.pulls.prs[0].state, 'MERGED')
+  assert.equal(testsTerminals(s).length, 1)
+  assert.equal(bodies(s).filter((b) => b === started(s, sha)).length, 1)
+})
+
+test('Orca opens the terminal of the tests but its answer is lost: the terminal is found by the mark of the run before the outcome, no second one opens', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  s.o.createFails = { made: true }
+  const sha = await work(s)
+  await done(s)
+  assert.deepEqual([testsTerminals(s).length, (await runOf(s)).tests?.terminalId], [1, null])
+  await ticks(s, 1)
+  const tests = testsTerminals(s)[0]
+  assert.equal((await runOf(s)).tests?.terminalId, tests.id)
+  assert.equal(bodies(s).at(-1), started(s, sha))
+  idle(s)
+  await round(s)
+  s.o.finish(tests.id, 'pass')
+  await ticks(s)
+  assert.equal(s.pulls.prs[0].state, 'MERGED')
+  assert.equal(testsTerminals(s).length, 1)
+})
+
+test('Orca fails to open the terminal of the tests: none found in time — the next hand-in of the commit opens one', async () => {
+  const s = await stand()
+  s.o.createFails = { made: false }
+  const sha = await work(s)
+  await done(s)
+  await ticks(s, 2)
+  assert.deepEqual([testsTerminals(s).length, (await runOf(s)).state], [0, 'testing'])
+  s.clock.now += DELIVER_LIMITS.startMs + 1000
+  await ticks(s, 1)
+  assert.deepEqual([(await runOf(s)).state, (await runOf(s)).tests], ['launched', null])
+  // The next round sees the agent idle with its report: the hand-in again, a terminal this time.
+  idle(s)
+  await round(s)
+  await ticks(s)
+  assert.equal(testsTerminals(s).length, 1)
+  assert.equal(s.pulls.prs[0].state, 'MERGED')
+  assert.equal(await originHas(s, sha), true)
+})
+
+test('the line of the tests does not begin: its terminal is closed, no comment, the next hand-in opens a new one', async () => {
+  const s = await stand()
+  s.o.starts = () => false
+  const sha = await work(s)
+  await done(s)
+  await ticks(s, 2)
+  assert.equal((await runOf(s)).state, 'testing')
+  s.clock.now += DELIVER_LIMITS.startMs + 1000
+  await ticks(s, 1)
+  assert.deepEqual(testsTerminals(s).map((t) => t.closed), [true])
+  assert.deepEqual([(await runOf(s)).state, (await runOf(s)).returns], ['launched', 0])
+  assert.equal(bodies(s).some((b) => b.startsWith('🤖 Полные тесты')), false)
+  s.o.starts = () => true
+  idle(s)
+  await round(s)
+  await ticks(s)
+  assert.deepEqual(testsTerminals(s).map((t) => t.closed), [true, false])
+  assert.equal(bodies(s).filter((b) => b === started(s, sha)).length, 1)
+  assert.equal(s.pulls.prs[0].state, 'MERGED')
+})
+
+test('the terminal of the tests closed before their end: red with that reason; a hand-in of the commit again gets it again, no new run', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  const sha = await work(s)
+  await done(s)
+  await ticks(s, 1)
+  testsTerminals(s)[0].closed = true
+  await ticks(s, 1)
+  const why = `полные тесты на \`${short(sha)}\` красные (\`make test\`, меньше минуты; терминал тестов закрыт до их конца) — их вывод в терминале «Тесты #44 · плагин» рабочего места задачи`
+  assert.equal(bodies(s).at(-1), `🤖 Вернул задачу агенту (1 из 3): ${why}.`)
+  await report(s, sha)
+  await done(s)
+  await ticks(s, 2)
+  assert.equal(bodies(s).at(-1), `🤖 Вернул задачу агенту (2 из 3): ${why}.`)
+  assert.deepEqual([testsTerminals(s).length, (await runOf(s)).returns], [1, 2])
 })
 
 test('tests that never end in time count as red', async () => {
@@ -476,6 +629,41 @@ test('tests that never end in time count as red', async () => {
   s.clock.now += DELIVER_LIMITS.runMs + 1000
   await ticks(s, 1)
   assert.ok(bodies(s).at(-1)!.includes('тесты не закончились за 6 ч 0 мин'), bodies(s).at(-1))
+})
+
+test('the line of the steps after the merge does not begin: its terminal is closed and a new one runs them; Orca\'s lost answer — the terminal found by its mark', async () => {
+  const s = await stand()
+  let opened = 0
+  s.o.starts = (_line, t) => t.title !== 'После слияния #44 · плагин' || opened++ > 0
+  await work(s)
+  await done(s)
+  await ticks(s, 3)
+  assert.deepEqual([afterTerminals(s).length, (await runOf(s)).state], [1, 'merged'])
+  s.clock.now += DELIVER_LIMITS.startMs + 1000
+  // The second terminal: Orca makes it, but its answer is lost.
+  s.o.createFails = { made: true }
+  await ticks(s, 3)
+  assert.deepEqual(afterTerminals(s).map((t) => t.closed), [true, false])
+  assert.ok(bodies(s).at(-1)!.includes('- После слияния: `make restart-mail` — выполнена; `make cache-clear` — выполнена; `make warm` — выполнена.'), bodies(s).at(-1))
+  assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+  assert.deepEqual(s.o.notifications, [{ title: '#44 влито', body: TITLE }])
+})
+
+test('the steps after the merge never begin: three terminals at most, each closed; the steps written as not run, the workspace kept', async () => {
+  const s = await stand()
+  s.o.starts = (_line, t) => t.title !== 'После слияния #44 · плагин'
+  await work(s)
+  await done(s)
+  for (let k = 0; k < DELIVER_LIMITS.tries; k++) {
+    await ticks(s, 3)
+    s.clock.now += DELIVER_LIMITS.startMs + 1000
+  }
+  await ticks(s, 2)
+  assert.deepEqual(afterTerminals(s).map((t) => t.closed), [true, true, true])
+  const final = bodies(s).at(-1)!
+  assert.ok(final.includes('- ⚠ терминал основной копии не принял команду (она не началась за 1 мин)'), final)
+  assert.ok(final.includes('⚠ `make restart-mail` — упала'), final)
+  assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), true)
 })
 
 // --- the parts ---------------------------------------------------------------------------------------------------------
@@ -491,6 +679,25 @@ test('the lines typed into a terminal: the banner, the command in its directory,
     `Set-Location -LiteralPath 'C:\\w\\shop'; npm test; if ($?) { 'm-' + 'pass' } else { 'm-' + 'fail' }`
   )
   assert.equal(markedLine('npm test', 'C:\\w\\shop', 'C:\\w\\shop', 'cmd', 'm'), `cd /d "C:\\w\\shop" && npm test && echo m-^pass || echo m-^fail`)
+})
+
+test('the lines terminals open with: the mark of the start first; the steps after the merge one after another, each with its mark, then the removal', () => {
+  assert.equal(
+    testsLine('agent-queue: полные тесты на 3f2a1c9', 'make test', '/w/main', 'posix', 'aq-check-x1'),
+    `echo "aq-check-x1-"start; echo 'agent-queue: полные тесты на 3f2a1c9'; (make test) && echo "aq-check-x1-"pass || echo "aq-check-x1-"fail`
+  )
+  assert.equal(
+    afterLine(['make a', 'make b'], 1, '/w/wt', '/w/main', 'posix', 'm'),
+    `echo "m-"start; (cd '/w/main' && make b) && echo "m-1-"pass || echo "m-1-"fail; (orca worktree rm --worktree 'path:/w/wt' --run-hooks --json) && echo "m-rm-"pass || echo "m-rm-"fail`
+  )
+  assert.equal(
+    afterLine(['npm run a'], 0, null, 'C:\\w\\shop', 'powershell', 'm'),
+    `'m-' + 'start'; Set-Location -LiteralPath 'C:\\w\\shop'; npm run a; if ($?) { 'm-0-' + 'pass' } else { 'm-0-' + 'fail' }`
+  )
+  assert.equal(
+    afterLine(['npm run a'], 0, 'C:\\w\\wt', 'C:\\w\\shop', 'cmd', 'm'),
+    `echo m-^start& cd /d "C:\\w\\shop" && npm run a && echo m-0-^pass || echo m-0-^fail& orca worktree rm --worktree "path:C:\\w\\wt" --run-hooks --json && echo m-rm-^pass || echo m-rm-^fail`
+  )
 })
 
 test('the steps after the merge that apply, as the kit decides them: `if_changed` by the change of the merge, `if_running` by the running containers', async () => {

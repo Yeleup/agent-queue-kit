@@ -17,8 +17,9 @@
 // here), the next task is claimed and an Orca workspace made for it with the project's agent; the hook
 // workspace.create.before names the branch of that workspace. When an agent hands its task in, the worker runs its full
 // tests, checks the report, merges the PR and runs the steps after the merge (plugin/deliver.ts); the terminals of the
-// tests and of those steps are read every few seconds (REFRESH.tickMs). The panel's screen of a task (A3) asks for it
-// with `queue.task`, «Остановить» is `queue.stop`, «Открыть агента» `queue.openAgent`.
+// tests and of those steps — opened with their line, in any workspace, the one open in Orca's window or another — are
+// read every few seconds (REFRESH.tickMs). The panel's screen of a task (A3) asks for it with `queue.task`, «Остановить»
+// is `queue.stop`, «Открыть агента» `queue.openAgent`.
 //
 // «Перевести на плагин» (task 8 of the set, plugin/move.ts): `queue.movePlan` — what the move of a project of the kit
 // will do, `queue.move` — the move: the kit's automation of this computer off, one commit (the mark plugin.queue, the
@@ -28,7 +29,8 @@
 //
 // «Ждёт тебя» (screen A4): a task that went to «Ждёт тебя» since the project's last read — its agent waits for a
 // person, or a 🤖 comment blocked it — gets a notification of Orca, once per block (plugin/waiting.ts); «Ответить
-// агенту» is `queue.answer` (plugin/take.ts: the comment in the issue, the agent's chat, the labels).
+// агенту» is `queue.answer` (plugin/take.ts: the comment in the issue, the agent's chat — its workspace opened first
+// when Orca's window shows another, as Orca types text only there —, the labels).
 //
 // It also serves the MCP server «agent-queue» that Orca offers to the agents it launches (`contributes.mcpServers`: the
 // address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
@@ -37,7 +39,7 @@
 // and nothing is written into the projects; starts Codex for the review of a task (plugin/review.ts) and hears its
 // status (agent.status.changed).
 import type { OrcaWorkerApi } from 'orca/worker'
-import { follow, startCheck, type CheckHost } from './check.ts'
+import { Shells, follow, startCheck, type CheckHost } from './check.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
 import { PROTOCOL_VERSIONS, startMcpServer, type McpServer } from './mcp.ts'
 import { planMove, runMove } from './move.ts'
@@ -59,7 +61,7 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.2.0'
+export const VERSION = '0.2.1'
 
 /** What the tests change: a free port instead of MCP_PORT. */
 export const options = { port: MCP_PORT }
@@ -260,18 +262,20 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (soon !== null) clearTimeout(soon)
   }
 
+  // «Проверить запуском» opens its terminal with the command: Orca runs it in any workspace (plugin/check.ts).
   const host: CheckHost = {
-    async create(workspaceId, title) {
-      return (await orca.host.call('terminal.create', { workspaceId, title })).terminalId
-    },
-    async send(terminalId, text) {
-      const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text, enter: true })
-      if (!accepted) throw Object.assign(new Error('the terminal did not take the command'), { code: 'not_accepted' })
+    async create(workspaceId, title, command) {
+      return (await orca.host.call('terminal.create', command === undefined ? { workspaceId, title } : { workspaceId, title, command })).terminalId
     },
     async read(terminalId) {
-      return (await orca.host.call('terminal.read', { terminalId, maxLines: 400 })).lines
+      const { lines, truncated } = await orca.host.call('terminal.read', { terminalId, maxLines: 400 })
+      return { lines, truncated }
+    },
+    async close(terminalId) {
+      await orca.host.call('terminal.close', { terminalId })
     }
   }
+  const shells = new Shells(host, sys.platform)
 
   const publish = async (state: CheckState) => {
     await orca.storage.set(checkKey(state.projectId), state)
@@ -282,7 +286,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const track = (state: CheckState) => {
     if (following.has(state.projectId)) return
     following.add(state.projectId)
-    void follow(host, state, () => !active)
+    void follow(host, state, () => !active, { keep: publish, shells })
       .then(async (end) => {
         if (active && end.state !== 'running') await publish(end)
       })
@@ -541,12 +545,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     let state: CheckState
     try {
       const language = await settingLanguage(orca)
-      state = await startCheck(host, {
+      state = await startCheck(host, shells, {
         projectId,
         workspaceId: main.id,
         main: project.path,
         command,
-        platform: sys.platform,
         title: texts(language).checkTerminal
       })
     } catch (error) {

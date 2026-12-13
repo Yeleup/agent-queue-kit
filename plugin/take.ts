@@ -73,7 +73,9 @@
 // agent:in-progress off; the worker's next read of the queue notifies the owner. An answer from the panel goes, each
 // step after the one before: a comment of the answer in the issue (one: a try again finds it), the answer typed into
 // the agent's chat (`terminal.sendText`; a try again reads the terminal first and types nothing already there after the
-// question), then agent:in-progress on and agent:blocked off — in that order, so the task is never free to claim, and
+// question — Orca types it only into a terminal of the workspace open in its window, so the owner's press of «Ответить
+// агенту» opens the task's workspace first, `workspace.open`, as a click in the sidebar; the plugin's own tries again
+// never switch the window), then agent:in-progress on and agent:blocked off — in that order, so the task is never free to claim, and
 // only once the answer reached the agent: it is in the agent's terminal after the question, or the agent works. An
 // agent that is gone is resumed with its session (its chat gets the answer once it is ready) or launched with the
 // answer in its prompt; a task with no workspace left is launched anew (its assignment has the answer among the owner's
@@ -104,8 +106,9 @@ export const REPORT_PATH = REPORT_FILE
 /** Limits: tries of a launch Orca could not answer, starts again of an agent that keeps stopping, the wait for an agent
  *  Orca starts after the setup, how long an agent must be missing before it is started again; the tries of an answer
  *  the rounds go on with after a step failed, the looks at the agent's terminal after the answer was typed and the
- *  looks for an agent started for an answer (a second apart, and a second and a half). */
-export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, missingMs: 30_000, answerTries: 3, seenChecks: 5, startChecks: 10 }
+ *  looks for an agent started for an answer (a second apart, and a second and a half); the tries to type the answer
+ *  while Orca shows the workspace the owner's press opened (half a second apart). */
+export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, missingMs: 30_000, answerTries: 3, seenChecks: 5, startChecks: 10, openChecks: 6 }
 
 /** The kit's rule of an abandoned task: in progress, no comment of its author for 3 h. */
 export const STALE_MS = 3 * 3600_000
@@ -194,19 +197,25 @@ export type Run = {
   foreign?: string[]
 }
 
-/** A run as the storage keeps it, with the fields of steps 4–6 an older version did not keep filled in. */
+/** A run as the storage keeps it, with the fields of steps 4–6 an older version did not keep filled in. A run of the
+ *  tests or of the steps after the merge of a version before 0.2.1 typed its command into the terminal: it began. */
 function filled(run: Run): Run {
   const kept = run as Partial<Run>
+  const after = kept.after ?? null
+  const older = after !== null && (after as Partial<AfterRun>).began === undefined
   return {
     ...run,
     turns: kept.turns ?? 0,
     handed: kept.handed ?? null,
     returns: kept.returns ?? 0,
     updates: kept.updates ?? 0,
-    tests: kept.tests ?? null,
+    tests: kept.tests ? { ...kept.tests, began: kept.tests.began ?? true } : null,
     reviewed: kept.reviewed ?? null,
     merge: kept.merge ?? null,
-    after: kept.after ?? null
+    after:
+      after === null || !older
+        ? after
+        : { ...after, from: after.index, began: true, opens: 1, typed: after.endedAt === null && after.terminalId && after.marker ? after.marker : null }
   }
 }
 
@@ -1397,16 +1406,17 @@ export class Runs {
         // A press again goes on with the answer on its way, from the step that is missing.
         Object.assign(run.answer, { tries: 0, error: null })
       }
-      await this.continueAnswer(run)
+      await this.continueAnswer(run, true)
       return { done: (run.answer ?? null) === null && run.state === 'launched', view: this.viewOf(run, null) }
     })
   }
 
   /**
    * An answer of the panel, from the step that is missing: its comment in the issue, the agent (deliver), the labels.
-   * A step that fails is counted and named; the next press or round goes on from it.
+   * A step that fails is counted and named; the next press or round goes on from it. `press`: the owner pressed
+   * «Ответить агенту» (the window may show the task's workspace for it).
    */
-  private async continueAnswer(run: Run): Promise<void> {
+  private async continueAnswer(run: Run, press = false): Promise<void> {
     const a = run.answer as RunAnswer
     try {
       const thread = await readIssue(this.sys, run.main, run.repo, run.number)
@@ -1420,7 +1430,7 @@ export class Runs {
         a.commentId = answerComment(thread, a.text) ?? (await postComment(this.sys, run.main, run.repo, run.number, a.text))
         await this.save(run, thread)
       }
-      if (!a.delivered) await this.deliver(run)
+      if (!a.delivered) await this.deliver(run, press)
       if ((run.answer ?? null) === null) return // the launch for it blocked the task anew: the new block asks anew
       if (!a.delivered) return this.save(run, thread)
       await this.unblock(run)
@@ -1437,9 +1447,12 @@ export class Runs {
    * Brings the answer to the task's agent: typed into the chat of the agent there (a try again first reads its terminal
    * and types nothing already there after the question); an agent that is gone resumed with its session (its chat gets
    * the answer once it is ready) or launched with the answer in its prompt; a task without its workspace launched anew.
-   * `delivered` once the answer is in the agent's terminal after the question, or the agent works.
+   * `delivered` once the answer is in the agent's terminal after the question, or the agent works. Orca types the
+   * plugin's text only into a terminal of the workspace open in its window: on the owner's press (`press`) the task's
+   * workspace is opened first, as a click in the sidebar does, unless it is open already; the plugin's own tries again
+   * never switch the window — Orca's refusal is then the error the panel shows.
    */
-  private async deliver(run: Run): Promise<void> {
+  private async deliver(run: Run, press = false): Promise<void> {
     const a = run.answer as RunAnswer
     const question = run.question?.text ?? null
     const now = () => this.options.now()
@@ -1493,7 +1506,7 @@ export class Runs {
     if (terminal === null) throw new TakeError('Orca names no terminal of the agent of the task')
     a.typedAt = now()
     await this.save(run)
-    const typed = await this.orca.host.call('terminal.sendText', { terminalId: terminal, text: oneLine(a.text), enter: true })
+    const typed = await this.type(run, terminal, oneLine(a.text), press)
     if (!typed.accepted) throw Object.assign(new TakeError("the agent's terminal did not take the answer"), { code: 'not_accepted' })
     a.sentAt = now()
     for (let i = 0; i < LIMITS.seenChecks && !a.delivered; i++) {
@@ -1501,6 +1514,24 @@ export class Runs {
       if ((await seen()) || (await this.agentRow(run))?.state === 'working') a.delivered = true
     }
     if (!a.delivered) throw Object.assign(new TakeError("the answer is not in the agent's terminal yet, and the agent does not work"), { code: 'not_delivered' })
+  }
+
+  /** Types the answer into the agent's chat (see deliver): on the owner's press the task's workspace is opened first,
+   *  and Orca is given a moment to show it. */
+  private async type(run: Run, terminalId: string, text: string, press: boolean): Promise<{ accepted: boolean }> {
+    if (press && run.workspaceId) {
+      const open = await this.orca.host.call('workspace.readContext', {}).catch(() => null)
+      if (open?.workspaceId !== run.workspaceId) await this.orca.host.call('workspace.open', { workspaceId: run.workspaceId })
+    }
+    for (let i = 1; ; i++) {
+      try {
+        return await this.orca.host.call('terminal.sendText', { terminalId, text, enter: true })
+      } catch (error) {
+        // Refused while the window does not show the task's workspace yet: nothing was typed, so it is typed again.
+        if (!press || i >= LIMITS.openChecks || !/active worktree/.test(reason(error))) throw error
+        await this.wait(500)
+      }
+    }
   }
 
   /** «Остановить»: the agent stopped, the task blocked, the issue told who stopped it and when. */
@@ -1530,7 +1561,7 @@ export class Runs {
         }
       }
       // Full tests going on stop too (their terminal is the plugin's own).
-      if (run.state === 'testing' && run.tests && run.tests.outcome === null) {
+      if (run.state === 'testing' && run.tests && run.tests.outcome === null && run.tests.terminalId !== null) {
         await this.orca.host.call('terminal.close', { terminalId: run.tests.terminalId }).catch(() => undefined)
       }
       const first = run.state !== 'stopped'
