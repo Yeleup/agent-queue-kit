@@ -255,6 +255,41 @@ test('«Проверить запуском» whose line does not begin: its ter
   }
 })
 
+test('«Проверить запуском» with the fake Orca of the other tests, another workspace open in its window: the check passes, nothing typed; a line that does not begin — its terminal closed', async () => {
+  CHECK_LIMITS.pollMs = 5
+  const startMs = CHECK_LIMITS.startMs
+  worker.deps.sys = quiet
+  const o = fakeOrca()
+  o.workspaces.push(
+    { id: 'w-main', kind: 'worktree', name: 'my-shop', projectId: 'p1', path: '/work/my-shop', branch: 'master', hostId: 'local' },
+    { id: 'w-blog', kind: 'worktree', name: 'blog', projectId: 'p2', path: '/work/blog', branch: 'main', hostId: 'local' }
+  )
+  o.focused = 'w-blog'
+  const via = (m: string) => [m, (params: Record<string, unknown>) => o.orca.host.call(m as never, params as never)]
+  const host = orcaOf('/work/my-shop', Object.fromEntries(['terminal.create', 'terminal.read', 'terminal.close', 'terminal.sendText'].map(via)))
+  const running = await mountWorker(worker, { host })
+  try {
+    const first = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+    const ended = (marker: unknown) => until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).marker === marker && (p.payload as CheckState).state !== 'running'))
+    assert.equal(((await ended(first.marker)).payload as CheckState).state, 'passed')
+    const terminal = o.terminal(texts('ru').checkTerminal)!
+    assert.deepEqual([terminal.workspaceId, terminal.sent.length, terminal.closed, o.focused], ['w-main', 1, false, 'w-blog'])
+    assert.deepEqual(o.callsOf('terminal.sendText'), [])
+    // Text typed into that terminal would be refused, as the real Orca refuses it.
+    await assert.rejects(o.orca.host.call('terminal.sendText', { terminalId: terminal.id, text: 'make test', enter: true }), /terminal is outside the active worktree/)
+    // The next press: its line does not begin — the terminal is closed, the outcome unknown.
+    CHECK_LIMITS.startMs = 30
+    o.starts = () => false
+    const second = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+    const end = (await ended(second.marker)).payload as CheckState
+    assert.deepEqual([end.state, end.detail], ['unknown', 'not started'])
+    assert.deepEqual(o.terminals.map((t) => t.closed), [false, true])
+  } finally {
+    CHECK_LIMITS.startMs = startMs
+    await running.deactivate()
+  }
+})
+
 test('«Проверить запуском» that passes', async () => {
   CHECK_LIMITS.pollMs = 5
   worker.deps.sys = quiet
