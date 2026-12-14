@@ -217,7 +217,11 @@ export class Reviews {
     return outcome
   }
 
-  /** Waits for the end of Codex's turn, the time limit or the cancel, and reads the report. */
+  /**
+   * Waits for the end of Codex's turn, the time limit or the cancel, and reads the report. A «done» starts the wait for
+   * the report (graceMs); Codex working again or waiting for a person ends that wait — a short «done» in the middle of
+   * its work is no end —, and its next «done» starts it anew.
+   */
   private wait(terminalId: string, report: string, timeoutMs: number, signal: AbortSignal, progress: (message: string) => void): Promise<ReviewOutcome> {
     return new Promise((resolve) => {
       let worked = false
@@ -241,12 +245,13 @@ export class Reviews {
         signal.removeEventListener('abort', onAbort)
         resolve(outcome)
       }
-      // A report that ends with a verdict is the end, also when its event is late or lost.
-      const tryReport = async (final: boolean) => {
+      // A report that ends with a verdict is the end, also when its event is late or lost. Without one, the review ends
+      // only when `final` still holds once the file is read: the wait for the report is not over in the meantime.
+      const tryReport = async (final: () => boolean = () => false) => {
         const text = await readReport()
         const verdict = text === null ? null : verdictOf(text)
         if (verdict) finish({ verdict, report: (text as string).trim() })
-        else if (final) {
+        else if (final()) {
           finish(
             text === null
               ? { verdict: 'not-checked', report: '', reason: 'Codex закончил, но не записал отчёт' }
@@ -254,19 +259,29 @@ export class Reviews {
           )
         }
       }
+      // Codex works again or waits for a person: its «done» was no end of the review.
+      const stopGrace = () => {
+        if (graceTimer) clearTimeout(graceTimer)
+        graceTimer = null
+      }
       const onState = (state: State) => {
         if (finished) return
         if (state === 'working') {
           worked = true
           needsPerson = false
+          stopGrace()
           progress('Codex работает')
         } else if (state === 'blocked' || state === 'waiting') {
           needsPerson = true
+          stopGrace()
           progress('Codex ждёт человека в своём терминале (разрешение или вопрос)')
         } else if (state === 'done') {
           needsPerson = false
-          void tryReport(false)
-          if (worked && !graceTimer) graceTimer = setTimeout(() => void tryReport(true), timing.graceMs)
+          void tryReport()
+          if (worked && !graceTimer) {
+            const timer = setTimeout(() => void tryReport(() => graceTimer === timer), timing.graceMs)
+            graceTimer = timer
+          }
         }
       }
       const onAbort = () => finish({ verdict: 'not-checked', report: '', reason: 'сверку прервали' })
@@ -279,7 +294,7 @@ export class Reviews {
           }),
         timeoutMs
       )
-      const poll = setInterval(() => void tryReport(false), timing.pollMs)
+      const poll = setInterval(() => void tryReport(), timing.pollMs)
       this.waiters.set(terminalId, onState)
       signal.addEventListener('abort', onAbort)
       if (signal.aborted) onAbort()

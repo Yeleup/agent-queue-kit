@@ -225,6 +225,43 @@ test('«не проверил» with the reason, the terminal and the files left
   }
 })
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+test('a short «done» and then Codex waits for a person: the wait for the report is over, the review waits on to the time limit, «он ждал человека в своём терминале»', async () => {
+  const w = await world()
+  try {
+    // Both at once: Orca's «blocked» (a permission, a choice) and «waiting» (a turn ended with a question).
+    await Promise.all(
+      (['blocked', 'waiting'] as const).map(async (person) => {
+        const mock = orcaWith({ workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }] })
+        const reviews = new Reviews(mock.orca)
+        const progress: string[] = []
+        let settled = false
+        const review = reviews.review(input(w, { timeoutMs: 2000 }), new AbortController().signal, (m) => progress.push(m))
+        void review.then(() => (settled = true), () => (settled = true))
+        await until(() => progress.some((m) => m.startsWith('Codex сверяет')))
+        const prompt = mock.calls.find((c) => c.method === 'agent.launch')!.params.prompt
+        reviews.status('term-1', 'working')
+        reviews.status('term-1', 'done')
+        reviews.status('term-1', person)
+        // The deadline of the wait for the report the «done» started is long past, and there is still no report.
+        await sleep(3 * timing.graceMs)
+        assert.equal(await exists(reportOf(prompt)), false)
+        assert.equal(settled, false, `${person}: the review still goes on after the short «done»`)
+        const outcome = await review
+        assert.equal(outcome.verdict, 'not-checked')
+        assert.doesNotMatch(outcome.reason!, /не записал отчёт/)
+        assert.match(outcome.reason!, /^Codex не закончил за 0 мин: он ждал человека в своём терминале; терминал Codex в рабочем месте «example-shop» и файлы сверки \(.+\) оставлены$/)
+        assert.equal(mock.calls.some((c) => c.method === 'terminal.close'), false)
+        assert.equal(await exists(promptFileOf(prompt)), true, 'the files of the review stay')
+        await rm(join(promptFileOf(prompt), '..'), { recursive: true, force: true })
+      })
+    )
+  } finally {
+    await w.remove()
+  }
+})
+
 test('«не проверил» when Orca refuses the launch (no Codex) or has no workspace of the project; usage errors are refused before anything starts', async () => {
   const w = await world()
   try {
@@ -291,6 +328,48 @@ test('queue.review through the MCP server: Codex started by the worker, its stat
     const usage = await client.call('queue.review', { project: w.p.dir, draft: 'no section line', request: REQUEST, pages: w.pages })
     assert.equal(usage.isError, true)
     assert.match(usage.text, /Раздел картины/)
+  } finally {
+    await running.deactivate()
+    await w.remove()
+  }
+})
+
+test('queue.review: «working» → «done» → «working» again before the wait for the report is over, then «done» with the report — its verdict, not «Codex не проверял»; the terminal closed, the files removed', async () => {
+  const w = await world()
+  const host = mockHost({
+    results: {
+      'workspace.list': () => ({ workspaces: [{ id: 'ws-main', kind: 'folder', name: 'example-shop', path: w.p.main, branch: 'main', hostId: 'local' }], truncated: false }),
+      'agent.launch': () => ({ terminalId: 'codex-term' }),
+      'terminal.close': () => ({ closed: true })
+    }
+  })
+  const running = await mountWorker(worker, { host })
+  const status = (state: 'working' | 'done') =>
+    running.emit('agent.status.changed', { workspaceId: 'ws-main', paneKey: 'pane-1', terminalId: 'codex-term', state, receivedAt: Date.now() })
+  try {
+    const client = new McpClient(worker.running.server!.url)
+    await client.initialize()
+    let settled = false
+    const answer = client.call('queue.review', { project: w.p.dir, draft: DRAFT, request: REQUEST, pages: w.pages })
+    void answer.then(() => (settled = true), () => (settled = true))
+    await until(() => host.callsOf('agent.launch').length === 1)
+    const prompt: string = host.callsOf('agent.launch')[0].prompt
+    await status('working')
+    await status('done')
+    await status('working')
+    // The deadline of the wait for the report the first «done» started is long past, and there is still no report.
+    await sleep(3 * timing.graceMs)
+    assert.equal(await exists(reportOf(prompt)), false)
+    assert.equal(settled, false, 'the review still goes on after the short «done»')
+    assert.deepEqual(host.callsOf('terminal.close'), [])
+    await writeFile(reportOf(prompt), '1. В тексте нет пункта про период.\nVERDICT: changes\n')
+    await status('done')
+    const result = await answer
+    assert.equal(result.isError, false)
+    assert.equal(result.text, 'Codex сверил текст задачи с картиной: есть замечания (VERDICT: changes)\n\n1. В тексте нет пункта про период.\nVERDICT: changes')
+    assert.deepEqual(result.structured, { verdict: 'changes', report: '1. В тексте нет пункта про период.\nVERDICT: changes' })
+    assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'codex-term' }])
+    assert.equal(await exists(join(promptFileOf(prompt), '..')), false, 'the files of the review are removed')
   } finally {
     await running.deactivate()
     await w.remove()
