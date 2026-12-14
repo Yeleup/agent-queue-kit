@@ -7,17 +7,21 @@
 // For the taking of tasks (plugin/take.ts, plugin/take.test.ts) it also keeps the threads of its issues as GitHub
 // does: labels put on and taken off (`gh issue edit`, with the time a label was taken off), comments with their ids and
 // times (`gh issue comment`, `gh api …/comments`, deleted with `gh api -X DELETE`), the thread of one issue through
-// GraphQL; and, when `git` is set, the few git commands the plugin runs in a main checkout and a workspace.
+// GraphQL; and, when `git` is set, the few git commands the plugin runs in a main checkout and a workspace — with those
+// of an agent's hand-in (plugin/deliver.ts): a clean workspace and the commit its branch has on origin.
 import type { GhIssue, GhNode, GhPull } from '../queue.ts'
 import type { RunResult, Sys } from '../sys.ts'
 
 /** The git of this computer, as the plugin asks it: the config of the base branch on origin, the branches on origin, the
- *  head of a workspace and its commits over the base. Paths are those the plugin passes as cwd. */
+ *  head of a workspace and its commits over the base, the commits the branches of tasks have on origin; a workspace is
+ *  clean (`git status --porcelain`). Paths are those the plugin passes as cwd. */
 export type FakeGit = {
   /** `git show origin/<base>:.agent-queue/config.json` in a main checkout; missing: no such file there. */
   baseConfig: Record<string, string>
   /** Branches on origin (`git ls-remote --heads origin <branch>`). */
   remote: Set<string>
+  /** The commit of a branch on origin, by branch (`git ls-remote origin refs/heads/<branch>`): what the agent pushed. */
+  pushed: Record<string, string>
   /** `git rev-parse HEAD` and `git rev-list --count origin/<base>..HEAD` of a workspace. */
   heads: Record<string, string>
   commits: Record<string, number>
@@ -61,7 +65,7 @@ export type FakeGitHub = {
 
 /** A git of this computer with the config of the base branch of a main checkout. */
 export function fakeGit(baseConfig: Record<string, string> = {}): FakeGit {
-  return { baseConfig, remote: new Set(), heads: {}, commits: {}, fetchError: null, calls: [] }
+  return { baseConfig, remote: new Set(), pushed: {}, heads: {}, commits: {}, fetchError: null, calls: [] }
 }
 
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' })
@@ -139,11 +143,16 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
       const text = g.baseConfig[cwd]
       return text === undefined ? { code: 128, stdout: '', stderr: `fatal: path '.agent-queue/config.json' does not exist in '${args[1].split(':')[0]}'` } : ok(text)
     }
+    if (args[0] === 'ls-remote' && args[1] === 'origin' && args[2]?.startsWith('refs/heads/')) {
+      const sha = g.pushed[args[2].slice('refs/heads/'.length)]
+      return ok(sha ? `${sha}\t${args[2]}\n` : '')
+    }
     if (args[0] === 'ls-remote') return g.remote.has(args[args.length - 1]) ? ok(`abc\trefs/heads/${args[args.length - 1]}\n`) : { code: 2, stdout: '', stderr: '' }
     if (line === 'rev-parse --path-format=absolute --git-common-dir') return ok(`${cwd}/.git\n`)
     if (line.startsWith('rev-parse --path-format=absolute --git-path ')) return ok(`${cwd}/.git/${args[args.length - 1]}\n`)
     if (line === 'rev-parse HEAD') return ok(`${g.heads[cwd] ?? '0'.repeat(40)}\n`)
     if (args[0] === 'rev-list') return ok(`${g.commits[cwd] ?? 0}\n`)
+    if (args[0] === 'status' && args[1] === '--porcelain') return ok('')
     return { code: 1, stdout: '', stderr: `fake git: unexpected ${line}` }
   }
   const answer = (args: readonly string[]): RunResult => {
