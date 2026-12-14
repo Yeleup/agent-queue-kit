@@ -20,6 +20,14 @@ declare module 'node:child_process' {
   ): { stdin: { end(data?: string): void } | null }
 }
 
+declare module 'node:crypto' {
+  export function randomBytes(size: number): Buffer
+  export function createHmac(algorithm: 'sha256', key: string): {
+    update(data: string): { digest(encoding: 'base64url' | 'hex'): string }
+  }
+  export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean
+}
+
 declare module 'node:events' {
   export class EventEmitter {
     on(event: string, listener: (...args: any[]) => void): this
@@ -102,5 +110,5 @@ declare const process: {
 
 declare class Buffer extends Uint8Array {
   static concat(list: readonly Uint8Array[]): Buffer
-  toString(encoding?: 'utf8'): string
+  toString(encoding?: 'utf8' | 'hex' | 'base64url'): string
 }

@@ -36,12 +36,13 @@
 // address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
 // by another copy of this plugin (another Orca process on this computer), that copy serves the agents —, and keeps its
 // state in the plugin's storage (plugin/status.ts), which the panel shows: a server that did not start is a warning,
-// and nothing is written into the projects; starts Codex for the review of a task (plugin/review.ts) and hears its
-// status (agent.status.changed).
+// and nothing is written into the projects; the secret its session ids are signed with lives in the storage too
+// (SECRET_KEY), so a session issued before a restart or an update is known after it; starts Codex for the review of a
+// task (plugin/review.ts) and hears its status (agent.status.changed).
 import type { OrcaWorkerApi } from 'orca/worker'
 import { Shells, follow, startCheck, type CheckHost } from './check.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
-import { PROTOCOL_VERSIONS, startMcpServer, type McpServer } from './mcp.ts'
+import { PROTOCOL_VERSIONS, newSecret, startMcpServer, type McpServer } from './mcp.ts'
 import { planMove, runMove } from './move.ts'
 import { describe, save } from './project.ts'
 import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAnswer } from './protocol.ts'
@@ -61,7 +62,10 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.2.3'
+export const VERSION = '0.2.4'
+
+/** The key of the secret the MCP server signs its session ids with, in the plugin's storage (plugin/mcp.ts). */
+export const SECRET_KEY = 'mcp:secret'
 
 /** What the tests change: a free port instead of MCP_PORT. */
 export const options = { port: MCP_PORT }
@@ -202,12 +206,27 @@ async function keepServer(orca: OrcaWorkerApi, server: McpStatus['server']): Pro
   }
 }
 
+/** The secret of the MCP server's session ids: the stored one, or a new one — `store` when it is to be stored (none
+ *  was there), once the server listens, so a copy of the plugin whose port is taken writes none. */
+async function sessionSecret(orca: OrcaWorkerApi): Promise<{ secret: string; store: boolean }> {
+  try {
+    const kept = await orca.storage.get(SECRET_KEY)
+    if (typeof kept === 'string' && /^[0-9a-f]{64}$/.test(kept)) return { secret: kept, store: false }
+    return { secret: newSecret(), store: true }
+  } catch (error) {
+    // Unread, it is not overwritten either: the sessions of this run end with it.
+    orca.log(`the MCP session secret was not read: ${reason(error)}`)
+    return { secret: newSecret(), store: false }
+  }
+}
+
 /** Starts the MCP server, or records why it did not start; nothing is written into the projects either way. */
 async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
   const reviews = new Reviews(orca)
   orca.events.on('agent.status.changed', (event) => reviews.status(event.terminalId, event.state))
   const url = `http://127.0.0.1:${options.port}/mcp`
   await keepServer(orca, { state: 'starting', url, at: Date.now() })
+  const { secret, store } = await sessionSecret(orca)
   try {
     running.server = await startMcpServer({
       port: options.port,
@@ -215,9 +234,13 @@ async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
       version: VERSION,
       instructions: INSTRUCTIONS,
       tools: queueTools(reviews),
+      secret,
       log: (message) => orca.log(message)
     })
     orca.log(`the MCP server ${SERVER} listens at ${running.server.url}`)
+    if (store) {
+      await orca.storage.set(SECRET_KEY, secret).catch((error: unknown) => orca.log(`the MCP session secret was not stored: ${reason(error)}`))
+    }
     await keepServer(orca, { state: 'running', url: running.server.url, at: Date.now() })
   } catch (error) {
     if ((error as { code?: string }).code === 'EADDRINUSE' && (await ownServerAt(url))) {

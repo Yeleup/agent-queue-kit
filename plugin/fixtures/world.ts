@@ -119,11 +119,14 @@ export class FakeGitHub {
   }
 }
 
-/** An MCP client of a server address: initialize once, then tools/call as an agent makes it. */
+/** An MCP client of a server address: initialize once, then tools/call as an agent makes it, with the session id the
+ *  server gave (or one given here: the session of an earlier client). */
 export class McpClient {
   private id = 0
-  private session = ''
-  constructor(readonly url: string) {}
+  constructor(
+    readonly url: string,
+    public session = ''
+  ) {}
 
   async rpc(method: string, params: unknown = {}): Promise<any> {
     const response = await fetch(this.url, {
