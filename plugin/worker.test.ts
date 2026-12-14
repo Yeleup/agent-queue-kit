@@ -4,7 +4,8 @@
 // terminal of the main checkout, the queue of a project (a stand-in GitHub, plugin/fixtures/github.ts) and its switch;
 // it reads the queues again after Orca's agent events and once a minute; it takes the tasks of a project of the
 // plugin itself (plugin/take.ts): the workspace through its hook, a restart, «Остановить»; and «Ждёт тебя»: a
-// notification of Orca for a task that went there, the answer from the panel (`queue.answer`); «Обновить правило»,
+// notification of Orca for a task that went there (also for an agent that asks after its report: #107), the answer
+// from the panel (`queue.answer`); «Обновить правило»,
 // «Убрать правило» and «Записать правило» (`queue.rulePlan`, `queue.ruleUpdate`, `queue.ruleChange`).
 import { afterEach, assert, beforeEach, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
 import { settings } from 'orca'
@@ -740,6 +741,41 @@ test('an agent of a task asks: the task goes to «Ждёт тебя» with its q
   assert.deepEqual(labelsOf(gh, 'acme/my-shop', 44), ['agent', 'agent:in-progress'])
   // An empty answer to a task that waits is refused; a task not connected, too.
   await assert.rejects(running.request('queue.answer', { projectId: 'p1', number: 43, text: '  ' }))
+  assert.deepEqual(running.refusals, [])
+  await running.deactivate()
+})
+
+test('#107: an agent that asks after the report of its self-check, before its turn ended: «Ждёт тебя», its question in the panel and a notification', async () => {
+  const { gh, o, mount } = takeBench()
+  worker.REFRESH.everyMs = 3_600_000
+  worker.REFRESH.afterEventMs = 10
+  const running = await mount()
+  await until(() => (o.agents.length === 1 ? true : undefined))
+  const agent = o.agents[0]
+  const event = (state: 'working' | 'waiting') =>
+    running.emit('agent.status.changed', { workspaceId: 'ws-1', paneKey: 'pane-1', terminalId: agent.terminalId, state, receivedAt: Date.now(), sessionId: agent.sessionId! })
+  await event('working')
+  // Its report about the head of its branch, then a question in its terminal, its turn not over.
+  const W = '/work/wt/agent-issue-44'
+  const sha = 'c'.repeat(40)
+  gh.git!.heads[W] = sha
+  gh.files[`${W}/.git/agent-queue/report.json`] = JSON.stringify({ issue: 44, sha, section: 'Готово, когда', points: [{ text: 'работает', met: true, evidence: 'тест' }], picture: null })
+  o.ask(agent.terminalId, ['Пункт о письме проверить здесь нельзя:', 'проверите сами?'])
+  await event('waiting')
+  await until(() => (labelsOf(gh, 'acme/my-shop', 44).includes('agent:blocked') ? true : undefined))
+  assert.deepEqual(labelsOf(gh, 'acme/my-shop', 44), ['agent', 'agent:blocked'])
+  assert.match(gh.thread(44).at(-1)!.body, /^🤖 Агент задачи ждёт человека/)
+  await until(() => (o.callsOf('notifications.show').length === 1 ? true : undefined))
+  assert.deepEqual(notices(o.callsOf('notifications.show')), [['#44 Письмо о доставке ждёт твоего ответа', 'Проект my-shop: ответ — в панели Agent Queue.']])
+  const view = await running.request('queue.task', { projectId: 'p1', number: 44 })
+  assert.deepEqual(
+    [view?.status, view?.waiting?.question, view?.report?.fresh],
+    ['waiting', { text: 'Пункт о письме проверить здесь нельзя:\nпроверите сами?', from: 'agent' }, true]
+  )
+  // The queue (A2): #44 in «Ждёт тебя», no longer «В работе».
+  const answer = await running.request('queue.list', { projectId: 'p1' })
+  assert.ok(answer.ok, JSON.stringify(answer))
+  assert.deepEqual([answer.queue.waiting.some((t) => t.number === 44), answer.queue.working.some((t) => t.number === 44)], [true, false])
   assert.deepEqual(running.refusals, [])
   await running.deactivate()
 })

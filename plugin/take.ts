@@ -70,8 +70,9 @@
 // stopped it and when; the task stays stopped after a restart, until its owner takes the label off.
 //
 // «Ждёт тебя» (task 6 of the set, screen A4). The agent of a task this computer runs waits for a person — Orca's status
-// `blocked` of its session, or `waiting` right after it worked, by its event or by `agents.list` of a round; never once
-// the report of its self-check is about the head of its branch: then it handed its work in —: its question is read from
+// `blocked` of its session, or `waiting` right after it worked, by its event or by `agents.list` of a round; also once
+// the report of its self-check is about the head of its branch (#107): only a turn that ended «done» with that report
+// hands its work in, and `waiting` right after such a turn is no question —: its question is read from
 // its terminal (its last message, plugin/waiting.ts), the issue says that the agent waits (never what its terminal
 // shows: the project's data stay out of GitHub) and the task is blocked as the kit blocks it — agent:blocked on,
 // agent:in-progress off; the worker's next read of the queue notifies the owner. An answer from the panel goes, each
@@ -305,13 +306,16 @@ type AgentRow = { terminalId: string | null; agent: string | null; state: NonNul
 
 /**
  * Whether the agent of a launched task waits for a person: Orca's status `blocked` (it asks for a permission, a
- * choice), or `waiting` right after it worked or ended its turn — it ended it with a question. Not an agent that never
- * worked yet (it starts, its prompt still to come), nor one that handed its work in: the report of its self-check is
- * about the head of the branch (what comes after it is the plugin's: plugin/deliver.ts).
+ * choice), or `waiting` right after it worked (it asks in the middle of its turn) or right after its turn ended (it
+ * ended it with a question). Not an agent that never worked yet (it starts, its prompt still to come). A report of its
+ * self-check about the head of the branch hides no question asked before its turn ended (#107): only a turn that ended
+ * «done» with it hands the work in (plugin/deliver.ts), and `waiting` after such a turn is no question.
  */
 export function asks(state: Run['agentState'], before: Run['agentState'], run: Pick<Run, 'report'>): boolean {
-  if (run.report?.fresh === true) return false
-  return state === 'blocked' || (state === 'waiting' && (before === 'working' || before === 'done'))
+  if (state === 'blocked') return true
+  if (state !== 'waiting') return false
+  if (before === 'working') return true
+  return before === 'done' && run.report?.fresh !== true
 }
 
 /** The agent of a run among the agents of its workspace: its session, its terminal, or — before its session is known —
