@@ -16,7 +16,8 @@
   "worktree_setup": {"run": "missing=\"\"\nfor tool in bash git gh jq flock tar make script systemd-escape systemd-socket-activate; do\n  command -v \"$tool\" >/dev/null 2>&1 || missing=\"$missing $tool\"\ndone\ncommand -v shellcheck >/dev/null 2>&1 || command -v docker >/dev/null 2>&1 || missing=\"$missing shellcheck-or-docker\"\nif [ -n \"$missing\" ]; then echo \"agent-queue-kit worktree: missing tools:$missing\" >&2; exit 1; fi"},
   "plugin": {
     "queue": "plugin",
-    "model": "claude-opus-5-5",
-    "effort": "high"
+    "model": "gpt-6.2-sol",
+    "effort": "low",
+    "agent": "codex"
   }
 }
