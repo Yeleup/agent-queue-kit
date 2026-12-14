@@ -1,8 +1,9 @@
 // `orca plugin test`: the plugin takes the tasks of a project itself (plugin/take.ts) — in the
 // kit's order, one computer per task, the workspace «#N <title>» on agent/issue-N with the project's agent and its
 // assignment, the task's state kept over a restart, «Остановить», «Ждёт тебя» — the question of an agent that waits for
-// a person and the answer from the panel or from its chat. GitHub, git and Orca are stand-ins
-// (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are invented.
+// a person and the answer from the panel or from its chat, and a round by a list read before its agent asked. GitHub,
+// git and Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are
+// invented.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -95,14 +96,18 @@ function computer(gh: FakeGitHub, options: { storage?: Map<string, unknown>; fet
   return { o, runs, views, clock }
 }
 
-const readOf = (gh: FakeGitHub) => ({
+const readOf = (gh: FakeGitHub, at: number) => ({
   issues: gh.issues.filter((i) => !gh.closed.has(i.number)),
   states: Object.fromEntries([...gh.closed].map((n) => [n, 'CLOSED'])) as Record<number, string>,
-  login: gh.login
+  login: gh.login,
+  at
 })
+/** The worker's read of the queue at `at` as GitHub answered it then: a copy, the label changes after it not in it. */
+const listed = (gh: FakeGitHub, at: number): ReturnType<typeof readOf> => JSON.parse(JSON.stringify(readOf(gh, at)))
 
-/** A round of the worker on a computer: the tasks it runs, then a new one while the project may take it. */
-const round = (c: Computer, gh: FakeGitHub) => c.runs.round(PROJECT, readOf(gh), () => mayTakeNew(gh.sys, c.o.orca.storage, PROJECT))
+/** A round of the worker on a computer: the tasks it runs, then a new one while the project may take it — by the list
+ *  read at its start, or by `read`, read earlier. */
+const round = (c: Computer, gh: FakeGitHub, read = readOf(gh, c.clock.now)) => c.runs.round(PROJECT, read, () => mayTakeNew(gh.sys, c.o.orca.storage, PROJECT))
 
 const labels = (gh: FakeGitHub, n: number) => gh.issues.find((i) => i.number === n)!.labels.map((l) => l.name).sort()
 const bodies = (gh: FakeGitHub, n: number) => gh.thread(n).map((c) => c.body)
@@ -791,6 +796,44 @@ test('an agent waiting whose event was missed (the worker was off) is found by t
   await round(c, gh)
   assert.deepEqual(labels(gh, 44), [Q, B].sort())
   assert.equal((await runOf(c, 44)).question?.text, QUESTION.join('\n'))
+})
+
+test('a round by a list read before its agent asked: the task stays in «Ждёт тебя» with the same question; the answer in its chat takes it back to work', async () => {
+  const gh = github([issue(44, 'Фильтр по дате', [Q])])
+  const c = computer(gh)
+  await round(c, gh)
+  const agent = c.o.agents[0]
+  const event = (state: 'working' | 'waiting') => c.runs.status({ workspaceId: 'ws-1', terminalId: agent.terminalId, sessionId: agent.sessionId!, state })
+  await event('working')
+  // 1. The round reads the list: the task in progress, not blocked.
+  const read = listed(gh, c.clock.now)
+  assert.deepEqual(read.issues[0].labels.map((l) => l.name).sort(), [Q, A].sort())
+  // 2. Then its agent asks: «Ждёт тебя», agent:blocked, its question kept.
+  c.clock.now += 5_000
+  c.o.ask(agent.terminalId, QUESTION, 'waiting')
+  await event('waiting')
+  const asked = await runOf(c, 44)
+  assert.deepEqual([asked.state, labels(gh, 44), asked.question?.text], ['waiting', [Q, B].sort(), QUESTION.join('\n')])
+  const comments = gh.thread(44).length
+  const moves = labelMoves(gh, 44).length
+  // 3. Then the round reaches the task, by its list from before the question: it stays waiting with the same question,
+  // nothing written, no label changed.
+  c.clock.now += 5_000
+  await round(c, gh, read)
+  let run = await runOf(c, 44)
+  assert.deepEqual([run.state, run.question, run.answer ?? null], ['waiting', asked.question, null])
+  assert.deepEqual([labels(gh, 44), gh.thread(44).length, labelMoves(gh, 44).length], [[Q, B].sort(), comments, moves])
+  // The next round reads the list anew: the task still waits for its owner.
+  c.clock.now += 60_000
+  await round(c, gh)
+  run = await runOf(c, 44)
+  assert.deepEqual([run.state, run.question, labels(gh, 44)], ['waiting', asked.question, [Q, B].sort()])
+  assert.equal((await c.runs.view(PROJECT, gh.issues[0], 'Claude', 44))?.status, 'waiting')
+  // The owner answers in the agent's chat: it works again, the task goes back to work without a comment.
+  agent.state = 'working'
+  await event('working')
+  run = await runOf(c, 44)
+  assert.deepEqual([run.state, run.question, labels(gh, 44), gh.thread(44).length], ['launched', null, [Q, A].sort(), comments])
 })
 
 test('the answer from the panel: a comment in the issue, then the agent\'s chat, then agent:in-progress on and agent:blocked off', async () => {

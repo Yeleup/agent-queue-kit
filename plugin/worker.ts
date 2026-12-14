@@ -46,13 +46,13 @@ import { planMove, runMove } from './move.ts'
 import { describe, save } from './project.ts'
 import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAnswer } from './protocol.ts'
 import { notifiedKey, toNotify } from './waiting.ts'
-import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, type GhIssue } from './queue.ts'
+import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled } from './queue.ts'
 import { Reviews } from './review.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
 import { planRuleUpdate, runRuleUpdate } from './ruleupdate.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
 import { nodeSys, type Sys } from './sys.ts'
-import { Runs, type Fetcher } from './take.ts'
+import { Runs, type Fetcher, type ProjectRead } from './take.ts'
 import { queueTools } from './tools.ts'
 
 /** The id of the status bar item in orca-plugin.json. */
@@ -61,7 +61,7 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.2.1'
+export const VERSION = '0.2.2'
 
 /** What the tests change: a free port instead of MCP_PORT. */
 export const options = { port: MCP_PORT }
@@ -240,8 +240,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     language: () => settingLanguage(orca),
     asked: () => refreshSoon()
   })
-  /** The open issues of each project's last read, and the states of their other numbers: what a round takes from. */
-  const lastRead = new Map<string, { issues: GhIssue[]; states: Record<number, string>; login: string }>()
+  /** The open issues of each project's last read, the states of their other numbers and when the read began: what a
+   *  round takes from. */
+  const lastRead = new Map<string, ProjectRead>()
   const following = new Set<string>()
   /** The last answer of each connected project, and its last queue read. */
   const answers = new Map<string, QueueAnswer>()
@@ -308,7 +309,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const now = deps.now()
     const read = await readQueue(sys, { main: project.path, repo: connected.repo, login: who.login, now })
     if (!read.ok) return { ok: false, error: read.error, queue: last ? { ...last, enabled } : null }
-    lastRead.set(project.id, { issues: read.issues, states: read.states, login: who.login })
+    lastRead.set(project.id, { issues: read.issues, states: read.states, login: who.login, at: now })
     const queue: QueueView = {
       projectId: project.id,
       repo: connected.repo,

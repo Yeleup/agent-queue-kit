@@ -84,6 +84,14 @@
 // back to work the same way, without a comment. A task this computer does not run (the kit's, or one nobody leads) is
 // answered by a comment and agent:blocked off: it goes back to the queue, and the agent that takes it reads the answer
 // in the thread, as the kit's block asks the owner to do.
+//
+// A round acts by the list of the project's issues read before it; an agent's event and a request of the panel change
+// a task meanwhile under the task's lock, which the round waits for. A task this computer changed after the list was
+// read — its labels, or its state by an event or a request (Run.changedAt) — is left to the next round, which reads its
+// labels anew: a list from before an answer in the agent's chat would block a task back at work, one from before its
+// agent's question would take it back to work and lose the question. A task blocked here though its issue is in
+// progress by this computer's claim and not blocked (a round of 0.2.0–0.2.1 left it so) goes back to work, its agent
+// followed as it is.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { isAbsolute, join, resolve } from 'node:path'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, depsOf, stepOf, type GhIssue, type TakeConfig } from './queue.ts'
@@ -195,6 +203,10 @@ export type Run = {
   /** The terminals of the agents that were in the task's workspace before the plugin's agent — an agent of the kit in
    *  the worktree the plugin took over —: never taken for the task's agent. Absent in a run an earlier version kept. */
   foreign?: string[]
+  /** When this computer last changed the task — its labels on GitHub, or its state by an agent's event or a request of
+   *  the panel —: a round acts on it only by a list of issues read after that (ProjectRead.at). Absent in a run an
+   *  earlier version kept. */
+  changedAt?: number | null
 }
 
 /** A run as the storage keeps it, with the fields of steps 4–6 an older version did not keep filled in. A run of the
@@ -736,8 +748,9 @@ export type RunsOptions = {
 /** How long a run merged by this computer stays for the panel (screen A3) after its end. */
 export const MERGED_KEPT_MS = 24 * 3600_000
 
-/** What a round of a project knows: its open issues of the queue and the states of their other numbers. */
-export type ProjectRead = { issues: GhIssue[]; states: Record<number, string>; login: string }
+/** What a round of a project knows: its open issues of the queue and the states of their other numbers, and when their
+ *  read began (the clock of RunsOptions.now). */
+export type ProjectRead = { issues: GhIssue[]; states: Record<number, string>; login: string; at: number }
 
 /** The kit's texts for a task it cannot do: the owner answers them the same way. */
 const NO_POINTS =
@@ -837,13 +850,15 @@ export class Runs {
   /**
    * A round of a project after its queue was read: the tasks this computer runs go on (an agent gone is started again,
    * a task closed is forgotten), then — when the project may take new tasks (`take`, mayTakeNew) — the next one is
-   * taken while fewer of its tasks are in progress than its limit. Answers whether a task was taken.
+   * taken while fewer of its tasks are in progress than its limit. Answers whether a task was taken. A task this
+   * computer changed after the list was read (an agent's event or the panel took its lock meanwhile) is left to the
+   * next round: the list says what its labels were before the change.
    */
   async round(project: ProjectRef, read: ProjectRead, take: (() => Promise<TakeConfig | null>) | null): Promise<boolean> {
     const byNumber = new Map(read.issues.map((i) => [i.number, i]))
     for (const run of (await this.all()).filter((r) => r.projectId === project.id)) {
       try {
-        await this.locked(run.projectId, run.number, () => this.keep(run.number, project, byNumber.get(run.number) ?? null))
+        await this.locked(run.projectId, run.number, () => this.keep(run.number, project, byNumber.get(run.number) ?? null, read.at))
       } catch (error) {
         this.orca.log(`the task #${run.number} of ${project.name} was not kept going: ${reason(error)}`)
       }
@@ -889,8 +904,9 @@ export class Runs {
     }
   }
 
-  /** Keeps one task of this computer going, by its issue now (null: closed, no longer in the queue). */
-  private async keep(number: number, project: ProjectRef, issue: GhIssue | null): Promise<void> {
+  /** Keeps one task of this computer going, by its issue in the list of the round (null: closed, no longer in the
+   *  queue), read at `readAt`. */
+  private async keep(number: number, project: ProjectRef, issue: GhIssue | null, readAt: number): Promise<void> {
     const run = await this.get(project.id, number)
     if (!run) return
     // Merged by this computer: the steps after the merge go on; the run stays a day for the panel.
@@ -901,6 +917,14 @@ export class Runs {
     }
     // A merge under way when the issue closed (by its `Closes #N`) is finished; any other closed task is forgotten.
     if (run.state === 'merging') return this.delivery.merge(run)
+    // Changed here after the list was read — back to work by its agent's event, blocked by its question, stopped —: the
+    // list has its labels from before (a block taken for a new one, a question lost); the next round reads them anew.
+    // A time ahead of the clock (the clock was set back) holds nothing.
+    const changedAt = run.changedAt ?? 0
+    if (changedAt > readAt && changedAt <= this.options.now()) {
+      this.orca.log(`#${run.number} of ${project.name} changed after its list was read: the next round keeps it`)
+      return
+    }
     if (issue === null) {
       await this.orca.storage.delete(runKey(run.projectId, run.number))
       return
@@ -929,6 +953,13 @@ export class Runs {
     if (!labels.has(LABEL_ACTIVE)) return // back in the queue: its workspace is used again when it is taken
     if (ownership(issueThread(issue)).owner !== run.owner) return // another claim leads it now
     if (run.state === 'waiting') Object.assign(run, { state: 'launched', question: null })
+    // Blocked here, yet in progress by this computer's claim and not blocked on GitHub: a round of 0.2.0–0.2.1 blocked
+    // it by a list read before its agent went back to work (answered in its chat). It goes on as a launched task: its
+    // agent followed, none started while it lives, no comment, no label.
+    if (run.state === 'blocked') {
+      Object.assign(run, { state: 'launched' as const, reason: null, missingSince: null })
+      this.orca.log(`#${run.number} of ${project.name} was blocked here while in progress on GitHub: back to work`)
+    }
     if (run.state === 'claimed') await this.launch(run, null)
     else if (run.state === 'launched') await this.alive(run, issue)
     else if (run.state === 'testing') await this.delivery.tick(run)
@@ -1012,7 +1043,8 @@ export class Runs {
       after: null,
       question: null,
       answer: null,
-      foreign: old?.foreign ?? []
+      foreign: old?.foreign ?? [],
+      changedAt: now
     }
     await this.save(run, claim.thread)
     await this.launch(run, { thread: claim.thread, resumed: claim.resumed })
@@ -1025,6 +1057,7 @@ export class Runs {
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_BLOCKED, '--remove-label', LABEL_ACTIVE])
     run.state = 'blocked'
     run.reason = text
+    run.changedAt = this.options.now()
     await this.save(run)
   }
 
@@ -1349,7 +1382,7 @@ export class Runs {
     }
     await ghOk(this.sys, run.main, ['issue', 'comment', String(run.number), '--repo', run.repo, '--body', askText(run, state)])
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_BLOCKED, '--remove-label', LABEL_ACTIVE])
-    Object.assign(run, { state: 'waiting' as const, question: { text, at: this.options.now() }, answer: null })
+    Object.assign(run, { state: 'waiting' as const, question: { text, at: this.options.now() }, answer: null, changedAt: this.options.now() })
     await this.save(run)
     this.options.asked?.()
   }
@@ -1358,7 +1391,7 @@ export class Runs {
   private async unblock(run: Run): Promise<void> {
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_ACTIVE])
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--remove-label', LABEL_BLOCKED])
-    Object.assign(run, { state: 'launched' as const, question: null, answer: null, stopped: null, reason: null, missingSince: null, restarts: 0 })
+    Object.assign(run, { state: 'launched' as const, question: null, answer: null, stopped: null, reason: null, missingSince: null, restarts: 0, changedAt: this.options.now() })
     await this.save(run)
   }
 
@@ -1368,7 +1401,7 @@ export class Runs {
     const thread = await readIssue(this.sys, run.main, run.repo, run.number)
     run.agentState = 'working'
     if (thread.state === 'OPEN' && ownership(thread).owner === run.owner && thread.labels.includes(LABEL_BLOCKED)) return this.unblock(run)
-    Object.assign(run, { state: 'launched' as const, question: null })
+    Object.assign(run, { state: 'launched' as const, question: null, changedAt: this.options.now() })
     await this.save(run, thread)
   }
 
@@ -1423,7 +1456,9 @@ export class Runs {
       if (thread.state !== 'OPEN' || !thread.labels.includes(LABEL_BLOCKED) || ownership(thread).owner !== run.owner) {
         // It waits no more, or another claim leads it now: the answer has nothing left to do here.
         run.answer = null
-        if (run.state === 'waiting' && thread.state === 'OPEN' && !thread.labels.includes(LABEL_BLOCKED)) Object.assign(run, { state: 'launched' as const, question: null })
+        if (run.state === 'waiting' && thread.state === 'OPEN' && !thread.labels.includes(LABEL_BLOCKED)) {
+          Object.assign(run, { state: 'launched' as const, question: null, changedAt: this.options.now() })
+        }
         return this.save(run, thread)
       }
       if (a.commentId === null) {
@@ -1581,6 +1616,7 @@ export class Runs {
       }
       await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_BLOCKED, '--remove-label', LABEL_ACTIVE])
       run.reason = null
+      run.changedAt = this.options.now()
       await this.save(run)
       return this.viewOf(run, null)
     })

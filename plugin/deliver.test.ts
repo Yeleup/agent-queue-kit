@@ -2,8 +2,10 @@
 // of the agent, the full tests in the plugin's terminal of the task's workspace, the check of the report against
 // «Готово, когда», the PR and its merge as `agent-queue merge` merges it, the main checkout and the steps after the
 // merge in a terminal of Orca, the notification and the removal of the workspace; the returns to the agent and the
-// requests to update the branch. Orca's window shows another workspace meanwhile, and Orca, as the real one, types a
-// plugin's text only into a terminal of the workspace open there: the plugin's terminals open with their line. Git is real (a bare origin, the main checkout and the task's worktree:
+// requests to update the branch; the hand-in of a task a round reached by a list read before its agent went back to work
+// (#97), and of one an earlier version left blocked here while its issue is in progress. Orca's window shows another
+// workspace meanwhile, and Orca, as the real one, types a plugin's text only into a terminal of the workspace open there:
+// the plugin's terminals open with their line. Git is real (a bare origin, the main checkout and the task's worktree:
 // plugin/fixtures/repo.ts), and so is the merge of a PR on that origin (plugin/fixtures/pulls.ts); GitHub's issues and
 // Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts). The issues, names and commands are invented.
 import { afterEach, assert, test } from 'orca/testing'
@@ -162,12 +164,16 @@ async function ticks(s: Stand, n = 12): Promise<void> {
   for (let i = 0; i < n; i++) await s.runs.tick()
 }
 
-const readOf = (gh: FakeGitHub) => ({
+const readOf = (gh: FakeGitHub, at: number) => ({
   issues: gh.issues.filter((i) => !gh.closed.has(i.number)),
   states: Object.fromEntries([...gh.closed].map((n) => [n, 'CLOSED'])) as Record<number, string>,
-  login: gh.login
+  login: gh.login,
+  at
 })
-const round = (s: Stand) => s.runs.round(s.project, readOf(s.gh), null)
+/** The worker's read of the queue at `at` as GitHub answered it then: a copy, the label changes after it not in it. */
+const listed = (gh: FakeGitHub, at: number): ReturnType<typeof readOf> => JSON.parse(JSON.stringify(readOf(gh, at)))
+/** A round of the worker: by the list read at its start, or by `read`, read earlier. */
+const round = (s: Stand, read = readOf(s.gh, s.clock.now)) => s.runs.round(s.project, read, null)
 const bodies = (s: Stand) => s.gh.thread(44).map((c) => c.body)
 const labels = (s: Stand) => s.gh.issues[0].labels.map((l) => l.name).sort()
 const runOf = async (s: Stand) => (await s.runs.get('p1', 44)) as Run
@@ -272,6 +278,109 @@ test('the agent hands in while Orca shows another workspace: the full tests in a
   assert.equal(bodies(s).length, count)
   assert.equal(bodies(s).filter((b) => b === started(s, sha)).length, 1)
   assert.equal(s.pulls.prs.length, 1)
+})
+
+// --- a round by a list read before the task changed (#99) -----------------------------------------------------------------
+
+const QUESTION = ['Какой текст письма оставить:', '«Заказ доставлен» или «Ваш заказ у вас»?']
+const event = (s: Stand, state: 'working' | 'waiting' | 'done') => s.runs.status({ workspaceId: 'ws-1', terminalId: 'term-1', sessionId: 'session-1', state })
+const edits = (s: Stand) => s.gh.calls.filter((a) => a[0] === 'issue' && a[1] === 'edit').length
+
+test('#97: the round read the list while the task waited, then the answer in the agent\'s chat took it back to work, then the round reached it — it stays at work, and the agent\'s new report goes to the full tests', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  // The agent asked: «Ждёт тебя», agent:blocked.
+  s.o.ask('term-1', QUESTION, 'waiting')
+  await event(s, 'waiting')
+  assert.deepEqual([(await runOf(s)).state, labels(s)], ['waiting', [Q, B].sort()])
+  // A. The round reads the list: the task still blocked.
+  const read = listed(s.gh, s.clock.now)
+  assert.deepEqual(read.issues[0].labels.map((l) => l.name).sort(), [Q, B].sort())
+  // 1–3. The owner answers in the agent's chat, it works again: agent:in-progress on, agent:blocked off, «в работе».
+  s.clock.now += 15_000
+  s.o.agents[0].state = 'working'
+  await event(s, 'working')
+  assert.deepEqual([(await runOf(s)).state, labels(s)], ['launched', [Q, A].sort()])
+  const comments = bodies(s).length
+  const changes = edits(s)
+  // C. The round reaches the task by its list from step A: the task stays at work, nothing written, no label changed.
+  s.clock.now += 1_000
+  await round(s, read)
+  assert.deepEqual([(await runOf(s)).state, labels(s), bodies(s).length, edits(s)], ['launched', [Q, A].sort(), comments, changes])
+  // The next round, by a fresh list: still at work, shown «в работе».
+  s.clock.now += 60_000
+  await round(s)
+  assert.deepEqual([(await runOf(s)).state, labels(s), s.views.at(-1)?.status], ['launched', [Q, A].sort(), 'working'])
+  // The agent ends its turn with a new report: the plugin takes the hand-in — the full tests of its commit begin.
+  const sha = await work(s)
+  await event(s, 'done')
+  const tests = s.o.terminal('Тесты #44 · плагин')
+  assert.ok(tests)
+  assert.ok(tests.sent[0].includes(`agent-queue: полные тесты на ${short(sha)}`), tests.sent[0])
+  assert.deepEqual([(await runOf(s)).state, (await runOf(s)).handed?.sha], ['testing', sha])
+  await ticks(s, 1)
+  assert.equal(bodies(s).at(-1), started(s, sha))
+})
+
+test('a task 0.2.1 left blocked here while its issue is in progress, not blocked: the next round takes it back to work — no new agent, no comment, no label — and the agent\'s new report goes to the full tests', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  const blocked = { ...(await runOf(s)), state: 'blocked' as const }
+  // With agent:blocked on GitHub — alone or beside agent:in-progress — the task stays blocked, round after round.
+  for (const on of [[Q, B], [Q, A, B]]) {
+    s.storage.set(runKey('p1', 44), blocked)
+    s.gh.issues[0].labels = on.map((name) => ({ name }))
+    s.clock.now += 60_000
+    await round(s)
+    await round(s)
+    assert.deepEqual([(await runOf(s)).state, labels(s).join(' ')], ['blocked', [...on].sort().join(' ')])
+  }
+  // As 0.2.1 left it: «blocked» in the plugin's data; the issue has agent and agent:in-progress without agent:blocked
+  // and this computer's claim; its agent lives in the task's workspace.
+  s.storage.set(runKey('p1', 44), blocked)
+  s.gh.issues[0].labels = [{ name: Q }, { name: A }]
+  // Its agent's events are not followed while it is blocked here.
+  await event(s, 'working')
+  assert.equal((await runOf(s)).state, 'blocked')
+  const comments = bodies(s).length
+  const changes = edits(s)
+  // The next round takes it back to work: the same agent, no comment, no label changed.
+  s.clock.now += 60_000
+  await round(s)
+  const run = await runOf(s)
+  assert.deepEqual([run.state, run.reason, run.terminalId, run.sessionId], ['launched', null, 'term-1', 'session-1'])
+  assert.deepEqual(
+    [s.o.callsOf('agent.launch').length, s.o.callsOf('agent.resume').length, s.o.callsOf('workspace.create').length, s.o.agents.length],
+    [0, 0, 0, 1]
+  )
+  assert.deepEqual([bodies(s).length, edits(s), labels(s)], [comments, changes, [Q, A].sort()])
+  assert.equal(s.views.at(-1)?.status, 'working')
+  // The agent ends its turn with a new report: the full tests of its commit begin.
+  const sha = await work(s)
+  await event(s, 'done')
+  const tests = s.o.terminal('Тесты #44 · плагин')
+  assert.ok(tests)
+  assert.ok(tests.sent[0].includes(`agent-queue: полные тесты на ${short(sha)}`), tests.sent[0])
+  assert.equal((await runOf(s)).state, 'testing')
+})
+
+test('a task left blocked here whose agent finished with its report meanwhile: the next round takes it back and hands the report in', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  s.storage.set(runKey('p1', 44), { ...(await runOf(s)), state: 'blocked' as const })
+  // The agent commits, pushes, writes its report and ends its turn: its event is not followed while the task is
+  // blocked here — no hand-in.
+  const sha = await work(s)
+  idle(s)
+  await event(s, 'done')
+  assert.deepEqual([(await runOf(s)).state, s.o.terminal('Тесты #44 · плагин')], ['blocked', undefined])
+  // The next round: back to work, its agent seen done with a fresh report — the full tests begin.
+  s.clock.now += 60_000
+  await round(s)
+  const tests = s.o.terminal('Тесты #44 · плагин')
+  assert.ok(tests)
+  assert.ok(tests.sent[0].includes(`agent-queue: полные тесты на ${short(sha)}`), tests.sent[0])
+  assert.deepEqual([(await runOf(s)).state, s.o.callsOf('agent.launch').length, s.o.callsOf('agent.resume').length, labels(s)], ['testing', 0, 0, [Q, A].sort()])
 })
 
 // --- back to the agent ---------------------------------------------------------------------------------------------------
@@ -535,7 +644,7 @@ test('a hand-in of the same commit while its tests run, a round, a restart: the 
   await round(s)
   const again = new Runs(s.o.orca, s.pulls.sys, { now: () => s.clock.now, fetch: async () => ({ status: 404, text: async () => '' }), changed: () => undefined, wait: async () => undefined })
   await again.status({ workspaceId: 'ws-1', terminalId: 'term-1', sessionId: 'session-1', state: 'done' })
-  await again.round(s.project, readOf(s.gh), null)
+  await again.round(s.project, readOf(s.gh, s.clock.now), null)
   for (let i = 0; i < 3; i++) await again.tick()
   assert.deepEqual([testsTerminals(s).length, (await runOf(s)).state], [1, 'testing'])
   s.o.finish(testsTerminals(s)[0].id, 'pass')
