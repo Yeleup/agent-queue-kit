@@ -84,6 +84,12 @@ test('the plan: the files that hold the full copy and those the update writes; n
     entryRule: 'files',
     old: ['CLAUDE.md', 'AGENTS.md'],
     files: ['CLAUDE.md', 'AGENTS.md'],
+    blocks: [
+      { file: 'CLAUDE.md', kind: 'old' },
+      { file: 'AGENTS.md', kind: 'old' }
+    ],
+    kit: false,
+    broken: null,
     record: null
   })
   await open?.done()
@@ -108,7 +114,7 @@ test('«Обновить правило»: one commit with the trailer — the s
   assert.ok(answer.ok, JSON.stringify(answer))
   const made = await commits(w)
   assert.equal(made.length, 1)
-  assert.deepEqual(answer, { ok: true, commit: made[0].sha, base: 'master', files: ['CLAUDE.md', 'AGENTS.md'] })
+  assert.deepEqual(answer, { ok: true, action: 'update', commit: made[0].sha, base: 'master', files: ['CLAUDE.md', 'AGENTS.md'] })
   assert.deepEqual(made[0].files, ['AGENTS.md', 'CLAUDE.md'])
   assert.ok(made[0].message.split('\n').includes(RULE_TRAILER), made[0].message)
   assert.equal(await originFile(w, 'CLAUDE.md'), `${CLAUDE}\n${SHORT_BLOCK}`)
@@ -117,13 +123,13 @@ test('«Обновить правило»: one commit with the trailer — the s
   assert.equal(await head(w), made[0].sha)
   assert.equal((await w.b.git(w.b.main, 'status', '--porcelain')).trim(), '')
   // The record: done; the plan gives it once (screen В), then there is nothing to offer.
-  assert.deepEqual(record(w), { stage: 'done', commit: made[0].sha, base: 'master', files: ['CLAUDE.md', 'AGENTS.md'], at: 1_000, error: null })
+  assert.deepEqual(record(w), { action: 'update', stage: 'done', commit: made[0].sha, base: 'master', files: ['CLAUDE.md', 'AGENTS.md'], at: 1_000, error: null })
   const first = await planRuleUpdate(w.deps, w.project)
   assert.deepEqual([first.old, first.record?.stage, first.record?.commit], [[], 'done', made[0].sha])
   const next = await planRuleUpdate(w.deps, w.project)
   assert.deepEqual([next.old, next.record], [[], null])
   // Pressed again: no copy, no commit.
-  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: true, commit: null, base: 'master', files: [] })
+  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: true, action: 'update', commit: null, base: 'master', files: [] })
   assert.equal((await commits(w)).length, 1)
 })
 
@@ -155,7 +161,7 @@ test('a base branch only behind origin: fast-forwarded first, then the copy is l
   // Another computer updated the rule already: after the fast-forward no copy — no commit, nothing to offer.
   const v = await world()
   await fromElsewhere(v, { 'CLAUDE.md': `${CLAUDE}\n${SHORT_BLOCK}`, 'AGENTS.md': SHORT_BLOCK }, `rule\n\n${RULE_TRAILER}`)
-  assert.deepEqual(await runRuleUpdate(v.deps, v.project), { ok: true, commit: null, base: 'master', files: [] })
+  assert.deepEqual(await runRuleUpdate(v.deps, v.project), { ok: true, action: 'update', commit: null, base: 'master', files: [] })
   assert.equal((await commits(v)).length, 1)
   assert.equal(await head(v), (await commits(v))[0].sha)
   assert.deepEqual([(await planRuleUpdate(v.deps, v.project)).old, record(v)], [[], null])
@@ -169,21 +175,21 @@ test('each refusal before the commit: not on the base branch, changes in a file 
   const start = await before()
 
   await w.b.git(w.b.main, 'checkout', '--quiet', '-b', 'feature/x')
-  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, error: { code: 'not-on-base', branch: 'feature/x', base: 'master' } })
+  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, action: 'update', error: { code: 'not-on-base', branch: 'feature/x', base: 'master' } })
   await w.b.git(w.b.main, 'checkout', '--quiet', 'master')
 
   await w.b.write(`${w.b.main}/AGENTS.md`, `${copyFile('')}\nПравка владельца.\n`)
-  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, error: { code: 'dirty', files: ['AGENTS.md'] } })
+  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, action: 'update', error: { code: 'dirty', files: ['AGENTS.md'] } })
   await w.b.git(w.b.main, 'checkout', '--', 'AGENTS.md')
 
   // A commit of its own in the main checkout: ahead of origin.
   await w.b.write(`${w.b.main}/notes.md`, 'notes\n')
   await w.b.git(w.b.main, 'add', 'notes.md')
   await w.b.git(w.b.main, 'commit', '--quiet', '-m', 'own notes')
-  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, error: { code: 'ahead', base: 'master', ahead: 1, behind: 0 } })
+  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, action: 'update', error: { code: 'ahead', base: 'master', ahead: 1, behind: 0 } })
   // And origin went ahead too: diverged.
   await fromElsewhere(w, { 'README.md': '# other\n' })
-  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, error: { code: 'diverged', base: 'master', ahead: 1, behind: 1 } })
+  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, action: 'update', error: { code: 'diverged', base: 'master', ahead: 1, behind: 1 } })
   await w.b.git(w.b.main, 'reset', '--quiet', '--hard', start[0] as string)
 
   // No commit of the update anywhere, the files still with the copy, nothing recorded.
@@ -193,7 +199,7 @@ test('each refusal before the commit: not on the base branch, changes in a file 
   // A project of the kit: refused too.
   await open?.done()
   const kit = await world({ kind: 'kit' })
-  assert.deepEqual(await runRuleUpdate(kit.deps, kit.project), { ok: false, error: { code: 'not-plugin' } })
+  assert.deepEqual(await runRuleUpdate(kit.deps, kit.project), { ok: false, action: 'update', error: { code: 'not-plugin' } })
 })
 
 test('a failed push: its one commit stays, the refusal kept by the record; «Повторить» sends that same commit — never a second one', async () => {
@@ -213,7 +219,7 @@ test('a failed push: its one commit stays, the refusal kept by the record; «П�
   assert.deepEqual([await head(w), await unpushed(w)], [commit, 1])
   // «Повторить» with origin reachable: that commit is pushed.
   await w.b.git(w.b.main, 'remote', 'set-url', '--push', 'origin', w.b.origin)
-  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: true, commit, base: 'master', files: ['CLAUDE.md', 'AGENTS.md'] })
+  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: true, action: 'update', commit, base: 'master', files: ['CLAUDE.md', 'AGENTS.md'] })
   const made = await commits(w)
   assert.deepEqual([made.length, made[0].sha, await unpushed(w)], [1, commit, 0])
   assert.equal(record(w)?.stage, 'done')
@@ -227,7 +233,7 @@ test('«Повторить» when the push reached origin and its answer was los
   // The commit got to origin after all (by hand, here).
   await w.b.git(w.b.main, 'push', '--quiet', w.b.origin, `${commit}:refs/heads/master`)
   const answer = await runRuleUpdate(w.deps, w.project)
-  assert.deepEqual(answer, { ok: true, commit, base: 'master', files: ['CLAUDE.md', 'AGENTS.md'] })
+  assert.deepEqual(answer, { ok: true, action: 'update', commit, base: 'master', files: ['CLAUDE.md', 'AGENTS.md'] })
   assert.equal((await commits(w)).length, 1)
 })
 
@@ -238,7 +244,7 @@ test('«Повторить» when origin went ahead and the commit does not fit 
   const commit = await head(w)
   await w.b.git(w.b.main, 'remote', 'set-url', '--push', 'origin', w.b.origin)
   await fromElsewhere(w, { 'README.md': '# other\n' })
-  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, error: { code: 'push-diverged', base: 'master', commit } })
+  assert.deepEqual(await runRuleUpdate(w.deps, w.project), { ok: false, action: 'update', error: { code: 'push-diverged', base: 'master', commit } })
   assert.deepEqual([await head(w), (await commits(w)).length], [commit, 1])
   assert.deepEqual([record(w)?.stage, record(w)?.error?.code], ['push', 'push-diverged'])
   // The owner reconciles the branch by hand, dropping the commit: the press is a fresh update on top of origin.

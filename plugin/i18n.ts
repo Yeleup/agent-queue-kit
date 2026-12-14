@@ -169,6 +169,37 @@ export type Texts = {
   errRuleNotPlugin: string
   errRulePush: string
   errRulePushDiverged: string
+  // The field «Правило очереди в файлах проекта» in «Дополнительно» of the form (task #106, plugin/ruleupdate.ts): the
+  // part of the hint of «Дополнительно»; the label; where the plugin's block lies (the files, and what lies there) and
+  // its hint; no block; the confirmation of «Убрать правило»; the buttons and what they do while they run; the plaques
+  // after a press (done, refused) and over the queue; the refusals of the kit's rule and of broken markers; the files
+  // not read.
+  moreHintRule: string
+  ruleField: string
+  ruleFieldShort: string
+  ruleFieldOld: string
+  ruleFieldHint: string
+  ruleFieldNone: string
+  ruleFieldNoneHint: string
+  ruleFieldChecking: string
+  ruleFieldFailed: string
+  ruleFieldBroken: string
+  ruleRemoveButton: string
+  ruleConfirmTitle: string
+  ruleConfirmCommit: string
+  ruleConfirmHint: string
+  ruleConfirmRemove: string
+  ruleRemoving: string
+  ruleWriteButton: string
+  ruleWriting: string
+  ruleRemoved: string
+  ruleRemovedHint: string
+  ruleWritten: string
+  ruleWrittenHint: string
+  ruleRemoveFailedTitle: string
+  ruleWriteFailedTitle: string
+  errRuleKit: string
+  errRuleBroken: string
   /** The last joint of a list of files: «a, b и c». */
   listAnd: string
 
@@ -432,6 +463,32 @@ const TEXTS: Record<Language, Texts> = {
     ruleFailedTitle: 'Правило не обновлено',
     ruleRetry: 'Повторить',
     errRuleNotPlugin: 'Проект не переведён на плагин: правило в его файлах ведёт кит.',
+    moreHintRule: 'правило в файлах проекта',
+    ruleField: 'Правило очереди в файлах проекта',
+    ruleFieldShort: 'короткий блок плагина',
+    ruleFieldOld: 'полная копия правила плагина (старая)',
+    ruleFieldHint: 'Агенты, которых запускает Orca, берут правило у плагина и без этого блока.',
+    ruleFieldNone: 'Блока правила в файлах нет',
+    ruleFieldNoneHint: 'Сессии без плагина про очередь не знают. Вернуть блок — одним коммитом.',
+    ruleFieldChecking: 'Читаю файлы правила…',
+    ruleFieldFailed: 'Файлы правила не прочитаны ({detail}).',
+    ruleFieldBroken: '{file}: метки блока agent-queue не по порядку или не по одному разу ({marks}) — поправьте файл руками. Пока он не исправлен, «Убрать правило» и «Записать правило» недоступны.',
+    ruleRemoveButton: 'Убрать правило',
+    ruleConfirmTitle: 'Убрать правило из {files}?',
+    ruleConfirmCommit: 'Сразу один коммит в {base} — «Сохранить» для этого не нужен.',
+    ruleConfirmHint: 'Очередь работает дальше: агенты, которых запускает Orca с плагином, берут правило у плагина. Сессия без плагина про очередь не узнает.',
+    ruleConfirmRemove: 'Убрать',
+    ruleRemoving: 'Убираю правило…',
+    ruleWriteButton: 'Записать правило',
+    ruleWriting: 'Записываю правило…',
+    ruleRemoved: 'Правило убрано: коммит {commit} в {base}',
+    ruleRemovedHint: 'В {files} блока плагина больше нет.',
+    ruleWritten: 'Правило записано: коммит {commit} в {base}',
+    ruleWrittenHint: 'В {files} снова короткий блок плагина.',
+    ruleRemoveFailedTitle: 'Правило не убрано',
+    ruleWriteFailedTitle: 'Правило не записано',
+    errRuleKit: 'В файлах правила — правило кита: его ведёт кит, а не плагин. Файлы не изменены.',
+    errRuleBroken: '{file}: метки блока agent-queue не по порядку или не по одному разу ({marks}) — поправьте файл руками и нажмите ещё раз. Файлы не изменены.',
     errRulePush: 'Push не прошёл ({detail}): коммит {commit} остался в основной копии неотправленным. «Повторить» отправит его же — второго коммита не будет.',
     errRulePushDiverged: 'Базовая ветка разошлась с origin: коммит {commit} не ложится на origin/{base}. Сведите {base} с origin/{base} руками и нажмите «Повторить».',
     listAnd: ' и ',
@@ -681,6 +738,32 @@ const TEXTS: Record<Language, Texts> = {
     ruleFailedTitle: 'Rule not updated',
     ruleRetry: 'Retry',
     errRuleNotPlugin: 'The project is not moved to the plugin: the kit leads the rule in its files.',
+    moreHintRule: 'the rule in the project files',
+    ruleField: 'The rule of the queue in the project files',
+    ruleFieldShort: "the plugin's short block",
+    ruleFieldOld: "the full copy of the plugin's rule (old)",
+    ruleFieldHint: 'The agents Orca launches take the rule from the plugin without this block too.',
+    ruleFieldNone: 'No block of the rule in the files',
+    ruleFieldNoneHint: 'Sessions without the plugin know nothing of the queue. One commit puts the block back.',
+    ruleFieldChecking: 'Reading the rule files…',
+    ruleFieldFailed: 'The rule files were not read ({detail}).',
+    ruleFieldBroken: '{file}: the markers of the agent-queue block are out of order or not once each ({marks}) — mend the file by hand. Until then «Remove the rule» and «Write the rule» are unavailable.',
+    ruleRemoveButton: 'Remove the rule',
+    ruleConfirmTitle: 'Remove the rule from {files}?',
+    ruleConfirmCommit: 'One commit to {base} right away — no «Save» needed for it.',
+    ruleConfirmHint: 'The queue goes on working: the agents Orca launches with the plugin take the rule from the plugin. A session without the plugin will not learn about the queue.',
+    ruleConfirmRemove: 'Remove',
+    ruleRemoving: 'Removing the rule…',
+    ruleWriteButton: 'Write the rule',
+    ruleWriting: 'Writing the rule…',
+    ruleRemoved: 'Rule removed: commit {commit} to {base}',
+    ruleRemovedHint: "There is no block of the plugin in {files} any more.",
+    ruleWritten: 'Rule written: commit {commit} to {base}',
+    ruleWrittenHint: "There is the plugin's short block in {files} again.",
+    ruleRemoveFailedTitle: 'Rule not removed',
+    ruleWriteFailedTitle: 'Rule not written',
+    errRuleKit: "The rule files hold the kit's rule: the kit leads it, not the plugin. The files are unchanged.",
+    errRuleBroken: '{file}: the markers of the agent-queue block are out of order or not once each ({marks}) — mend the file by hand and press again. The files are unchanged.',
     errRulePush: 'The push failed ({detail}): the commit {commit} stays unpushed in the main checkout. «Retry» pushes that same commit — there will be no second one.',
     errRulePushDiverged: 'The base branch diverged from origin: the commit {commit} does not fit on origin/{base}. Reconcile {base} with origin/{base} by hand and press «Retry».',
     listAnd: ' and ',

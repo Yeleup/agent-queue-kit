@@ -6,8 +6,12 @@
 // master · новые задачи — Claude · Opus 5.5 · high» and the task in progress «Claude · Opus 5.5 · high · пишет код», and
 // a task whose agent was resumed without its effort; a project of the kit with «Перевести на плагин» and what the move will do; a project of the plugin whose
 // files hold the full copy of the rule, with «Обновить правило» (screen Б of task #94), and the same project after the
-// update (screen В), in both languages; a computer without gh. The worker's answers about a project, its queue, its
-// move and its rule are stand-ins (`requests`, invented tasks): a check never runs git or gh on this computer.
+// update (screen В), in both languages; the plaques of the field «Правило очереди в файлах проекта» (task #106) over the
+// queue — «Правило убрано: коммит … в …» and «Правило записано: коммит … в …» of a press no panel showed, «Правило не
+// убрано» and «Правило не записано» with «Повторить» of a commit left unpushed —, in both languages (the field itself
+// opens with «Настройки очереди», a press no check makes: plugin/panel.test.tsx presses through it); a computer
+// without gh. The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`,
+// invented tasks): a check never runs git or gh on this computer.
 import { defineCheck } from 'orca/testing'
 import { DATA_RULE_TEMPLATE } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
@@ -116,18 +120,29 @@ const saved: ProjectState = {
 }
 /** «Обновить правило»: the files with the full copy of the rule, and an update this computer did (invented commit). */
 const RULE_FILES = ['CLAUDE.md', 'AGENTS.md']
-const rulePlan = (old: string[], record: RulePlan['record']): RulePlan => ({
+const rulePlan = (old: string[], record: RulePlan['record'], blocks: RulePlan['blocks'] = RULE_FILES.map((file) => ({ file, kind: old.includes(file) ? 'old' : 'short' }))): RulePlan => ({
   projectId: 'p1',
   base: 'master',
   entryRule: 'files',
   old,
   files: old,
+  blocks,
+  kit: false,
+  broken: null,
   record
 })
 /** Screen Б: the files hold the full copy. */
 const ruleOld = rulePlan(RULE_FILES, null)
 /** Screen В: the update done, shown once. */
 const ruleDone = rulePlan([], { stage: 'done', commit: '7b3f0d1c2e4a5968b7c6d5e4f3a2b1c0d9e8f7a6', base: 'master', files: RULE_FILES, at: NOW, error: null })
+/** The field «Правило очереди в файлах проекта» (invented commits): «Убрать» and «Записать» done while no panel showed
+ *  them, and their commits left unpushed. */
+const REMOVED = '4d2e6f8a0b1c3d5e7f9a1b2c3d4e5f6a7b8c9d0e'
+const WRITTEN = '8e1f3a5b7c9d0e2f4a6b8c0d1e3f5a7b9c1d3e5f'
+const fieldDone = (action: 'remove' | 'write', commit: string) =>
+  rulePlan([], { action, stage: 'done', commit, base: 'master', files: RULE_FILES, at: NOW, error: null }, action === 'remove' ? [] : undefined)
+const fieldUnpushed = (action: 'remove' | 'write', commit: string) =>
+  rulePlan([], { action, stage: 'push', commit, base: 'master', files: RULE_FILES, at: NOW, error: { code: 'push', detail: 'Could not resolve host', commit } }, action === 'remove' ? [] : undefined)
 
 export default defineCheck({
   default: { requests: NONE },
@@ -146,6 +161,14 @@ export default defineCheck({
   'rule old en': { settings: { language: 'en' }, requests: project(plugged, ruleOld) },
   'rule updated': { requests: project(plugged, ruleDone) },
   'rule updated en': { settings: { language: 'en' }, requests: project(plugged, ruleDone) },
+  'rule removed': { requests: project(plugged, fieldDone('remove', REMOVED)) },
+  'rule removed en': { settings: { language: 'en' }, requests: project(plugged, fieldDone('remove', REMOVED)) },
+  'rule written': { requests: project(plugged, fieldDone('write', WRITTEN)) },
+  'rule written en': { settings: { language: 'en' }, requests: project(plugged, fieldDone('write', WRITTEN)) },
+  'rule not removed': { requests: project(plugged, fieldUnpushed('remove', REMOVED)) },
+  'rule not removed en': { settings: { language: 'en' }, requests: project(plugged, fieldUnpushed('remove', REMOVED)) },
+  'rule not written': { requests: project(plugged, fieldUnpushed('write', WRITTEN)) },
+  'rule not written en': { settings: { language: 'en' }, requests: project(plugged, fieldUnpushed('write', WRITTEN)) },
   kit: {
     requests: project({
       ...found,

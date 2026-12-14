@@ -24,8 +24,11 @@
 // «Перевести на плагин» (task 8 of the set, plugin/move.ts): `queue.movePlan` — what the move of a project of the kit
 // will do, `queue.move` — the move: the kit's automation of this computer off, one commit (the mark plugin.queue, the
 // short block of the rule, orca.yaml) pushed into the base branch. «Обновить правило» (task #94, plugin/ruleupdate.ts):
-// `queue.rulePlan` — whether a project of the plugin still holds the full copy of the rule in its files, `queue.ruleUpdate`
-// — one commit of the short block in its place, pushed (again after a failed push: the same commit).
+// `queue.rulePlan` — whether a project of the plugin still holds the full copy of the rule in its files, and where the
+// plugin's block lies, `queue.ruleUpdate` — one commit of the short block in its place, pushed (again after a failed
+// push: the same commit). «Убрать правило» and «Записать правило» (task #106): `queue.ruleChange` — one commit that takes
+// the plugin's block out of the files or writes it back, pushed the same way; one commit of the rule of a project at a
+// time.
 //
 // «Ждёт тебя» (screen A4): a task that went to «Ждёт тебя» since the project's last read — its agent waits for a
 // person, or a 🤖 comment blocked it — gets a notification of Orca, once per block (plugin/waiting.ts); «Ответить
@@ -49,12 +52,12 @@ import { Launches } from './launch.ts'
 import { choiceLine, readModels } from './models.ts'
 import { planMove, runMove } from './move.ts'
 import { AGENTS, describe, save } from './project.ts'
-import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAnswer, SavedNote } from './protocol.ts'
+import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAction, RuleAnswer, SavedNote } from './protocol.ts'
 import { notifiedKey, toNotify } from './waiting.ts'
 import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled } from './queue.ts'
 import { Reviews } from './review.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
-import { planRuleUpdate, runRuleUpdate } from './ruleupdate.ts'
+import { planRuleUpdate, runRuleCommit } from './ruleupdate.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
 import { nodeSys, type Sys } from './sys.ts'
 import { Runs, type Fetcher, type ProjectRead } from './take.ts'
@@ -66,7 +69,7 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.3.0'
+export const VERSION = '0.3.1'
 
 /** The key of the secret the MCP server signs its session ids with, in the plugin's storage (plugin/mcp.ts). */
 export const SECRET_KEY = 'mcp:secret'
@@ -540,16 +543,22 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return answer
   })
 
-  // «Обновить правило» (plugin/ruleupdate.ts): one update of a project at a time; a press while it runs waits for it.
+  // «Обновить правило», «Убрать правило», «Записать правило» (plugin/ruleupdate.ts): one commit of the rule of a project
+  // at a time; a press while one runs waits for it and gets its answer.
   const updating = new Map<string, Promise<RuleAnswer>>()
-  orca.panels.handle('queue.rulePlan', async ({ projectId }) => planRuleUpdate(moveDeps, await projectById(orca, projectId)))
-  orca.panels.handle('queue.ruleUpdate', async ({ projectId }) => {
+  const ruleCommit = async (projectId: string, action: RuleAction): Promise<RuleAnswer> => {
     const project = await projectById(orca, projectId)
     const going = updating.get(projectId)
     if (going) return going
-    const update = runRuleUpdate(moveDeps, project).finally(() => updating.delete(projectId))
-    updating.set(projectId, update)
-    return update
+    const commit = runRuleCommit(moveDeps, project, action).finally(() => updating.delete(projectId))
+    updating.set(projectId, commit)
+    return commit
+  }
+  orca.panels.handle('queue.rulePlan', async ({ projectId }) => planRuleUpdate(moveDeps, await projectById(orca, projectId)))
+  orca.panels.handle('queue.ruleUpdate', ({ projectId }) => ruleCommit(projectId, 'update'))
+  orca.panels.handle('queue.ruleChange', async ({ projectId, action }) => {
+    if (action !== 'remove' && action !== 'write') throw new Error(`queue.ruleChange: unknown action ${JSON.stringify(action)}`)
+    return ruleCommit(projectId, action)
   })
 
   orca.panels.handle('queue.list', async ({ projectId }) => {
