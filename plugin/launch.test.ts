@@ -108,12 +108,16 @@ test('Orca\'s wrapper of a workspace\'s setup: the plugin\'s wrapper, its script
   assert.equal(launches.apply(event({ command: ORCA_SETUP_WRAPPER }))?.command, PLUGIN_SETUP_WRAPPER)
 })
 
+/** The environment every terminal of Orca has: PATH and HOME. Started without HOME, bash on a macOS runner of GitHub
+ *  Actions wrote «Error: $HOME must be set to run brew.» to stderr before the script. */
+const BASE_ENV = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' }
+
 /** The plugin's wrapper as a shell runs it: the environment of the launch, Orca's script stood in by printing the agent's
  *  command it would run, and what the script wrote to stderr. */
 function runWrapper(startup: string, flags: string, agent = 'claude'): { out: string; err: string; code: number | null } {
   const run = spawnSync('bash', ['-c', PLUGIN_SETUP_WRAPPER.slice("bash -c '".length, -1)], {
     env: {
-      PATH: process.env.PATH ?? '',
+      ...BASE_ENV,
       AGENT_QUEUE_STARTUP: STARTUP_SCRIPT,
       AGENT_QUEUE_FLAGS: flags,
       AGENT_QUEUE_AGENT: agent,
@@ -143,7 +147,7 @@ test('the script of the plugin\'s wrapper (bash): the flags right after the agen
 
 test('the plugin\'s wrapper without the environment the hook added (bash): Orca\'s own script, as without the plugin', { skip: process.platform === 'win32' && 'bash is not the shell of Orca\'s wrapper on Windows' }, () => {
   const run = spawnSync('bash', ['-c', PLUGIN_SETUP_WRAPPER.slice("bash -c '".length, -1)], {
-    env: { PATH: process.env.PATH ?? '', ORCA_SEQUENCED_STARTUP_COMMAND: "claude '--' 'hi'", ORCA_SEQUENCED_STARTUP_SCRIPT: 'printf "%s" "$ORCA_SEQUENCED_STARTUP_COMMAND"' },
+    env: { ...BASE_ENV, ORCA_SEQUENCED_STARTUP_COMMAND: "claude '--' 'hi'", ORCA_SEQUENCED_STARTUP_SCRIPT: 'printf "%s" "$ORCA_SEQUENCED_STARTUP_COMMAND"' },
     encoding: 'utf8'
   })
   assert.deepEqual([run.stdout, run.stderr, run.status], ["claude '--' 'hi'", '', 0])
