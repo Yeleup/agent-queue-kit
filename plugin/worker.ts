@@ -61,7 +61,7 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.2.2'
+export const VERSION = '0.2.3'
 
 /** What the tests change: a free port instead of MCP_PORT. */
 export const options = { port: MCP_PORT }
