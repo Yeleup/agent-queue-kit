@@ -16,9 +16,14 @@
 //
 // «Шаги задачи» on a task in progress opens its screen (A3): back to the queue, the task with «в работе», its agent and
 // branch, the six steps «Картина утверждена → Плагин взял задачу и создал рабочее место → Агент сделал код и отчёт
-// самопроверки → Полные тесты → Сверка с «Готово, когда» → PR и слияние» with their marks and times, the block «Готово,
-// когда — по отчёту агента» once the agent handed in its report, and «Открыть агента», «Картина», «Issue»,
-// «Остановить». The worker answers it (`queue.task`) and posts every change of a task this computer runs.
+// самопроверки → Полные тесты → Сверка с «Готово, когда» → PR и слияние» with their marks and times — and between the
+// second and the third Orca's setup when the agent waits for it: «Orca готовит рабочее место · идёт N мин», done or
+// stopped (task #108) —, the block «Готово, когда — по отчёту агента» once the agent handed in its report, and «Открыть
+// агента», «Картина», «Issue», «Остановить». A task the plugin stopped before its agent worked — its setup failed, or
+// Claude Code waits on its first screen — shows its steps under «Задача остановлена» with «Открыть терминал Setup» or
+// «Открыть агента», and «Issue». The worker answers it (`queue.task`) and posts every change of a task this computer
+// runs. A computer where the project's first setup failed has the card «На этом компьютере проект не подготовить» over
+// the queue, with «Открыть терминал Setup» and «Включить очередь снова»; the task it gave back is «вернулась с …».
 //
 // A project of the kit shows «Проект на ките» over its queue, with what «Перевести на плагин» will do (plugin/move.ts).
 // A project of the plugin whose files still hold the full copy of the rule shows «Старое правило в файлах проекта» over
@@ -99,7 +104,8 @@ import type {
   Source,
   Step,
   StepView,
-  TaskView
+  TaskView,
+  UnpreparedView
 } from './protocol.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
 
@@ -149,6 +155,8 @@ const answerText = atom('')
 const answering = atom(false)
 /** How the open task was opened: «Шаги задачи» (A3) or a row of «Ждёт тебя» (A4). */
 const openedAs = atom<'steps' | 'answer'>('steps')
+/** The card «На этом компьютере проект не подготовить» over the queue: why its «Открыть терминал Setup» failed. */
+const setupOpenFailure = atom<string | null>(null)
 /** «Перевести на плагин»: what the move will do for the picked project (null while it is read), why it could not be
  *  read, the owner's choice of the workspace setup, a move on its way and its outcome. */
 const movePlan = atom<MovePlan | null>(null)
@@ -305,6 +313,17 @@ async function openAgent(view: TaskView): Promise<void> {
     await plugin.request('queue.openAgent', { projectId: view.projectId, number: view.number })
   } catch (error) {
     set(taskFailure, fill(t.openFailed, { detail: errorText(error) }))
+  }
+}
+
+/** «Открыть терминал Setup» of a task stopped by its setup (A3), or of the card over the queue (task #108). */
+async function openSetup(projectId: string, number: number, onScreen: boolean): Promise<void> {
+  const t = texts(read(language) ?? DEFAULT_LANGUAGE)
+  set(onScreen ? taskFailure : setupOpenFailure, null)
+  try {
+    await plugin.request('queue.openSetup', { projectId, number })
+  } catch (error) {
+    set(onScreen ? taskFailure : setupOpenFailure, fill(t.openFailed, { detail: errorText(error) }))
   }
 }
 
@@ -1240,13 +1259,15 @@ async function switchQueue(on: boolean): Promise<void> {
   const id = read(picked)
   const answer = read(queue)
   if (!id || !answer?.queue) return
-  const put = (enabled: boolean) => {
+  // Switched on by the worker, the card «На этом компьютере проект не подготовить» is gone with it (task #108).
+  const put = (enabled: boolean, settled = false) => {
     const now = read(queue)
-    if (now?.queue && read(picked) === id) set(queue, { ...now, queue: { ...now.queue, enabled } } as QueueAnswer)
+    if (now?.queue && read(picked) === id)
+      set(queue, { ...now, queue: { ...now.queue, enabled, ...(settled && enabled ? { unprepared: null } : {}) } } as QueueAnswer)
   }
   put(on)
   try {
-    put((await plugin.request('queue.setEnabled', { projectId: id, enabled: on })).enabled)
+    put((await plugin.request('queue.setEnabled', { projectId: id, enabled: on })).enabled, true)
   } catch {
     put(!on)
   }
@@ -1310,6 +1331,11 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
   } else if (kind === 'merged') {
     line = fill(t.mergedAt, { time: clockText(task.mergedAt ?? 0) })
     mark = <Text tone="success">✓</Text>
+  } else if (task.returnedFrom) {
+    // A task a computer gave back (task #108): «в очереди · вернулась с <computer>», «следующая» as its badge.
+    const waits = task.waits && task.waits.length > 0 ? fill(t.waitsFor, { deps: task.waits.join(', ') }) : t.inQueue
+    line = `${waits} · ${fill(t.returnedFrom, { machine: task.returnedFrom })}`
+    if (task.next && badge === null) badge = <Badge tone="neutral">{t.next}</Badge>
   } else if (task.next) line = t.next
   else if (task.waits && task.waits.length > 0) line = fill(t.waitsFor, { deps: task.waits.join(', ') })
   else line = t.inQueue
@@ -1399,8 +1425,13 @@ function QueueList({ t, view, seen }: { t: Texts; view: QueueView; seen: number[
   )
 }
 
-/** The texts of a step of screen A3: its label, and what goes on its right (a time, the commits, how long it goes). */
-function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now: number): { label: string; detail: string } {
+/** «код 1» of a setup's exit code; the code of Orca's wait that ran out says so. */
+const setupCodeText = (t: Texts, code: number | null | undefined): string =>
+  fill(code === 124 ? t.setupCodeTimeout : t.setupCode, { code: code ?? '?' })
+
+/** The texts of a step of screen A3: its label, what goes right after it (`inline`: how long Orca's setup goes), on its
+ *  right (a time, the commits, how long it goes), and under it (`note`: what the plugin does, why it stopped). */
+function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now: number): { label: string; detail: string; inline?: string; note?: string } {
   const time = step.at !== null ? clockText(step.at) : ''
   const going = step.at !== null ? fill(t.taskGoing, { time: durationText(lang, step.at, now) }) : ''
   switch (step.step) {
@@ -1408,11 +1439,18 @@ function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now
       return { label: step.noPicture ? t.taskNoPicture : t.taskPicture, detail: step.noPicture ? '' : time }
     case 'taken':
       if (step.state === 'done') return { label: t.taskTaken, detail: time }
-      return { label: t.taskTaken, detail: step.state === 'active' ? (step.preparing ? t.taskPreparing : t.taskTaking) : '' }
+      return { label: t.taskTaken, detail: step.state === 'active' ? t.taskTaking : '' }
+    case 'setup':
+      // Orca's setup before the agent (task #108): «Orca готовит рабочее место · идёт 4 мин», done, or stopped.
+      if (step.state === 'done') return { label: t.taskPrepared, detail: time }
+      if (step.state === 'stopped') return { label: t.taskPreparing, detail: '', note: fill(t.taskSetupFailed, { code: setupCodeText(t, step.code) }) }
+      if (step.state === 'active') return { label: t.taskPreparing, detail: '', inline: going ? `· ${going}` : undefined, note: t.taskPreparingNote }
+      return { label: t.taskPreparing, detail: '' }
     case 'code':
       if (step.state === 'done')
         return { label: t.taskCodeDone, detail: [step.commits != null ? commitsText(lang, step.commits) : '', time].filter(Boolean).join(' · ') }
-      return { label: t.taskCode, detail: step.state === 'active' ? (step.preparing ? t.taskPreparing : going) : '' }
+      if (step.state === 'stopped') return { label: t.taskCode, detail: '', note: t.taskFirstScreen }
+      return { label: t.taskCode, detail: step.state === 'active' ? going : '' }
     case 'tests': {
       const sha = step.sha ?? null
       const label = sha ? fill(t.taskTestsOn, { sha: sha.slice(0, 7) }) : t.taskTests
@@ -1468,11 +1506,21 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
       </Stack>
     )
   // A task waiting for its owner shows its question (A4) — one just stopped on its screen of steps keeps that screen.
-  if (view.status === 'waiting' && view.waiting && (read(openedAs) === 'answer' || view.state !== 'stopped'))
+  // A task the plugin stopped before its agent worked (task #108) shows its steps with the card «Задача остановлена».
+  const halt = view.halt ?? null
+  if (view.status === 'waiting' && view.waiting && halt === null && (read(openedAs) === 'answer' || view.state !== 'stopped'))
     return <WaitingScreen t={t} view={view} name={state.project.name} />
   const status =
-    view.status === 'working' ? t.taskWorking : view.status === 'waiting' ? t.taskWaiting : view.status === 'merged' ? t.taskMerged : t.taskQueued
-  const tone = view.status === 'working' || view.status === 'merged' ? 'success' : view.status === 'waiting' ? 'warning' : 'neutral'
+    halt !== null
+      ? t.taskHalted
+      : view.status === 'working'
+        ? t.taskWorking
+        : view.status === 'waiting'
+          ? t.taskWaiting
+          : view.status === 'merged'
+            ? t.taskMerged
+            : t.taskQueued
+  const tone = halt !== null ? 'danger' : view.status === 'working' || view.status === 'merged' ? 'success' : view.status === 'waiting' ? 'warning' : 'neutral'
   const live = view.mine && (view.state === 'launched' || view.state === 'claimed' || view.state === 'testing')
   return (
     <Stack gap="md">
@@ -1491,29 +1539,44 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
           </Text>
         ) : null}
       </Stack>
+      {halt !== null ? <HaltCard t={t} view={view} halt={halt} /> : null}
       <Stack gap="xs">
         {view.steps.map((step, i) => {
-          const { label, detail } = stepTexts(t, lang, view, step, now)
+          const { label, detail, inline, note } = stepTexts(t, lang, view, step, now)
           const mark =
             step.state === 'done' ? (
               <Text tone="success">✓</Text>
             ) : step.state === 'active' ? (
               <Spinner label={label} labelHidden />
+            ) : step.state === 'stopped' ? (
+              <Text tone="danger">✕</Text>
             ) : (
               <Text muted>{String(i + 1)}</Text>
             )
           return (
-            <Row key={step.step} gap="sm" align="center" justify="between">
-              <Row gap="sm" align="center">
-                {mark}
-                <Text muted={step.state === 'pending'} weight={step.state === 'active' ? 'medium' : 'regular'}>
-                  {label}
+            <Stack key={step.step} gap="none">
+              <Row gap="sm" align="center" justify="between">
+                <Row gap="sm" align="center">
+                  {mark}
+                  <Text muted={step.state === 'pending'} weight={step.state === 'active' || step.state === 'stopped' ? 'medium' : 'regular'}>
+                    {label}
+                  </Text>
+                  {inline ? (
+                    <Text muted size="sm">
+                      {inline}
+                    </Text>
+                  ) : null}
+                </Row>
+                <Text muted size="sm">
+                  {detail}
                 </Text>
               </Row>
-              <Text muted size="sm">
-                {detail}
-              </Text>
-            </Row>
+              {note ? (
+                <Text muted size="sm">
+                  {note}
+                </Text>
+              ) : null}
+            </Stack>
           )
         })}
       </Stack>
@@ -1550,7 +1613,7 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
         <Callout tone="warning" icon="stop" title={t.taskBlocked}>
           <Text>{fill(t.stopped, { who: view.stopped.by, time: clockText(view.stopped.at) })}</Text>
         </Callout>
-      ) : view.reason ? (
+      ) : view.reason && halt === null ? (
         <Callout tone="warning" icon="warning" title={t.taskBlocked}>
           <Text>{view.reason}</Text>
         </Callout>
@@ -1561,20 +1624,88 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
         </Text>
       ) : null}
       <Row gap="sm" wrap>
-        <Button variant="outline" icon="agent" disabled={!view.mine || !live} onPress={() => openAgent(view)}>
-          {t.openAgent}
-        </Button>
+        {halt === null ? (
+          <Button variant="outline" icon="agent" disabled={!view.mine || !live} onPress={() => openAgent(view)}>
+            {t.openAgent}
+          </Button>
+        ) : null}
         <Button variant="outline" icon="link" disabled={view.picture === null} onPress={() => view.picture && openLink(view.picture)}>
           {t.picture}
         </Button>
-        <Button variant="outline" icon="open-external" onPress={() => openLink(view.url)}>
-          {t.issue}
-        </Button>
-        <Button variant="outline" tone="danger" icon="stop" disabled={!live || read(stopping)} onPress={() => stopTask(view)}>
-          {t.stop}
-        </Button>
+        {halt === null ? (
+          <Button variant="outline" icon="open-external" onPress={() => openLink(view.url)}>
+            {t.issue}
+          </Button>
+        ) : null}
+        {halt === null ? (
+          <Button variant="outline" tone="danger" icon="stop" disabled={!live || read(stopping)} onPress={() => stopTask(view)}>
+            {t.stop}
+          </Button>
+        ) : null}
       </Row>
     </Stack>
+  )
+}
+
+/**
+ * «Задача остановлена» over the steps of a task the plugin stopped before its agent worked (task #108): why, and what
+ * to do — the setup failed: «Открыть терминал Setup» and «Issue»; Claude Code waits on its first screen: «Открыть
+ * агента» and «Issue».
+ */
+function HaltCard({ t, view, halt }: { t: Texts; view: TaskView; halt: NonNullable<TaskView['halt']> }) {
+  const text =
+    halt.kind === 'setup'
+      ? fill(t.haltSetup, { workspace: halt.workspace, code: setupCodeText(t, halt.code) })
+      : fill(t.haltFirstScreen, { workspace: halt.workspace })
+  return (
+    <Callout tone="danger" icon="stop" title={t.taskBlocked}>
+      <Stack gap="sm">
+        <Text>{text}</Text>
+        <Row gap="sm" wrap>
+          {halt.kind === 'setup' ? (
+            <Button variant="solid" tone="accent" icon="terminal" onPress={() => openSetup(view.projectId, view.number, true)}>
+              {t.openSetup}
+            </Button>
+          ) : (
+            <Button variant="solid" tone="accent" icon="agent" onPress={() => openAgent(view)}>
+              {t.openAgent}
+            </Button>
+          )}
+          <Button variant="outline" icon="open-external" onPress={() => openLink(view.url)}>
+            {t.issue}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+/**
+ * «На этом компьютере проект не подготовить» over the queue (task #108): the setup of the first task of the project on
+ * this computer failed, the task went back to the queue and the queue is off here — «Открыть терминал Setup» of that
+ * task's workspace, «Включить очередь снова» (the switch «Очередь включена»; the card goes with it).
+ */
+function UnpreparedCard({ t, card, name, projectId }: { t: Texts; card: UnpreparedView; name: string; projectId: string }) {
+  const failed = read(setupOpenFailure)
+  return (
+    <Callout tone="warning" icon="warning" title={t.unpreparedTitle}>
+      <Stack gap="sm">
+        <Text>{fill(t.unpreparedText, { number: card.number, code: setupCodeText(t, card.code), project: name })}</Text>
+        <Row gap="sm" wrap>
+          <Button variant="outline" icon="terminal" onPress={() => openSetup(projectId, card.number, false)}>
+            {t.openSetup}
+          </Button>
+          <Button variant="solid" tone="accent" icon="play" onPress={() => switchQueue(true)}>
+            {t.queueOnAgain}
+          </Button>
+        </Row>
+        {failed ? (
+          <Text tone="danger" size="sm">
+            {failed}
+          </Text>
+        ) : null}
+      </Stack>
+    </Callout>
   )
 }
 
@@ -1715,6 +1846,9 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
       )}
       {state.status === 'plugin' ? <RuleView t={t} state={state} /> : null}
       <Outcome t={t} />
+      {answer?.queue?.unprepared && !answer.queue.enabled ? (
+        <UnpreparedCard t={t} card={answer.queue.unprepared} name={state.project.name} projectId={state.project.id} />
+      ) : null}
       {body}
       <Button variant="ghost" icon="settings" onPress={() => openSettings(state)}>
         {t.editSettings}
@@ -1772,7 +1906,7 @@ export default function Panel() {
         <Heading level={2}>Agent Queue</Heading>
         {list && list.length > 0 ? (
           <Row gap="xs" align="center" wrap>
-            {enabled !== null ? <Switch label={t.queueEnabled} checked={enabled} onChange={(on) => switchQueue(on)} /> : null}
+            {enabled !== null ? <Switch label={enabled ? t.queueEnabled : t.queueDisabled} checked={enabled} onChange={(on) => switchQueue(on)} /> : null}
             <Select
               label={t.project}
               labelHidden

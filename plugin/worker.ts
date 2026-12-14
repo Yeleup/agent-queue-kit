@@ -19,7 +19,9 @@
 // tests, checks the report, merges the PR and runs the steps after the merge (plugin/deliver.ts); the terminals of the
 // tests and of those steps — opened with their line, in any workspace, the one open in Orca's window or another — are
 // read every few seconds (REFRESH.tickMs). The panel's screen of a task (A3) asks for it with `queue.task`, «Остановить»
-// is `queue.stop`, «Открыть агента» `queue.openAgent`.
+// is `queue.stop`, «Открыть агента» `queue.openAgent`, «Открыть терминал Setup» `queue.openSetup` (task #108). A project
+// whose first setup on this computer failed has its queue switched off here; its answer carries the card «На этом
+// компьютере проект не подготовить» until the owner switches the queue on again (`queue.setEnabled`).
 //
 // «Перевести на плагин» (task 8 of the set, plugin/move.ts): `queue.movePlan` — what the move of a project of the kit
 // will do, `queue.move` — the move: the kit's automation of this computer off, one commit (the mark plugin.queue, the
@@ -54,7 +56,7 @@ import { planMove, runMove } from './move.ts'
 import { AGENTS, describe, save } from './project.ts'
 import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAction, RuleAnswer, SavedNote } from './protocol.ts'
 import { notifiedKey, toNotify } from './waiting.ts'
-import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled } from './queue.ts'
+import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, unpreparedOf } from './queue.ts'
 import { Reviews } from './review.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
 import { planRuleUpdate, runRuleCommit } from './ruleupdate.ts'
@@ -69,7 +71,7 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.3.2'
+export const VERSION = '0.3.3'
 
 /** The key of the secret the MCP server signs its session ids with, in the plugin's storage (plugin/mcp.ts). */
 export const SECRET_KEY = 'mcp:secret'
@@ -345,11 +347,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (connected.status === 'invalid') return { ok: false, error: { code: 'invalid', problems: connected.problems }, queue: null }
     const who = login ?? (await ghLogin(sys, project.path))
     const enabled = await queueEnabled(orca.storage, project.id)
+    // «На этом компьютере проект не подготовить» (task #108), while the queue is off here for it.
+    const unprepared = await unpreparedOf(orca.storage, project.id)
     const last = lastGood.get(project.id)
-    if ('error' in who) return { ok: false, error: who.error, queue: last ? { ...last, enabled } : null }
+    if ('error' in who) return { ok: false, error: who.error, queue: last ? { ...last, enabled, unprepared } : null }
     const now = deps.now()
     const read = await readQueue(sys, { main: project.path, repo: connected.repo, login: who.login, now })
-    if (!read.ok) return { ok: false, error: read.error, queue: last ? { ...last, enabled } : null }
+    if (!read.ok) return { ok: false, error: read.error, queue: last ? { ...last, enabled, unprepared } : null }
     lastRead.set(project.id, { issues: read.issues, states: read.states, login: who.login, at: now })
     // A task in progress this computer runs says what its agent was launched with («Claude · Opus 5.5 · high»).
     for (const task of read.groups.working) {
@@ -363,7 +367,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       agent: connected.agent,
       enabled,
       readAt: now,
-      ...read.groups
+      ...read.groups,
+      unprepared
     }
     lastGood.set(project.id, queue)
     await notify(project, queue)
@@ -574,7 +579,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     await projectById(orca, projectId)
     await setQueueEnabled(orca.storage, projectId, enabled)
     const queue = lastGood.get(projectId)
-    if (queue) lastGood.set(projectId, { ...queue, enabled })
+    if (queue) lastGood.set(projectId, { ...queue, enabled, unprepared: await unpreparedOf(orca.storage, projectId) })
     return { enabled: await queueEnabled(orca.storage, projectId) }
   })
 
@@ -597,6 +602,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('queue.openAgent', async ({ projectId, number }) => {
     await projectById(orca, projectId)
     return { opened: await runs.openAgent(projectId, number) }
+  })
+
+  orca.panels.handle('queue.openSetup', async ({ projectId, number }) => {
+    await projectById(orca, projectId)
+    return { opened: await runs.openSetup(projectId, number) }
   })
 
   orca.panels.handle('queue.answer', async ({ projectId, number, text }) => {

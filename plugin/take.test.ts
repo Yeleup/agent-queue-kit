@@ -4,16 +4,18 @@
 // a person (also once it wrote the report of its self-check, before its turn ended: #107; a turn that ends «done» with
 // that report is a hand-in) and the answer from the panel or from its chat, and a round by a list read before its agent
 // asked; the model and effort of the project's settings in the command of each agent the plugin starts (the hook
-// agent.launch.before, task #104), and the mark of an agent resumed without them. GitHub, git and Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are
+// agent.launch.before, task #104), and the mark of an agent resumed without them; Orca's setup before the agent as its
+// terminal tells it, Claude Code's first screen, the steps and the card of a task stopped by them, «Открыть терминал
+// Setup» (task #108 — its cases on a computer: plugin/setup.test.ts). GitHub, git and Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are
 // invented.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
-import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
+import { FIRST_SCREEN_LINES, ORCA_PASSED, ORCA_TIMEOUT, ORCA_WAIT, fakeOrca, orcaFailed, type FakeOrca } from './fixtures/orca.ts'
 import { ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT } from './launch.ts'
-import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, type GhIssue } from './queue.ts'
+import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, queueEnabled, type GhIssue } from './queue.ts'
 import {
   LIMITS,
   REPORT_PATH,
@@ -26,9 +28,12 @@ import {
   candidates,
   checkPicture,
   claimIssue,
+  firstScreen,
   ownership,
+  preparedKey,
   readIssue,
   runKey,
+  setupOf,
   type Fetcher,
   type Run
 } from './take.ts'
@@ -582,20 +587,160 @@ test('a restart between the request of the workspace and its answer: the workspa
   assert.deepEqual([(await runOf(second, 44)).state, (await runOf(second, 44)).workspaceId], ['launched', 'ws-1'])
 })
 
-test('an agent Orca has not started yet (its setup runs) is waited for; past the limit the task is blocked', async () => {
+test('an agent Orca has not started yet, its terminal not read, is waited for; past the limit the task is blocked', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
   const clock = { now: NOW }
   const c = computer(gh, { clock })
-  c.o.agentLater = true
+  c.o.waitForSetup = true
+  c.o.readFails = true
   await round(c, gh)
-  assert.equal(c.views.at(-1)!.steps[2].preparing, true)
   clock.now += LIMITS.setupMs - 1000
   await round(c, gh)
-  assert.deepEqual([c.o.callsOf('agent.launch'), labels(gh, 44)], [[], [Q, A].sort()])
+  assert.deepEqual([c.o.callsOf('agent.launch'), c.o.callsOf('agent.resume'), labels(gh, 44)], [[], [], [Q, A].sort()])
   clock.now += 2000
   await round(c, gh)
   assert.deepEqual(labels(gh, 44), [Q, B].sort())
   assert.ok(bodies(gh, 44).at(-1)!.includes('подготовка рабочего места (скрипт setup в `orca.yaml`) не закончилась или не прошла'))
+})
+
+// --- Orca's setup before the agent (task #108; the cases of the task: plugin/setup.test.ts) ------------------------
+
+test('setupOf: what the agent\'s terminal says of the setup Orca runs before it — lines wrapped by the terminal read whole', () => {
+  assert.equal(setupOf(['$ ls']), null)
+  assert.deepEqual(setupOf(['$ bash -c …', ORCA_WAIT]), { state: 'running' })
+  assert.deepEqual(setupOf([ORCA_WAIT, ORCA_PASSED, 'claude …']), { state: 'passed' })
+  assert.deepEqual(setupOf([ORCA_WAIT, orcaFailed(1), '$ ']), { state: 'failed', code: 1 })
+  assert.deepEqual(setupOf([ORCA_WAIT, ORCA_TIMEOUT, '$ ']), { state: 'failed', code: 124 })
+  // A narrow terminal wraps Orca's lines.
+  const failed = orcaFailed(127)
+  assert.deepEqual(setupOf([ORCA_WAIT.slice(0, 30), ORCA_WAIT.slice(30), failed.slice(0, 20), failed.slice(20)]), { state: 'failed', code: 127 })
+  // The newest wait counts: an earlier failure above it in the terminal is over.
+  assert.deepEqual(setupOf([ORCA_WAIT, orcaFailed(1), '$ ', ORCA_WAIT]), { state: 'running' })
+})
+
+test('firstScreen: Claude Code\'s first screen — the theme, the login — among the newest lines', () => {
+  assert.equal(firstScreen(FIRST_SCREEN_LINES), true)
+  assert.equal(firstScreen([' Select login method:', ' ❯ 1. Claude account with subscription']), true)
+  assert.equal(firstScreen(['⏺ Читаю задачу.', '> ']), false)
+  // Long past: the screen scrolled away under the agent's work.
+  assert.equal(firstScreen([...FIRST_SCREEN_LINES, ...Array.from({ length: 60 }, (_, i) => `⏺ шаг ${i}`)]), false)
+})
+
+test('#108: the setup goes on — its own step on screen A3, the agent\'s step waits; passed — done, the agent works', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const clock = { now: NOW }
+  const c = computer(gh, { clock })
+  c.o.waitForSetup = true
+  await round(c, gh)
+  const states = () => c.views.at(-1)!.steps.map((s) => `${s.step}:${s.state}`)
+  assert.deepEqual(states(), ['picture:done', 'taken:done', 'setup:active', 'code:pending', 'tests:pending', 'review:pending', 'merge:pending'])
+  assert.equal(c.views.at(-1)!.steps[2].at, NOW)
+  clock.now += 4 * 60_000
+  c.o.endSetup('ws-1', 0)
+  await round(c, gh)
+  assert.deepEqual(states().slice(2, 4), ['setup:done', 'code:active'])
+  assert.equal(c.views.at(-1)!.steps[2].at, clock.now)
+  assert.equal(c.views.at(-1)!.halt, null)
+  // The project is prepared on this computer.
+  assert.equal(typeof (await c.o.orca.storage.get(preparedKey('p1'))), 'number')
+})
+
+test('#108: a setup that failed — its step stopped with the code, the card of the stop on screen A3; Claude Code on its first screen — the agent\'s step stopped', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q]), issue(45, 'Отчёт за неделю', [Q])])
+  const c = computer(gh)
+  await c.o.orca.storage.set(preparedKey('p1'), NOW)
+  c.o.waitForSetup = true
+  await round(c, gh)
+  c.o.endSetup('ws-1', 1)
+  await round(c, gh)
+  let view = (await c.runs.view(PROJECT, gh.issues[0], 'Claude', 44))!
+  assert.deepEqual(view.steps.slice(2, 4).map((s) => `${s.step}:${s.state}`), ['setup:stopped', 'code:pending'])
+  assert.equal(view.steps[2].code, 1)
+  assert.deepEqual([view.status, view.halt], ['waiting', { kind: 'setup', code: 1, workspace: '#44 Письмо о доставке' }])
+  // The next task: its setup passes, Claude Code stands on its first screen.
+  c.o.firstRun = true
+  await round(c, gh)
+  c.o.endSetup('ws-2', 0)
+  await round(c, gh)
+  view = (await c.runs.view(PROJECT, gh.issues[1], 'Claude', 45))!
+  assert.deepEqual(view.steps.slice(2, 4).map((s) => `${s.step}:${s.state}`), ['setup:done', 'code:stopped'])
+  assert.deepEqual(view.halt, { kind: 'first-screen', workspace: '#45 Отчёт за неделю' })
+  // Freed: the card goes with the block.
+  gh.issues[1].labels = [{ name: Q }]
+  c.o.passFirstScreen(c.o.agents[1].terminalId)
+  await round(c, gh)
+  view = (await c.runs.view(PROJECT, gh.issues[1], 'Claude', 45))!
+  assert.deepEqual([view.halt, view.steps[3].state], [null, 'active'])
+})
+
+test('#108: Orca\'s word on a setup its terminal says goes on never comes — past Orca\'s wait and a while more, the task is blocked as a wait that ran out', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const clock = { now: NOW }
+  const c = computer(gh, { clock })
+  await c.o.orca.storage.set(preparedKey('p1'), NOW)
+  c.o.waitForSetup = true
+  await round(c, gh)
+  clock.now += LIMITS.setupMs + LIMITS.setupGraceMs - 1000
+  await round(c, gh)
+  assert.deepEqual([c.o.callsOf('agent.launch'), labels(gh, 44)], [[], [Q, A].sort()])
+  clock.now += 2000
+  await round(c, gh)
+  assert.deepEqual([c.o.callsOf('agent.launch'), labels(gh, 44)], [[], [Q, B].sort()])
+  assert.ok(bodies(gh, 44).at(-1)!.includes('не прошла (код 124: Orca не дождалась её конца за 2 ч)'))
+})
+
+test('#108: a project whose agent Orca starts beside the setup (no wait of Orca in its terminal) — as before: its agent missing for a while is started again', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const clock = { now: NOW }
+  const c = computer(gh, { clock })
+  c.o.silent = true
+  await round(c, gh)
+  clock.now += LIMITS.missingMs
+  await round(c, gh)
+  assert.equal(bodies(gh, 44).filter((b) => b.startsWith('🤖 Запустил агента задачи')).length, 1)
+  assert.deepEqual(c.o.callsOf('agent.launch'), [])
+  clock.now += LIMITS.missingMs
+  await round(c, gh)
+  assert.deepEqual(c.o.callsOf('agent.launch').map((p) => [p.workspaceId, p.agent]), [['ws-1', 'claude']])
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+})
+
+test('#108: «Открыть терминал Setup» shows the setup terminal of the task\'s workspace; without it, the workspace', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])])
+  const c = computer(gh)
+  await c.o.orca.storage.set(preparedKey('p1'), NOW)
+  c.o.waitForSetup = true
+  await round(c, gh)
+  c.o.endSetup('ws-1', 1)
+  await round(c, gh)
+  assert.equal(await c.runs.openSetup('p1', 44), true)
+  assert.deepEqual([c.o.callsOf('terminal.focus'), c.o.focused], [[{ terminalId: 'setup-ws-1' }], 'ws-1'])
+  c.o.terminals = c.o.terminals.filter((t) => t.title !== 'Setup')
+  c.o.focused = null
+  assert.equal(await c.runs.openSetup('p1', 44), true)
+  assert.deepEqual([c.o.callsOf('workspace.open'), c.o.focused], [[{ workspaceId: 'ws-1' }], 'ws-1'])
+  assert.equal(await c.runs.openSetup('p1', 99), false)
+})
+
+test('#108: a computer where an agent of the project ran under an earlier version counts as prepared: a failed setup blocks the task there', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q]), issue(45, 'Отчёт за неделю', [Q])])
+  const storage = new Map<string, unknown>()
+  const first = computer(gh, { storage })
+  await round(first, gh)
+  await first.runs.status({ workspaceId: 'ws-1', terminalId: first.o.agents[0].terminalId, sessionId: first.o.agents[0].sessionId!, state: 'working' })
+  assert.equal((await runOf(first, 44)).agentState, 'working')
+  // The worker of the new version starts: the run is there, no mark of a prepared project (an earlier version kept none).
+  storage.delete(preparedKey('p1'))
+  const c = computer(gh, { storage })
+  c.o.workspaces.push(...first.o.workspaces)
+  c.o.agents.push(...first.o.agents)
+  c.o.waitForSetup = true
+  await round(c, gh)
+  assert.equal(c.o.callsOf('workspace.create').length, 1)
+  c.o.endSetup('ws-2', 1)
+  await round(c, gh)
+  assert.deepEqual(labels(gh, 45), [Q, B].sort())
+  assert.equal(await queueEnabled(c.o.orca.storage, 'p1'), true)
 })
 
 // --- the agent's events and report -----------------------------------------------------------------------------------

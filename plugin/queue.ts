@@ -8,6 +8,7 @@
 //   stepOf(issue)                     the step of a task in progress, by the kit's 🤖 comments
 //   depsOf(body)                      the dependency lines of an issue, read as the kit reads them
 //   queueEnabled, setQueueEnabled     the switch «Очередь включена» of a project, in the plugin's storage on this computer
+//   unpreparedOf, switchOffUnprepared the card «На этом компьютере проект не подготовить» (task #108) and its switch off
 //   baseConfig(sys, project)          the config of the project's base branch on origin, after a fetch
 //   mayTakeNew(sys, storage, project) whether the plugin may take new tasks of a project, and the settings it takes them
 //                                     with: the only way plugin/take.ts takes one
@@ -22,7 +23,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { CONFIG_PATH, configProblems, formOf, type Json } from './config.ts'
 import { moveHolds, movedLately } from './move.ts'
 import { AGENTS } from './project.ts'
-import type { ProjectRef, QueueError, QueueTask, Step } from './protocol.ts'
+import type { ProjectRef, QueueError, QueueTask, Step, UnpreparedView } from './protocol.ts'
 import type { RunResult, Sys } from './sys.ts'
 
 export const LABEL_QUEUED = 'agent'
@@ -111,6 +112,15 @@ const STEP_MARKS: readonly [RegExp, Step][] = [
   [/^🤖 Самопроверка/, 'merge']
 ]
 
+/** The 🤖 comment of a computer that gave a task back to the queue, its workspace not prepared there (plugin/take.ts,
+ *  unpreparedText): the computer it names. */
+const RETURNED = /^🤖 На компьютере (\S+) проект не подготовить:/u
+
+/** «вернулась с <computer>»: the computer the newest 🤖 comment of a task says gave it back; null for any other. */
+export function returnedFrom(issue: GhIssue): string | null {
+  return RETURNED.exec(ownComments(issue).at(-1)?.body ?? '')?.[1] ?? null
+}
+
 /** The step of a task in progress: the step of the newest comment that names one; «taken» when none does. */
 export function stepOf(issue: GhIssue): Step {
   let step: Step = 'taken'
@@ -155,7 +165,8 @@ export function groupQueue(issues: GhIssue[], states: Record<number, string>, me
       const waits = depsOf(issue.body)
         .filter((d) => d !== issue.number)
         .flatMap((d) => (open.has(d) || states[d] === 'OPEN' ? [`#${d}`] : states[d] === undefined ? [`#${d}?`] : []))
-      groups.queued.push({ ...task(issue), waits, next: false })
+      const from = returnedFrom(issue)
+      groups.queued.push({ ...task(issue), waits, next: false, ...(from !== null ? { returnedFrom: from } : {}) })
     }
   }
   groups.waiting.sort(order)
@@ -321,8 +332,30 @@ export async function queueEnabled(storage: Store, projectId: string): Promise<b
   return (await storage.get(enabledKey(projectId))) !== false
 }
 
+/** The switch of a project, as the owner sets it; switched on, it also takes the card «На этом компьютере проект не
+ *  подготовить» away (task #108: only the owner switches the queue on again). */
 export async function setQueueEnabled(storage: Store, projectId: string, enabled: boolean): Promise<void> {
   await storage.set(enabledKey(projectId), enabled)
+  if (enabled && (await storage.get(unpreparedKey(projectId))) !== null) await storage.set(unpreparedKey(projectId), null)
+}
+
+/** The key of the card «На этом компьютере проект не подготовить» of a project (this computer's). */
+export const unpreparedKey = (projectId: string): string => `unprepared:${projectId}`
+
+/** The card of a project, while its queue is switched off for it; null otherwise. */
+export async function unpreparedOf(storage: Store, projectId: string): Promise<UnpreparedView | null> {
+  const card = (await storage.get(unpreparedKey(projectId))) as UnpreparedView | null
+  if (card === null || typeof card !== 'object' || typeof card.number !== 'number' || (await queueEnabled(storage, projectId))) return null
+  return card
+}
+
+/**
+ * The setup of the first task of a project on this computer failed (task #108): the queue of the project is switched
+ * off here, and the card says why. The plugin never switches it on again by itself.
+ */
+export async function switchOffUnprepared(storage: Store, projectId: string, card: UnpreparedView): Promise<void> {
+  await storage.set(enabledKey(projectId), false)
+  await storage.set(unpreparedKey(projectId), card)
 }
 
 /** The settings the plugin takes the tasks of a project with, from the config of its base branch on origin. */

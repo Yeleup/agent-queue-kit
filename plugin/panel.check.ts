@@ -10,7 +10,10 @@
 // queue — «Правило убрано: коммит … в …» and «Правило записано: коммит … в …» of a press no panel showed, «Правило не
 // убрано» and «Правило не записано» with «Повторить» of a commit left unpushed —, in both languages (the field itself
 // opens with «Настройки очереди», a press no check makes: plugin/panel.test.tsx presses through it); a computer
-// without gh. The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`,
+// where the project cannot be prepared (task #108): the card «На этом компьютере проект не подготовить» over the queue,
+// its switch off and the task back in the queue «вернулась с …», in both languages (the steps of a task stopped by its
+// setup or by Claude Code's first screen open with «Шаги задачи», a press no check makes: plugin/panel.test.tsx); a
+// computer without gh. The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`,
 // invented tasks): a check never runs git or gh on this computer.
 import { defineCheck } from 'orca/testing'
 import { DATA_RULE_TEMPLATE } from './config.ts'
@@ -60,6 +63,20 @@ const MIN = 60_000
 const NOW = Date.now()
 const ISSUE = 'https://github.com/acme/my-shop/issues/'
 const today = (h: number, m: number) => new Date(new Date(NOW).setHours(h, m, 0, 0)).getTime()
+/** Task #44 went back to the queue from this computer, where the project's setup never passed (invented). */
+const unprepared = (answer: QueueAnswer): QueueAnswer => {
+  if (!answer.ok) return answer
+  const [first, ...rest] = answer.queue.queued
+  return {
+    ok: true,
+    queue: {
+      ...answer.queue,
+      enabled: false,
+      unprepared: { number: first.number, title: first.title, code: 1, at: NOW - 2 * MIN },
+      queued: [{ ...first, returnedFrom: 'plugin:0a1b2c3d' }, ...rest]
+    }
+  }
+}
 const queue = (kit: boolean, launch: LaunchView | null = null): QueueAnswer => {
   const view: QueueView = {
     projectId: 'p1',
@@ -177,5 +194,7 @@ export default defineCheck({
       setup: { kind: 'kit-run', command: 'make setup' }
     })
   },
+  unprepared: { requests: { ...project(plugged), 'queue.list': unprepared(queue(false)), 'queue.setEnabled': { enabled: false } } },
+  'unprepared en': { settings: { language: 'en' }, requests: { ...project(plugged), 'queue.list': unprepared(queue(false)), 'queue.setEnabled': { enabled: false } } },
   'no gh': { requests: project({ ...found, gh: { ok: false, problem: 'missing', detail: '' } }) }
 })

@@ -661,8 +661,10 @@ test('after a restart of the worker the task goes on: no second workspace, a gon
   const second = takeBench(first.host.data().storage, first.o)
   second.gh.byRepo['acme/my-shop'] = first.gh.byRepo['acme/my-shop']
   worker.REFRESH.everyMs = 40
+  // Two rounds of the new worker: the agent missed, then missing for a while.
+  const listed = first.o.callsOf('agents.list').length
   const two = await second.mount()
-  await until(() => (first.o.callsOf('agents.list').length >= 2 ? true : undefined))
+  await until(() => (first.o.callsOf('agents.list').length >= listed + 2 ? true : undefined))
   now.t += 31_000
   await until(() => (first.o.callsOf('agent.resume').length === 1 ? true : undefined))
   assert.deepEqual(first.o.callsOf('agent.resume'), [{ workspaceId: 'ws-1', agent: 'claude', sessionId: agent.sessionId }])
