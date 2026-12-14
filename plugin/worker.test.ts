@@ -8,6 +8,7 @@
 import { afterEach, assert, beforeEach, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
 import { settings } from 'orca'
 import * as worker from './worker.ts'
+import { ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT } from './launch.ts'
 import * as panelModule from './panel.tsx'
 import { texts } from './i18n.ts'
 import { CHECK_LIMITS, checkLine, startLine } from './check.ts'
@@ -591,6 +592,25 @@ test('the hook agent.launch.before: the agent of a task the worker took gets the
   assert.deepEqual(listed.queue.working.filter((t) => t.number !== 44).map((t) => t.launch), [undefined, undefined])
   const view = await running.request('queue.task', { projectId: 'p1', number: 44 })
   assert.deepEqual(view?.launch, { agent: 'Claude', model: 'Opus 5.5', effort: 'high' })
+  assert.deepEqual(running.refusals, [])
+  await running.deactivate()
+})
+
+test('the hook agent.launch.before and Orca\'s wrapper of a workspace\'s setup: the plugin\'s wrapper, the flags in the env Orca adds to the launch', async () => {
+  const config = configOf('plugin', { plugin: { queue: 'plugin', agent: 'claude', max_in_progress: null, model: 'claude-opus-5-5', effort: 'high' } })
+  const { o, mount } = takeBench({}, fakeOrca(), config)
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mount()
+  await until(() => (o.agents.length === 1 ? true : undefined))
+  const event = { agent: 'claude', workspaceId: 'p1::/work/wt/agent-issue-44', workspaceKind: 'worktree' as const, command: ORCA_SETUP_WRAPPER, env: { OTHER_X: '1' } }
+  assert.deepEqual(await running.hooks.fire('agent.launch.before', event), {
+    kind: 'continue',
+    event: {
+      ...event,
+      command: PLUGIN_SETUP_WRAPPER,
+      env: { OTHER_X: '1', AGENT_QUEUE_STARTUP: STARTUP_SCRIPT, AGENT_QUEUE_FLAGS: '--model claude-opus-5-5 --effort high', AGENT_QUEUE_AGENT: 'claude' }
+    }
+  })
   assert.deepEqual(running.refusals, [])
   await running.deactivate()
 })

@@ -487,8 +487,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   // A launch of the plugin's own — a task's agent, the reviewer — gets the model and effort of the project's settings
   // in its command; any other launch (the owner's) runs as Orca made it.
   orca.hooks.on('agent.launch.before', (event, next) => {
-    const command = launches.apply(event)
-    if (command !== null) return next({ ...event, command })
+    const change = launches.apply(event)
+    if (change !== null) return next({ ...event, command: change.command, env: { ...event.env, ...change.env } })
   })
 
   orca.settings.onDidChange(({ key }) => {

@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
 import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
+import { ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT } from './launch.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, type GhIssue } from './queue.ts'
 import {
   LIMITS,
@@ -1060,6 +1061,23 @@ test('«Claude › Opus 5.5 › high»: the agent of a new task starts with --mo
   assert.deepEqual(c.views.at(-1)?.launch, { agent: 'Claude', model: 'Opus 5.5', effort: 'high' })
   // The ticket was the task's: the owner's Claude started in that workspace afterwards runs as Orca made it.
   assert.equal(c.runs.launches.apply({ agent: 'claude', workspaceId: 'p1::/work/wt/agent-issue-44', command: ORCA_COMMAND }), null)
+})
+
+test('a project with a setup script: Orca starts the agent of the new workspace after it through its wrapper — the hook gives the plugin\'s wrapper with the flags in the environment', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])], tunedConfig({ model: 'claude-opus-5-5', effort: 'high' }))
+  const c = computer(gh)
+  c.o.setupScript = true
+  assert.equal(await round(c, gh), true)
+  assert.deepEqual(
+    c.o.agents.map((a) => [a.command, a.env, a.startup]),
+    [[PLUGIN_SETUP_WRAPPER, { AGENT_QUEUE_STARTUP: STARTUP_SCRIPT, AGENT_QUEUE_FLAGS: '--model claude-opus-5-5 --effort high', AGENT_QUEUE_AGENT: 'claude' }, "claude --orca-flags -- 'the prompt'"]]
+  )
+  // Without a choice Orca's wrapper stays as it is.
+  const plain = github([issue(45, 'Скидка', [Q])])
+  const p = computer(plain)
+  p.o.setupScript = true
+  await round(p, plain)
+  assert.deepEqual(p.o.agents.map((a) => [a.command, a.env]), [[ORCA_SETUP_WRAPPER, undefined]])
 })
 
 test('Codex with a model of its list and an effort: -m and -c model_reasoning_effort; no choice — the command as Orca made it, the agent alone', async () => {

@@ -126,6 +126,9 @@ export function flagsOf(choice: Choice): string[] {
 /** The executables of an agent's CLI, as a command names them. */
 const EXECUTABLES: Record<string, string> = { claude: 'claude', codex: 'codex' }
 
+/** The name of the program that runs an agent's CLI (`claude`, `codex`); undefined for an agent the plugin does not tune. */
+export const executableOf = (agent: string): string | undefined => EXECUTABLES[agent]
+
 /** The words of a shell command with where each ends in the text: quotes ('…', "…" with \ escapes) kept in a word. */
 function words(command: string): { word: string; end: number }[] {
   const out: { word: string; end: number }[] = []

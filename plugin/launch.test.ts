@@ -2,9 +2,12 @@
 // launch the plugin asked for its model and effort, once, by the workspace Orca names («<project>::<path>»): the id the
 // plugin called with, the path of a workspace it knows, or the project and name of one Orca is making (with Orca's
 // suffix); any other launch — the owner's Claude in the same workspace afterwards, another agent, another workspace, a
-// ticket past its time — runs as Orca made it. The ids and paths are invented.
+// ticket past its time — runs as Orca made it. A new workspace with a setup script: Orca's wrapper that waits for the
+// setup (the agent's command in its environment) gets the plugin's wrapper, whose bash script puts the flags into that
+// command — run here by bash itself on Linux and macOS. The ids and paths are invented.
 import { assert, test } from 'orca/testing'
-import { LAUNCH_TICKET_MS, Launches, placeOf } from './launch.ts'
+import { spawnSync } from 'node:child_process'
+import { LAUNCH_TICKET_MS, Launches, ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT, changeOf, placeOf, type LaunchEvent } from './launch.ts'
 
 const opus = { agent: 'claude', model: 'claude-opus-5-5', effort: 'high' }
 const WT = '/work/wt/agent-issue-12'
@@ -15,6 +18,12 @@ const event = (over: Partial<{ agent: string; workspaceId: string | null; comman
   ...over
 })
 const WITH = "claude --model claude-opus-5-5 --effort high --dangerously-skip-permissions -- 'the prompt'"
+/** The command the hook gives a launch (null: as Orca made it); a command changed in place adds nothing to the env. */
+const commandOf = (launches: Launches, e: LaunchEvent): string | null => {
+  const change = launches.apply(e)
+  if (change !== null) assert.deepEqual(change.env, {})
+  return change?.command ?? null
+}
 
 test('Orca\'s id of a worktree: «<project>::<path>»; anything else is no place', () => {
   assert.deepEqual(placeOf('repo-1::/work/wt/a'), { projectId: 'repo-1', path: '/work/wt/a' })
@@ -27,29 +36,29 @@ test('a launch in a workspace the plugin knows: by its path or by the id it call
   launches.expect('task p1 #12', opus, { workspaceId: 'ws-7', path: `${WT}/` })
   assert.equal(launches.waiting('task p1 #12'), true)
   // Another agent, another workspace: not this ticket.
-  assert.equal(launches.apply(event({ agent: 'codex' })), null)
-  assert.equal(launches.apply(event({ workspaceId: 'repo-1::/work/wt/agent-issue-13' })), null)
-  assert.equal(launches.apply(event({ workspaceId: null })), null)
-  assert.equal(launches.apply(event()), WITH)
+  assert.equal(commandOf(launches, event({ agent: 'codex' })), null)
+  assert.equal(commandOf(launches, event({ workspaceId: 'repo-1::/work/wt/agent-issue-13' })), null)
+  assert.equal(commandOf(launches, event({ workspaceId: null })), null)
+  assert.equal(commandOf(launches, event()), WITH)
   assert.deepEqual([launches.waiting('task p1 #12'), launches.used('task p1 #12')], [false, true])
-  assert.equal(launches.apply(event()), null)
+  assert.equal(commandOf(launches, event()), null)
   // The id the plugin called with; Windows' separators.
   launches.expect('review 1', opus, { workspaceId: 'ws-7', path: 'C:\\work\\wt\\agent-issue-12' })
-  assert.equal(launches.apply(event({ workspaceId: 'repo-1::C:/work/wt/agent-issue-12' })), WITH)
+  assert.equal(commandOf(launches, event({ workspaceId: 'repo-1::C:/work/wt/agent-issue-12' })), WITH)
   launches.expect('review 2', opus, { workspaceId: 'ws-7' })
-  assert.equal(launches.apply(event({ workspaceId: 'ws-7' })), WITH)
+  assert.equal(commandOf(launches, event({ workspaceId: 'ws-7' })), WITH)
 })
 
 test('a workspace Orca is making: its project and the name the plugin gave, or that name with Orca\'s suffix', () => {
   const launches = new Launches()
   const place = { projectId: 'repo-1', name: 'agent-issue-12' }
   launches.expect('task', opus, place)
-  assert.equal(launches.apply(event({ workspaceId: 'repo-2::/work/wt/agent-issue-12' })), null)
-  assert.equal(launches.apply(event({ workspaceId: 'repo-1::/work/wt/agent-issue-123' })), null)
-  assert.equal(launches.apply(event({ workspaceId: 'repo-1::/work/wt/agent-issue-12-x' })), null)
-  assert.equal(launches.apply(event({ workspaceId: 'repo-1::/work/wt/agent-issue-12-2' })), WITH)
+  assert.equal(commandOf(launches, event({ workspaceId: 'repo-2::/work/wt/agent-issue-12' })), null)
+  assert.equal(commandOf(launches, event({ workspaceId: 'repo-1::/work/wt/agent-issue-123' })), null)
+  assert.equal(commandOf(launches, event({ workspaceId: 'repo-1::/work/wt/agent-issue-12-x' })), null)
+  assert.equal(commandOf(launches, event({ workspaceId: 'repo-1::/work/wt/agent-issue-12-2' })), WITH)
   launches.expect('task', opus, place)
-  assert.equal(launches.apply(event()), WITH)
+  assert.equal(commandOf(launches, event()), WITH)
 })
 
 test('a ticket lives its time; a second of the same key replaces the first; a dropped one is gone; «по умолчанию» leaves none', () => {
@@ -58,13 +67,13 @@ test('a ticket lives its time; a second of the same key replaces the first; a dr
   launches.expect('task', opus, { path: WT })
   now += LAUNCH_TICKET_MS + 1
   assert.equal(launches.waiting('task'), false)
-  assert.equal(launches.apply(event()), null)
+  assert.equal(commandOf(launches, event()), null)
   launches.expect('task', opus, { path: WT }, 10)
   launches.expect('task', { ...opus, effort: 'low' }, { path: WT })
-  assert.equal(launches.apply(event()), "claude --model claude-opus-5-5 --effort low --dangerously-skip-permissions -- 'the prompt'")
+  assert.equal(commandOf(launches, event()), "claude --model claude-opus-5-5 --effort low --dangerously-skip-permissions -- 'the prompt'")
   const drop = launches.expect('task', opus, { path: WT })
   drop()
-  assert.equal(launches.apply(event()), null)
+  assert.equal(commandOf(launches, event()), null)
   launches.expect('task', { agent: 'claude', model: null, effort: null }, { path: WT })
   assert.equal(launches.waiting('task'), false)
   launches.expect('task', { agent: 'gemini', model: 'x', effort: 'high' }, { path: WT })
@@ -75,7 +84,68 @@ test('a command without the agent\'s word: the ticket taken, the command as Orca
   const logs: string[] = []
   const launches = new Launches(Date.now, (m) => logs.push(m))
   launches.expect('task p1 #12', opus, { path: WT })
-  assert.equal(launches.apply(event({ command: 'my-wrapper -- hi' })), null)
-  assert.deepEqual(logs, ['the launch of task p1 #12: no claude in its command, started without its model and effort'])
+  assert.equal(commandOf(launches, event({ command: 'my-wrapper -- hi' })), null)
+  assert.deepEqual(logs, ['the launch of task p1 #12: no claude in its command (my-wrapper -- hi), started without its model and effort'])
   assert.equal(launches.used('task p1 #12'), true)
+})
+
+// --- Orca's wrapper of a workspace's setup (seen on the real Orca, task #104) ---------------------------------------
+
+test('Orca\'s wrapper of a workspace\'s setup: the plugin\'s wrapper, its script and the flags in the environment; never for another wrapper', () => {
+  assert.deepEqual(changeOf(ORCA_SETUP_WRAPPER, opus), {
+    command: PLUGIN_SETUP_WRAPPER,
+    env: { AGENT_QUEUE_STARTUP: STARTUP_SCRIPT, AGENT_QUEUE_FLAGS: '--model claude-opus-5-5 --effort high', AGENT_QUEUE_AGENT: 'claude' }
+  })
+  assert.deepEqual(changeOf(ORCA_SETUP_WRAPPER, { agent: 'codex', model: 'demo-model-2.1', effort: 'low' })?.env.AGENT_QUEUE_FLAGS, '-m demo-model-2.1 -c model_reasoning_effort=low')
+  // Nothing to add, another agent, Orca's wrapper on Windows, another command: as Orca made it.
+  assert.equal(changeOf(ORCA_SETUP_WRAPPER, { agent: 'claude', model: null, effort: null }), null)
+  assert.equal(changeOf(ORCA_SETUP_WRAPPER, { agent: 'gemini', model: 'm', effort: 'high' }), null)
+  assert.equal(changeOf('powershell.exe -NoProfile -NonInteractive -EncodedCommand JABvAHIAYwBh', opus), null)
+  assert.equal(changeOf(`${ORCA_SETUP_WRAPPER}; rm -rf ~`, opus), null)
+  // Through the tickets: the launch of the task's new workspace.
+  const launches = new Launches()
+  launches.expect('task', opus, { projectId: 'repo-1', name: 'agent-issue-12' })
+  assert.equal(launches.apply(event({ command: ORCA_SETUP_WRAPPER }))?.command, PLUGIN_SETUP_WRAPPER)
+})
+
+/** The plugin's wrapper as a shell runs it: the environment of the launch, Orca's script stood in by printing the agent's
+ *  command it would run, and what the script wrote to stderr. */
+function runWrapper(startup: string, flags: string, agent = 'claude'): { out: string; err: string; code: number | null } {
+  const run = spawnSync('bash', ['-c', PLUGIN_SETUP_WRAPPER.slice("bash -c '".length, -1)], {
+    env: {
+      PATH: process.env.PATH ?? '',
+      AGENT_QUEUE_STARTUP: STARTUP_SCRIPT,
+      AGENT_QUEUE_FLAGS: flags,
+      AGENT_QUEUE_AGENT: agent,
+      ORCA_SEQUENCED_STARTUP_COMMAND: startup,
+      ORCA_SEQUENCED_STARTUP_SCRIPT: 'printf "%s|%s" "$ORCA_SEQUENCED_STARTUP_COMMAND" "${AGENT_QUEUE_FLAGS-unset}"; exit 7'
+    },
+    encoding: 'utf8'
+  })
+  return { out: run.stdout, err: run.stderr, code: run.status }
+}
+
+test('the script of the plugin\'s wrapper (bash): the flags right after the agent\'s program, before Orca\'s own arguments and the prompt; then Orca\'s script, its exit code', { skip: process.platform === 'win32' && 'bash is not the shell of Orca\'s wrapper on Windows' }, () => {
+  const orcaCommand = "claude '--mcp-config=/home/u/.config/orca/mcp terminal.json' '--dangerously-skip-permissions' '--' 'Ты агент задачи #12: --model nothing; $(id) `id`'"
+  const ran = runWrapper(orcaCommand, '--model claude-opus-5-5 --effort high')
+  assert.equal(ran.code, 7)
+  assert.equal(ran.out, `claude --model claude-opus-5-5 --effort high '--mcp-config=/home/u/.config/orca/mcp terminal.json' '--dangerously-skip-permissions' '--' 'Ты агент задачи #12: --model nothing; $(id) \`id\`'|unset`)
+  assert.equal(ran.err, '')
+  // A path or quotes around the program; Codex.
+  assert.equal(runWrapper("/home/u/.local/bin/claude '--' 'hi'", '--effort low').out, "/home/u/.local/bin/claude --effort low '--' 'hi'|unset")
+  assert.equal(runWrapper("'codex' '--yolo' 'hi'", '-m demo-model-2.1 -c model_reasoning_effort=low', 'codex').out, "'codex' -m demo-model-2.1 -c model_reasoning_effort=low '--yolo' 'hi'|unset")
+  // Another program first, or no command: as Orca made it, and a line on stderr.
+  const other = runWrapper("my-wrapper claude '--' 'hi'", '--effort low')
+  assert.equal(other.out, "my-wrapper claude '--' 'hi'|unset")
+  assert.match(other.err, /^Agent Queue: the agent's command does not start with claude; it starts without the model and effort of the project's settings\.\n$/)
+  assert.equal(runWrapper('', '--effort low').out, '|unset')
+})
+
+test('the plugin\'s wrapper without the environment the hook added (bash): Orca\'s own script, as without the plugin', { skip: process.platform === 'win32' && 'bash is not the shell of Orca\'s wrapper on Windows' }, () => {
+  const run = spawnSync('bash', ['-c', PLUGIN_SETUP_WRAPPER.slice("bash -c '".length, -1)], {
+    env: { PATH: process.env.PATH ?? '', ORCA_SEQUENCED_STARTUP_COMMAND: "claude '--' 'hi'", ORCA_SEQUENCED_STARTUP_SCRIPT: 'printf "%s" "$ORCA_SEQUENCED_STARTUP_COMMAND"' },
+    encoding: 'utf8'
+  })
+  assert.deepEqual([run.stdout, run.stderr, run.status], ["claude '--' 'hi'", '', 0])
+  assert.equal(PLUGIN_SETUP_WRAPPER, 'bash -c \'eval "${AGENT_QUEUE_STARTUP:-$ORCA_SEQUENCED_STARTUP_SCRIPT}"\'')
 })
