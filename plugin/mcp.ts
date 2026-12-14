@@ -3,12 +3,27 @@
 // Streamable HTTP transport of MCP: JSON-RPC 2.0 messages POSTed to /mcp, answered as JSON, or, for a tool call, as a
 // stream of server-sent events that stays open while the tool works (a review by Codex takes minutes): a comment line
 // every 15 seconds keeps it alive, progress goes as notifications when the client asked for them, and the answer is the
-// last event. Each agent that connects gets a session id (Mcp-Session-Id), which only tells apart the calls of two agents
-// when one of them cancels its own; the server keeps no other state of a session and offers tools only.
+// last event. Each agent that connects gets a session id (Mcp-Session-Id) with its `initialize`, which it names in every
+// later request; the id also tells apart the calls of two agents when one of them cancels its own. The server keeps no
+// state of a session and offers tools only.
 //
-// Only this computer may call it: the socket listens on 127.0.0.1, a request must name the server's own host and port
-// (Host: 127.0.0.1:<port> or localhost:<port>), and a request from a web page (an Origin header of another origin) is
-// refused — the defence against DNS rebinding that the MCP specification asks for.
+// It answers this computer's agents only, never a web page (#95): a page open in a browser here can send requests to
+// 127.0.0.1, so every request is checked before any tool is called —
+// - Host must name the server's own host and port (127.0.0.1:<port> or localhost:<port>): the defence against DNS
+//   rebinding the MCP specification asks for; otherwise 403;
+// - an Origin header of any value — empty, `null` (a sandboxed frame), localhost or 127.0.0.1 with any port, this
+//   server's own address, a site — is a browser's, as agents send none: 403;
+// - a POST to /mcp must carry a JSON body, Content-Type application/json (any case, parameters such as charset allowed):
+//   anything else, or no Content-Type, is 415 before the body is read — a page's text/plain POST needs no CORS
+//   preflight, an application/json one does, and the preflight carries an Origin;
+// - every message but `initialize` itself needs an Mcp-Session-Id this server issued — a tool call batched with
+//   `initialize` too, as the id that very request issues is not its own: without the header 400, with an id the server
+//   never issued 404 (the answers of the MCP specification, on which a client starts a new session).
+// A session id is a random part and its HMAC-SHA256 under a secret the worker keeps in the plugin's storage
+// (plugin/worker.ts), so a session issued before a restart or an update of the plugin is still known after it, and no
+// id can be made up without the secret. The ids of 0.2.3 — random, written nowhere — get 404 once after the update to
+// 0.2.4, like any id this server never issued, and their agents start a new session.
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 
 /** The protocol versions this server speaks, newest first. */
@@ -48,6 +63,9 @@ export type McpOptions = {
   version: string
   instructions: string
   tools: readonly Tool[]
+  /** The secret session ids are signed with (newSecret): a server started again with the same secret knows the
+   *  sessions of the earlier one. Without it, a new secret of this server alone (tests). */
+  secret?: string
   log?: (message: string) => void
 }
 
@@ -65,6 +83,31 @@ const header = (request: IncomingMessage, name: string): string => {
   const value = request.headers[name]
   return Array.isArray(value) ? value.join(',') : (value ?? '')
 }
+/** Whether a body is JSON: Content-Type application/json, in any case, with or without parameters. */
+const jsonBody = (type: string): boolean => type.split(';')[0].trim().toLowerCase() === 'application/json'
+const isInitialize = (message: unknown): boolean =>
+  message !== null && typeof message === 'object' && !Array.isArray(message) && (message as Message).method === 'initialize'
+
+/** A new secret for the session ids: 32 random bytes, as 64 hex digits. */
+export const newSecret = (): string => randomBytes(32).toString('hex')
+
+/** The session ids of a secret: a random part and its signature, which only the holder of the secret can make. */
+export function sessionIds(secret: string): { issue(): string; issued(id: string): boolean } {
+  const sign = (nonce: string) => createHmac('sha256', secret).update(nonce).digest('base64url')
+  return {
+    issue() {
+      const nonce = randomBytes(16).toString('base64url')
+      return `${nonce}.${sign(nonce)}`
+    },
+    issued(id) {
+      const parts = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(id)
+      if (!parts) return false
+      const expected = new TextEncoder().encode(sign(parts[1]))
+      const given = new TextEncoder().encode(parts[2])
+      return expected.length === given.length && timingSafeEqual(expected, given)
+    }
+  }
+}
 
 /** Starts the server; rejects when the port cannot be listened on (taken, refused). */
 export function startMcpServer(options: McpOptions): Promise<McpServer> {
@@ -73,9 +116,9 @@ export function startMcpServer(options: McpOptions): Promise<McpServer> {
   const open = new Set<ServerResponse>()
   const inFlight = new Map<string, AbortController>()
 
+  const sessions = sessionIds(options.secret ?? newSecret())
+
   const allowedHost = (host: string): boolean => host === `127.0.0.1:${port}` || host === `localhost:${port}`
-  const allowedOrigin = (origin: string): boolean =>
-    origin === '' || origin === 'null' || /^https?:\/\/(127\.0\.0\.1|localhost)(:[0-9]+)?$/.test(origin)
 
   const result = (id: unknown, value: unknown): Reply => ({ jsonrpc: '2.0', id, result: value })
 
@@ -173,29 +216,40 @@ export function startMcpServer(options: McpOptions): Promise<McpServer> {
     response.end(text)
   }
 
+  /** A refusal of the whole request as a JSON-RPC error without an id. */
+  function rpcError(response: ServerResponse, status: number, code: number, message: string): void {
+    response.writeHead(status, { 'Content-Type': 'application/json' })
+    response.end(JSON.stringify(errorReply(null, code, message)))
+  }
+
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (!allowedHost(header(request, 'host'))) return plain(response, 403, 'Forbidden: not this server\'s host')
-    if (!allowedOrigin(header(request, 'origin'))) return plain(response, 403, 'Forbidden: requests from web pages are refused')
+    // The header itself, whatever its value: an empty one is still a browser's.
+    if (request.headers.origin !== undefined) return plain(response, 403, 'Forbidden: requests from web pages are refused')
     const path = (request.url ?? '').split('?')[0]
     if (path !== '/mcp') return plain(response, 404, 'Not found: the MCP endpoint is /mcp')
     if (request.method !== 'POST') return plain(response, 405, 'Method not allowed: POST JSON-RPC messages to /mcp', { Allow: 'POST' })
+    if (!jsonBody(header(request, 'content-type'))) {
+      return plain(response, 415, 'Unsupported Media Type: POST JSON-RPC messages to /mcp as application/json')
+    }
     const body = await readBody(request)
     if (body === null) return plain(response, 413, 'Payload too large')
     let parsed: unknown
     try {
       parsed = JSON.parse(body)
     } catch {
-      response.writeHead(400, { 'Content-Type': 'application/json' })
-      response.end(JSON.stringify(errorReply(null, -32700, 'Parse error')))
-      return
+      return rpcError(response, 400, -32700, 'Parse error')
     }
     const messages = (Array.isArray(parsed) ? parsed : [parsed]) as Message[]
-    // A session of its own for every agent that connects (its `initialize`), which it names in its later requests.
-    let session = header(request, 'mcp-session-id')
-    if (messages.some((m) => m && typeof m === 'object' && m.method === 'initialize')) {
-      session = crypto.randomUUID()
-      response.setHeader('Mcp-Session-Id', session)
+    // Only `initialize` itself goes without a session; every other message names one this server issued, before any of
+    // them is handled.
+    const session = header(request, 'mcp-session-id')
+    if (messages.length === 0 || !messages.every(isInitialize)) {
+      if (session === '') return rpcError(response, 400, -32000, 'Bad Request: Mcp-Session-Id header is required')
+      if (!sessions.issued(session)) return rpcError(response, 404, -32001, 'Session not found: start a new session with initialize')
     }
+    // A session of its own for every agent that connects (its `initialize`), which it names in its later requests.
+    if (messages.some(isInitialize)) response.setHeader('Mcp-Session-Id', sessions.issue())
     const requests = messages.filter((m) => m && typeof m === 'object' && m.id !== undefined && m.id !== null && typeof m.method === 'string')
     if (requests.length === 0) {
       for (const m of messages) await handle(m, { session, stream: () => undefined, signal: new AbortController().signal })

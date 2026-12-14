@@ -2,12 +2,13 @@
 // panel (plugin/status.ts) — and nothing else: when the server does not start (its port taken by another program) or
 // does not reach Claude, the plugin writes no copy of the rule into any project (task #94: the short block in the files
 // of a project sends Claude to the server, and without the server the queue is simply not offered), and an agent Orca
-// launches goes on as it is. Names and paths are invented.
+// launches goes on as it is. The secret of its session ids, also in the storage, lets a restarted plugin know the
+// sessions of the one before (#95). Names and paths are invented.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import * as worker from './worker.ts'
-import { project, read } from './fixtures/world.ts'
+import { McpClient, project, read } from './fixtures/world.ts'
 import { startMcpServer } from './mcp.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
 import { quiet } from './fixtures/github.ts'
@@ -98,5 +99,44 @@ test('a running server; Claude launched in a connected project goes on unchanged
   } finally {
     await running.deactivate()
     await p.remove()
+  }
+})
+
+test('#95, point 4: a session of the MCP server is known after the plugin restarts with the same data, and an id it never issued is 404 after the restart too', async () => {
+  const first = mockHost()
+  const before = await mountWorker(worker, { host: first })
+  const agent = new McpClient(worker.running.server!.url)
+  try {
+    await agent.initialize()
+    assert.ok(agent.session.length >= 16)
+  } finally {
+    await before.deactivate()
+  }
+  // The secret is the plugin's own data; the panel's key `mcp` still holds only the server's state.
+  const secret = first.data().storage[worker.SECRET_KEY]
+  const again = mockHost({ storage: { ...first.data().storage } as never })
+  const after = await mountWorker(worker, { host: again })
+  try {
+    const url = worker.running.server!.url
+    const { tools } = await new McpClient(url, agent.session).rpc('tools/list')
+    assert.deepEqual(
+      tools.map((t: { name: string }) => t.name),
+      ['queue.rule', 'queue.list', 'queue.enqueue', 'queue.review']
+    )
+    const [nonce, signature] = agent.session.split('.')
+    for (const id of ['not-issued', crypto.randomUUID(), `${nonce}.${'A'.repeat(signature?.length ?? 43)}`]) {
+      const answer = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'Mcp-Session-Id': id },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'queue.list', arguments: { project: '/nowhere' } } })
+      })
+      assert.equal(answer.status, 404, `Mcp-Session-Id: ${id}`)
+      await answer.text()
+    }
+    assert.match(String(secret), /^[0-9a-f]{64}$/)
+    assert.equal(again.data().storage[worker.SECRET_KEY], secret)
+    assert.deepEqual(Object.keys(status(again)), ['server'])
+  } finally {
+    await after.deactivate()
   }
 })
