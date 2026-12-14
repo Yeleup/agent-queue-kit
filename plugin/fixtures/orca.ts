@@ -2,6 +2,8 @@
 // workspaces, the agents in them, the plugin's storage, and every host call in order. `workspace.create` makes a
 // workspace on the branch the plugin's hook names (`branch`, the stand-in of workspace.create.before) and starts its
 // agent, or fails as a setup Orca could not run; an agent can stop (`stopAgent`) and be resumed with its session. The
+// command an agent is started with is Orca's (`<agent> --flags of Orca -- <prompt>`) as the plugin's hook leaves it
+// (`launchHook`, the stand-in of agent.launch.before, which Orca runs for a new agent and never for a resumed one). The
 // names, paths, ids and texts are invented. Orca never loads this file: no entry of orca-plugin.json imports it.
 //
 // For the steps after the hand-in (plugin/deliver.ts, plugin/deliver.test.ts) it also keeps the terminals the plugin
@@ -24,10 +26,19 @@
 // For «Перевести на плагин» (plugin/move.ts, plugin/move.test.ts) it keeps Orca's automations (`automations`):
 // `automation.list` lists them, `automation.update` switches one as the person allows it (`consent`: allowed, declined
 // — `cancelled` —, or Orca could not ask — `consent-unavailable`), or fails as Orca did not answer (`automationFails`).
+import type { LaunchEvent } from '../launch.ts'
 import type { Host } from '../take.ts'
 
 export type FakeWorkspace = { id: string; kind: 'worktree'; name: string; projectId: string; path: string; branch: string | null; hostId: string }
-export type FakeAgent = { terminalId: string; agent: string; state: 'working' | 'blocked' | 'waiting' | 'done'; sessionId: string | null; workspaceId: string }
+export type FakeAgent = {
+  terminalId: string
+  agent: string
+  state: 'working' | 'blocked' | 'waiting' | 'done'
+  sessionId: string | null
+  workspaceId: string
+  /** The command its terminal ran: the hook's, or Orca's own; a resumed agent's is Orca's command of the resume. */
+  command: string
+}
 /** A terminal the plugin opened: its output lines, the lines it ran (the one it opened with, or typed), the commands of
  *  them still to end (the first one running, its mark `running`), and whether it is closed. */
 export type FakeTerminal = {
@@ -51,6 +62,8 @@ export type FakeOrca = {
   logs: string[]
   /** The branch the plugin's hook gives a workspace being created (project id, name); Orca's own name otherwise. */
   branch: (projectId: string, name: string) => string | undefined | Promise<string | undefined>
+  /** The command the plugin's hook agent.launch.before gives a new agent (null: Orca's own). */
+  launchHook: (event: LaunchEvent) => string | null
   /** The next `workspace.create` fails with this error (code, retryable) after making the workspace, or before. */
   createError: { code: string; message: string; retryable: boolean; made: boolean } | null
   /** `workspace.create` makes the workspace without starting its agent (the setup still runs). */
@@ -131,6 +144,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     calls: [],
     logs: [],
     branch: () => undefined,
+    launchHook: () => null,
     createError: null,
     agentLater: false,
     closeOnlyFocused: false,
@@ -208,8 +222,16 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
   /** The workspace of a terminal: the plugin's, or an agent's. */
   const workspaceOf = (terminalId: string): string | null =>
     world.terminals.find((x) => x.id === terminalId)?.workspaceId ?? world.agents.find((a) => a.terminalId === terminalId)?.workspaceId ?? null
+  /** An agent starts: a new one with Orca's command as the hook leaves it — its workspace named `<project>::<path>` as
+   *  Orca names a worktree —, a resumed one with Orca's command of the resume, no hook. */
   const start = (workspaceId: string, agent: string, sessionId: string | null = null): FakeAgent => {
-    const a: FakeAgent = { terminalId: `term-${++terminals}`, agent, state: 'working', sessionId: sessionId ?? `session-${++sessions}`, workspaceId }
+    let command = `${agent} --resume ${sessionId}`
+    if (sessionId === null) {
+      const ws = world.workspaces.find((w) => w.id === workspaceId)
+      const own = `${agent} --orca-flags -- 'the prompt'`
+      command = world.launchHook({ agent, workspaceId: ws ? `${ws.projectId}::${ws.path}` : workspaceId, command: own }) ?? own
+    }
+    const a: FakeAgent = { terminalId: `term-${++terminals}`, agent, state: 'working', sessionId: sessionId ?? `session-${++sessions}`, workspaceId, command }
     world.agents.push(a)
     return a
   }

@@ -43,7 +43,17 @@ export type Texts = {
   testsFull: string
   checkRun: string
   setup: string
+  /** The groups of the form: «Агенты» and «Задачи». */
+  groupAgents: string
+  groupTasks: string
+  /** «Делает задачи» and «Сверяет задачу с картиной · до постановки»: agent › model › effort. */
   agent: string
+  review: string
+  pickAgent: string
+  pickModel: string
+  pickEffort: string
+  byDefault: string
+  agentsHint: string
   maxInProgress: string
   noLimit: string
   more: string
@@ -52,9 +62,6 @@ export type Texts = {
   afterMergeHint: string
   fixedSteps: string
   dataRule: string
-  githubLanguage: string
-  languageRu: string
-  languageEn: string
   connect: string
   save: string
   cancel: string
@@ -226,6 +233,10 @@ export type Texts = {
   taskWaiting: string
   taskQueued: string
   taskAgentBranch: string
+  /** The mark of a task whose agent was resumed without its model or effort (the hook of a launch does not run then). */
+  resumedModel: string
+  resumedEffort: string
+  resumedBoth: string
   taskPicture: string
   taskNoPicture: string
   taskTaken: string
@@ -309,19 +320,24 @@ const TEXTS: Record<Language, Texts> = {
     baseBranch: 'Базовая ветка',
     testsFull: 'Полные тесты',
     checkRun: 'Проверить запуском',
-    setup: 'Подготовка нового worktree',
-    agent: 'Кто делает задачи',
+    setup: 'Подготовка рабочего места',
+    groupAgents: 'Агенты',
+    groupTasks: 'Задачи',
+    agent: 'Делает задачи',
+    review: 'Сверяет задачу с картиной · до постановки',
+    pickAgent: 'агент',
+    pickModel: 'модель',
+    pickEffort: 'effort',
+    byDefault: 'по умолчанию',
+    agentsHint: '«по умолчанию» — как в настройках самого агента (так работает сейчас).',
     maxInProgress: 'Задач одновременно',
     noLimit: 'без ограничения',
     more: 'Дополнительно',
-    moreHint: 'после слияния · чего нельзя в задачах · язык',
+    moreHint: 'после слияния · чего нельзя писать в задачах · подготовка рабочего места',
     afterMerge: 'После слияния',
     afterMergeHint: 'Команды в основной копии после слияния задачи, по одной в строке.',
     fixedSteps: 'Шаги с условиями — как в файле, форма их не меняет:',
     dataRule: 'Чего нельзя писать в задачах',
-    githubLanguage: 'Язык текстов в GitHub',
-    languageRu: 'Русский',
-    languageEn: 'Английский',
     connect: 'Подключить проект',
     save: 'Сохранить',
     cancel: 'Отмена',
@@ -402,8 +418,8 @@ const TEXTS: Record<Language, Texts> = {
     errMoveNotKit: 'Проект не на ките.',
     invalidTitle: 'config.json не проходит проверку кита',
     editSettings: 'Настройки очереди',
-    savedConnect: 'Подключено: коммит {commit} в {base}.',
-    savedEdit: 'Сохранено: коммит {commit} в {base}.',
+    savedConnect: 'Подключено: коммит {commit} в {base} · новые задачи — {agent}',
+    savedEdit: 'Сохранено: коммит {commit} в {base} · новые задачи — {agent}',
     savedNothing: 'Изменений нет: файл уже такой.',
     labelsCreated: 'Созданы метки в GitHub: {labels}.',
     ruleOldTitle: 'Старое правило в файлах проекта',
@@ -477,6 +493,9 @@ const TEXTS: Record<Language, Texts> = {
     taskWaiting: 'ждёт тебя',
     taskQueued: 'в очереди',
     taskAgentBranch: '{agent} · ветка {branch}',
+    resumedModel: 'после возобновления — модель по умолчанию',
+    resumedEffort: 'после возобновления — effort по умолчанию',
+    resumedBoth: 'после возобновления — модель и effort по умолчанию',
     taskPicture: 'Картина утверждена',
     taskNoPicture: 'Без картины',
     taskTaken: 'Плагин взял задачу и создал рабочее место',
@@ -550,19 +569,24 @@ const TEXTS: Record<Language, Texts> = {
     baseBranch: 'Base branch',
     testsFull: 'Full tests',
     checkRun: 'Check by running',
-    setup: 'Setup of a new worktree',
-    agent: 'Who does the tasks',
+    setup: 'Workspace setup',
+    groupAgents: 'Agents',
+    groupTasks: 'Tasks',
+    agent: 'Does the tasks',
+    review: 'Compares a task with its picture · before it is enqueued',
+    pickAgent: 'agent',
+    pickModel: 'model',
+    pickEffort: 'effort level',
+    byDefault: 'default',
+    agentsHint: '«default» — as in the settings of the agent itself (as it works now).',
     maxInProgress: 'Tasks at a time',
     noLimit: 'no limit',
     more: 'More',
-    moreHint: 'after merge · what never goes into tasks · language',
+    moreHint: 'after merge · what never goes into tasks · workspace setup',
     afterMerge: 'After merge',
     afterMergeHint: 'Commands in the main checkout after a task is merged, one per line.',
     fixedSteps: 'Steps with conditions — as in the file, the form does not change them:',
     dataRule: 'What never goes into tasks',
-    githubLanguage: 'Language of texts in GitHub',
-    languageRu: 'Russian',
-    languageEn: 'English',
     connect: 'Connect the project',
     save: 'Save',
     cancel: 'Cancel',
@@ -643,8 +667,8 @@ const TEXTS: Record<Language, Texts> = {
     errMoveNotKit: 'The project is not on the kit.',
     invalidTitle: 'config.json does not pass the check of the kit',
     editSettings: 'Queue settings',
-    savedConnect: 'Connected: commit {commit} to {base}.',
-    savedEdit: 'Saved: commit {commit} to {base}.',
+    savedConnect: 'Connected: commit {commit} to {base} · new tasks — {agent}',
+    savedEdit: 'Saved: commit {commit} to {base} · new tasks — {agent}',
     savedNothing: 'Nothing changed: the file says it already.',
     labelsCreated: 'Labels created in GitHub: {labels}.',
     ruleOldTitle: 'An old rule in the project files',
@@ -718,6 +742,9 @@ const TEXTS: Record<Language, Texts> = {
     taskWaiting: 'waiting for you',
     taskQueued: 'queued',
     taskAgentBranch: '{agent} · branch {branch}',
+    resumedModel: 'resumed — the default model',
+    resumedEffort: 'resumed — the default effort',
+    resumedBoth: 'resumed — the default model and effort',
     taskPicture: 'Picture approved',
     taskNoPicture: 'No picture',
     taskTaken: 'The plugin took the task and made the workspace',

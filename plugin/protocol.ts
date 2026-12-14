@@ -1,6 +1,7 @@
 // What the panel asks the worker and what the worker tells the panel (declaration merging of `orca`, as Orca's recipe
 // «A panel backed by its own worker» says): both sides import this file, so the names and shapes are checked end to end.
 import type { FixedStep, FormValues } from './config.ts'
+import type { ModelOptions } from './models.ts'
 
 /** A git project of Orca on this computer: its id in Orca, its name and its main checkout. */
 export type ProjectRef = { id: string; name: string; path: string }
@@ -32,7 +33,17 @@ export type QueueTask = {
   waits?: string[]
   /** «Влито сегодня»: when its PR was merged (ms). */
   mergedAt?: number
+  /** «В работе»: what this computer launched its agent with; absent for a task it does not run (the queue's agent). */
+  launch?: LaunchView
 }
+
+/**
+ * What the plugin launched a task's agent with: the agent as the panel names it, the model's name from the agent's list
+ * (its id when the list has none) and the effort; null — the agent's own setting. `resumed`: what of the choice the
+ * agent no longer has — its session resumed after Orca or the agent stopped, which starts it without the choice (Claude
+ * keeps its model, not its effort; Codex keeps neither).
+ */
+export type LaunchView = { agent: string; model: string | null; effort: string | null; resumed?: ('model' | 'effort')[] }
 
 /**
  * The queue of a connected project, read from GitHub by the rules of `agent-queue list`: the open issues of the author gh
@@ -126,6 +137,8 @@ export type TaskView = {
   /** The agent that does the tasks, as the panel names it, and the task's branch. */
   agent: string
   branch: string
+  /** What this computer launched the task's agent with (absent: a task it does not run — `agent` alone). */
+  launch?: LaunchView
   /** Where the task is in the queue: in progress, waiting for its owner, queued; merged (this computer merged it). */
   status: 'working' | 'waiting' | 'queued' | 'merged'
   mine: boolean
@@ -192,8 +205,17 @@ export type ProjectState = {
   fixedSteps: FixedStep[]
   setup: SetupInfo
   agents: AgentChoice[]
+  /** The models and efforts of the agents that take them (Claude, and Codex by its list on this computer); an agent
+   *  without an entry runs with its own («по умолчанию» only). */
+  models: Record<string, ModelOptions>
   gh: GhState
+  /** The last «Подключить» or «Сохранить» of the project on this computer that no panel has shown yet: given once. */
+  saved?: SavedNote | null
 }
+
+/** «Сохранено: коммит 3f2a91c в master · новые задачи — Claude · Opus 5.5 · high»: the commit of a save, its base
+ *  branch, a connection or a change, and the agent new tasks get («Claude» alone without a model or an effort). */
+export type SavedNote = { commit: string; base: string; fresh: boolean; agent: string }
 
 /** The run of «Проверить запуском»: its command, its terminal and how it ended (by the exit code of the command). */
 export type CheckState = {

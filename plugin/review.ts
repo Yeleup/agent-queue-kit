@@ -1,18 +1,24 @@
 // The review of a task's text against its approved picture, as `agent-queue review-doc --pages` of the kit does it: a
-// separate run of Codex with a clean context — here started by Orca itself (agent.launch of the agent `codex` in a new
-// terminal of the project's workspace), so the plugin needs no codex, jq or timeout of its own. The plugin writes the
-// inputs into a temporary directory of its own — the user's request and decisions, the draft, a copy of the approved
-// version of the picture, the previous report and the answers —, asks Codex to review them and to write its report
-// into that directory, waits for the end of Codex's turn (agent.status.changed of its terminal) and reads the report:
-// its last line is the verdict, «VERDICT: approve» or «VERDICT: changes». Anything else is «not checked» with the
-// reason: Codex not installed in Orca or not started, no workspace of the project, no report or no verdict, the time
-// limit, the review cancelled. After a verdict the plugin closes Codex's terminal and removes the directory; after
-// «not checked» both stay, for the person to look at.
+// separate run of the reviewer of the project's settings — «Сверяет задачу с картиной» of the form, `plugin.review` of
+// the config: Codex with its own model and effort by default — with a clean context, here started by Orca itself
+// (agent.launch of that agent in a new terminal of the project's workspace, its model and effort put into its command by
+// the hook agent.launch.before, plugin/launch.ts), so the plugin needs no codex, jq or timeout of its own. The plugin
+// writes the inputs into a temporary directory of its own — the user's request and decisions, the draft, a copy of the
+// approved version of the picture, the previous report and the answers —, asks the reviewer to review them and to write
+// its report into that directory, waits for the end of its turn (agent.status.changed of its terminal) and reads the
+// report: its last line is the verdict, «VERDICT: approve» or «VERDICT: changes». Anything else is «not checked» with
+// the reason: the reviewer not installed or not started (Orca refused it, or its terminal says its command is not
+// found), no workspace of the project, no report or no verdict, the time limit, the review cancelled. After a verdict
+// the plugin closes the reviewer's terminal and removes the directory; after «not checked» both stay, for the person
+// to look at. Its answers and progress name the reviewer («Codex сверяет…», «Claude не запустился…»).
 import type { OrcaWorkerApi } from 'orca/worker'
 import { cp, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { Launches } from './launch.ts'
+import { REVIEW_DEFAULT } from './models.ts'
+import { AGENTS } from './project.ts'
 import { samePath, type Project } from './projectdir.ts'
 import { QueueError } from './run.ts'
 
@@ -20,11 +26,16 @@ export type Verdict = 'approve' | 'changes' | 'not-checked'
 
 export type ReviewOutcome = {
   verdict: Verdict
-  /** Codex's report, empty when there is none. */
+  /** The reviewer's report, empty when there is none. */
   report: string
-  /** Why Codex did not check it (only for not-checked). */
+  /** Why the reviewer did not check it (only for not-checked). */
   reason?: string
+  /** The reviewer as the answers name it (Codex, Claude, …). */
+  reviewer?: string
 }
+
+/** The name of a review's agent in its answers: the panel's name of the agent, its id when it has none. */
+export const reviewerName = (agent: string): string => AGENTS.find((a) => a.id === agent)?.label ?? agent
 
 export type ReviewInput = {
   project: Project
@@ -47,9 +58,13 @@ type State = 'working' | 'blocked' | 'waiting' | 'done'
 export const REVIEW_MINUTES = { default: 15, min: 1, max: 60 }
 /**
  * pollMs: how often the report file is looked at besides the events (a lost event never makes a review hang);
- * graceMs: how long a report may take to appear after Codex's turn ended. The tests shorten them.
+ * graceMs: how long a report may take to appear after the reviewer's turn ended; startMs: how long after its launch
+ * without an event of it its terminal is read for a command not found. The tests shorten them.
  */
-export const timing = { pollMs: 5000, graceMs: 5000 }
+export const timing = { pollMs: 5000, graceMs: 5000, startMs: 30_000 }
+
+/** A shell's words for a command it did not find (bash, zsh, sh, fish, PowerShell, cmd). */
+const NOT_FOUND = /command not found|not found:|unknown command|is not recognized as|не является внутренней|не найдена|No such file or directory/i
 
 /** The verdict of a report: its last non-blank line, exactly one of the two verdict lines; null otherwise. */
 export function verdictOf(report: string): 'approve' | 'changes' | null {
@@ -123,8 +138,13 @@ export class Reviews {
   private readonly early = new Map<string, State[]>()
   /** How many launches have not answered yet. */
   private launching = 0
+  /** The reviews launched, for the keys of their tickets. */
+  private count = 0
 
-  constructor(private readonly orca: OrcaWorkerApi) {}
+  constructor(
+    private readonly orca: OrcaWorkerApi,
+    private readonly launches: Launches = new Launches()
+  ) {}
 
   /** An agent.status.changed event of Orca. */
   status(terminalId: string | undefined, state: State): void {
@@ -138,17 +158,17 @@ export class Reviews {
     }
   }
 
-  /** The workspace Codex runs in: the project's main checkout, or else the workspace of the asking session. */
-  private async workspace(project: Project, dir: string): Promise<{ id: string; name: string } | null> {
+  /** The workspace the reviewer runs in: the project's main checkout, or else the workspace of the asking session. */
+  private async workspace(project: Project, dir: string): Promise<{ id: string; name: string; path: string } | null> {
     const { workspaces } = await this.orca.host.call('workspace.list', {})
     const local = workspaces.filter((w) => w.hostId === null || w.hostId === 'local')
     const main = local.find((w) => samePath(w.path) === samePath(project.main))
-    if (main) return { id: main.id, name: main.name }
+    if (main) return { id: main.id, name: main.name, path: main.path }
     const own = samePath(dir)
     const holding = local
       .filter((w) => own === samePath(w.path) || own.startsWith(`${samePath(w.path)}/`))
       .sort((a, b) => b.path.length - a.path.length)[0]
-    return holding ? { id: holding.id, name: holding.name } : null
+    return holding ? { id: holding.id, name: holding.name, path: holding.path } : null
   }
 
   /** Checks the inputs of a review; a usage error is a QueueError, not a verdict. */
@@ -166,10 +186,14 @@ export class Reviews {
     }
   }
 
-  /** The review: Codex's verdict and report, or «not checked» with the reason. Never rejects but on a usage error. */
+  /** The review: the reviewer's verdict and report, or «not checked» with the reason. Never rejects but on a usage
+   *  error. */
   async review(input: ReviewInput, signal: AbortSignal, progress: (message: string) => void = () => undefined): Promise<ReviewOutcome> {
     await this.check(input)
-    const notChecked = (why: string, report = ''): ReviewOutcome => ({ verdict: 'not-checked', report, reason: why })
+    const choice = input.project.review ?? REVIEW_DEFAULT
+    const who = reviewerName(choice.agent)
+    const named = (outcome: ReviewOutcome): ReviewOutcome => ({ ...outcome, reviewer: who })
+    const notChecked = (why: string, report = ''): ReviewOutcome => named({ verdict: 'not-checked', report, reason: why })
     let workspace: { id: string; name: string } | null
     try {
       workspace = await this.workspace(input.project, input.dir)
@@ -190,40 +214,55 @@ export class Reviews {
     const prompt = `Read the file ${join(dir, 'prompt.md')} and do the review it describes, exactly as it says: it is your whole task. Write your report into ${report}.`
     let terminalId: string
     this.launching++
+    // The reviewer's model and effort: the hook agent.launch.before puts them into its command.
+    const drop = this.launches.expect(`review ${++this.count}`, choice, { workspaceId: workspace.id, path: workspace.path })
     try {
-      terminalId = (await this.orca.host.call('agent.launch', { workspaceId: workspace.id, agent: 'codex', prompt })).terminalId
+      terminalId = (await this.orca.host.call('agent.launch', { workspaceId: workspace.id, agent: choice.agent, prompt })).terminalId
     } catch (error) {
+      drop()
       this.launching--
       if (this.launching === 0) this.early.clear()
       await rm(dir, { recursive: true, force: true })
-      return notChecked(`Codex не запустился в Orca (установлен ли он в Orca?): ${reason(error)}`)
+      return notChecked(`${who} не запустился в Orca (установлен ли он в Orca?): ${reason(error)}`)
     }
     // The waiter is in place (and the early events replayed) before the next event can come.
-    const waiting = this.wait(terminalId, report, input.timeoutMs, signal, progress)
+    const waiting = this.wait(terminalId, report, input.timeoutMs, signal, progress, who)
     this.launching--
     if (this.launching === 0) this.early.clear()
-    progress(`Codex сверяет текст задачи с картиной (терминал в рабочем месте «${workspace.name}»)`)
-    const outcome = await waiting
+    progress(`${who} сверяет текст задачи с картиной (терминал в рабочем месте «${workspace.name}»)`)
+    const outcome = named(await waiting)
     if (outcome.verdict === 'not-checked') {
-      outcome.reason = `${outcome.reason}; терминал Codex в рабочем месте «${workspace.name}» и файлы сверки (${dir}) оставлены`
+      outcome.reason = `${outcome.reason}; терминал ${who} в рабочем месте «${workspace.name}» и файлы сверки (${dir}) оставлены`
       return outcome
     }
     try {
       await this.orca.host.call('terminal.close', { terminalId })
     } catch (error) {
-      this.orca.log(`terminal.close of the review's Codex failed: ${reason(error)}`)
+      this.orca.log(`terminal.close of the review's ${who} failed: ${reason(error)}`)
     }
     await rm(dir, { recursive: true, force: true })
     return outcome
   }
 
   /**
-   * Waits for the end of Codex's turn, the time limit or the cancel, and reads the report. A «done» starts the wait for
-   * the report (graceMs); Codex working again or waiting for a person ends that wait — a short «done» in the middle of
-   * its work is no end —, and its next «done» starts it anew.
+   * Waits for the end of the reviewer's turn, the time limit or the cancel, and reads the report. A «done» starts the
+   * wait for the report (graceMs); the reviewer working again or waiting for a person ends that wait — a short «done»
+   * in the middle of its work is no end —, and its next «done» starts it anew. A reviewer that gave no event since its
+   * launch (startMs) has its terminal read once: a shell's «command not found» there ends the review — it is not
+   * installed on this computer.
    */
-  private wait(terminalId: string, report: string, timeoutMs: number, signal: AbortSignal, progress: (message: string) => void): Promise<ReviewOutcome> {
+  private wait(
+    terminalId: string,
+    report: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+    progress: (message: string) => void,
+    who: string
+  ): Promise<ReviewOutcome> {
     return new Promise((resolve) => {
+      const started = Date.now()
+      let heard = false
+      let looked = false
       let worked = false
       let needsPerson = false
       let finished = false
@@ -254,27 +293,28 @@ export class Reviews {
         else if (final()) {
           finish(
             text === null
-              ? { verdict: 'not-checked', report: '', reason: 'Codex закончил, но не записал отчёт' }
-              : { verdict: 'not-checked', report: text.trim(), reason: 'последняя строка отчёта Codex — не «VERDICT: approve» и не «VERDICT: changes»' }
+              ? { verdict: 'not-checked', report: '', reason: `${who} закончил, но не записал отчёт` }
+              : { verdict: 'not-checked', report: text.trim(), reason: `последняя строка отчёта ${who} — не «VERDICT: approve» и не «VERDICT: changes»` }
           )
         }
       }
-      // Codex works again or waits for a person: its «done» was no end of the review.
+      // The reviewer works again or waits for a person: its «done» was no end of the review.
       const stopGrace = () => {
         if (graceTimer) clearTimeout(graceTimer)
         graceTimer = null
       }
       const onState = (state: State) => {
         if (finished) return
+        heard = true
         if (state === 'working') {
           worked = true
           needsPerson = false
           stopGrace()
-          progress('Codex работает')
+          progress(`${who} работает`)
         } else if (state === 'blocked' || state === 'waiting') {
           needsPerson = true
           stopGrace()
-          progress('Codex ждёт человека в своём терминале (разрешение или вопрос)')
+          progress(`${who} ждёт человека в своём терминале (разрешение или вопрос)`)
         } else if (state === 'done') {
           needsPerson = false
           void tryReport()
@@ -290,11 +330,27 @@ export class Reviews {
           finish({
             verdict: 'not-checked',
             report: '',
-            reason: `Codex не закончил за ${Math.round(timeoutMs / 60000)} мин${needsPerson ? ': он ждал человека в своём терминале' : ''}`
+            reason: `${who} не закончил за ${Math.round(timeoutMs / 60000)} мин${needsPerson ? ': он ждал человека в своём терминале' : ''}`
           }),
         timeoutMs
       )
-      const poll = setInterval(() => void tryReport(), timing.pollMs)
+      // No event of the reviewer since its launch: its terminal may hold a shell that did not find its command.
+      const lookAtStart = async () => {
+        if (heard || looked || Date.now() - started < timing.startMs) return
+        looked = true
+        try {
+          const { lines } = await this.orca.host.call('terminal.read', { terminalId, maxLines: 40 })
+          if (!heard && lines.some((l) => NOT_FOUND.test(l))) {
+            finish({ verdict: 'not-checked', report: '', reason: `${who} не запустился: команды агента нет на этом компьютере (его терминал: «command not found») — установите его или выберите другого в «Сверяет задачу с картиной»` })
+          }
+        } catch (error) {
+          this.orca.log(`the terminal of the review's ${who} was not read: ${reason(error)}`)
+        }
+      }
+      const poll = setInterval(() => {
+        void tryReport()
+        void lookAtStart()
+      }, timing.pollMs)
       this.waiters.set(terminalId, onState)
       signal.addEventListener('abort', onAbort)
       if (signal.aborted) onAbort()

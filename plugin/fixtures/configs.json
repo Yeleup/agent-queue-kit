@@ -24,7 +24,6 @@
       "plugin": {
         "agent": "claude",
         "max_in_progress": null,
-        "github_language": "ru",
         "queue": "plugin"
       }
     },
@@ -181,6 +180,154 @@
       "plugin: an object expected (the settings of the Orca plugin Agent Queue)"
     ],
     "warnings": []
+  },
+  {
+    "name": "plugin: a model, an effort and the reviewer of the form (task #104)",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      },
+      "plugin": {
+        "agent": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "max_in_progress": null,
+        "queue": "plugin",
+        "review": {
+          "agent": "codex",
+          "model": "demo-model-2.1",
+          "effort": "xhigh"
+        }
+      }
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "plugin: «по умолчанию» as null, a model no list has, a reviewer without a model",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      },
+      "plugin": {
+        "agent": "codex",
+        "model": null,
+        "effort": null,
+        "queue": "plugin",
+        "review": {
+          "agent": "claude",
+          "model": "vendor/model-9:beta",
+          "effort": null
+        }
+      }
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "plugin: the language of GitHub of a form before 0.3.0, kept: no problem, no warning",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      },
+      "plugin": {
+        "agent": "claude",
+        "max_in_progress": null,
+        "github_language": "en",
+        "queue": "plugin"
+      }
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "plugin: a model and an effort a shell would read otherwise, a reviewer of no object",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      },
+      "plugin": {
+        "agent": "claude",
+        "model": "opus; rm -rf ~",
+        "effort": "High",
+        "review": "codex"
+      }
+    },
+    "problems": [
+      "plugin.model: the id of a model (letters, digits and . _ - : /), or null (the agent's own), expected",
+      "plugin.effort: a word of lowercase latin letters, or null (the agent's own), expected",
+      "plugin.review: an object expected (the agent that compares a task with its picture: agent, model, effort)"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "plugin.review: every value wrong, and an unknown key",
+    "config": {
+      "version": 1,
+      "project": "p",
+      "repo": "o/p",
+      "tests": {
+        "full": "t"
+      },
+      "data_rule": "d",
+      "automation": {
+        "name": "n",
+        "trigger": "* * * * *"
+      },
+      "plugin": {
+        "agent": "claude",
+        "model": "-m",
+        "effort": "",
+        "review": {
+          "agent": "Codex CLI",
+          "model": "$(whoami)",
+          "effort": "max 2",
+          "colour": "blue"
+        }
+      }
+    },
+    "problems": [
+      "plugin.model: the id of a model (letters, digits and . _ - : /), or null (the agent's own), expected",
+      "plugin.effort: a word of lowercase latin letters, or null (the agent's own), expected",
+      "plugin.review.agent: the id of an Orca agent expected",
+      "plugin.review.model: the id of a model (letters, digits and . _ - : /), or null (the agent's own), expected",
+      "plugin.review.effort: a word of lowercase latin letters, or null (the agent's own), expected"
+    ],
+    "warnings": [
+      "plugin.review.colour"
+    ]
   },
   {
     "name": "nothing required",

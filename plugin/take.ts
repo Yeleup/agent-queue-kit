@@ -36,7 +36,11 @@
 // agent, which starts it once the project's setup has run (the setup script of `orca.yaml`, as Orca runs it; the kit's
 // `worktree_setup` is not the plugin's). Its branch is agent/issue-<N> — the plugin's hook workspace.create.before names
 // it, Orca would prefix its own —, and the workspace is renamed «#N <title>». A create Orca refuses or a setup that
-// fails (the error of workspace.create), or an agent that never starts in it, blocks the task with the reason.
+// fails (the error of workspace.create), or an agent that never starts in it, blocks the task with the reason. The
+// agent starts with the model and effort of the project's config (`plugin.model`, `plugin.effort`, when the task was
+// taken): every launch of the task's agent leaves its ticket for the hook agent.launch.before (plugin/launch.ts), which
+// puts them into the agent's command. A session resumed (`agent.resume`) runs no such hook: what the agent loses then —
+// Codex its model and effort, Claude its effort — is marked on the task («после возобновления — …»).
 //
 // The state of every task this computer runs lives in the plugin's storage (`run:<project>:<N>`), so after a restart of
 // Orca or of the plugin the task goes on from its step: the next round finds the task's agent among the agents of its
@@ -97,7 +101,9 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, depsOf, stepOf, type GhIssue, type TakeConfig } from './queue.ts'
 import { ATTEMPTS_DIR, Delivery, REPORT_FILE, type AfterRun, type MergeRun, type TestsRun } from './deliver.ts'
 import { DEFAULT_LANGUAGE, type Language } from './i18n.ts'
-import { STEPS, type AnswerOutcome, type AnswerRoute, type ProjectRef, type RunState, type StepView, type TaskView, type WaitingView } from './protocol.ts'
+import { STEPS, type AnswerOutcome, type AnswerRoute, type LaunchView, type ProjectRef, type RunState, type StepView, type TaskView, type WaitingView } from './protocol.ts'
+import { Launches, type LaunchPlace } from './launch.ts'
+import { modelLabel, tuned, type Choice, type ModelOptions } from './models.ts'
 import { readThread, type Picture } from './sections.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { answerSeen, noteOf, oneLine, questionOf } from './waiting.ts'
@@ -154,6 +160,13 @@ export type Run = {
   attempt: string
   agent: string
   agentLabel: string
+  /** The model and effort the plugin launches the agent with (`plugin.model`, `plugin.effort` when the task was taken),
+   *  and the model's name in the panel; null — the agent's own. Absent in a run an earlier version kept. */
+  model?: string | null
+  effort?: string | null
+  modelName?: string | null
+  /** What of them the agent runs without: its session was resumed (`agent.resume` runs no hook of a launch). */
+  resumed?: ('model' | 'effort')[]
   /** The rule of the project's data, for the assignment (also when a restart writes it). */
   dataRule: string
   branch: string
@@ -228,6 +241,35 @@ function filled(run: Run): Run {
       after === null || !older
         ? after
         : { ...after, from: after.index, began: true, opens: 1, typed: after.endedAt === null && after.terminalId && after.marker ? after.marker : null }
+  }
+}
+
+/** The agent, model and effort the plugin launches a task's agent with. */
+export const choiceOfRun = (run: Run): Choice => tuned({ agent: run.agent, model: run.model ?? null, effort: run.effort ?? null })
+
+/** The key of the tickets of a task's launches (plugin/launch.ts). */
+export const launchKey = (run: Pick<Run, 'projectId' | 'number'>): string => `task ${run.projectId} #${run.number}`
+
+/** What a resumed session of an agent keeps of the model and effort of its launch: Claude its model, Codex nothing
+ *  (their CLIs resume so without the flags). */
+const RESUME_KEEPS: Record<string, ('model' | 'effort')[]> = { claude: ['model'], codex: [] }
+
+/** What of its choice a task's agent runs without after its session was resumed. */
+export function lostOnResume(run: Run): ('model' | 'effort')[] {
+  const choice = choiceOfRun(run)
+  const keeps = RESUME_KEEPS[run.agent] ?? []
+  return (['model', 'effort'] as const).filter((k) => choice[k] !== null && !keeps.includes(k))
+}
+
+/** The panel's view of what a task's agent was launched with. */
+export function launchViewOf(run: Run): LaunchView {
+  const choice = choiceOfRun(run)
+  const resumed = run.resumed ?? []
+  return {
+    agent: run.agentLabel,
+    model: choice.model === null ? null : (run.modelName ?? choice.model),
+    effort: choice.effort,
+    ...(resumed.length > 0 ? { resumed } : {})
   }
 }
 
@@ -743,6 +785,10 @@ export type RunsOptions = {
   wait?: (ms: number) => Promise<void>
   /** The language of the setting, for the titles of the plugin's terminals and its notifications (default ru). */
   language?: () => Promise<Language>
+  /** The tickets of the plugin's launches, which the worker's hook agent.launch.before takes (one per worker). */
+  launches?: Launches
+  /** The models of the agents on this computer, for the names of a task's model in the panel (Claude's list without). */
+  models?: () => Promise<Record<string, ModelOptions>>
 }
 
 /** How long a run merged by this computer stays for the panel (screen A3) after its end. */
@@ -769,12 +815,14 @@ export class Runs {
   private readonly creating = new Map<string, string>()
   private readonly locks = new Map<string, Promise<unknown>>()
   private readonly delivery: Delivery
+  readonly launches: Launches
 
   constructor(
     private readonly orca: Host,
     private readonly sys: Sys,
     private readonly options: RunsOptions
   ) {
+    this.launches = options.launches ?? new Launches(() => options.now(), (m) => orca.log(m))
     this.delivery = new Delivery({
       orca,
       sys,
@@ -787,8 +835,50 @@ export class Runs {
       leader: (thread) => ownership(thread).owner,
       prompt: (run) => promptOf(run.number, run.task ?? ''),
       readReport: (run) => this.report(run),
-      forget: (run) => this.orca.storage.delete(runKey(run.projectId, run.number))
+      forget: (run) => this.orca.storage.delete(runKey(run.projectId, run.number)),
+      launch: (run, workspaceId, prompt) => this.launchAgent(run, workspaceId, prompt)
     })
+  }
+
+  /**
+   * `agent.launch` of a task's agent in a workspace Orca has, with its ticket for the hook agent.launch.before: the
+   * model and effort of the task go into its command. The agent starts with them: what a resumed session lost is no
+   * longer so.
+   */
+  private async launchAgent(run: Run, workspaceId: string, prompt: string): Promise<string> {
+    const place: LaunchPlace = { workspaceId, path: run.path }
+    const drop = this.launches.expect(launchKey(run), choiceOfRun(run), place)
+    try {
+      const { terminalId } = await this.orca.host.call('agent.launch', { workspaceId, agent: run.agent, prompt })
+      run.resumed = []
+      return terminalId
+    } catch (error) {
+      drop()
+      throw error
+    }
+  }
+
+  /** `agent.resume` of a task's agent: Orca starts its session with no hook of a launch, so the model and effort the
+   *  agent does not keep are marked on the task. */
+  private async resumeAgent(run: Run, workspaceId: string, sessionId: string): Promise<string> {
+    const { terminalId } = await this.orca.host.call('agent.resume', { workspaceId, agent: run.agent as 'claude', sessionId })
+    run.resumed = lostOnResume(run)
+    return terminalId
+  }
+
+  /** The ticket of the agent Orca starts in a task's new workspace after its setup: by the project and the workspace's
+   *  name, and its path once known. Kept while the setup may run. */
+  private expectCreated(run: Run, name: string): () => void {
+    const place: LaunchPlace = { projectId: run.projectId, name, workspaceId: run.workspaceId, path: run.path }
+    const now = this.options.now()
+    const left = (run.createdAt ?? run.requestedAt ?? now) + LIMITS.setupMs - now
+    return this.launches.expect(launchKey(run), choiceOfRun(run), place, Math.max(left, 60_000))
+  }
+
+  /** «Claude · Opus 5.5 · high» of a task this computer runs (the queue's «В работе»); undefined for another. */
+  async launchOf(projectId: string, number: number): Promise<LaunchView | undefined> {
+    const run = await this.get(projectId, number)
+    return run && run.state !== 'merged' ? launchViewOf(run) : undefined
   }
 
   private wait(ms: number): Promise<void> {
@@ -1011,6 +1101,10 @@ export class Runs {
       attempt,
       agent: config.agent,
       agentLabel: config.agentLabel,
+      model: config.model,
+      effort: config.effort,
+      modelName: config.model === null ? null : modelLabel(config.agent, config.model, (await this.options.models?.().catch(() => ({}))) ?? {}),
+      resumed: [],
       dataRule: config.dataRule,
       branch: branchOf(issue.number),
       claimedAt: now,
@@ -1099,6 +1193,7 @@ export class Runs {
       const made = await this.workspaceOf(run)
       if (made) {
         Object.assign(run, { workspaceId: made.id, path: made.path, createdAt: run.createdAt ?? now, state: 'launched' as const })
+        if (!run.seen && !this.launches.used(launchKey(run))) this.expectCreated(run, `agent-issue-${run.number}`)
         return this.save(run, thread)
       }
     }
@@ -1145,13 +1240,14 @@ export class Runs {
         if (there) Object.assign(run, { terminalId: there.terminalId, sessionId: there.sessionId ?? run.sessionId })
         else {
           if (adopted) run.sessionId = null
-          run.terminalId = (await this.orca.host.call('agent.launch', { workspaceId: existing.id, agent: run.agent, prompt })).terminalId
+          run.terminalId = await this.launchAgent(run, existing.id, prompt)
         }
         run.seen = true
       } else {
         run.requestedAt = now
         await this.orca.storage.set(runKey(run.projectId, run.number), run as never)
         this.creating.set(`${run.projectId}\n${name}`, run.branch)
+        const drop = this.expectCreated(run, name)
         try {
           const made = await this.orca.host.call('workspace.create', {
             projectId: run.projectId,
@@ -1163,6 +1259,10 @@ export class Runs {
           run.workspaceId = made.workspaceId
           run.terminalId = made.terminalId ?? null
           run.seen = made.terminalId !== undefined
+          run.resumed = []
+        } catch (error) {
+          drop()
+          throw error
         } finally {
           this.creating.delete(`${run.projectId}\n${name}`)
         }
@@ -1179,6 +1279,8 @@ export class Runs {
     // The workspace as Orca lists it (its id there is the one its other calls take), then its name «#N <title>».
     const made = await this.workspaceOf(run).catch(() => null)
     if (made) Object.assign(run, { workspaceId: made.id, path: made.path })
+    // An agent Orca starts after the setup: its ticket knows the workspace's path now.
+    if (!run.seen && this.launches.waiting(launchKey(run))) this.expectCreated(run, name)
     try {
       await this.orca.host.call('workspace.rename', { workspaceId: run.workspaceId as string, name: `#${run.number} ${thread.title}` })
     } catch (error) {
@@ -1237,8 +1339,12 @@ export class Runs {
       return this.save(run, issue)
     }
     if (!run.seen) {
-      // Orca starts the agent once the setup has run: a setup that never ends, or fails, leaves no agent.
-      if (now - (run.createdAt ?? now) < LIMITS.setupMs) return this.save(run, issue)
+      // Orca starts the agent once the setup has run: a setup that never ends, or fails, leaves no agent. A worker
+      // started again meanwhile leaves the ticket of that launch anew.
+      if (now - (run.createdAt ?? now) < LIMITS.setupMs) {
+        if (!this.launches.waiting(launchKey(run)) && !this.launches.used(launchKey(run))) this.expectCreated(run, `agent-issue-${run.number}`)
+        return this.save(run, issue)
+      }
       return this.block(
         run,
         `🤖 Агент ${run.agentLabel} не запустился в рабочем месте «#${run.number} ${run.title}» за ${Math.round(LIMITS.setupMs / 3600_000)} ч после его создания: подготовка рабочего места (скрипт setup в \`orca.yaml\`) не закончилась или не прошла. Проверьте её в Orca и снимите метку \`agent:blocked\`.`
@@ -1255,10 +1361,9 @@ export class Runs {
       )
     }
     if (run.sessionId !== null) {
-      const resumed = await this.orca.host.call('agent.resume', { workspaceId: run.workspaceId, agent: run.agent as 'claude', sessionId: run.sessionId })
-      run.terminalId = resumed.terminalId
+      run.terminalId = await this.resumeAgent(run, run.workspaceId, run.sessionId)
     } else {
-      run.terminalId = (await this.orca.host.call('agent.launch', { workspaceId: run.workspaceId, agent: run.agent, prompt: promptOf(run.number, run.task ?? '') })).terminalId
+      run.terminalId = await this.launchAgent(run, run.workspaceId, promptOf(run.number, run.task ?? ''))
     }
     Object.assign(run, { restarts: run.restarts + 1, missingSince: null, agentState: null })
     this.orca.log(`the agent of #${run.number} was gone: started again${run.sessionId ? ` with its session ${run.sessionId}` : ''}`)
@@ -1507,11 +1612,11 @@ export class Runs {
     let row = await this.agentRow(run)
     if (!row && a.via !== 'resume' && a.via !== 'launch') {
       if (run.sessionId !== null) {
-        run.terminalId = (await this.orca.host.call('agent.resume', { workspaceId: run.workspaceId as string, agent: run.agent as 'claude', sessionId: run.sessionId })).terminalId
+        run.terminalId = await this.resumeAgent(run, run.workspaceId as string, run.sessionId)
         Object.assign(a, { via: 'resume', typedAt: null, sentAt: null })
       } else {
         const prompt = promptOf(run.number, run.task ?? '') + answerPrompt(a.text)
-        run.terminalId = (await this.orca.host.call('agent.launch', { workspaceId: run.workspaceId as string, agent: run.agent, prompt })).terminalId
+        run.terminalId = await this.launchAgent(run, run.workspaceId as string, prompt)
         Object.assign(a, { via: 'launch', typedAt: now(), sentAt: now() })
       }
       Object.assign(run, { seen: true, missingSince: null, agentState: null })
@@ -1738,6 +1843,7 @@ export class Runs {
       url: issue?.url ?? run.url,
       agent: run.agentLabel,
       branch: run.branch,
+      launch: launchViewOf(run),
       status,
       mine: true,
       owner: run.owner,

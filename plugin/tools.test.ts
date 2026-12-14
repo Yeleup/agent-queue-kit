@@ -81,7 +81,7 @@ test('queue.rule: the rule of a connected project — the picture, «Утвер�
       for (const part of [
         '## Picture of a task', '«Утверждаю»', '`queue.review`', '`queue.enqueue`', '`queue.list`', '## Готово, когда',
         '«сразу»', '«сделай сам»', 'No customer data in issues.', '`"$O" artifacts share <dir>/index.html --json`',
-        '«Codex не проверял: <причина>»', '## Утверждённая картина', KIT_REPO
+        '«<проверяющий> не проверял: <причина>»', 'the reviewer of the project\'s settings (Codex by default)', '## Утверждённая картина', KIT_REPO
       ]) {
         assert.ok(rule.text.includes(part), `the rule names ${part}`)
       }

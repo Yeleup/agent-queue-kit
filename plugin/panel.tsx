@@ -9,7 +9,10 @@
 // the filter «Все / Ждут / В работе / Очередь», the step and time of a task in progress, «следующая» and «ждёт #N» in
 // the queue, «новая» on a task that came into the list since the panel was opened the time before; the switch
 // «Очередь включена» of this computer for a project of the plugin. The worker reads the queue (plugin/queue.ts) and posts
-// it again after Orca's agent events and once a minute. «Настройки очереди» opens the form with the project's values.
+// it again after Orca's agent events and once a minute. «Настройки очереди» opens the form with the project's values:
+// the group «Агенты» — «Делает задачи» and «Сверяет задачу с картиной», each agent › model › effort —, the group
+// «Задачи» and «Дополнительно» folded; after «Сохранить», «Сохранено: коммит … в … · новые задачи — Claude · Opus 5.5 ·
+// high». A task in progress this computer launched says its agent so: «Claude · Opus 5.5 · high · пишет код».
 //
 // «Шаги задачи» on a task in progress opens its screen (A3): back to the queue, the task with «в работе», its agent and
 // branch, the six steps «Картина утверждена → Плагин взял задачу и создал рабочее место → Агент сделал код и отчёт
@@ -43,6 +46,7 @@ import {
   RadioGroup,
   Row,
   Select,
+  Separator,
   Skeleton,
   Spinner,
   Stack,
@@ -63,8 +67,10 @@ import {
 } from 'orca'
 import type { FormValues } from './config.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, clockText, commitsText, durationText, filesText, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
+import { choiceLine } from './models.ts'
 import { STEPS } from './protocol.ts'
 import type {
+  LaunchView,
   CheckState,
   MoveAnswer,
   MoveError,
@@ -103,7 +109,9 @@ const before = atom<FormValues | null>(null)
 /** The form of a connected project is open. */
 const editing = atom(false)
 const saving = atom(false)
-const outcome = atom<{ answer: SaveAnswer; base: string; fresh: boolean } | null>(null)
+/** The last «Подключить» or «Сохранить»: the worker's answer, the base branch, and the agent new tasks get
+ *  («Claude · Opus 5.5 · high»). */
+const outcome = atom<{ answer: SaveAnswer; base: string; fresh: boolean; agent: string } | null>(null)
 const check = atom<CheckState | null>(null)
 /** The state of the MCP server that the worker keeps in storage; null before the worker wrote one. */
 const mcp = atom<McpStatus | null>(STATUS_KEY, null, { persist: 'storage' })
@@ -374,6 +382,9 @@ async function loadProject(id: string): Promise<void> {
     set(project, state)
     set(values, state.values)
     set(before, state.status === 'none' ? null : state.values)
+    // A save this panel did not see the end of (it was closed meanwhile): its confirmation, once.
+    const saved = state.saved
+    if (saved) set(outcome, { answer: { ok: true, commit: saved.commit, pushed: true, labelsCreated: [] }, base: saved.base, fresh: saved.fresh, agent: saved.agent })
     const last = await plugin.request('queue.checkState', { projectId: id })
     set(check, last)
     if (connected(state)) {
@@ -450,6 +461,7 @@ async function submit(): Promise<void> {
   if (!id || !now || !state || read(saving)) return
   const shown = read(before)
   const base = shown ? shown.baseBranch : now.baseBranch
+  const agent = formChoiceLine(state, now)
   set(saving, true)
   set(outcome, null)
   try {
@@ -463,10 +475,10 @@ async function submit(): Promise<void> {
       const list = read(projects)
       if (list) set(projects, list.map((p) => (p.id === id ? { ...p, connected: connected(fresh) } : p)))
     }
-    set(outcome, { answer, base, fresh: shown === null })
+    set(outcome, { answer, base, fresh: shown === null, agent })
     if (answer.ok && connected(read(project)) && read(queue) === null) await loadQueue(id)
   } catch (error) {
-    set(outcome, { answer: { ok: false, error: { code: 'request', detail: errorText(error) } }, base, fresh: shown === null })
+    set(outcome, { answer: { ok: false, error: { code: 'request', detail: errorText(error) } }, base, fresh: shown === null, agent })
   } finally {
     set(saving, false)
   }
@@ -728,7 +740,7 @@ function Outcome({ t }: { t: Texts }) {
       </Callout>
     )
   const done = answer.commit
-    ? fill(now.fresh ? t.savedConnect : t.savedEdit, { commit: answer.commit.slice(0, 7), base: now.base })
+    ? fill(now.fresh ? t.savedConnect : t.savedEdit, { commit: answer.commit.slice(0, 7), base: now.base, agent: now.agent })
     : t.savedNothing
   return (
     <Callout tone="success" title={done} icon="check">
@@ -748,38 +760,136 @@ function CheckStatus({ t }: { t: Texts }) {
   return <Badge tone="warning">{fill(t.checkUnknown, { detail: state.detail ?? '?' }) + other}</Badge>
 }
 
+/** «Подготовка рабочего места»: one row of what prepares a new workspace — Orca's setup script, or the kit's. */
 function Setup({ t, state }: { t: Texts; state: ProjectState }) {
   const s = state.setup
-  if (s.kind === 'orca')
-    return (
-      <Field label={t.setup} description={t.setupOrcaHint}>
-        <Row gap="sm" align="center" justify="between">
-          <Text>{t.setupOrca}</Text>
-          <Badge tone="success">✓ Orca</Badge>
-        </Row>
-        <Code block>{s.script}</Code>
-      </Field>
-    )
-  if (s.kind === 'orca-none')
-    return (
-      <Field label={t.setup} description={t.setupOrcaHint}>
-        <Row gap="sm" align="center" justify="between">
-          <Text muted>{t.setupOrcaNone}</Text>
-          <Badge tone="neutral">Orca</Badge>
-        </Row>
-      </Field>
-    )
+  const kit = s.kind !== 'orca' && s.kind !== 'orca-none'
+  const what =
+    s.kind === 'orca'
+      ? t.setupOrca
+      : s.kind === 'orca-none'
+        ? t.setupOrcaNone
+        : s.kind === 'kit-run'
+          ? t.setupKit
+          : s.kind === 'kit-none'
+            ? t.setupKitNone
+            : t.setupKitMissing
+  const command = s.kind === 'orca' ? s.script : s.kind === 'kit-run' ? s.command : null
   return (
-    <Field label={t.setup} description={t.setupKitHint}>
-      {s.kind === 'kit-run' ? (
-        <Stack gap="xs">
-          <Text>{t.setupKit}</Text>
-          <Code block>{s.command}</Code>
-        </Stack>
-      ) : (
-        <Text tone={s.kind === 'kit-missing' ? 'warning' : 'neutral'}>{s.kind === 'kit-none' ? t.setupKitNone : t.setupKitMissing}</Text>
-      )}
+    <Field label={t.setup} description={kit ? t.setupKitHint : t.setupOrcaHint}>
+      <Row gap="sm" align="center" justify="between" wrap>
+        <Row gap="sm" align="center" wrap>
+          <Text tone={s.kind === 'kit-missing' ? 'warning' : 'neutral'} muted={s.kind === 'orca-none' || s.kind === 'kit-none'}>
+            {command !== null ? `${what}:` : what}
+          </Text>
+          {command !== null ? <Code>{command}</Code> : null}
+        </Row>
+        {kit ? null : <Badge tone={s.kind === 'orca' ? 'success' : 'neutral'}>{s.kind === 'orca' ? '✓ Orca' : 'Orca'}</Badge>}
+      </Row>
     </Field>
+  )
+}
+
+/** The value of «по умолчанию» in the lists of a model and an effort: no model or effort is written so. */
+const DEFAULT_CHOICE = '(default)'
+
+/** The models the form offers for an agent: «по умолчанию», the agent's list, and a model of the config that is not in
+ *  it, as it is (a save keeps it). */
+function modelOptions(t: Texts, state: ProjectState, agent: string, value: string | null) {
+  const options = [{ value: DEFAULT_CHOICE, label: t.byDefault }, ...(state.models?.[agent]?.models ?? []).map((m) => ({ value: m.id, label: m.label }))]
+  if (value !== null && !options.some((o) => o.value === value)) options.push({ value, label: value })
+  return options
+}
+
+/** The efforts the form offers for an agent, the same way. */
+function effortOptions(t: Texts, state: ProjectState, agent: string, value: string | null) {
+  const options = [{ value: DEFAULT_CHOICE, label: t.byDefault }, ...(state.models?.[agent]?.efforts ?? []).map((e) => ({ value: e, label: e }))]
+  if (value !== null && !options.some((o) => o.value === value)) options.push({ value, label: value })
+  return options
+}
+
+/** «Claude · Opus 5.5 · high»: the agent of the tasks the form says, its model's name and its effort; the agent alone
+ *  without a choice. */
+function formChoiceLine(state: ProjectState, form: FormValues): string {
+  const label = state.agents.find((a) => a.id === form.agent)?.label ?? form.agent
+  return choiceLine(label, { agent: form.agent, model: form.model, effort: form.effort }, state.models ?? {})
+}
+
+/** A row of «Агенты»: agent › model › effort. A new agent starts with its own model and effort. */
+function AgentRow({
+  t,
+  state,
+  fresh,
+  title,
+  choice,
+  onChange
+}: {
+  t: Texts
+  state: ProjectState
+  fresh: boolean
+  title: string
+  choice: { agent: string; model: string | null; effort: string | null }
+  onChange: (next: { agent: string; model: string | null; effort: string | null }) => void
+}) {
+  const found = state.agents.find((a) => a.id === choice.agent)
+  const models = modelOptions(t, state, choice.agent, choice.model)
+  const efforts = effortOptions(t, state, choice.agent, choice.effort)
+  const pick = (v: string): string | null => (v === DEFAULT_CHOICE ? null : v)
+  // A new project says whether the agent is on this computer; a connected one only when it is not.
+  const installed = found?.installed === true
+  return (
+    <Field label={title}>
+      <Row gap="xs" align="center">
+        <Box grow>
+          <Select
+            label={`${title}: ${t.pickAgent}`}
+            labelHidden
+            value={choice.agent}
+            options={state.agents.map((a) => ({ value: a.id, label: a.label }))}
+            onChange={(v) => onChange(v === choice.agent ? choice : { agent: v, model: null, effort: null })}
+          />
+        </Box>
+        <Text muted>›</Text>
+        <Box grow>
+          <Select
+            label={`${title}: ${t.pickModel}`}
+            labelHidden
+            value={choice.model ?? DEFAULT_CHOICE}
+            options={models}
+            disabled={models.length === 1}
+            onChange={(v) => onChange({ ...choice, model: pick(v) })}
+          />
+        </Box>
+        <Text muted>›</Text>
+        <Box grow>
+          <Select
+            label={`${title}: ${t.pickEffort}`}
+            labelHidden
+            value={choice.effort ?? DEFAULT_CHOICE}
+            options={efforts}
+            disabled={efforts.length === 1}
+            onChange={(v) => onChange({ ...choice, effort: pick(v) })}
+          />
+        </Box>
+      </Row>
+      {fresh || !installed ? (
+        <Row gap="sm">
+          <Badge tone={installed ? 'neutral' : 'warning'}>{installed ? t.installed : t.notInstalled}</Badge>
+        </Row>
+      ) : null}
+    </Field>
+  )
+}
+
+/** The title of a group of the form, with its line. */
+function GroupTitle({ title }: { title: string }) {
+  return (
+    <Stack gap="xs">
+      <Text size="sm" weight="semibold" muted>
+        {title.toUpperCase()}
+      </Text>
+      <Separator />
+    </Stack>
   )
 }
 
@@ -787,7 +897,6 @@ function Form({ t, state, form }: { t: Texts; state: ProjectState; form: FormVal
   const fresh = state.status === 'none'
   const shown = read(before)
   const base = shown ? shown.baseBranch : form.baseBranch
-  const agent = state.agents.find((a) => a.id === form.agent)
   const busy = read(saving)
   const testsEmpty = form.testsFull.trim() === ''
   const maxValue = form.maxInProgress === null ? 'none' : String(form.maxInProgress)
@@ -796,6 +905,8 @@ function Form({ t, state, form }: { t: Texts; state: ProjectState; form: FormVal
     ...(form.maxInProgress !== null && form.maxInProgress > 3 ? [{ value: maxValue, label: maxValue }] : []),
     { value: 'none', label: t.noLimit }
   ]
+  // The source of a value is a hint of a new project; a connected project's values are those of its config.
+  const source = (s: Source) => (fresh || s !== 'config' ? <SourceBadge t={t} source={s} /> : null)
   return (
     <Stack gap="md">
       {fresh ? (
@@ -819,41 +930,33 @@ function Form({ t, state, form }: { t: Texts; state: ProjectState; form: FormVal
           <Text>{state.gh.problem === 'missing' ? t.ghMissingHint : t.ghAuthHint}</Text>
         </Callout>
       )}
-      <Field label={t.baseBranch}>
-        <Row gap="sm" align="center">
-          <Box grow>
-            <Input label={t.baseBranch} labelHidden value={form.baseBranch} onChange={(v) => change('baseBranch', v)} />
-          </Box>
-          <SourceBadge t={t} source={state.sources.baseBranch} />
-        </Row>
-      </Field>
-      <Field label={t.testsFull} error={testsEmpty ? t.testsMissing : undefined}>
-        <Row gap="sm" align="center">
-          <Box grow>
-            <Input label={t.testsFull} labelHidden value={form.testsFull} invalid={testsEmpty} onChange={(v) => change('testsFull', v)} />
-          </Box>
-          <SourceBadge t={t} source={state.sources.testsFull} />
-        </Row>
-        <Row gap="sm" align="center">
-          {testsEmpty ? <Text muted>{t.checkRun}</Text> : <Link onPress={() => runCheck()}>{t.checkRun}</Link>}
-          <CheckStatus t={t} />
-        </Row>
-      </Field>
-      <Setup t={t} state={state} />
-      <Field label={t.agent}>
-        <Row gap="sm" align="center">
-          <Box grow>
-            <Select
-              label={t.agent}
-              labelHidden
-              value={form.agent}
-              options={state.agents.map((a) => ({ value: a.id, label: a.label }))}
-              onChange={(v) => change('agent', v)}
-            />
-          </Box>
-          <Badge tone={agent?.installed ? 'neutral' : 'warning'}>{agent?.installed ? t.installed : t.notInstalled}</Badge>
-        </Row>
-      </Field>
+      <GroupTitle title={t.groupAgents} />
+      <AgentRow
+        t={t}
+        state={state}
+        fresh={fresh}
+        title={t.agent}
+        choice={{ agent: form.agent, model: form.model, effort: form.effort }}
+        onChange={(c) => {
+          const now = read(values)
+          if (now) set(values, { ...now, agent: c.agent, model: c.model, effort: c.effort })
+        }}
+      />
+      <AgentRow
+        t={t}
+        state={state}
+        fresh={fresh}
+        title={t.review}
+        choice={{ agent: form.reviewAgent, model: form.reviewModel, effort: form.reviewEffort }}
+        onChange={(c) => {
+          const now = read(values)
+          if (now) set(values, { ...now, reviewAgent: c.agent, reviewModel: c.model, reviewEffort: c.effort })
+        }}
+      />
+      <Text muted size="sm">
+        {t.agentsHint}
+      </Text>
+      <GroupTitle title={t.groupTasks} />
       <RadioGroup
         label={t.maxInProgress}
         orientation="horizontal"
@@ -861,6 +964,26 @@ function Form({ t, state, form }: { t: Texts; state: ProjectState; form: FormVal
         options={maxOptions}
         onChange={(v) => change('maxInProgress', v === 'none' ? null : Number(v))}
       />
+      <Field label={t.testsFull} error={testsEmpty ? t.testsMissing : undefined}>
+        <Row gap="sm" align="center">
+          <Box grow>
+            <Input label={t.testsFull} labelHidden value={form.testsFull} invalid={testsEmpty} onChange={(v) => change('testsFull', v)} />
+          </Box>
+          {source(state.sources.testsFull)}
+        </Row>
+        <Row gap="sm" align="center">
+          {testsEmpty ? <Text muted>{t.checkRun}</Text> : <Link onPress={() => runCheck()}>{t.checkRun}</Link>}
+          <CheckStatus t={t} />
+        </Row>
+      </Field>
+      <Field label={t.baseBranch}>
+        <Row gap="sm" align="center">
+          <Box grow>
+            <Input label={t.baseBranch} labelHidden value={form.baseBranch} onChange={(v) => change('baseBranch', v)} />
+          </Box>
+          {source(state.sources.baseBranch)}
+        </Row>
+      </Field>
       <Collapsible title={t.more} description={t.moreHint} defaultOpen={false}>
         <Stack gap="md">
           <Textarea
@@ -886,16 +1009,7 @@ function Form({ t, state, form }: { t: Texts; state: ProjectState; form: FormVal
             </Stack>
           ) : null}
           <Textarea label={t.dataRule} value={form.dataRule} rows={4} onChange={(v) => change('dataRule', v)} />
-          <RadioGroup
-            label={t.githubLanguage}
-            orientation="horizontal"
-            value={form.githubLanguage}
-            options={[
-              { value: 'ru', label: t.languageRu },
-              { value: 'en', label: t.languageEn }
-            ]}
-            onChange={(v) => change('githubLanguage', v === 'en' ? 'en' : 'ru')}
-          />
+          <Setup t={t} state={state} />
         </Stack>
       </Collapsible>
       <Outcome t={t} />
@@ -961,6 +1075,20 @@ function queueErrorText(t: Texts, error: QueueError): string {
   return error.detail
 }
 
+/** «Claude · Opus 5.5 · high»: the agent, model and effort this computer launched a task with; the queue's agent for a
+ *  task it does not run. */
+function launchLine(launch: LaunchView | undefined, agent: string): string {
+  if (!launch) return agent
+  return [launch.agent, launch.model, launch.effort].filter((x): x is string => x !== null).join(' · ')
+}
+
+/** The mark of a task whose agent was resumed without its model or effort; null when it has them. */
+function resumedText(t: Texts, launch: LaunchView | undefined): string | null {
+  const lost = launch?.resumed ?? []
+  if (lost.length === 0) return null
+  return lost.includes('model') && lost.includes('effort') ? t.resumedBoth : lost.includes('model') ? t.resumedModel : t.resumedEffort
+}
+
 /** One task of the queue: its number and title (a link to the issue), what it is doing, how long, «новая». */
 function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; kind: Filter | 'merged'; agent: string; fresh: boolean }) {
   const now = read(clock)
@@ -970,6 +1098,7 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
   let mark = <Text muted>●</Text>
   let badge = fresh ? <Badge tone="accent">{t.isNew}</Badge> : null
   let progress = null
+  let resumed: string | null = null
   if (kind === 'waiting') {
     line = `${t.agentAsks}${since}`
     mark = <Text tone="warning">●</Text>
@@ -977,7 +1106,8 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
   } else if (kind === 'working') {
     const step = task.step ?? 'taken'
     const index = STEPS.indexOf(step)
-    line = `${agent} · ${t[STEP_TEXT[step]]}${since}`
+    line = `${launchLine(task.launch, agent)} · ${t[STEP_TEXT[step]]}${since}`
+    resumed = resumedText(t, task.launch)
     mark = <Text tone="success">●</Text>
     // The share of the six steps of screen A3 passed: the steps before the one the task is at.
     progress = (
@@ -1013,6 +1143,11 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
         <Text muted size="sm">
           {line}
         </Text>
+        {resumed !== null ? (
+          <Text tone="warning" size="sm">
+            {`⚠ ${resumed}`}
+          </Text>
+        ) : null}
         {progress}
       </Stack>
     </Box>
@@ -1153,9 +1288,14 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
         <Row gap="sm" align="center" wrap>
           <Badge tone={tone}>{status}</Badge>
           <Text muted size="sm">
-            {fill(t.taskAgentBranch, { agent: view.agent, branch: view.branch })}
+            {fill(t.taskAgentBranch, { agent: launchLine(view.launch, view.agent), branch: view.branch })}
           </Text>
         </Row>
+        {resumedText(t, view.launch) !== null ? (
+          <Text tone="warning" size="sm">
+            {`⚠ ${resumedText(t, view.launch)}`}
+          </Text>
+        ) : null}
       </Stack>
       <Stack gap="xs">
         {view.steps.map((step, i) => {
@@ -1278,7 +1418,7 @@ function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: stri
         <Heading level={3}>{`#${view.number} ${view.title}`}</Heading>
         <Row gap="sm" align="center" wrap>
           <Badge tone="warning">{t.taskWaiting}</Badge>
-          <Text muted size="sm">{`${view.agent}${since}`}</Text>
+          <Text muted size="sm">{`${launchLine(view.launch, view.agent)}${since}`}</Text>
         </Row>
       </Stack>
       <Callout tone="warning" icon="bot" title={question?.from === 'issue' ? t.asksIssue : t.asksAgent}>

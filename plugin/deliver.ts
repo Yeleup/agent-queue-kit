@@ -140,6 +140,9 @@ export type DeliverCtx = {
   readReport(run: Run): Promise<{ text: string; value: unknown } | null>
   /** Forgets the run (its issue was closed without the merge). */
   forget(run: Run): Promise<void>
+  /** Starts the task's agent anew in its workspace with a prompt, with the task's model and effort (plugin/take.ts);
+   *  its terminal. Without it, a plain `agent.launch`. */
+  launch?(run: Run, workspaceId: string, prompt: string): Promise<string>
 }
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
@@ -621,8 +624,10 @@ export class Delivery {
         this.ctx.orca.log(`#${run.number}: the agent's terminal did not take the message (${reason(error)}): the agent is started again with it`)
       }
     }
-    const started = await this.ctx.orca.host.call('agent.launch', { workspaceId: run.workspaceId, agent: run.agent, prompt: `${message} ${this.ctx.prompt(run)}` })
-    run.terminalId = started.terminalId
+    const prompt = `${message} ${this.ctx.prompt(run)}`
+    run.terminalId = this.ctx.launch
+      ? await this.ctx.launch(run, run.workspaceId, prompt)
+      : (await this.ctx.orca.host.call('agent.launch', { workspaceId: run.workspaceId, agent: run.agent, prompt })).terminalId
     run.sessionId = null
     run.agentState = 'working'
     await this.ctx.save(run)

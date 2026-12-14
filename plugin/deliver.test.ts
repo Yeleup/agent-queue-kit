@@ -76,7 +76,7 @@ async function stand(over: { afterMerge?: unknown[] } = {}): Promise<Stand> {
   )
   // The owner looks at another project in Orca's window: neither the task's workspace nor the main checkout is open.
   o.focused = 'ws-9'
-  o.agents.push({ terminalId: 'term-1', agent: 'claude', state: 'working', sessionId: 'session-1', workspaceId: 'ws-1' })
+  o.agents.push({ terminalId: 'term-1', agent: 'claude', state: 'working', sessionId: 'session-1', workspaceId: 'ws-1', command: 'claude' })
   storage.set('machine', OWNER)
   const run: Run = {
     projectId: 'p1',
@@ -124,6 +124,7 @@ async function stand(over: { afterMerge?: unknown[] } = {}): Promise<Stand> {
   const clock = { now: NOW }
   const views: TaskView[] = []
   const runs = new Runs(o.orca, pulls.sys, { now: () => clock.now, fetch: async () => ({ status: 404, text: async () => '' }), changed: (v) => views.push(v), wait: async () => undefined })
+  o.launchHook = (event) => runs.launches.apply(event)
   return { b, W, gh, pulls, o, runs, views, clock, storage, project: { id: 'p1', name: 'my-shop', path: b.main } }
 }
 
@@ -436,6 +437,19 @@ test('a message to the agent while Orca shows the task\'s workspace is typed int
   await ticks(s, 2)
   assert.ok(s.o.messages.at(-1)!.text.startsWith(`Agent Queue plugin: your work at ${short(sha)} goes back to you (1 of 3): the full tests (make test) failed at ${short(sha)}`))
   assert.deepEqual([launches(s).length, s.o.callsOf('workspace.open').length, (await runOf(s)).terminalId], [0, 0, 'term-1'])
+})
+
+test('the agent started again with a message: the model and effort of the task in its command (task #104)', async () => {
+  const s = await stand()
+  await s.storage.set(runKey('p1', 44), { ...(await runOf(s)), model: 'claude-opus-5-5', effort: 'high', modelName: 'Opus 5.5', resumed: ['effort'] })
+  s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
+  await work(s)
+  await done(s)
+  await ticks(s, 2)
+  assert.equal(launches(s).length, 1)
+  assert.match(s.o.agents.at(-1)!.command, /^claude --model claude-opus-5-5 --effort high --orca-flags -- /)
+  // A new start, not a resume: nothing lost.
+  assert.deepEqual(await s.runs.launchOf('p1', 44), { agent: 'Claude', model: 'Opus 5.5', effort: 'high' })
 })
 
 test('a point not met: the check of the report sends the task back; the report written anew passes and the PR is merged', async () => {

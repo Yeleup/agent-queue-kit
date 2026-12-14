@@ -94,10 +94,11 @@ test('one components panel «Agent Queue» in the right sidebar, one status bar 
   )
 })
 
-test('the events: the status of agents; the hooks: the creation of workspaces (the branch agent/issue-N of a task)', async () => {
+// The hook agent.launch.before needs no access of its own: the capabilities stay those of 0.2.x (the test above).
+test('the events: the status of agents; the hooks: the creation of workspaces (the branch agent/issue-N of a task) and the launch of agents (the model and effort of the plugin\'s own)', async () => {
   const { contributes: c } = await manifest()
   assert.deepEqual(c.events, [{ on: 'agent.status.changed' }])
-  assert.deepEqual(c.hooks, [{ event: 'workspace.create.before' }])
+  assert.deepEqual(c.hooks, [{ event: 'workspace.create.before' }, { event: 'agent.launch.before' }])
 })
 
 test('one MCP server agent-queue, on this computer only, at the port plugin/worker.ts serves', async () => {
