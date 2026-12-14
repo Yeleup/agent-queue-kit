@@ -1,6 +1,8 @@
 // `orca plugin test`: the config of the queue as the plugin reads and writes it. The schema check finds in every config
 // of plugin/fixtures/configs.json exactly its problems and warnings (the key autopilot of the kit's MVP is accepted and
-// not looked into); a new connection writes a config the check takes; a change rewrites only its own fields.
+// not looked into; so is plugin.github_language of a form before 0.3.0); a new connection writes a config the check
+// takes; a change rewrites only its own fields — the agent, model and effort of «Делает задачи» (plugin.agent,
+// plugin.model, plugin.effort) and of «Сверяет задачу с картиной» (plugin.review) among them, «по умолчанию» as null.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -15,8 +17,10 @@ import {
   configProblems,
   configText,
   formOf,
+  githubLanguageOf,
   newConfig,
   projectName,
+  reviewOf,
   unknownKeys,
   type FormValues,
   type Json
@@ -30,10 +34,14 @@ const values = (over: Partial<FormValues> = {}): FormValues => ({
   baseBranch: 'main',
   testsFull: 'make test',
   agent: 'claude',
+  model: null,
+  effort: null,
+  reviewAgent: 'codex',
+  reviewModel: null,
+  reviewEffort: null,
   maxInProgress: null,
   afterMerge: '',
   dataRule: '',
-  githubLanguage: 'ru',
   ...over
 })
 
@@ -62,12 +70,13 @@ test('a new connection writes the config of the fixture: the kit takes it, the p
 })
 
 test('a new connection: the project name by the rule of init, the data rule of the template when none is written', () => {
-  const config = newConfig('Acme/My_Shop.Web 2', values({ dataRule: '   ', maxInProgress: 3, githubLanguage: 'en', agent: 'codex' }))
+  const config = newConfig('Acme/My_Shop.Web 2', values({ dataRule: '   ', maxInProgress: 3, agent: 'codex' }))
   assert.equal(config.project, 'my-shop-web-2')
   assert.deepEqual(config.automation, { name: 'my-shop-web-2: очередь агентов', trigger: '*/5 * * * *' })
   assert.equal(config.data_rule, DATA_RULE_TEMPLATE)
   assert.deepEqual(config.after_merge, [])
-  assert.deepEqual(config.plugin, { agent: 'codex', max_in_progress: 3, github_language: 'en', queue: 'plugin' })
+  // «по умолчанию» everywhere: no model, no effort, no reviewer written; no language of GitHub either (not in the form).
+  assert.deepEqual(config.plugin, { agent: 'codex', max_in_progress: 3, queue: 'plugin' })
   assert.equal(newConfig('o/p', values({ dataRule: 'Only invented names.' })).data_rule, 'Only invented names.')
 })
 
@@ -104,10 +113,14 @@ test('the form reads a config: defaults for what it lacks, simple steps as lines
     baseBranch: 'master',
     testsFull: 'make test-worktree',
     agent: 'codex',
+    model: null,
+    effort: null,
+    reviewAgent: 'codex',
+    reviewModel: null,
+    reviewEffort: null,
     maxInProgress: 2,
     afterMerge: 'make migrate',
-    dataRule: 'No real data.\nNever.',
-    githubLanguage: 'en'
+    dataRule: 'No real data.\nNever.'
   })
   assert.deepEqual(
     fixedSteps.map((s) => s.index),
@@ -116,7 +129,7 @@ test('the form reads a config: defaults for what it lacks, simple steps as lines
   const bare = formOf({ version: 1 }).values
   assert.equal(bare.agent, 'claude')
   assert.equal(bare.maxInProgress, null)
-  assert.equal(bare.githubLanguage, 'ru')
+  assert.deepEqual([bare.model, bare.effort, bare.reviewAgent, bare.reviewModel, bare.reviewEffort], [null, null, 'codex', null, null])
   // A command over two lines is no simple step: the form shows it as it is.
   assert.equal(formOf({ after_merge: [{ run: ['a\nb'] }, { run: ['c', 'd'] }] }).values.afterMerge, 'c\nd')
 })
@@ -184,4 +197,83 @@ test('a key added into an existing object, and a cleared data rule back to the t
   assert.deepEqual(applied(JSON.parse(src) as Json, [[['plugin', 'agent'], 'claude']]), { version: 1, plugin: { agent: 'claude' }, data_rule: 'x' })
   const cleared = changesOf({ data_rule: 'x' }, values({ dataRule: 'x' }), values({ dataRule: '' }))
   assert.deepEqual(cleared, [[['data_rule'], DATA_RULE_TEMPLATE]])
+})
+
+// --- task #104: agent › model › effort -------------------------------------------------------------------------------
+
+test('a new connection with «Claude › Opus 5.5 › high» and a reviewer of its own: the keys written, the kit takes them', () => {
+  const config = newConfig(
+    'acme/my-shop',
+    values({ model: 'claude-opus-5-5', effort: 'high', reviewAgent: 'claude', reviewModel: 'claude-sonnet-5-5', reviewEffort: null })
+  )
+  assert.deepEqual(config.plugin, {
+    agent: 'claude',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    max_in_progress: null,
+    queue: 'plugin',
+    review: { agent: 'claude', model: 'claude-sonnet-5-5', effort: null }
+  })
+  assert.deepEqual(configProblems(configText(config)), [])
+  assert.deepEqual(unknownKeys(config), [])
+  // The form reads back what it wrote.
+  const back = formOf(config).values
+  assert.deepEqual([back.model, back.effort, back.reviewAgent, back.reviewModel, back.reviewEffort], ['claude-opus-5-5', 'high', 'claude', 'claude-sonnet-5-5', null])
+})
+
+test('«Сохранить» of a model and an effort: only those keys change; «по умолчанию» again writes null', () => {
+  const src = '{\n  "version": 1,\n  "plugin": {\n    "agent": "claude",\n    "max_in_progress": null,\n    "queue": "plugin"\n  }\n}\n'
+  const before = formOf(JSON.parse(src) as Json).values
+  const chosen = { ...before, model: 'claude-opus-5-5', effort: 'high' }
+  const changes = changesOf(JSON.parse(src) as Json, before, chosen)
+  assert.deepEqual(changes, [
+    [['plugin', 'model'], 'claude-opus-5-5'],
+    [['plugin', 'effort'], 'high']
+  ])
+  const out = changedText(src, changes)
+  assert.equal(
+    out,
+    '{\n  "version": 1,\n  "plugin": {\n    "agent": "claude",\n    "max_in_progress": null,\n    "queue": "plugin",\n    "model": "claude-opus-5-5",\n    "effort": "high"\n  }\n}\n'
+  )
+  const reset = changedText(out, changesOf(JSON.parse(out) as Json, chosen, { ...chosen, model: null, effort: null }))
+  assert.deepEqual((JSON.parse(reset) as { plugin: Json }).plugin, { agent: 'claude', max_in_progress: null, queue: 'plugin', model: null, effort: null })
+  assert.deepEqual(formOf(JSON.parse(reset) as Json).values.model, null)
+})
+
+test('the reviewer: a config without plugin.review gets the whole object; one with it only the keys changed, others kept', () => {
+  const none = '{\n  "plugin": { "agent": "claude" }\n}\n'
+  const before = formOf(JSON.parse(none) as Json).values
+  assert.deepEqual(reviewOf(JSON.parse(none) as Json), { agent: 'codex', model: null, effort: null })
+  const out = changedText(none, changesOf(JSON.parse(none) as Json, before, { ...before, reviewEffort: 'high' }))
+  assert.deepEqual((JSON.parse(out) as { plugin: { review: Json } }).plugin.review, { agent: 'codex', model: null, effort: 'high' })
+  const some = '{\n  "plugin": { "review": { "agent": "codex", "model": "demo-model-2.1" } }\n}\n'
+  const shown = formOf(JSON.parse(some) as Json).values
+  const changes = changesOf(JSON.parse(some) as Json, shown, { ...shown, reviewAgent: 'claude', reviewModel: null })
+  assert.deepEqual(changes, [
+    [['plugin', 'review', 'agent'], 'claude'],
+    [['plugin', 'review', 'model'], null]
+  ])
+  assert.deepEqual((JSON.parse(changedText(some, changes)) as { plugin: { review: Json } }).plugin.review, { agent: 'claude', model: null })
+})
+
+test('a model of the config that no list has stays as it is through the form and a save of other fields', () => {
+  const src = '{\n  "plugin": { "agent": "codex", "model": "vendor/model-9:beta", "effort": "ultra" }\n}\n'
+  const shown = formOf(JSON.parse(src) as Json).values
+  assert.deepEqual([shown.model, shown.effort], ['vendor/model-9:beta', 'ultra'])
+  const out = changedText(src, changesOf(JSON.parse(src) as Json, shown, { ...shown, maxInProgress: 2 }))
+  assert.deepEqual((JSON.parse(out) as { plugin: Json }).plugin, { agent: 'codex', model: 'vendor/model-9:beta', effort: 'ultra', max_in_progress: 2 })
+})
+
+test('plugin.github_language of a form before 0.3.0: known, kept on a save, the language of the commit message', () => {
+  const src = '{\n  "plugin": { "agent": "claude", "github_language": "en", "queue": "plugin" }\n}\n'
+  const value = JSON.parse(src) as Json
+  assert.deepEqual(unknownKeys(value), [])
+  assert.equal(githubLanguageOf(value), 'en')
+  assert.equal(githubLanguageOf({ plugin: { agent: 'claude' } }), 'ru')
+  const shown = formOf(value).values
+  assert.equal('githubLanguage' in shown, false)
+  const out = changedText(src, changesOf(value, shown, { ...shown, model: 'claude-opus-5-5' }))
+  assert.equal((JSON.parse(out) as { plugin: { github_language: string } }).plugin.github_language, 'en')
+  // No problem of the plugin's keys (the rest of this short config is not the point here).
+  assert.deepEqual(configProblems(out).filter((p) => p.startsWith('plugin')), [])
 })

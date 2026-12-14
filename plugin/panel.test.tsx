@@ -1,5 +1,8 @@
 // `orca plugin test`: the panel in the language of the setting `language`; the form of
-// screen A1 — «Проект ещё не подключён» filled with what the worker found, «Проверить запуском», «Подключить проект»;
+// screen A1 — «Проект ещё не подключён» filled with what the worker found, «Проверить запуском», «Подключить проект» —
+// with the groups of task #104: «Агенты» (agent › model › effort of «Делает задачи» and «Сверяет задачу с картиной»),
+// «Задачи», «Дополнительно» folded with «Подготовка рабочего места», no language of GitHub; «Сохранено: коммит … ·
+// новые задачи — Claude · Opus 5.5 · high»; a task in progress with the model and effort it was launched with;
 // the queue of a connected project, screen A2 — the groups «Ждёт тебя», «В работе», «Очередь», «Влито сегодня», the
 // filter, the step and time of a task in progress, «новая», the switch «Очередь включена»; a project of the kit, whose
 // queue shows the same way and whose form opens with its values; the screen of a task in progress, A3 — its steps, the
@@ -13,7 +16,8 @@ import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests,
 import { settings, storage, type JsonValue } from 'orca'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
-import type { AnswerOutcome, CheckState, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, RuleAnswer, RulePlan, SaveAnswer, TaskView } from './protocol.ts'
+import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
+import type { AnswerOutcome, CheckState, LaunchView, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, RuleAnswer, RulePlan, SaveAnswer, TaskView } from './protocol.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -28,21 +32,36 @@ const found = (over: Partial<ProjectState> = {}): ProjectState => ({
     baseBranch: 'master',
     testsFull: 'make test',
     agent: 'claude',
+    model: null,
+    effort: null,
+    reviewAgent: 'codex',
+    reviewModel: null,
+    reviewEffort: null,
     maxInProgress: null,
     afterMerge: '',
-    dataRule: DATA_RULE_TEMPLATE,
-    githubLanguage: 'ru'
+    dataRule: DATA_RULE_TEMPLATE
   },
   sources: { baseBranch: 'git', testsFull: 'Makefile' },
   fixedSteps: [],
   setup: { kind: 'orca', script: 'npm ci' },
   agents: [
     { id: 'claude', label: 'Claude', installed: true },
-    { id: 'codex', label: 'Codex', installed: true }
+    { id: 'codex', label: 'Codex', installed: true },
+    { id: 'gemini', label: 'Gemini', installed: true }
   ],
+  // Claude's list; an invented list of Codex (the worker reads the real one from Codex on the computer).
+  models: {
+    claude: { models: [...CLAUDE_MODELS], efforts: [...CLAUDE_EFFORTS] },
+    codex: { models: [{ id: 'demo-model-2.1', label: 'Demo 2.1' }, { id: 'demo-model-2-mini', label: 'Demo 2 mini' }], efforts: ['low', 'medium', 'high'] }
+  },
   gh: { ok: true },
   ...over
 })
+
+/** The labels of the three lists of a row of «Агенты». */
+const DOES = 'Делает задачи'
+const REVIEWS = 'Сверяет задачу с картиной · до постановки'
+const pick = (row: string, what: 'агент' | 'модель' | 'effort') => ({ type: 'Select', label: `${row}: ${what}` })
 
 const kit = (): ProjectState =>
   found({
@@ -202,21 +221,33 @@ test('a project without a config: the form «Проект ещё не подкл
   assert.equal(panel.valueOf({ type: 'Input', label: 'Полные тесты' }), 'make test')
   assert.ok(panel.find({ type: 'Badge', text: '✓ нашёл в Makefile' }))
   assert.ok(panel.find({ type: 'Link', text: 'Проверить запуском' }))
-  assert.ok(panel.find({ type: 'Field', label: 'Подготовка нового worktree', text: /скрипт setup из orca\.yaml/ }))
-  assert.ok(panel.find({ type: 'Badge', text: '✓ Orca' }))
-  assert.equal(panel.valueOf({ type: 'Select', label: 'Кто делает задачи' }), 'claude')
-  assert.ok(panel.find({ type: 'Badge', text: 'установлен в Orca' }))
+  // The groups «Агенты» and «Задачи»: agent › model › effort for the tasks and for the review, «по умолчанию» first.
+  for (const group of ['АГЕНТЫ', 'ЗАДАЧИ']) assert.ok(panel.find({ type: 'Text', text: group }), group)
+  assert.deepEqual(
+    [pick(DOES, 'агент'), pick(DOES, 'модель'), pick(DOES, 'effort'), pick(REVIEWS, 'агент'), pick(REVIEWS, 'модель'), pick(REVIEWS, 'effort')].map((q) => panel?.valueOf(q)),
+    ['claude', '(default)', '(default)', 'codex', '(default)', '(default)']
+  )
+  assert.ok(panel.find({ type: 'Text', text: '«по умолчанию» — как в настройках самого агента (так работает сейчас).' }))
+  // A new project says whether each agent is on this computer.
+  assert.equal(panel.findAll({ type: 'Badge', text: 'установлен в Orca' }).length, 2)
   assert.equal(panel.valueOf({ type: 'RadioGroup', label: 'Задач одновременно' }), 'none')
   assert.deepEqual(
     (panel.find({ type: 'RadioGroup', label: 'Задач одновременно' })?.props.options as { label: string }[]).map((o) => o.label),
     ['1', '2', '3', 'без ограничения']
   )
-  // «Дополнительно» is folded: its fields show once it is opened.
+  // «Дополнительно» is folded: its fields show once it is opened — after the merge, the data rule, the workspace setup
+  // in one row. No language of the texts in GitHub.
+  assert.ok(panel.find({ type: 'Collapsible', label: 'Дополнительно', text: /после слияния · чего нельзя писать в задачах · подготовка рабочего места/ }))
   assert.equal(panel.find({ type: 'Textarea', label: 'После слияния' }), null)
+  assert.equal(panel.find({ type: 'Field', label: 'Подготовка рабочего места' }), null)
   await panel.toggle({ type: 'Collapsible', label: 'Дополнительно' })
   assert.ok(panel.find({ type: 'Textarea', label: 'После слияния' }))
   assert.equal(panel.valueOf({ type: 'Textarea', label: 'Чего нельзя писать в задачах' }), DATA_RULE_TEMPLATE)
-  assert.equal(panel.valueOf({ type: 'RadioGroup', label: 'Язык текстов в GitHub' }), 'ru')
+  assert.ok(panel.find({ type: 'Field', label: 'Подготовка рабочего места', text: /скрипт setup из orca\.yaml:/ }))
+  assert.ok(panel.find({ type: 'Code', text: 'npm ci' }))
+  assert.ok(panel.find({ type: 'Badge', text: '✓ Orca' }))
+  assert.equal(panel.find({ type: 'RadioGroup', label: 'Язык текстов в GitHub' }), null)
+  assert.equal(panel.find({ text: /Язык текстов/ }), null)
   const connect = panel.find(button('Подключить проект'))
   assert.ok(connect && !connect.disabled)
   assert.ok(panel.find({ type: 'Text', text: 'Сохранится в .agent-queue/config.json и уйдёт коммитом в master.' }))
@@ -230,19 +261,17 @@ test('«Подключить проект» sends the values of the form as edit
   const { calls, requests } = worker(found(), { saved: connected })
   panel = await mount(panelModule, { host: mockHost({ requests }) })
   await panel.type({ type: 'Input', label: 'Полные тесты' }, 'make check', { replace: true })
-  await panel.select({ type: 'Select', label: 'Кто делает задачи' }, 'codex')
+  await panel.select(pick(DOES, 'агент'), 'codex')
   await panel.select({ type: 'RadioGroup', label: 'Задач одновременно' }, '2')
   await panel.toggle({ type: 'Collapsible', label: 'Дополнительно' })
   await panel.type({ type: 'Textarea', label: 'После слияния' }, 'make migrate')
-  await panel.select({ type: 'RadioGroup', label: 'Язык текстов в GitHub' }, 'en')
   await panel.press(button('Подключить проект'))
   const expected: FormValues = {
     ...found().values,
     testsFull: 'make check',
     agent: 'codex',
     maxInProgress: 2,
-    afterMerge: 'make migrate',
-    githubLanguage: 'en'
+    afterMerge: 'make migrate'
   }
   assert.deepEqual(
     calls.filter((c) => c.name === 'queue.save').map((c) => c.input),
@@ -251,7 +280,7 @@ test('«Подключить проект» sends the values of the form as edit
   // Connected: the panel shows the project's queue (screen A2) and the switch of the plugin's queue.
   assert.deepEqual(panel.summary(), [
     'Heading "Agent Queue"',
-    'Callout success "Подключено: коммит abcdef1 в master."',
+    'Callout success "Подключено: коммит abcdef1 в master · новые задачи — Codex"',
     'Tabs "Какие задачи показать": "Все" selected',
     'Text warning "●"'
   ])
@@ -344,9 +373,12 @@ test('a project of the kit: «Проект на ките» over its queue, no sw
   assert.equal(panel.find({ type: 'Switch' }), null)
   await panel.press(button('Настройки очереди'))
   assert.equal(panel.valueOf({ type: 'Input', label: 'Полные тесты' }), 'tests/full.sh')
-  assert.ok(panel.find({ type: 'Badge', text: '✓ из config.json' }))
-  assert.ok(panel.find({ type: 'Field', label: 'Подготовка нового worktree', text: /worktree_setup из config\.json.*make setup/ }))
+  // A connected project's values are its config's: no «из config.json», no «установлен в Orca» of an agent that is.
+  assert.equal(panel.find({ type: 'Badge', text: '✓ из config.json' }), null)
+  assert.equal(panel.find({ type: 'Badge', text: 'установлен в Orca' }), null)
   await panel.toggle({ type: 'Collapsible', label: 'Дополнительно' })
+  assert.ok(panel.find({ type: 'Field', label: 'Подготовка рабочего места', text: /worktree_setup из config\.json:/ }))
+  assert.ok(panel.find({ type: 'Code', text: 'make setup' }))
   assert.equal(panel.valueOf({ type: 'Textarea', label: 'После слияния' }), 'make migrate')
   assert.ok(panel.find({ type: 'Code', text: /composer install/ }))
   assert.equal(panel.find(button('Подключить проект')), null)
@@ -356,7 +388,7 @@ test('a project of the kit: «Проект на ките» over its queue, no sw
     calls.filter((c) => c.name === 'queue.save').map((c) => c.input),
     [{ projectId: 'p1', before: before.values, values: { ...before.values, maxInProgress: 3 } }]
   )
-  assert.ok(panel.find({ type: 'Callout', label: 'Сохранено: коммит abcdef1 в master.' }))
+  assert.ok(panel.find({ type: 'Callout', label: 'Сохранено: коммит abcdef1 в master · новые задачи — Claude' }))
   assert.ok(panel.find(button('Настройки очереди')))
 })
 
@@ -480,7 +512,7 @@ test('the worker does not answer: the panel says so, with «Обновить»',
 
 // --- the queue (screen A2) -------------------------------------------------------------------------------------------
 
-const plugged = () => found({ status: 'plugin', sources: { baseBranch: 'config', testsFull: 'config' } })
+const plugged = (over: Partial<ProjectState> = {}) => found({ status: 'plugin', sources: { baseBranch: 'config', testsFull: 'config' }, ...over })
 const textsOf = (p: TestPanel, type: string) => p.findAll({ type }).map((e) => (type === 'Tab' ? e.label : e.text))
 
 test('a connected project: its queue by the groups of screen A2, with the step and time of a task in progress', async () => {
@@ -1249,4 +1281,152 @@ test('screen A4 in English', async () => {
   assert.ok(panel.find({ type: 'Textarea', label: 'Your answer' }))
   assert.deepEqual(textsOf(panel, 'Button'), ['Answer the agent', 'Open the agent'])
   assert.ok(panel.find({ type: 'Text', text: "The answer goes to the agent's chat and as a comment in issue #43." }))
+})
+
+// --- task #104: agent › model › effort -------------------------------------------------------------------------------
+
+const optionLabels = (p: TestPanel, q: { type: string; label: string }) => (p.find(q)?.props.options as { label: string }[]).map((o) => o.label)
+
+test('the lists of «Делает задачи» and «Сверяет задачу с картиной»: Claude its models and efforts, Codex the list of this computer, any other agent only «по умолчанию»', async () => {
+  let { requests } = worker(found())
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.deepEqual(optionLabels(panel, pick(DOES, 'модель')), ['по умолчанию', 'Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'])
+  assert.deepEqual(optionLabels(panel, pick(DOES, 'effort')), ['по умолчанию', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(
+    (panel.find(pick(DOES, 'модель'))?.props.options as { value: string }[]).map((o) => o.value),
+    ['(default)', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+  )
+  // Codex: «по умолчанию» and the list Codex keeps on this computer (here the worker's stand-in).
+  assert.deepEqual(optionLabels(panel, pick(REVIEWS, 'модель')), ['по умолчанию', 'Demo 2.1', 'Demo 2 mini'])
+  assert.deepEqual(optionLabels(panel, pick(REVIEWS, 'effort')), ['по умолчанию', 'low', 'medium', 'high'])
+  // Another agent: only «по умолчанию», the lists unavailable; a new agent starts with its own model and effort.
+  await panel.select(pick(DOES, 'модель'), 'claude-opus-5-5')
+  await panel.select(pick(DOES, 'агент'), 'gemini')
+  assert.deepEqual(optionLabels(panel, pick(DOES, 'модель')), ['по умолчанию'])
+  assert.deepEqual(optionLabels(panel, pick(DOES, 'effort')), ['по умолчанию'])
+  assert.equal(panel.find(pick(DOES, 'модель'))?.disabled, true)
+  assert.equal(panel.find(pick(DOES, 'модель'))?.props.value, '(default)')
+  // Codex without its list on this computer: «по умолчанию» only.
+  await panel.unmount()
+  ;({ requests } = worker(found({ models: { claude: found().models.claude } })))
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.deepEqual(optionLabels(panel, pick(REVIEWS, 'модель')), ['по умолчанию'])
+  assert.deepEqual(optionLabels(panel, pick(REVIEWS, 'effort')), ['по умолчанию'])
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+})
+
+test('«Claude › Opus 5.5 › high» saved: the values sent; «Сохранено: коммит … в master · новые задачи — Claude · Opus 5.5 · high» over the queue (step 6)', async () => {
+  const before = plugged()
+  const { calls, requests } = worker(before, { saved: found({ ...plugged(), values: { ...before.values, model: 'claude-opus-5-5', effort: 'high' } }) })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press(button('Настройки очереди'))
+  assert.equal(panel.find({ type: 'Heading', text: 'Настройки очереди' })?.type, 'Heading')
+  await panel.select(pick(DOES, 'модель'), 'claude-opus-5-5')
+  await panel.select(pick(DOES, 'effort'), 'high')
+  await panel.select(pick(REVIEWS, 'effort'), 'medium')
+  await panel.press(button('Сохранить'))
+  assert.deepEqual(
+    calls.filter((c) => c.name === 'queue.save').map((c) => c.input),
+    [{ projectId: 'p1', before: before.values, values: { ...before.values, model: 'claude-opus-5-5', effort: 'high', reviewEffort: 'medium' } }]
+  )
+  // Back on the queue, the confirmation over it.
+  assert.ok(panel.find({ type: 'Callout', label: 'Сохранено: коммит abcdef1 в master · новые задачи — Claude · Opus 5.5 · high' }))
+  assert.deepEqual(panel.summary().map((line) => line.split(' ')[0]), ['Heading', 'Callout', 'Tabs', 'Text'])
+  // «по умолчанию» again: the agent alone.
+  await panel.press(button('Настройки очереди'))
+  await panel.select(pick(DOES, 'модель'), '(default)')
+  await panel.select(pick(DOES, 'effort'), '(default)')
+  await panel.press(button('Сохранить'))
+  assert.ok(panel.find({ type: 'Callout', label: 'Сохранено: коммит abcdef1 в master · новые задачи — Claude' }))
+  const last = calls.filter((c) => c.name === 'queue.save').at(-1)?.input as { values: FormValues }
+  assert.deepEqual([last.values.model, last.values.effort], [null, null])
+})
+
+test('a save the panel did not see the end of: the confirmation the worker gives with the project, once', async () => {
+  const note = { commit: '3f2a91c0d4e5b6a7980c1d2e3f4a5b6c7d8e9f01', base: 'master', fresh: false, agent: 'Claude · Opus 5.5 · high' }
+  const { requests } = worker(plugged({ saved: note }))
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.ok(panel.find({ type: 'Callout', label: 'Сохранено: коммит 3f2a91c в master · новые задачи — Claude · Opus 5.5 · high' }))
+  await panel.unmount()
+  const { requests: en } = worker(plugged({ saved: { ...note, agent: 'Codex' } }))
+  panel = await mount(panelModule, { host: mockHost({ requests: en, settings: { language: 'en' } }) })
+  assert.ok(panel.find({ type: 'Callout', label: 'Saved: commit 3f2a91c to master · new tasks — Codex' }))
+})
+
+test('a model of the config that the list has not: shown as it is, sent back unchanged with the other fields', async () => {
+  const odd = plugged({ values: { ...plugged().values, agent: 'codex', model: 'vendor/model-9:beta', effort: 'ultra' } })
+  const { calls, requests } = worker(odd)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press(button('Настройки очереди'))
+  assert.equal(panel.valueOf(pick(DOES, 'модель')), 'vendor/model-9:beta')
+  assert.deepEqual(optionLabels(panel, pick(DOES, 'модель')), ['по умолчанию', 'Demo 2.1', 'Demo 2 mini', 'vendor/model-9:beta'])
+  assert.equal(panel.valueOf(pick(DOES, 'effort')), 'ultra')
+  await panel.select({ type: 'RadioGroup', label: 'Задач одновременно' }, '1')
+  await panel.press(button('Сохранить'))
+  const sent = calls.find((c) => c.name === 'queue.save')?.input as { values: FormValues }
+  assert.deepEqual([sent.values.agent, sent.values.model, sent.values.effort, sent.values.maxInProgress], ['codex', 'vendor/model-9:beta', 'ultra', 1])
+})
+
+const OPUS: LaunchView = { agent: 'Claude', model: 'Opus 5.5', effort: 'high' }
+
+test('«В работе»: a task this computer launched says «Claude · Opus 5.5 · high · пишет код»; another, the queue\'s agent alone', async () => {
+  const launched = view({
+    working: [
+      { number: 41, title: 'Тёмная тема в кабинете', url: `${URL}41`, createdAt: 1, step: 'tests', since: Date.now() - 14 * MIN - 10_000 },
+      { number: 42, title: 'Экспорт заказов в CSV', url: `${URL}42`, createdAt: 2, step: 'code', since: Date.now() - MIN - 10_000, launch: OPUS },
+      { number: 46, title: 'Поиск', url: `${URL}46`, createdAt: 6, step: 'code', since: Date.now() - MIN - 10_000, launch: { agent: 'Codex', model: null, effort: null } }
+    ]
+  })
+  const { requests } = worker(plugged(), { queue: { ok: true, queue: launched } })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  for (const line of ['Claude · тесты на коммите · 14 мин', 'Claude · Opus 5.5 · high · пишет код · 1 мин', 'Codex · пишет код · 1 мин'])
+    assert.ok(panel.find({ type: 'Text', text: line }), line)
+  assert.equal(panel.find({ type: 'Text', text: /после возобновления/ }), null)
+})
+
+test('an agent resumed without its effort or model: the mark on its card and on its screen', async () => {
+  const resumed = view({
+    working: [
+      { number: 42, title: 'Экспорт заказов в CSV', url: `${URL}42`, createdAt: 2, step: 'code', since: Date.now() - MIN - 10_000, launch: { ...OPUS, resumed: ['effort'] } },
+      { number: 46, title: 'Поиск', url: `${URL}46`, createdAt: 6, step: 'code', since: Date.now() - MIN - 10_000, launch: { agent: 'Codex', model: 'Demo 2.1', effort: 'high', resumed: ['model', 'effort'] } }
+    ]
+  })
+  const { requests } = worker(plugged(), { queue: { ok: true, queue: resumed } })
+  requests['queue.task'] = () => taskOf({ number: 42, launch: { ...OPUS, resumed: ['effort'] } })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.ok(panel.find({ type: 'Text', text: '⚠ после возобновления — effort по умолчанию' }))
+  assert.ok(panel.find({ type: 'Text', text: '⚠ после возобновления — модель и effort по умолчанию' }))
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.ok(panel.find({ type: 'Text', text: 'Claude · Opus 5.5 · high · ветка agent/issue-47' }))
+  assert.ok(panel.find({ type: 'Text', text: '⚠ после возобновления — effort по умолчанию' }))
+})
+
+test('screen A3 and A4 name the agent with the model and effort of its launch; without them the agent alone', async () => {
+  const { requests } = taskWorker(taskOf({ launch: OPUS }))
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.ok(panel.find({ type: 'Text', text: 'Claude · Opus 5.5 · high · ветка agent/issue-47' }))
+  await panel.unmount()
+  const { requests: plain } = taskWorker(taskOf({ launch: { agent: 'Claude', model: null, effort: null } }))
+  panel = await mount(panelModule, { host: mockHost({ requests: plain }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.ok(panel.find({ type: 'Text', text: 'Claude · ветка agent/issue-47' }))
+  await panel.unmount()
+  const { requests: waits } = waitingWorker(waitingOf({}, { launch: OPUS }))
+  panel = await mount(panelModule, { host: mockHost({ requests: waits }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(panel.find({ type: 'Text', text: /^Claude · Opus 5\.5 · high/ }))
+})
+
+test('the form in English: «Agents», «Does the tasks» and «Compares a task with its picture», «default», no language of GitHub', async () => {
+  const { requests } = worker(found())
+  panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' } }) })
+  for (const group of ['AGENTS', 'TASKS']) assert.ok(panel.find({ type: 'Text', text: group }), group)
+  assert.equal(panel.valueOf({ type: 'Select', label: 'Does the tasks: agent' }), 'claude')
+  assert.deepEqual(optionLabels(panel, { type: 'Select', label: 'Does the tasks: model' }), ['default', 'Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'])
+  assert.equal(panel.valueOf({ type: 'Select', label: 'Compares a task with its picture · before it is enqueued: agent' }), 'codex')
+  await panel.toggle({ type: 'Collapsible', label: 'More' })
+  assert.ok(panel.find({ type: 'Field', label: 'Workspace setup' }))
+  assert.equal(panel.find({ text: /Language of texts/ }), null)
 })

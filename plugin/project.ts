@@ -3,7 +3,8 @@
 // .agent-queue/config.json pushed into the base branch, the queue's labels created in GitHub. git and gh only, through
 // Sys (plugin/sys.ts); GitHub through gh, no token of its own.
 //
-//   describe(sys, project)                what the form shows: the config's values, or what the plugin found
+//   describe(sys, project, env)           what the form shows: the config's values, or what the plugin found, and
+//                                         the models of the agents (Codex's list from env's CODEX_HOME or HOME)
 //   save(sys, project, before, values)    «Подключить» (before null) or «Сохранить» (before: the values shown)
 import {
   CONFIG_PATH,
@@ -13,11 +14,13 @@ import {
   configProblems,
   configText,
   formOf,
+  githubLanguageOf,
   newConfig,
   projectName,
   type FormValues,
   type Json
 } from './config.ts'
+import { readModels } from './models.ts'
 import type { AgentChoice, GhState, ProjectRef, ProjectState, SaveAnswer, SaveError, SetupInfo, Source } from './protocol.ts'
 import type { Sys } from './sys.ts'
 
@@ -151,15 +154,17 @@ export async function ghState(sys: Sys, main: string): Promise<GhState> {
   return { ok: true }
 }
 
-/** The agents the form offers: those whose CLI is on this computer, and the one the config names; Claude when none. */
-export async function detectAgents(sys: Sys, current: string | null): Promise<AgentChoice[]> {
+/** The agents the form offers: those whose CLI is on this computer, and the ones the config names (the agent of the
+ *  tasks, the agent of the review); Claude when none. */
+export async function detectAgents(sys: Sys, current: string | null | readonly string[]): Promise<AgentChoice[]> {
+  const named = (current === null ? [] : typeof current === 'string' ? [current] : current).filter((id) => id !== '')
   const out: AgentChoice[] = []
   for (const agent of AGENTS) {
     let installed = false
     for (const command of agent.commands) if (await sys.which(command)) installed = true
-    if (installed || agent.id === current) out.push({ id: agent.id, label: agent.label, installed })
+    if (installed || named.includes(agent.id)) out.push({ id: agent.id, label: agent.label, installed })
   }
-  if (current && !out.some((a) => a.id === current)) out.push({ id: current, label: current, installed: false })
+  for (const id of named) if (!out.some((a) => a.id === id)) out.push({ id, label: id, installed: false })
   if (!out.some((a) => a.id === 'claude')) out.unshift({ id: 'claude', label: 'Claude', installed: false })
   return out
 }
@@ -210,9 +215,14 @@ function setupOf(value: Json, kit: boolean, orcaYaml: string | null): SetupInfo 
 }
 
 /** What the form shows for a project. */
-export async function describe(sys: Sys, project: ProjectRef): Promise<ProjectState> {
+export async function describe(sys: Sys, project: ProjectRef, env: Record<string, string | undefined> = {}): Promise<ProjectState> {
   const main = project.path
-  const [text, orcaYaml, gh] = await Promise.all([sys.readText(join(main, CONFIG_PATH)), sys.readText(join(main, 'orca.yaml')), ghState(sys, main)])
+  const [text, orcaYaml, gh, models] = await Promise.all([
+    sys.readText(join(main, CONFIG_PATH)),
+    sys.readText(join(main, 'orca.yaml')),
+    ghState(sys, main),
+    readModels(sys, env)
+  ])
   if (text !== null) {
     const { status, value, problems } = statusOf(text)
     const { values, fixedSteps } = formOf(value)
@@ -224,11 +234,12 @@ export async function describe(sys: Sys, project: ProjectRef): Promise<ProjectSt
       sources: { baseBranch: 'config', testsFull: 'config' },
       fixedSteps,
       setup: setupOf(value, status !== 'plugin', orcaYaml),
-      agents: await detectAgents(sys, values.agent),
+      agents: await detectAgents(sys, [values.agent, values.reviewAgent]),
+      models,
       gh
     }
   }
-  const [base, tests, agents] = await Promise.all([detectBase(sys, main), detectTests(sys, main), detectAgents(sys, null)])
+  const [base, tests, agents] = await Promise.all([detectBase(sys, main), detectTests(sys, main), detectAgents(sys, ['codex'])])
   const agent = agents.find((a) => a.id === 'claude' && a.installed) ?? agents.find((a) => a.installed) ?? agents[0]
   return {
     project,
@@ -238,15 +249,20 @@ export async function describe(sys: Sys, project: ProjectRef): Promise<ProjectSt
       baseBranch: base.branch,
       testsFull: tests.command,
       agent: agent?.id ?? 'claude',
+      model: null,
+      effort: null,
+      reviewAgent: 'codex',
+      reviewModel: null,
+      reviewEffort: null,
       maxInProgress: null,
       afterMerge: '',
-      dataRule: DATA_RULE_TEMPLATE,
-      githubLanguage: 'ru'
+      dataRule: DATA_RULE_TEMPLATE
     },
     sources: { baseBranch: base.source, testsFull: tests.source },
     fixedSteps: [],
     setup: setupOf(null, false, orcaYaml),
     agents,
+    models,
     gh
   }
 }
@@ -351,6 +367,8 @@ export async function save(sys: Sys, project: ProjectRef, before: FormValues | n
   const current = await sys.readText(path)
   let next: string
   let repo: string
+  // The language of the commit's message: the config's `plugin.github_language` (Russian without it).
+  let language: 'ru' | 'en' = 'ru'
   if (before === null) {
     const found = await repoOf(sys, main)
     if ('error' in found) return fail({ code: 'no-repo', detail: found.error })
@@ -368,6 +386,7 @@ export async function save(sys: Sys, project: ProjectRef, before: FormValues | n
       return fail({ code: 'invalid', problems: configProblems(current) })
     }
     repo = String((value as { repo?: unknown }).repo ?? '')
+    language = githubLanguageOf(value)
     next = changedText(current, changesOf(value, before, values))
   }
   const problems = configProblems(next)
@@ -384,7 +403,7 @@ export async function save(sys: Sys, project: ProjectRef, before: FormValues | n
   if (committed !== next) {
     const add = await git(['add', '--', CONFIG_PATH])
     if (add.code !== 0) return gitError('git add', add)
-    const message = commitMessage(values.githubLanguage, before === null)
+    const message = commitMessage(language, before === null)
     // A retry amends the form's own commit not pushed yet, keeping its message: still one commit to push.
     const made = await git(['commit', '--quiet', ...(reuse ? ['--amend', '--no-edit'] : ['-m', message]), '--only', '--', CONFIG_PATH], 300_000)
     if (made.code !== 0) return gitError('git commit', made)

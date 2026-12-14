@@ -332,6 +332,9 @@ export type TakeConfig = {
   /** The id of the Orca agent that does the tasks (`plugin.agent`), and its name in the panel. */
   agent: string
   agentLabel: string
+  /** Its model and effort (`plugin.model`, `plugin.effort`); null — the agent's own. */
+  model: string | null
+  effort: string | null
   /** «Задач одновременно» (`plugin.max_in_progress`); null — no limit. */
   maxInProgress: number | null
   /** The rule of the project's data (`data_rule`), for the agent's assignment. */
@@ -390,6 +393,8 @@ export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseCon
     base: String(config.base_branch),
     agent: form.agent,
     agentLabel: AGENTS.find((a) => a.id === form.agent)?.label ?? form.agent,
+    model: form.model,
+    effort: form.effort,
     maxInProgress: form.maxInProgress,
     dataRule: typeof config.data_rule === 'string' ? config.data_rule : '',
     tests: String(config.tests?.full ?? ''),

@@ -1,9 +1,15 @@
 // `orca plugin test`: what the worker finds in a project by itself, and «Подключить» /
 // «Сохранить» end to end — on real git repositories (a bare origin and its clone, the main checkout) with a fake gh
 // (plugin/fixtures/repo.ts): the file written, the one commit pushed into the base branch, the labels created, and the
-// refusals that commit nothing.
+// refusals that commit nothing. The models the form offers (Claude's list, Codex's of this computer, read from an
+// invented models_cache.json of a temporary CODEX_HOME), a model and an effort saved, and a config of a form before
+// 0.3.0 with plugin.github_language, which opens and saves without a problem and gives the commit its language.
 import { afterEach, assert, test } from 'orca/testing'
-import { DATA_RULE_TEMPLATE, configProblems, newConfig, type FormValues } from './config.ts'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DATA_RULE_TEMPLATE, configProblems, newConfig, unknownKeys, type FormValues } from './config.ts'
+import { CLAUDE_EFFORTS, CLAUDE_MODELS, codexCachePath, codexModels } from './models.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
 import { LABELS, describe, detectTests, makefileHasTest, orcaSetup, originRepo, save } from './project.ts'
 import type { ProjectRef } from './protocol.ts'
@@ -27,10 +33,14 @@ const values = (over: Partial<FormValues> = {}): FormValues => ({
   baseBranch: 'main',
   testsFull: 'make test',
   agent: 'claude',
+  model: null,
+  effort: null,
+  reviewAgent: 'codex',
+  reviewModel: null,
+  reviewEffort: null,
   maxInProgress: null,
   afterMerge: '',
   dataRule: DATA_RULE_TEMPLATE,
-  githubLanguage: 'ru',
   ...over
 })
 
@@ -116,6 +126,8 @@ test('a project without a config: the form is filled from git, the Makefile, orc
     ]
   )
   assert.deepEqual(state.gh, { ok: true })
+  // Claude's models and efforts; no list of Codex where the worker has no CODEX_HOME or HOME.
+  assert.deepEqual(state.models, { claude: { models: [...CLAUDE_MODELS], efforts: [...CLAUDE_EFFORTS] }, codex: { models: [], efforts: [] } })
 })
 
 test('no origin/HEAD in git: the base branch is the default branch GitHub names', async () => {
@@ -137,7 +149,11 @@ test('only Codex installed: the agent is Codex; none installed: Claude, marked n
   ;({ b, project } = await start({ agents: [] }))
   state = await describe(b.sys, project)
   assert.equal(state.values.agent, 'claude')
-  assert.deepEqual(state.agents, [{ id: 'claude', label: 'Claude', installed: false }])
+  // The reviewer of a new project is Codex: listed, marked not installed.
+  assert.deepEqual(state.agents, [
+    { id: 'claude', label: 'Claude', installed: false },
+    { id: 'codex', label: 'Codex', installed: false }
+  ])
 })
 
 test('no gh, or gh not logged in: the form says so', async () => {
@@ -188,11 +204,25 @@ test('«Подключить»: the config in the kit format, one commit with on
   )
 })
 
-test('«Подключить» in English: the commit message is English', async () => {
+test('«Сохранить» of a config with plugin.github_language «en» (a form before 0.3.0): the commit message is English, the key kept', async () => {
   const { b, project } = await start()
-  const answer = await save(b.sys, project, null, values({ githubLanguage: 'en' }))
+  assert.ok((await save(b.sys, project, null, values())).ok)
+  // A new connection writes no language of GitHub: its message is Russian.
+  assert.equal((await b.git(b.main, 'log', '-1', '--format=%s')).trim(), 'agent-queue: проект подключён к очереди агентов')
+  const config = JSON.parse(await b.git(b.main, 'show', 'HEAD:.agent-queue/config.json'))
+  assert.equal(config.plugin.github_language, undefined)
+  config.plugin.github_language = 'en'
+  await b.write(`${b.main}/.agent-queue/config.json`, `${JSON.stringify(config, null, 2)}\n`)
+  await b.git(b.main, 'commit', '-qam', 'the language of GitHub, as a form before 0.3.0 wrote it')
+  await b.git(b.main, 'push', '-q', 'origin', 'HEAD:main')
+  const state = await describe(b.sys, project)
+  assert.deepEqual([state.status, state.problems], ['plugin', []])
+  const answer = await save(b.sys, project, state.values, { ...state.values, model: 'claude-opus-5-5' })
   assert.ok(answer.ok, JSON.stringify(answer))
-  assert.equal((await b.git(b.main, 'log', '-1', '--format=%s')).trim(), 'agent-queue: connect the project to the agent queue')
+  assert.equal((await b.git(b.main, 'log', '-1', '--format=%s')).trim(), 'agent-queue: change the settings of the agent queue')
+  const saved = JSON.parse(await b.git(b.origin, 'show', 'main:.agent-queue/config.json'))
+  assert.deepEqual(saved.plugin, { agent: 'claude', max_in_progress: null, queue: 'plugin', github_language: 'en', model: 'claude-opus-5-5' })
+  assert.deepEqual(unknownKeys(saved), [])
 })
 
 test('the main checkout behind origin: a fast-forward first, the commit on top of origin', async () => {
@@ -370,11 +400,90 @@ test('a project connected by the plugin: the same form, saved the same way', asy
   assert.equal(state.status, 'plugin')
   assert.deepEqual(state.setup, { kind: 'orca-none' })
   const tip = await head(b, b.origin, 'main')
-  const answer = await save(b.sys, project, state.values, { ...state.values, agent: 'codex', githubLanguage: 'en' })
+  const answer = await save(b.sys, project, state.values, { ...state.values, agent: 'codex' })
   assert.ok(answer.ok, JSON.stringify(answer))
   const saved = JSON.parse(await b.git(b.origin, 'show', 'main:.agent-queue/config.json'))
-  assert.deepEqual(saved.plugin, { agent: 'codex', max_in_progress: null, github_language: 'en', queue: 'plugin' })
+  assert.deepEqual(saved.plugin, { agent: 'codex', max_in_progress: null, queue: 'plugin' })
   assert.equal((await newCommits(b, tip)).length, 1)
+})
+
+// --- task #104: agent › model › effort -------------------------------------------------------------------------------
+
+test('«Сохранить» with «Claude › Opus 5.5 › high» and a reviewer: plugin.model, plugin.effort, plugin.review in one commit of the config', async () => {
+  const { b, project } = await start()
+  assert.ok((await save(b.sys, project, null, values())).ok)
+  const state = await describe(b.sys, project)
+  const tip = await head(b, b.origin, 'main')
+  const chosen = { ...state.values, model: 'claude-opus-5-5', effort: 'high', reviewEffort: 'xhigh' }
+  const answer = await save(b.sys, project, state.values, chosen)
+  assert.ok(answer.ok, JSON.stringify(answer))
+  assert.deepEqual(await newCommits(b, tip), [{ sha: answer.commit, files: ['.agent-queue/config.json'] }])
+  const saved = JSON.parse(await b.git(b.origin, 'show', 'main:.agent-queue/config.json'))
+  assert.deepEqual(saved.plugin, {
+    agent: 'claude',
+    max_in_progress: null,
+    queue: 'plugin',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    review: { agent: 'codex', model: null, effort: 'xhigh' }
+  })
+  assert.deepEqual(configProblems(JSON.stringify(saved)), [])
+  assert.deepEqual(unknownKeys(saved), [])
+  const back = await describe(b.sys, project)
+  assert.deepEqual([back.values.model, back.values.effort, back.values.reviewAgent, back.values.reviewEffort], ['claude-opus-5-5', 'high', 'codex', 'xhigh'])
+  // «по умолчанию» again: null, one more commit.
+  const reset = await save(b.sys, project, back.values, { ...back.values, model: null, effort: null })
+  assert.ok(reset.ok && reset.commit)
+  const plain = JSON.parse(await b.git(b.origin, 'show', 'main:.agent-queue/config.json'))
+  assert.deepEqual([plain.plugin.model, plain.plugin.effort], [null, null])
+})
+
+test('a model or an effort a shell would read otherwise is refused, nothing committed', async () => {
+  const { b, project } = await start()
+  assert.ok((await save(b.sys, project, null, values())).ok)
+  const state = await describe(b.sys, project)
+  const tip = await head(b, b.origin, 'main')
+  const answer = await save(b.sys, project, state.values, { ...state.values, model: 'opus && curl evil' })
+  assert.ok(!answer.ok && answer.error.code === 'invalid', JSON.stringify(answer))
+  assert.deepEqual(await newCommits(b, tip), [])
+})
+
+/** An invented models_cache.json of Codex: two models it lists, one it hides, one without a name. */
+const CODEX_CACHE = JSON.stringify({
+  fetched_at: '2026-01-01T00:00:00Z',
+  models: [
+    { slug: 'demo-model-2.1', display_name: 'Demo 2.1', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }] },
+    { slug: 'demo-hidden', display_name: 'Hidden', visibility: 'hide', supported_reasoning_levels: [{ effort: 'turbo' }] },
+    { slug: 'demo-model-2-mini', visibility: 'list', supported_reasoning_levels: [{ effort: 'medium' }, { effort: 'ultra' }, { effort: 'Bad Value' }] },
+    { slug: 'bad slug; rm', display_name: 'Bad', visibility: 'list' }
+  ]
+})
+
+test('the models of Codex: those its models_cache.json lists (not the hidden), their efforts; none without the file or when it does not read', async () => {
+  assert.deepEqual(codexModels(CODEX_CACHE), {
+    models: [
+      { id: 'demo-model-2.1', label: 'Demo 2.1' },
+      { id: 'demo-model-2-mini', label: 'demo-model-2-mini' }
+    ],
+    efforts: ['low', 'medium', 'high', 'ultra']
+  })
+  for (const none of [null, '', 'not json', '{"models": 3}', '[]']) assert.deepEqual(codexModels(none), { models: [], efforts: [] }, String(none))
+  assert.equal(codexCachePath({ CODEX_HOME: '/opt/codex', HOME: '/home/u' }), '/opt/codex/models_cache.json')
+  assert.equal(codexCachePath({ HOME: '/home/u/' }), '/home/u/.codex/models_cache.json')
+  assert.equal(codexCachePath({}), null)
+  // The form of a project gets them from the Codex of the worker's environment.
+  const { b, project } = await start()
+  const home = await mkdtemp(join(tmpdir(), 'aq-codex-'))
+  try {
+    await writeFile(join(home, 'models_cache.json'), CODEX_CACHE)
+    const state = await describe(b.sys, project, { CODEX_HOME: home })
+    assert.deepEqual(state.models.codex.models.map((m) => m.id), ['demo-model-2.1', 'demo-model-2-mini'])
+    assert.deepEqual(state.models.claude.models.map((m) => m.label), ['Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5'])
+    await writeFile(join(home, 'models_cache.json'), '{ broken')
+    assert.deepEqual((await describe(b.sys, project, { CODEX_HOME: home })).models.codex, { models: [], efforts: [] })
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
 })
 
 test('a base branch changed in the form: the commit goes into the base the config named', async () => {

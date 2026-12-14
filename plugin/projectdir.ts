@@ -6,6 +6,8 @@
 // before.
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { reviewOf, type Json } from './config.ts'
+import type { Choice } from './models.ts'
 import { QueueError, system, tail } from './run.ts'
 
 export type EntryRule = 'files' | 'boost'
@@ -24,6 +26,9 @@ export type Project = {
   entryRule: EntryRule
   /** The config marks the project connected by the plugin (`plugin.queue` is `plugin`). */
   pluginQueue: boolean
+  /** The agent that compares a task with its picture before it is enqueued, its model and effort (`plugin.review`;
+   *  Codex with its own settings without it). */
+  review: Choice
 }
 
 const exists = (path: string): Promise<boolean> =>
@@ -86,7 +91,8 @@ export async function readProject(main: string): Promise<Project | null> {
         : 'The issue never contains data of the project: names, phone numbers, message texts, ids of real customers, tokens or keys.',
     // As the kit resolved it: the config's entry_rule, else boost when the project has Laravel Boost.
     entryRule: config.entry_rule === 'boost' || (config.entry_rule === undefined && (await exists(join(main, 'boost.json')))) ? 'boost' : 'files',
-    pluginQueue: (config.plugin as { queue?: unknown } | null | undefined)?.queue === 'plugin'
+    pluginQueue: (config.plugin as { queue?: unknown } | null | undefined)?.queue === 'plugin',
+    review: reviewOf(config as Json)
   }
 }
 

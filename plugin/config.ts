@@ -12,8 +12,11 @@
 //   changedText(text, ...)   the config text with only the changed fields replaced, everything else as written
 //
 // The key `autopilot` (the MVP autopilot of the kit, removed by task #94) stays a known key, so that the projects that
-// have it get no warning, but nothing in it is checked or read. plugin/fixtures/configs.json holds configs with the
+// have it get no warning, but nothing in it is checked or read. So does `plugin.github_language` (the language of the
+// texts in GitHub, a field of the form before 0.3.0): checked, never shown or written by the form; the form's commit
+// message is in its language. plugin/fixtures/configs.json holds configs with the
 // problems and warnings the check finds in them (plugin/config.test.ts).
+import { AGENT_PATTERN, EFFORT_PATTERN, MODEL_PATTERN, REVIEW_DEFAULT } from './models.ts'
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 type Obj = { [key: string]: Json }
@@ -28,8 +31,16 @@ export const AUTOMATION_TRIGGER = '*/5 * * * *'
 /** The path of the config in a project. */
 export const CONFIG_PATH = '.agent-queue/config.json'
 
-/** What a config without the object `plugin` (or without one of its keys) reads as. */
-export const PLUGIN_DEFAULTS = { agent: 'claude', max_in_progress: null as number | null, github_language: 'ru' as 'ru' | 'en' }
+/** What a config without the object `plugin` (or without one of its keys) reads as: Claude with its own model and
+ *  effort, no limit, the texts of GitHub in Russian, the review by Codex with its own settings. */
+export const PLUGIN_DEFAULTS = {
+  agent: 'claude',
+  model: null as string | null,
+  effort: null as string | null,
+  max_in_progress: null as number | null,
+  github_language: 'ru' as 'ru' | 'en',
+  review: REVIEW_DEFAULT
+}
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const has = (o: Obj, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key)
@@ -100,7 +111,8 @@ function unknownPaths(v: Json): Path[] {
     v.after_merge.forEach((step, i) => {
       for (const k of extra(step, ['run', 'note', 'if_changed', 'if_running'])) out.push(['after_merge', i, k])
     })
-  for (const k of extra(v.plugin, ['agent', 'max_in_progress', 'github_language', 'queue'])) out.push(['plugin', k])
+  for (const k of extra(v.plugin, ['agent', 'model', 'effort', 'max_in_progress', 'github_language', 'queue', 'review'])) out.push(['plugin', k])
+  if (isObj(v.plugin)) for (const k of extra(v.plugin.review, ['agent', 'model', 'effort'])) out.push(['plugin', 'review', k])
   return out
 }
 
@@ -234,15 +246,35 @@ function valueProblems(v: Json): string[] {
     const p = v.plugin
     if (!isObj(p)) out.push('plugin: an object expected (the settings of the Orca plugin Agent Queue)')
     else {
-      if (has(p, 'agent') && !(text(p.agent) && /^[a-z0-9][a-z0-9-]*$/.test(p.agent))) out.push('plugin.agent: the id of an Orca agent expected')
+      if (has(p, 'agent') && !(text(p.agent) && AGENT_PATTERN.test(p.agent))) out.push('plugin.agent: the id of an Orca agent expected')
+      out.push(...choiceProblems(p, 'plugin'))
       const m = p.max_in_progress
       if (has(p, 'max_in_progress') && !(m === null || (typeof m === 'number' && Number.isInteger(m) && m >= 1)))
         out.push('plugin.max_in_progress: a whole number from 1, or null (no limit), expected')
       if (has(p, 'github_language') && p.github_language !== 'ru' && p.github_language !== 'en')
         out.push('plugin.github_language: ru or en expected')
       if (has(p, 'queue') && p.queue !== 'plugin') out.push('plugin.queue: plugin expected')
+      if (has(p, 'review')) {
+        const r = p.review
+        if (!isObj(r)) out.push('plugin.review: an object expected (the agent that compares a task with its picture: agent, model, effort)')
+        else {
+          if (has(r, 'agent') && !(text(r.agent) && AGENT_PATTERN.test(r.agent))) out.push('plugin.review.agent: the id of an Orca agent expected')
+          out.push(...choiceProblems(r, 'plugin.review'))
+        }
+      }
     }
   }
+  return out
+}
+
+/** The model and effort of an agent's settings (`plugin`, `plugin.review`): null (the agent's own) or a value a shell
+ *  reads as one word. */
+function choiceProblems(o: Obj, at: string): string[] {
+  const out: string[] = []
+  if (has(o, 'model') && !(o.model === null || (typeof o.model === 'string' && MODEL_PATTERN.test(o.model))))
+    out.push(`${at}.model: the id of a model (letters, digits and . _ - : /), or null (the agent's own), expected`)
+  if (has(o, 'effort') && !(o.effort === null || (typeof o.effort === 'string' && EFFORT_PATTERN.test(o.effort))))
+    out.push(`${at}.effort: a word of lowercase latin letters, or null (the agent's own), expected`)
   return out
 }
 
@@ -306,17 +338,47 @@ export function projectName(name: string): string {
 /** A step of after_merge the form shows as it is: with a condition, a note, or a command over several lines. */
 export type FixedStep = { index: number; text: string }
 
-/** The values of the form, as the panel shows and edits them. */
+/** The values of the form, as the panel shows and edits them. A model or an effort null: «по умолчанию», the agent's
+ *  own setting. */
 export type FormValues = {
   baseBranch: string
   testsFull: string
+  /** «Делает задачи»: the agent, its model and effort (`plugin.agent`, `plugin.model`, `plugin.effort`). */
   agent: string
+  model: string | null
+  effort: string | null
+  /** «Сверяет задачу с картиной»: the agent of the review before a task is enqueued, its model and effort
+   *  (`plugin.review`). */
+  reviewAgent: string
+  reviewModel: string | null
+  reviewEffort: string | null
   /** null: no limit. */
   maxInProgress: number | null
   /** The commands of the simple steps of after_merge, one per line. */
   afterMerge: string
   dataRule: string
-  githubLanguage: 'ru' | 'en'
+}
+
+/** The text of a model or an effort of the config: a string, or null for anything else (a missing key, null). */
+const choiceText = (v: Json | undefined): string | null => (typeof v === 'string' && v !== '' ? v : null)
+
+/** The agent of the review before a task is enqueued, as the config says it: `plugin.review`, Codex with its own
+ *  settings without it. */
+export function reviewOf(value: Json): { agent: string; model: string | null; effort: string | null } {
+  const v = isObj(value) ? value : {}
+  const plugin = isObj(v.plugin) ? v.plugin : {}
+  const review = isObj(plugin.review) ? plugin.review : {}
+  return {
+    agent: typeof review.agent === 'string' && review.agent !== '' ? review.agent : PLUGIN_DEFAULTS.review.agent,
+    model: choiceText(review.model),
+    effort: choiceText(review.effort)
+  }
+}
+
+/** The language of the texts in GitHub (`plugin.github_language`): the form's commit message is in it. */
+export function githubLanguageOf(value: Json): 'ru' | 'en' {
+  const v = isObj(value) ? value : {}
+  return isObj(v.plugin) && v.plugin.github_language === 'en' ? 'en' : PLUGIN_DEFAULTS.github_language
 }
 
 /** The values a form shows for a config (defaults for what it lacks), and the steps of after_merge it shows as they are. */
@@ -332,15 +394,20 @@ export function formOf(value: Json): { values: FormValues; fixedSteps: FixedStep
     else fixedSteps.push({ index, text: JSON.stringify(step) })
   })
   const max = plugin.max_in_progress
+  const review = reviewOf(value)
   return {
     values: {
       baseBranch: typeof v.base_branch === 'string' ? v.base_branch : 'master',
       testsFull: typeof tests.full === 'string' ? tests.full : '',
       agent: typeof plugin.agent === 'string' ? plugin.agent : PLUGIN_DEFAULTS.agent,
+      model: choiceText(plugin.model),
+      effort: choiceText(plugin.effort),
+      reviewAgent: review.agent,
+      reviewModel: review.model,
+      reviewEffort: review.effort,
       maxInProgress: typeof max === 'number' ? max : null,
       afterMerge: simple.join('\n'),
-      dataRule: typeof v.data_rule === 'string' ? v.data_rule : '',
-      githubLanguage: plugin.github_language === 'en' ? 'en' : 'ru'
+      dataRule: typeof v.data_rule === 'string' ? v.data_rule : ''
     },
     fixedSteps
   }
@@ -378,7 +445,14 @@ export function afterMergeWith(current: Json, field: string): Json[] {
   return out
 }
 
-/** The config of a new connection: the kit's format, with the plugin's own settings in `plugin`. */
+/** The review's settings as the config writes them. */
+const reviewValue = (values: FormValues): Obj => ({ agent: values.reviewAgent, model: values.reviewModel, effort: values.reviewEffort })
+/** The review of the form is the one without `plugin.review`: Codex with its own settings. */
+const defaultReview = (values: FormValues): boolean =>
+  values.reviewAgent === PLUGIN_DEFAULTS.review.agent && values.reviewModel === null && values.reviewEffort === null
+
+/** The config of a new connection: the kit's format, with the plugin's own settings in `plugin` — a model, an effort and
+ *  the review only when the form chose them. */
 export function newConfig(repo: string, values: FormValues): Obj {
   const project = projectName(repo.split('/')[1] ?? '')
   const afterMerge = afterMergeWith([], values.afterMerge)
@@ -391,7 +465,14 @@ export function newConfig(repo: string, values: FormValues): Obj {
     data_rule: values.dataRule.trim() === '' ? DATA_RULE_TEMPLATE : values.dataRule,
     automation: { name: `${project}: очередь агентов`, trigger: AUTOMATION_TRIGGER },
     after_merge: afterMerge,
-    plugin: { agent: values.agent, max_in_progress: values.maxInProgress, github_language: values.githubLanguage, queue: 'plugin' }
+    plugin: {
+      agent: values.agent,
+      ...(values.model !== null ? { model: values.model } : {}),
+      ...(values.effort !== null ? { effort: values.effort } : {}),
+      max_in_progress: values.maxInProgress,
+      queue: 'plugin',
+      ...(defaultReview(values) ? {} : { review: reviewValue(values) })
+    }
   }
 }
 
@@ -405,8 +486,17 @@ export function changesOf(value: Json, before: FormValues, after: FormValues): [
   if (commandLines(after.afterMerge).join('\n') !== commandLines(before.afterMerge).join('\n'))
     out.push([['after_merge'], afterMergeWith(v.after_merge ?? [], after.afterMerge)])
   if (after.agent !== before.agent) out.push([['plugin', 'agent'], after.agent])
+  if (after.model !== before.model) out.push([['plugin', 'model'], after.model])
+  if (after.effort !== before.effort) out.push([['plugin', 'effort'], after.effort])
   if (after.maxInProgress !== before.maxInProgress) out.push([['plugin', 'max_in_progress'], after.maxInProgress])
-  if (after.githubLanguage !== before.githubLanguage) out.push([['plugin', 'github_language'], after.githubLanguage])
+  const plugin = isObj(v.plugin) ? v.plugin : {}
+  const review: [keyof FormValues, string][] = [['reviewAgent', 'agent'], ['reviewModel', 'model'], ['reviewEffort', 'effort']]
+  const changed = review.filter(([field]) => after[field] !== before[field])
+  if (changed.length > 0) {
+    // A config without plugin.review gets the whole object; one with it, only the keys changed (its others kept).
+    if (!isObj(plugin.review)) out.push([['plugin', 'review'], reviewValue(after)])
+    else for (const [field, key] of changed) out.push([['plugin', 'review', key], after[field] as Json])
+  }
   return out
 }
 

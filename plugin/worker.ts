@@ -37,15 +37,19 @@
 // by another copy of this plugin (another Orca process on this computer), that copy serves the agents —, and keeps its
 // state in the plugin's storage (plugin/status.ts), which the panel shows: a server that did not start is a warning,
 // and nothing is written into the projects; the secret its session ids are signed with lives in the storage too
-// (SECRET_KEY), so a session issued before a restart or an update is known after it; starts Codex for the review of a
-// task (plugin/review.ts) and hears its status (agent.status.changed).
+// (SECRET_KEY), so a session issued before a restart or an update is known after it; starts the reviewer of the
+// project's settings (Codex by default) for the review of a task (plugin/review.ts) and hears its status
+// (agent.status.changed). The hook agent.launch.before gives the plugin's own launches of agents — a task's agent, the
+// reviewer — the model and effort of the project's settings (plugin/launch.ts); every other launch runs as Orca made it.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { Shells, follow, startCheck, type CheckHost } from './check.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
 import { PROTOCOL_VERSIONS, newSecret, startMcpServer, type McpServer } from './mcp.ts'
+import { Launches } from './launch.ts'
+import { choiceLine, readModels } from './models.ts'
 import { planMove, runMove } from './move.ts'
-import { describe, save } from './project.ts'
-import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAnswer } from './protocol.ts'
+import { AGENTS, describe, save } from './project.ts'
+import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAnswer, SavedNote } from './protocol.ts'
 import { notifiedKey, toNotify } from './waiting.ts'
 import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled } from './queue.ts'
 import { Reviews } from './review.ts'
@@ -62,7 +66,7 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.2.4'
+export const VERSION = '0.3.0'
 
 /** The key of the secret the MCP server signs its session ids with, in the plugin's storage (plugin/mcp.ts). */
 export const SECRET_KEY = 'mcp:secret'
@@ -75,7 +79,12 @@ export const running: { server: McpServer | null } = { server: null }
 
 /** What the worker runs on: this computer, its clock and the web (the links of approved pictures); the tests put their
  *  own here before they mount the worker. */
-export const deps: { sys: Sys | null; now: () => number; fetch: Fetcher | null } = { sys: null, now: () => Date.now(), fetch: null }
+export const deps: { sys: Sys | null; now: () => number; fetch: Fetcher | null; env: Record<string, string | undefined> | null } = {
+  sys: null,
+  now: () => Date.now(),
+  fetch: null,
+  env: null
+}
 
 /** How often the queues are read again, how long after an agent event (the events of one change come in bursts), and
  *  how often the terminals of the tasks' tests and of their steps after the merge are read. */
@@ -221,8 +230,8 @@ async function sessionSecret(orca: OrcaWorkerApi): Promise<{ secret: string; sto
 }
 
 /** Starts the MCP server, or records why it did not start; nothing is written into the projects either way. */
-async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
-  const reviews = new Reviews(orca)
+async function serveMcp(orca: OrcaWorkerApi, launches: Launches): Promise<void> {
+  const reviews = new Reviews(orca, launches)
   orca.events.on('agent.status.changed', (event) => reviews.status(event.terminalId, event.state))
   const url = `http://127.0.0.1:${options.port}/mcp`
   await keepServer(orca, { state: 'starting', url, at: Date.now() })
@@ -256,12 +265,18 @@ async function serveMcp(orca: OrcaWorkerApi): Promise<void> {
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const sys = deps.sys ?? nodeSys()
+  /** The environment of the worker: where Codex keeps its list of models (CODEX_HOME, HOME). */
+  const env = deps.env ?? process.env
+  /** The tickets of the plugin's own launches of agents, which the hook agent.launch.before takes. */
+  const launches = new Launches(() => deps.now(), (message) => orca.log(message))
   const runs = new Runs(orca, sys, {
     now: () => deps.now(),
     fetch: deps.fetch ?? ((url) => fetch(url, { signal: AbortSignal.timeout(30_000) })),
     changed: (view) => orca.panels.post('queue.task.changed', view),
     language: () => settingLanguage(orca),
-    asked: () => refreshSoon()
+    asked: () => refreshSoon(),
+    launches,
+    models: () => readModels(sys, env)
   })
   /** The open issues of each project's last read, the states of their other numbers and when the read began: what a
    *  round takes from. */
@@ -333,6 +348,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const read = await readQueue(sys, { main: project.path, repo: connected.repo, login: who.login, now })
     if (!read.ok) return { ok: false, error: read.error, queue: last ? { ...last, enabled } : null }
     lastRead.set(project.id, { issues: read.issues, states: read.states, login: who.login, at: now })
+    // A task in progress this computer runs says what its agent was launched with («Claude · Opus 5.5 · high»).
+    for (const task of read.groups.working) {
+      const launch = await runs.launchOf(project.id, task.number).catch(() => undefined)
+      if (launch) task.launch = launch
+    }
     const queue: QueueView = {
       projectId: project.id,
       repo: connected.repo,
@@ -372,7 +392,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   /** Keeps an answer, tells the open panels, and recounts the status bar item from every connected project's queue. */
-  const keep = (project: ProjectRef, answer: QueueAnswer) => {
+  /** The reads of the queues in the order they began: the answer of a read that began before the one kept (a round's,
+   *  slower than the panel's «Обновить») does not replace it. */
+  let reads = 0
+  const keptRead = new Map<string, number>()
+  const keep = (project: ProjectRef, answer: QueueAnswer, began: number) => {
+    if (began < (keptRead.get(project.id) ?? 0)) return
+    keptRead.set(project.id, began)
     if (answer.ok || answer.error.code !== 'not-connected') answers.set(project.id, answer)
     else answers.delete(project.id)
     orca.panels.post('queue.list.changed', { projectId: project.id, answer })
@@ -414,7 +440,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
           for (const project of connected) {
             if (!active) return
             lastRead.delete(project.id)
-            keep(project, await readOne(project, login))
+            const began = ++reads
+            keep(project, await readOne(project, login), began)
             const read = lastRead.get(project.id)
             if (!read || !active) continue
             try {
@@ -457,6 +484,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (branch !== undefined) return next({ ...event, branch })
   })
 
+  // A launch of the plugin's own — a task's agent, the reviewer — gets the model and effort of the project's settings
+  // in its command; any other launch (the owner's) runs as Orca made it.
+  orca.hooks.on('agent.launch.before', (event, next) => {
+    const change = launches.apply(event)
+    if (change !== null) return next({ ...event, command: change.command, env: { ...event.env, ...change.env } })
+  })
+
   orca.settings.onDidChange(({ key }) => {
     if (key === LANGUAGE_SETTING) void show()
   })
@@ -471,9 +505,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return { projects: choices, current: choices.some((p) => p.id === focused) ? focused : (choices[0]?.id ?? null) }
   })
 
-  orca.panels.handle('queue.project', async ({ projectId }) => describe(sys, await projectById(orca, projectId)))
+  /** The last «Подключить» or «Сохранить» of each project that no panel has shown yet: the next `queue.project` gives
+   *  it once (the panel that saved reads the project right after; one closed meanwhile shows it when it opens). */
+  const savedNotes = new Map<string, SavedNote>()
+  orca.panels.handle('queue.project', async ({ projectId }) => {
+    const state = await describe(sys, await projectById(orca, projectId), env)
+    const saved = savedNotes.get(projectId)
+    savedNotes.delete(projectId)
+    return saved ? { ...state, saved } : state
+  })
 
-  orca.panels.handle('queue.save', async ({ projectId, before, values }) => save(sys, await projectById(orca, projectId), before, values))
+  orca.panels.handle('queue.save', async ({ projectId, before, values }) => {
+    const answer = await save(sys, await projectById(orca, projectId), before, values)
+    if (answer.ok && answer.commit) {
+      const label = AGENTS.find((a) => a.id === values.agent)?.label ?? values.agent
+      const agent = choiceLine(label, { agent: values.agent, model: values.model, effort: values.effort }, await readModels(sys, env))
+      savedNotes.set(projectId, { commit: answer.commit, base: before ? before.baseBranch : values.baseBranch.trim(), fresh: before === null, agent })
+    }
+    return answer
+  })
 
   // «Перевести на плагин» (plugin/move.ts): one move of a project at a time; a press while it runs waits for it.
   const moveDeps = { sys, orca, now: () => deps.now() }
@@ -504,8 +554,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   orca.panels.handle('queue.list', async ({ projectId }) => {
     const project = await projectById(orca, projectId)
+    const began = ++reads
     const answer = await readOne(project)
-    keep(project, answer)
+    keep(project, answer, began)
     await recount(new Map((await projects(orca)).map((p) => [p.id, p.name])))
     return answer
   })
@@ -598,7 +649,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.log(`the running checks were not read: ${reason(error)}`)
   }
 
-  await serveMcp(orca)
+  await serveMcp(orca, launches)
 
   // The queues now, then once a minute; the terminals of the tasks' tests and steps after the merge every few seconds,
   // one reading at a time.

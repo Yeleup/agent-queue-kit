@@ -1,7 +1,7 @@
 // The MCP server «agent-queue» of the plugin: the address orca-plugin.json gives Orca (`contributes.mcpServers`), which
 // Orca offers to the agents it launches. The worker serves it itself — Node's http, on 127.0.0.1 only — with the
 // Streamable HTTP transport of MCP: JSON-RPC 2.0 messages POSTed to /mcp, answered as JSON, or, for a tool call, as a
-// stream of server-sent events that stays open while the tool works (a review by Codex takes minutes): a comment line
+// stream of server-sent events that stays open while the tool works (a review takes minutes): a comment line
 // every 15 seconds keeps it alive, progress goes as notifications when the client asked for them, and the answer is the
 // last event. Each agent that connects gets a session id (Mcp-Session-Id) with its `initialize`, which it names in every
 // later request; the id also tells apart the calls of two agents when one of them cancels its own. The server keeps no

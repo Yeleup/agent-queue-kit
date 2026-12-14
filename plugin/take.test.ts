@@ -1,8 +1,9 @@
 // `orca plugin test`: the plugin takes the tasks of a project itself (plugin/take.ts) — in the
 // kit's order, one computer per task, the workspace «#N <title>» on agent/issue-N with the project's agent and its
 // assignment, the task's state kept over a restart, «Остановить», «Ждёт тебя» — the question of an agent that waits for
-// a person and the answer from the panel or from its chat, and a round by a list read before its agent asked. GitHub,
-// git and Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are
+// a person and the answer from the panel or from its chat, and a round by a list read before its agent asked; the model
+// and effort of the project's settings in the command of each agent the plugin starts (the hook agent.launch.before,
+// task #104), and the mark of an agent resumed without them. GitHub, git and Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are
 // invented.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
@@ -10,6 +11,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
 import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
+import { ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT } from './launch.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, type GhIssue } from './queue.ts'
 import {
   LIMITS,
@@ -91,8 +93,15 @@ function computer(gh: FakeGitHub, options: { storage?: Map<string, unknown>; fet
   const o = fakeOrca({ storage: options.storage })
   const clock = options.clock ?? { now: NOW }
   const views: Computer['views'] = []
-  const runs = new Runs(o.orca, gh.sys, { now: () => clock.now, fetch: options.fetch ?? pages(), changed: (v) => views.push(v), wait: async () => undefined })
+  const runs = new Runs(o.orca, gh.sys, {
+    now: () => clock.now,
+    fetch: options.fetch ?? pages(),
+    changed: (v) => views.push(v),
+    wait: async () => undefined,
+    models: async () => ({ codex: { models: [{ id: 'demo-model-2.1', label: 'Demo 2.1' }], efforts: ['low', 'high'] } })
+  })
   o.branch = (projectId, name) => runs.branchFor(projectId, name)
+  o.launchHook = (event) => runs.launches.apply(event)
   return { o, runs, views, clock }
 }
 
@@ -440,7 +449,7 @@ test('a task the kit abandoned, with no agent of it in Orca here: the plugin tak
   const c = computer(gh)
   // The kit's worktree of the task, made by Orca, with the kit's agent there, its turn over.
   c.o.workspaces.push({ id: 'wt-50', kind: 'worktree', name: 'agent-issue-50', projectId: 'p1', path: '/work/wt/agent-issue-50', branch: 'owner/agent-issue-50', hostId: 'local' })
-  c.o.agents.push({ terminalId: 'term-kit', agent: 'claude', state: 'done', sessionId: 'session-kit', workspaceId: 'wt-50' })
+  c.o.agents.push({ terminalId: 'term-kit', agent: 'claude', state: 'done', sessionId: 'session-kit', workspaceId: 'wt-50', command: 'claude' })
   assert.equal(await round(c, gh), true)
   const me = await c.runs.machine()
   const thread = bodies(gh, 50)
@@ -478,7 +487,7 @@ test('a move between a claim of the kit and its agent\'s confirmation: the task 
   ])
   const c = computer(gh)
   c.o.workspaces.push({ id: 'wt-51', kind: 'worktree', name: 'agent-issue-51', projectId: 'p1', path: '/work/wt/agent-issue-51', branch: 'agent/issue-51', hostId: 'local' })
-  c.o.agents.push({ terminalId: 'term-51', agent: 'claude', state: 'working', sessionId: 'session-51', workspaceId: 'wt-51' })
+  c.o.agents.push({ terminalId: 'term-51', agent: 'claude', state: 'working', sessionId: 'session-51', workspaceId: 'wt-51', command: 'claude' })
   const before = { 51: bodies(gh, 51), 52: bodies(gh, 52) }
   assert.equal(await round(c, gh), true)
   assert.equal(claimsOf(gh, 53).length, 1)
@@ -1034,4 +1043,110 @@ test('«Открыть агента» of a task that waits shows the workspace o
   assert.deepEqual(c.o.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }])
   // A task this computer does not run has no agent here to show.
   assert.equal(await c.runs.openAgent('p1', 41), false)
+})
+
+// --- the model and effort of the project's settings (task #104) -------------------------------------------------------
+
+const ORCA_COMMAND = "claude --orca-flags -- 'the prompt'"
+const tunedConfig = (plugin: Record<string, unknown>) => configOf('plugin', { plugin: { queue: 'plugin', agent: 'claude', max_in_progress: null, ...plugin } })
+
+test('«Claude › Opus 5.5 › high»: the agent of a new task starts with --model and --effort; the view says «Claude · Opus 5.5 · high»', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])], tunedConfig({ model: 'claude-opus-5-5', effort: 'high' }))
+  const c = computer(gh)
+  assert.equal(await round(c, gh), true)
+  assert.deepEqual(c.o.agents.map((a) => a.command), ["claude --model claude-opus-5-5 --effort high --orca-flags -- 'the prompt'"])
+  const run = await runOf(c, 44)
+  assert.deepEqual([run.model, run.effort, run.modelName], ['claude-opus-5-5', 'high', 'Opus 5.5'])
+  assert.deepEqual(await c.runs.launchOf('p1', 44), { agent: 'Claude', model: 'Opus 5.5', effort: 'high' })
+  assert.deepEqual(c.views.at(-1)?.launch, { agent: 'Claude', model: 'Opus 5.5', effort: 'high' })
+  // The ticket was the task's: the owner's Claude started in that workspace afterwards runs as Orca made it.
+  assert.equal(c.runs.launches.apply({ agent: 'claude', workspaceId: 'p1::/work/wt/agent-issue-44', command: ORCA_COMMAND }), null)
+})
+
+test('a project with a setup script: Orca starts the agent of the new workspace after it through its wrapper — the hook gives the plugin\'s wrapper with the flags in the environment', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])], tunedConfig({ model: 'claude-opus-5-5', effort: 'high' }))
+  const c = computer(gh)
+  c.o.setupScript = true
+  assert.equal(await round(c, gh), true)
+  assert.deepEqual(
+    c.o.agents.map((a) => [a.command, a.env, a.startup]),
+    [[PLUGIN_SETUP_WRAPPER, { AGENT_QUEUE_STARTUP: STARTUP_SCRIPT, AGENT_QUEUE_FLAGS: '--model claude-opus-5-5 --effort high', AGENT_QUEUE_AGENT: 'claude' }, "claude --orca-flags -- 'the prompt'"]]
+  )
+  // Without a choice Orca's wrapper stays as it is.
+  const plain = github([issue(45, 'Скидка', [Q])])
+  const p = computer(plain)
+  p.o.setupScript = true
+  await round(p, plain)
+  assert.deepEqual(p.o.agents.map((a) => [a.command, a.env]), [[ORCA_SETUP_WRAPPER, undefined]])
+})
+
+test('Codex with a model of its list and an effort: -m and -c model_reasoning_effort; no choice — the command as Orca made it, the agent alone', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])], tunedConfig({ agent: 'codex', model: 'demo-model-2.1', effort: 'low' }))
+  const c = computer(gh)
+  await round(c, gh)
+  assert.deepEqual(c.o.agents.map((a) => a.command), ["codex -m demo-model-2.1 -c model_reasoning_effort=low --orca-flags -- 'the prompt'"])
+  assert.deepEqual(await c.runs.launchOf('p1', 44), { agent: 'Codex', model: 'Demo 2.1', effort: 'low' })
+
+  const plain = github([issue(45, 'Скидка', [Q])])
+  const p = computer(plain)
+  await round(p, plain)
+  assert.deepEqual(p.o.agents.map((a) => a.command), [ORCA_COMMAND])
+  assert.deepEqual(await p.runs.launchOf('p1', 45), { agent: 'Claude', model: null, effort: null })
+})
+
+test('a model or effort for another agent, or one a shell would read otherwise: the command as Orca made it', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])], tunedConfig({ agent: 'gemini', model: 'some-model', effort: 'high' }))
+  const c = computer(gh)
+  await round(c, gh)
+  assert.deepEqual(c.o.agents.map((a) => a.command), ["gemini --orca-flags -- 'the prompt'"])
+})
+
+test('an agent the plugin launches again in the task\'s workspace gets the choice again; a resumed one is marked with what it runs without', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])], tunedConfig({ model: 'claude-opus-5-5', effort: 'high' }))
+  const clock = { now: NOW }
+  const c = computer(gh, { clock })
+  await round(c, gh)
+  await round(c, gh)
+  const agent = c.o.agents[0]
+  // Gone: resumed with its session — Orca runs no hook for a resume; Claude keeps the model of its session, not the effort.
+  c.o.stopAgent(agent.terminalId)
+  await round(c, gh)
+  clock.now += LIMITS.missingMs
+  await round(c, gh)
+  assert.deepEqual(c.o.callsOf('agent.resume').length, 1)
+  assert.deepEqual(c.o.agents.map((a) => a.command), [`claude --resume ${agent.sessionId}`])
+  assert.deepEqual((await runOf(c, 44)).resumed, ['effort'])
+  assert.deepEqual(await c.runs.launchOf('p1', 44), { agent: 'Claude', model: 'Opus 5.5', effort: 'high', resumed: ['effort'] })
+  assert.deepEqual(c.views.at(-1)?.launch?.resumed, ['effort'])
+})
+
+test('Codex resumed keeps neither its model nor its effort: both marked', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])], tunedConfig({ agent: 'codex', model: 'demo-model-2.1', effort: 'low' }))
+  const clock = { now: NOW }
+  const c = computer(gh, { clock })
+  await round(c, gh)
+  await round(c, gh)
+  c.o.stopAgent(c.o.agents[0].terminalId)
+  await round(c, gh)
+  clock.now += LIMITS.missingMs
+  await round(c, gh)
+  assert.deepEqual(await c.runs.launchOf('p1', 44), { agent: 'Codex', model: 'Demo 2.1', effort: 'low', resumed: ['model', 'effort'] })
+})
+
+test('an agent gone without a session: launched again in the task\'s workspace with the choice, the mark of a resume cleared', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q])], tunedConfig({ model: 'claude-sonnet-5-5', effort: 'max' }))
+  const clock = { now: NOW }
+  const c = computer(gh, { clock })
+  await round(c, gh)
+  c.o.agents[0].sessionId = null
+  await round(c, gh)
+  const run = await runOf(c, 44)
+  await c.o.orca.storage.set(runKey('p1', 44), { ...run, resumed: ['effort'] } as never)
+  c.o.stopAgent(c.o.agents[0].terminalId)
+  await round(c, gh)
+  clock.now += LIMITS.missingMs
+  await round(c, gh)
+  assert.deepEqual(c.o.callsOf('agent.launch').map((p) => [p.workspaceId, p.agent]), [['ws-1', 'claude']])
+  assert.deepEqual(c.o.agents.map((a) => a.command), ["claude --model claude-sonnet-5-5 --effort max --orca-flags -- 'the prompt'"])
+  assert.deepEqual(await c.runs.launchOf('p1', 44), { agent: 'Claude', model: 'Sonnet 5.5', effort: 'max' })
 })

@@ -250,7 +250,7 @@ test('the plugin may take new tasks only of a project of the plugin, by the conf
   const project = { id: 'p1', name: 'my-shop', path: MAIN }
   const gh = fakeGitHub({ files: { [CONFIG]: configOf('plugin') } })
   gh.git = fakeGit({ [MAIN]: configOf('plugin', { plugin: { queue: 'plugin', agent: 'codex', max_in_progress: 2, github_language: 'ru' } }) })
-  const settings = { repo: 'acme/my-shop', base: 'master', agent: 'codex', agentLabel: 'Codex', maxInProgress: 2, dataRule: 'Только придуманные данные.' }
+  const settings = { repo: 'acme/my-shop', base: 'master', agent: 'codex', agentLabel: 'Codex', model: null, effort: null, maxInProgress: 2, dataRule: 'Только придуманные данные.' }
   assert.deepEqual(await mayTakeNew(gh.sys, storage, project), settings)
   // The base branch is fetched first, and its config read from origin; then whether its last change is a move from
   // the kit pushed a moment ago (plugin/move.ts, movedLately: a log git cannot give holds nothing).
@@ -285,6 +285,11 @@ test('the plugin may take new tasks only of a project of the plugin, by the conf
   assert.equal(await mayTakeNew(gh.sys, storage, project), null)
   gh.git.baseConfig[MAIN] = configOf('plugin')
   assert.equal((await mayTakeNew(gh.sys, storage, project))?.maxInProgress, null)
+  // The model and effort of the tasks (task #104): from the config of origin, «по умолчанию» (null) without them.
+  gh.git.baseConfig[MAIN] = configOf('plugin', { plugin: { queue: 'plugin', agent: 'claude', model: 'claude-opus-5-5', effort: 'high' } })
+  const tuned = await mayTakeNew(gh.sys, storage, project)
+  assert.deepEqual([tuned?.agent, tuned?.model, tuned?.effort], ['claude', 'claude-opus-5-5', 'high'])
+  gh.git.baseConfig[MAIN] = configOf('plugin')
   // A project of the bash kit in the main checkout: the kit takes its tasks, origin is not even read; a project without
   // a config: nothing to take.
   gh.files[CONFIG] = configOf('kit')

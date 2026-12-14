@@ -3,15 +3,15 @@
 //   queue.rule     the rule of the queue for the project (plugin/rule.ts);
 //   queue.list     the open tasks of the queue, as `agent-queue list`;
 //   queue.enqueue  a new task, as `agent-queue enqueue`, after the checks of its body (plugin/github.ts);
-//   queue.review   Codex compares the draft of a task with its approved picture, as `agent-queue review-doc --pages`
-//                  (plugin/review.ts).
+//   queue.review   the reviewer of the project's settings (Codex by default) compares the draft of a task with its
+//                  approved picture, as `agent-queue review-doc --pages` (plugin/review.ts).
 // Every tool names the project by `project`, the absolute path of the session's working directory. A refusal (a project
 // that is not connected, a body the agent of the task could not read, gh failing) is an error result with the reason,
-// which the session tells the user; «Codex не проверял» is a result, not an error.
+// which the session tells the user; «<проверяющий> не проверял» is a result, not an error.
 import type { Tool, ToolResult } from './mcp.ts'
 import { enqueue, listQueue, taskLine } from './github.ts'
 import { resolveProject } from './projectdir.ts'
-import { REVIEW_MINUTES, type Reviews } from './review.ts'
+import { REVIEW_MINUTES, reviewerName, type Reviews } from './review.ts'
 import { ledByKit } from './rulefile.ts'
 import { KIT_REPO, ruleText } from './rule.ts'
 import { QueueError } from './run.ts'
@@ -114,9 +114,9 @@ export function queueTools(reviews: Reviews): Tool[] {
     },
     {
       name: 'queue.review',
-      title: 'Codex compares the task with its picture',
+      title: 'The reviewer compares the task with its picture',
       description:
-        'After the user\'s «Утверждаю»: Codex, started by the plugin with a clean context in this project, compares the draft of the issue body with the approved picture — the section the draft\'s first line names (`Раздел картины: «<heading>»`), its scope, «Не делаем» and the «Готово, когда» points both ways. Waits for Codex (minutes) and answers its report and the verdict: approve, changes, or «Codex не проверял: <причина>». At most 2 rounds; the second passes `previous`, `answers` and `changed`.',
+        'After the user\'s «Утверждаю»: the reviewer of the project\'s settings (Codex by default; «Сверяет задачу с картиной» of the plugin\'s form), started by the plugin with a clean context in this project, compares the draft of the issue body with the approved picture — the section the draft\'s first line names (`Раздел картины: «<heading>»`), its scope, «Не делаем» and the «Готово, когда» points both ways. Waits for the reviewer (minutes) and answers its report and the verdict: approve, changes, or «<reviewer> не проверял: <причина>». At most 2 rounds; the second passes `previous`, `answers` and `changed`.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -131,7 +131,7 @@ export function queueTools(reviews: Reviews): Tool[] {
             type: 'number',
             minimum: REVIEW_MINUTES.min,
             maximum: REVIEW_MINUTES.max,
-            description: `How long Codex may take, in minutes (${REVIEW_MINUTES.default} by default).`
+            description: `How long the reviewer may take, in minutes (${REVIEW_MINUTES.default} by default).`
           }
         },
         required: ['project', 'draft', 'request', 'pages'],
@@ -159,15 +159,16 @@ export function queueTools(reviews: Reviews): Tool[] {
             context.signal,
             context.progress
           )
+          const who = outcome.reviewer ?? reviewerName(project.review.agent)
           const head =
             outcome.verdict === 'approve'
-              ? 'Codex сверил текст задачи с картиной: замечаний нет'
+              ? `${who} сверил текст задачи с картиной: замечаний нет`
               : outcome.verdict === 'changes'
-                ? 'Codex сверил текст задачи с картиной: есть замечания (VERDICT: changes)'
-                : `Codex не проверял: ${outcome.reason}`
+                ? `${who} сверил текст задачи с картиной: есть замечания (VERDICT: changes)`
+                : `${who} не проверял: ${outcome.reason}`
           return {
             text: outcome.report ? `${head}\n\n${outcome.report}` : head,
-            structured: { verdict: outcome.verdict, report: outcome.report, ...(outcome.reason ? { reason: outcome.reason } : {}) }
+            structured: { verdict: outcome.verdict, reviewer: who, report: outcome.report, ...(outcome.reason ? { reason: outcome.reason } : {}) }
           }
         })
     }

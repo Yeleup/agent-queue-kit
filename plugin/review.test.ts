@@ -2,7 +2,9 @@
 // Codex through Orca (agent.launch) in the project's workspace with a clean context, on a copy of the picture's local
 // directory, waits for the end of its turn (agent.status.changed, and the report file itself), reads its report and
 // gives the verdict approve or changes, or «не проверил» with the reason. Orca is a mock host here; «Codex» is the
-// mock's answer to agent.launch, which writes the report where the prompt says. The same on Linux, macOS and Windows
+// mock's answer to agent.launch, which writes the report where the prompt says. The reviewer of the project's settings
+// (task #104, `plugin.review`): another agent with its model and effort, which the hook agent.launch.before puts into
+// its command; the answers name it; one not installed is «не проверял» with the reason. The same on Linux, macOS and Windows
 // (`orca plugin test` in GitHub Actions, .github/workflows/plugin.yml).
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -12,6 +14,7 @@ import { join } from 'node:path'
 import * as worker from './worker.ts'
 import { McpClient, project, until, type Project as TempProject } from './fixtures/world.ts'
 import { readProject, type Project } from './projectdir.ts'
+import { Launches } from './launch.ts'
 import { Reviews, timing, type ReviewInput } from './review.ts'
 import { QueueError } from './run.ts'
 import { quiet } from './fixtures/github.ts'
@@ -23,6 +26,7 @@ worker.deps.sys = quiet
 worker.options.port = 0
 timing.pollMs = 50
 timing.graceMs = 150
+timing.startMs = 200
 
 const DRAFT = 'Раздел картины: «Задача 1 · Выгрузка заказов»\n\n## Готово, когда\n\n- Есть кнопка «Скачать CSV».\n'
 const REQUEST = '> Сделай выгрузку заказов в CSV\n\nРешение: только за выбранный период.'
@@ -112,7 +116,7 @@ test('approve: Codex is launched in the project\'s workspace on a copy of the pi
   const progress: string[] = []
   try {
     const outcome = await reviews.review(input(w), new AbortController().signal, (m) => progress.push(m))
-    assert.deepEqual(outcome, { verdict: 'approve', report: 'Раздел совпадает с картиной.\nVERDICT: approve' })
+    assert.deepEqual(outcome, { verdict: 'approve', report: 'Раздел совпадает с картиной.\nVERDICT: approve', reviewer: 'Codex' })
     const launch = calls.find((c) => c.method === 'agent.launch')!.params
     assert.equal(launch.workspaceId, 'ws-main')
     assert.equal(launch.agent, 'codex')
@@ -318,7 +322,7 @@ test('queue.review through the MCP server: Codex started by the worker, its stat
     const result = await answer
     assert.equal(result.isError, false)
     assert.equal(result.text, 'Codex сверил текст задачи с картиной: замечаний нет\n\nЗамечаний нет.\nVERDICT: approve')
-    assert.deepEqual(result.structured, { verdict: 'approve', report: 'Замечаний нет.\nVERDICT: approve' })
+    assert.deepEqual(result.structured, { verdict: 'approve', reviewer: 'Codex', report: 'Замечаний нет.\nVERDICT: approve' })
     assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'codex-term' }])
     assert.deepEqual(running.refusals, [])
 
@@ -367,9 +371,122 @@ test('queue.review: «working» → «done» → «working» again before the wa
     const result = await answer
     assert.equal(result.isError, false)
     assert.equal(result.text, 'Codex сверил текст задачи с картиной: есть замечания (VERDICT: changes)\n\n1. В тексте нет пункта про период.\nVERDICT: changes')
-    assert.deepEqual(result.structured, { verdict: 'changes', report: '1. В тексте нет пункта про период.\nVERDICT: changes' })
+    assert.deepEqual(result.structured, { verdict: 'changes', reviewer: 'Codex', report: '1. В тексте нет пункта про период.\nVERDICT: changes' })
     assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'codex-term' }])
     assert.equal(await exists(join(promptFileOf(prompt), '..')), false, 'the files of the review are removed')
+  } finally {
+    await running.deactivate()
+    await w.remove()
+  }
+})
+
+// --- task #104: the reviewer of the project's settings ---------------------------------------------------------------
+
+/** A project whose «Сверяет задачу с картиной» is Claude with Sonnet 5.5 and the effort high. */
+async function claudeWorld() {
+  const w = await world()
+  const config = JSON.parse(await readFile(join(w.p.main, '.agent-queue', 'config.json'), 'utf8'))
+  config.plugin = { ...config.plugin, review: { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'high' } }
+  await writeFile(join(w.p.main, '.agent-queue', 'config.json'), JSON.stringify(config))
+  return { ...w, project: (await readProject(w.p.main))! }
+}
+
+test('plugin.review: the reviewer of the settings is launched with its model and effort (the hook puts them into its command); the answers name it', async () => {
+  const w = await claudeWorld()
+  assert.deepEqual(w.project.review, { agent: 'claude', model: 'claude-sonnet-5-5', effort: 'high' })
+  const launches = new Launches()
+  let reviews: Reviews
+  let command: string | null = null
+  const { orca, calls } = orcaWith({
+    workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }],
+    codex: async (launch, terminalId) => {
+      // Orca runs the hook while it starts the agent: the event names its worktree «<project>::<path>».
+      command = launches.apply({ agent: launch.agent, workspaceId: `repo-1::${w.p.main}`, command: "claude --dangerously-skip-permissions -- 'Read the file'" })?.command ?? null
+      setTimeout(async () => {
+        reviews.status(terminalId, 'working')
+        await writeFile(reportOf(launch.prompt!), 'Замечаний нет.\nVERDICT: approve\n')
+        reviews.status(terminalId, 'done')
+      }, 30)
+    }
+  })
+  reviews = new Reviews(orca, launches)
+  const progress: string[] = []
+  try {
+    const outcome = await reviews.review(input(w), new AbortController().signal, (m) => progress.push(m))
+    assert.deepEqual(outcome, { verdict: 'approve', report: 'Замечаний нет.\nVERDICT: approve', reviewer: 'Claude' })
+    assert.equal(calls.find((c) => c.method === 'agent.launch')!.params.agent, 'claude')
+    assert.equal(command, "claude --model claude-sonnet-5-5 --effort high --dangerously-skip-permissions -- 'Read the file'")
+    assert.ok(progress.some((m) => m.startsWith('Claude сверяет текст задачи с картиной')), JSON.stringify(progress))
+    // The ticket was taken: a launch of the owner's Claude there afterwards runs as Orca made it.
+    assert.equal(launches.apply({ agent: 'claude', workspaceId: `repo-1::${w.p.main}`, command: 'claude' }), null)
+  } finally {
+    await w.remove()
+  }
+})
+
+test('the reviewer not installed: Orca refuses it, or its terminal says its command is not found — «Claude не проверял» with the reason', async () => {
+  const w = await claudeWorld()
+  try {
+    const refusing = orcaWith({ workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }] })
+    const call = refusing.orca.host.call.bind(refusing.orca.host)
+    ;(refusing.orca.host as any).call = async (method: string, params: any) => {
+      if (method === 'agent.launch') throw hostError('action_failed', 'unknown agent claude')
+      return call(method as any, params)
+    }
+    const refused = await new Reviews(refusing.orca).review(input(w), new AbortController().signal)
+    assert.equal(refused.verdict, 'not-checked')
+    assert.equal(refused.reviewer, 'Claude')
+    assert.match(refused.reason!, /^Claude не запустился в Orca \(установлен ли он в Orca\?\): .*unknown agent claude/)
+
+    // Orca opened its terminal, but the shell there did not find the command: no event ever comes.
+    const shell = orcaWith({ workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }] })
+    const call2 = shell.orca.host.call.bind(shell.orca.host)
+    ;(shell.orca.host as any).call = async (method: string, params: any) => {
+      if (method === 'terminal.read') return { lines: ['$ claude --model claude-sonnet-5-5', 'bash: claude: command not found', '$'], truncated: false }
+      return call2(method as any, params)
+    }
+    const missing = await new Reviews(shell.orca).review(input(w, { timeoutMs: 20_000 }), new AbortController().signal)
+    assert.equal(missing.verdict, 'not-checked')
+    assert.match(missing.reason!, /^Claude не запустился: команды агента нет на этом компьютере/)
+    assert.match(missing.reason!, /терминал Claude в рабочем месте «example-shop» и файлы сверки \(.+\) оставлены$/)
+  } finally {
+    await w.remove()
+  }
+})
+
+test('queue.review through the MCP server of the worker: the reviewer of the settings, its model and effort by the worker\'s hook; «Claude сверил…»', async () => {
+  const w = await claudeWorld()
+  const host = mockHost({
+    results: {
+      'workspace.list': () => ({ workspaces: [{ id: 'ws-main', kind: 'folder', name: 'example-shop', path: w.p.main, branch: 'main', hostId: 'local' }], truncated: false }),
+      'agent.launch': () => ({ terminalId: 'claude-term' }),
+      'terminal.close': () => ({ closed: true })
+    }
+  })
+  const running = await mountWorker(worker, { host })
+  // Orca runs the hook as it starts the agent; the ticket of the review is in place before agent.launch is called.
+  const fire = (command: string, workspaceId = `repo-1::${w.p.main}`) =>
+    running.hooks.fire('agent.launch.before', { agent: 'claude', workspaceId, workspaceKind: 'folder', command, env: {} })
+  try {
+    const client = new McpClient(worker.running.server!.url)
+    await client.initialize()
+    const answer = client.call('queue.review', { project: w.p.dir, draft: DRAFT, request: REQUEST, pages: w.pages, timeoutMinutes: 1 })
+    await until(() => host.callsOf('agent.launch').length === 1)
+    const launch: Launch = host.callsOf('agent.launch')[0]
+    assert.equal(launch.agent, 'claude')
+    // A launch of the owner's in another place is not the review's: as Orca made it.
+    const other = await fire('claude', `repo-1::${join(tmpdir(), 'another-project')}`)
+    assert.deepEqual(other, { kind: 'continue', event: { agent: 'claude', workspaceId: `repo-1::${join(tmpdir(), 'another-project')}`, workspaceKind: 'folder', command: 'claude', env: {} } })
+    const hooked = await fire('claude --dangerously-skip-permissions')
+    assert.equal(hooked.kind === 'continue' && hooked.event.command, 'claude --model claude-sonnet-5-5 --effort high --dangerously-skip-permissions')
+    await writeFile(reportOf(launch.prompt!), 'Замечаний нет.\nVERDICT: approve\n')
+    for (const state of ['working', 'done'] as const) {
+      await running.emit('agent.status.changed', { workspaceId: 'ws-main', paneKey: 'pane-1', terminalId: 'claude-term', state, receivedAt: Date.now() })
+    }
+    const result = await answer
+    assert.equal(result.isError, false)
+    assert.equal(result.text, 'Claude сверил текст задачи с картиной: замечаний нет\n\nЗамечаний нет.\nVERDICT: approve')
+    assert.deepEqual(result.structured, { verdict: 'approve', reviewer: 'Claude', report: 'Замечаний нет.\nVERDICT: approve' })
   } finally {
     await running.deactivate()
     await w.remove()

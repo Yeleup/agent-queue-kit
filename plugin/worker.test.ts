@@ -8,6 +8,7 @@
 import { afterEach, assert, beforeEach, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
 import { settings } from 'orca'
 import * as worker from './worker.ts'
+import { ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT } from './launch.ts'
 import * as panelModule from './panel.tsx'
 import { texts } from './i18n.ts'
 import { CHECK_LIMITS, checkLine, startLine } from './check.ts'
@@ -158,7 +159,17 @@ test('the form of a project and «Подключить» go through the worker t
   assert.ok(answer.ok, JSON.stringify(answer))
   assert.equal(answer.pushed, true)
   assert.equal((await open.git(open.origin, 'log', '-1', '--format=%H', 'main')).trim(), answer.commit)
-  assert.equal((await running.request('queue.project', { projectId: 'p1' })).status, 'plugin')
+  // The confirmation of the save, once: «Подключено: коммит … · новые задачи — Claude».
+  const after = await running.request('queue.project', { projectId: 'p1' })
+  assert.equal(after.status, 'plugin')
+  assert.deepEqual(after.saved, { commit: answer.commit, base: 'main', fresh: true, agent: 'Claude' })
+  // «Claude › Opus 5.5 › high» saved: the confirmation names them.
+  const chosen = await running.request('queue.save', { projectId: 'p1', before: after.values, values: { ...after.values, model: 'claude-opus-5-5', effort: 'high' } })
+  assert.ok(chosen.ok && chosen.commit, JSON.stringify(chosen))
+  const again = await running.request('queue.project', { projectId: 'p1' })
+  assert.deepEqual(again.saved, { commit: chosen.commit, base: 'main', fresh: false, agent: 'Claude · Opus 5.5 · high' })
+  assert.deepEqual([again.values.model, again.values.effort], ['claude-opus-5-5', 'high'])
+  assert.equal((await running.request('queue.project', { projectId: 'p1' })).saved, undefined)
   await running.deactivate()
 })
 
@@ -489,9 +500,9 @@ test('gh not logged in: the queue says so, the last list stays; the status bar n
  *  the main checkout: my-shop is a project of the plugin on origin/master, crm a project of the kit. (The test kit runs
  *  a hook only while the worker waits for nothing, so the branch the hook gives a workspace being created is checked in
  *  plugin/take.test.ts, on the function the hook calls.) */
-function takeBench(storage: Record<string, unknown> = {}, o: FakeOrca = fakeOrca()) {
+function takeBench(storage: Record<string, unknown> = {}, o: FakeOrca = fakeOrca(), config = configOf('plugin')) {
   const { gh } = queueBench()
-  gh.git = fakeGit({ '/work/my-shop': configOf('plugin'), '/work/crm': configOf('kit', { project: 'crm', repo: 'acme/crm' }) })
+  gh.git = fakeGit({ '/work/my-shop': config, '/work/crm': configOf('kit', { project: 'crm', repo: 'acme/crm' }) })
   worker.deps.fetch = async () => ({ status: 404, text: async () => '' })
   let running: Awaited<ReturnType<typeof mountWorker>> | null = null
   const host = mockHost({
@@ -544,6 +555,62 @@ test('the worker takes the next task of a project of the plugin: its workspace o
   // A task another computer leads: its steps from the thread.
   const led = await running.request('queue.task', { projectId: 'p1', number: 41 })
   assert.deepEqual([led?.mine, led?.owner], [false, 'orca:t1'])
+  assert.deepEqual(running.refusals, [])
+  await running.deactivate()
+})
+
+test('the hook agent.launch.before: the agent of a task the worker took gets the model and effort of the project, once; the owner\'s launches run as Orca made them; the queue says «Claude · Opus 5.5 · high»', async () => {
+  const config = configOf('plugin', { plugin: { queue: 'plugin', agent: 'claude', max_in_progress: null, model: 'claude-opus-5-5', effort: 'high' } })
+  const { o, mount } = takeBench({}, fakeOrca(), config)
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mount()
+  await until(() => (o.agents.length === 1 ? true : undefined))
+  const event = (over: Partial<{ agent: string; workspaceId: string; command: string }> = {}) => ({
+    agent: 'claude',
+    workspaceId: 'p1::/work/wt/agent-issue-44',
+    workspaceKind: 'worktree' as const,
+    command: "claude --dangerously-skip-permissions -- 'the prompt'",
+    env: {},
+    ...over
+  })
+  // The owner's Codex there, the owner's Claude in another workspace: as Orca made them.
+  for (const other of [event({ agent: 'codex', command: 'codex' }), event({ workspaceId: 'p1::/work/wt/feature-x' })]) {
+    assert.deepEqual(await running.hooks.fire('agent.launch.before', other), { kind: 'continue', event: other })
+  }
+  assert.deepEqual(await running.hooks.fire('agent.launch.before', event()), {
+    kind: 'continue',
+    event: event({ command: "claude --model claude-opus-5-5 --effort high --dangerously-skip-permissions -- 'the prompt'" })
+  })
+  // Once: the owner's Claude started in the task's workspace afterwards runs as Orca made it.
+  assert.deepEqual(await running.hooks.fire('agent.launch.before', event()), { kind: 'continue', event: event() })
+  await until(() => (running.posts.some((p) => p.event === 'queue.task.changed') ? true : undefined))
+  const listed = await running.request('queue.list', { projectId: 'p1' })
+  assert.ok(listed.ok, JSON.stringify(listed))
+  const task = listed.queue.working.find((t) => t.number === 44)
+  assert.deepEqual(task?.launch, { agent: 'Claude', model: 'Opus 5.5', effort: 'high' })
+  // The tasks of the kit's agents: no launch of this computer.
+  assert.deepEqual(listed.queue.working.filter((t) => t.number !== 44).map((t) => t.launch), [undefined, undefined])
+  const view = await running.request('queue.task', { projectId: 'p1', number: 44 })
+  assert.deepEqual(view?.launch, { agent: 'Claude', model: 'Opus 5.5', effort: 'high' })
+  assert.deepEqual(running.refusals, [])
+  await running.deactivate()
+})
+
+test('the hook agent.launch.before and Orca\'s wrapper of a workspace\'s setup: the plugin\'s wrapper, the flags in the env Orca adds to the launch', async () => {
+  const config = configOf('plugin', { plugin: { queue: 'plugin', agent: 'claude', max_in_progress: null, model: 'claude-opus-5-5', effort: 'high' } })
+  const { o, mount } = takeBench({}, fakeOrca(), config)
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mount()
+  await until(() => (o.agents.length === 1 ? true : undefined))
+  const event = { agent: 'claude', workspaceId: 'p1::/work/wt/agent-issue-44', workspaceKind: 'worktree' as const, command: ORCA_SETUP_WRAPPER, env: { OTHER_X: '1' } }
+  assert.deepEqual(await running.hooks.fire('agent.launch.before', event), {
+    kind: 'continue',
+    event: {
+      ...event,
+      command: PLUGIN_SETUP_WRAPPER,
+      env: { OTHER_X: '1', AGENT_QUEUE_STARTUP: STARTUP_SCRIPT, AGENT_QUEUE_FLAGS: '--model claude-opus-5-5 --effort high', AGENT_QUEUE_AGENT: 'claude' }
+    }
+  })
   assert.deepEqual(running.refusals, [])
   await running.deactivate()
 })
