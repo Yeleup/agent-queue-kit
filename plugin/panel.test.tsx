@@ -17,16 +17,21 @@
 // «Убрать», «Правило убрано» and no field after it, no «Записать правило», each refusal with «Повторить», a commit of
 // the rule left unpushed, no field for no block, the kit's rule or a plan not read, broken markers —; above them, the
 // warning that
-// the MCP server did not start (the state the worker keeps in storage). The worker is a stand-in here (mockHost `requests`); plugin/worker.test.ts,
+// the MCP server did not start (the state the worker keeps in storage); right of the heading, the version of the plugin
+// (task #128), checked against orca-plugin.json on every tab and screen and with other data in the header. The worker
+// is a stand-in here (mockHost `requests`); plugin/worker.test.ts,
 // plugin/queue.test.ts and plugin/project.test.ts test the worker itself.
-import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests, type TestPanel } from 'orca/testing'
+import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests, type TestPanel, type TreeSnapshot } from 'orca/testing'
 import { settings, storage, type JsonValue } from 'orca'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
 import type { AnswerOutcome, CheckState, LaunchView, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, RuleAction, RuleAnswer, RulePlan, SaveAnswer, TaskView } from './protocol.ts'
 import { READINESS_KEY, type Verdict } from './readiness.ts'
 import { LONG_NAME, heldVerdict, loadedVerdict, readyVerdict } from './fixtures/readiness.ts'
+import { SHORT_NAME, oneProject, twelveProjects } from './fixtures/projects.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -1984,3 +1989,139 @@ test('a loaded check: 12 projects — the ready ones folded into «✓ 7 про�
   assert.deepEqual(panel.warnings, [])
 })
 
+
+// --- the version of the plugin next to the heading (task #128) -----------------------------------------------------
+
+/** The version of this very build: orca-plugin.json `version`, read from the file, not from the code (the global URL:
+ *  this file's URL is the issues' address). */
+const manifestVersion = async (): Promise<string> =>
+  (JSON.parse(await readFile(fileURLToPath(new globalThis.URL('../orca-plugin.json', import.meta.url)), 'utf8')) as { version: string }).version
+
+/** «версия X.Y.Z» / «version X.Y.Z» as the panel writes it: a no-break space between the word and the number. */
+const versionLine = (word: string, version: string) => `${word}\u00a0${version}`
+
+/** The header of the panel as drawn: its row, the heading with the version, the controls (switch, picker, refresh). */
+function header(p: TestPanel) {
+  const root = p.tree() as TreeSnapshot
+  const row = root.children?.[0] as TreeSnapshot
+  const [title, controls, ...rest] = (row.children ?? []) as TreeSnapshot[]
+  return { root, row, title, controls, rest }
+}
+
+/** The header with the version: right of «Agent Queue», muted and small, plain text (no frame, no badge, never cut — no
+ *  `truncate`), in a row of its own that wraps, so in a narrow panel it goes under the heading whole; the controls are
+ *  the next item of the header's wrapping row — beside it or under it, never over it. The version is nowhere else. */
+function assertHeader(p: TestPanel, shown: string, where: string) {
+  const { root, row, title, controls, rest } = header(p)
+  assert.equal(root.type, 'Stack', where)
+  assert.deepEqual([row.type, row.props?.wrap, row.props?.justify], ['Row', true, 'between'], where)
+  assert.deepEqual(
+    title,
+    {
+      type: 'Row',
+      props: { gap: 'sm', align: 'center', wrap: true },
+      children: [
+        { type: 'Heading', props: { level: 2 }, children: ['Agent Queue'] },
+        { type: 'Text', props: { muted: true, size: 'xs' }, children: [shown] }
+      ]
+    },
+    where
+  )
+  assert.deepEqual(rest, [], where)
+  if (controls !== undefined) {
+    assert.equal(controls.type, 'Row', where)
+    assert.ok(!JSON.stringify(controls).includes(shown), where)
+  }
+  assert.equal(p.findAll({ type: 'Text', text: shown }).length, 1, where)
+  assert.equal(p.findAll({ text: /(версия|version)\s\d/ }).filter((e) => e.type !== 'Stack' && e.type !== 'Row').length, 1, where)
+}
+
+test('#128: right of the heading «Agent Queue» — «версия X.Y.Z», in English «version X.Y.Z»: X.Y.Z the version of orca-plugin.json of this build; muted, small, no frame', async () => {
+  const version = await manifestVersion()
+  assert.match(version, /^[0-9]+\.[0-9]+\.[0-9]+$/)
+  for (const [language, word] of [
+    ['ru', 'версия'],
+    ['en', 'version']
+  ]) {
+    const { requests } = worker(plugged())
+    panel = await mount(panelModule, { host: mockHost({ requests, settings: { language } }) })
+    const shown = versionLine(word, version)
+    assert.equal(shown.replace('\u00a0', ' '), `${word} ${version}`)
+    assertHeader(panel, shown, language)
+    // A person reads it as a muted line, not a heading, a callout or a warning: the summary is as before.
+    assert.equal(panel.summary()[0], 'Heading "Agent Queue"')
+    assert.ok(!panel.summary().some((line) => line.includes(version)), language)
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+    await panel.unmount()
+    panel = undefined
+  }
+})
+
+test('#128: the version on every tab and screen — «Все», «Ждут», «В работе», «Очередь», the screens of a task, «Настройки очереди», a project not connected, Orca without projects', async () => {
+  const shown = versionLine('версия', await manifestVersion())
+  panel = await mount(panelModule, { host: mockHost({ requests: { 'queue.projects': { projects: [], current: null } } }) })
+  assertHeader(panel, shown, 'no project')
+  await panel.unmount()
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(found()).requests }) })
+  assertHeader(panel, shown, 'not connected (A1)')
+  await panel.unmount()
+
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged()).requests }) })
+  for (const tab of ['all', 'waiting', 'working', 'queued']) {
+    await panel.select({ type: 'Tabs' }, tab)
+    assert.equal(panel.valueOf({ type: 'Tabs' }), tab)
+    assertHeader(panel, shown, tab)
+  }
+  // «Настройки очереди»: the form under the same header, itself without the version.
+  await panel.press(button('Настройки очереди'))
+  assert.ok(panel.find({ type: 'Heading', text: 'Настройки очереди' }))
+  assertHeader(panel, shown, 'settings')
+  await panel.unmount()
+
+  panel = await mount(panelModule, { host: mockHost({ requests: taskWorker().requests }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.ok(panel.find({ type: 'Heading', text: '#47 Печать накладной' }))
+  assertHeader(panel, shown, 'A3')
+  await panel.unmount()
+
+  panel = await mount(panelModule, { host: mockHost({ requests: waitingWorker(waitingOf()).requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(panel.find({ type: 'Heading', text: '#43 Фильтр по дате' }))
+  assertHeader(panel, shown, 'A4')
+})
+
+test('#128: the header holds other data — one project of 7 characters, twelve with a picked name of 60 characters, in both languages: the version beside the heading, whole, apart from the switch, the picker and the refresh', async () => {
+  const version = await manifestVersion()
+  assert.deepEqual([SHORT_NAME.length, LONG_NAME.length, twelveProjects().length], [7, 60, 12])
+  for (const [language, word, on, reload] of [
+    ['ru', 'версия', 'очередь включена', 'Обновить'],
+    ['en', 'version', 'queue on', 'Reload']
+  ]) {
+    for (const list of [oneProject(), twelveProjects()]) {
+      const picked = list[0]
+      const { requests } = worker(plugged({ project: { id: picked.id, name: picked.name, path: picked.path } }))
+      requests['queue.projects'] = () => ({ projects: list, current: picked.id })
+      panel = await mount(panelModule, { host: mockHost({ requests, settings: { language } }) })
+      const where = `${language}, ${list.length} project(s), «${picked.name}»`
+      assertHeader(panel, versionLine(word, version), where)
+      // The controls, each in the second item of the header row: the switch, the picker with the picked project, the refresh.
+      const { controls } = header(panel)
+      assert.deepEqual(
+        (controls.children as TreeSnapshot[]).map((c) => c.type),
+        ['Switch', 'Select', 'IconButton'],
+        where
+      )
+      assert.equal(panel.valueOf({ type: 'Switch', label: on }), true, where)
+      const picker = panel.find({ type: 'Select', label: language === 'ru' ? 'Проект' : 'Project' })
+      assert.equal(panel.valueOf({ type: 'Select', label: picker?.label ?? '' }), picked.id, where)
+      assert.equal((picker?.props.options as { label: string }[]).length, list.length, where)
+      assert.equal((picker?.props.options as { label: string }[])[0].label, picked.name, where)
+      assert.ok(panel.find({ type: 'IconButton', label: reload }), where)
+      assert.deepEqual(panel.errors, [], where)
+      assert.deepEqual(panel.warnings, [], where)
+      await panel.unmount()
+      panel = undefined
+    }
+  }
+})

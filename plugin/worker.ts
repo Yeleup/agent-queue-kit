@@ -71,14 +71,15 @@ import { STATUS_KEY, type McpStatus } from './status.ts'
 import { nodeSys, type Sys } from './sys.ts'
 import { Runs, type Fetcher, type ProjectRead } from './take.ts'
 import { queueTools } from './tools.ts'
+import { VERSION } from './version.ts'
 
 /** The id of the status bar item in orca-plugin.json. */
 export const STATUS_ITEM = 'queue'
 /** The port of the MCP server: the one of its address in orca-plugin.json (plugin/manifest.test.ts checks they agree). */
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
-/** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.3.8'
+/** The version the server names: the plugin's own (plugin/version.ts, which the panel shows too). */
+export { VERSION }
 
 /** The key of the secret the MCP server signs its session ids with, in the plugin's storage (plugin/mcp.ts). */
 export const SECRET_KEY = 'mcp:secret'

@@ -1,11 +1,14 @@
 // `orca plugin test`: the manifest orca-plugin.json — its entries and its access: only what this version uses — and the
-// places of the code that must agree with it: the port of the MCP server's address and the version in plugin/worker.ts,
-// the languages of the setting `language` in plugin/i18n.ts. `orca plugin check` validates the manifest itself.
+// places of the code that must agree with it: the port of the MCP server's address in plugin/worker.ts, the version in
+// plugin/version.ts (the one the worker's MCP server names and the panel shows; plugin/panel.test.tsx checks the drawn
+// panel against the manifest too), the languages of the setting `language` in plugin/i18n.ts. `orca plugin check`
+// validates the manifest itself.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_LANGUAGE, LANGUAGES, LANGUAGE_SETTING } from './i18n.ts'
-import { MCP_PORT, MCP_URL, STATUS_ITEM, VERSION } from './worker.ts'
+import { VERSION } from './version.ts'
+import { MCP_PORT, MCP_URL, STATUS_ITEM, VERSION as SERVED } from './worker.ts'
 
 type Manifest = {
   manifestVersion: number
@@ -36,10 +39,11 @@ test('format 2, id agent-queue, name Agent Queue, a trusted worker plugin/worker
   assert.deepEqual([m.manifestVersion, m.id, m.name, m.execution, m.pluginApi, m.main], [2, 'agent-queue', 'Agent Queue', 'trusted-worker', 1, 'plugin/worker.ts'])
 })
 
-test('the version is x.y.z, the tag vX.Y.Z of a release, and plugin/worker.ts names the same', async () => {
+test('the version is x.y.z, the tag vX.Y.Z of a release; plugin/version.ts and the MCP server of plugin/worker.ts name the same', async () => {
   const m = await manifest()
   assert.match(m.version, /^[0-9]+\.[0-9]+\.[0-9]+$/)
   assert.equal(VERSION, m.version)
+  assert.equal(SERVED, m.version)
 })
 
 test('engines.orca is at least 1.4.276, the first Orca with project.list and the MCP servers of plugins', async () => {
