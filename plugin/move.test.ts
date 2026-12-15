@@ -1,7 +1,8 @@
 // `orca plugin test`: «Перевести на плагин» (plugin/move.ts) end to end — on real git
 // repositories (a bare origin and its clone, the main checkout of a project of the kit) with a fake gh and a fake
-// Orca (its automations, the plugin's storage): the kit's automation switched off, one commit with the mark, the rule and
-// orca.yaml pushed into the base branch — the short block of the plugin always in place of the kit's rule, with no check
+// Orca (its automations, the plugin's storage): the kit's automation switched off, one commit with the mark, the kit's
+// rule out and orca.yaml pushed into the base branch — nothing written in place of the kit's rule (task #122): the rest
+// of each file as it was, a file left with nothing deleted, files without the kit's rule not touched —, with no check
 // of a version tag, of Claude's connection or of an open MVP; a failure between every two steps and the move again,
 // which finishes it without a second commit while the plugin takes no task; a setup of orca.yaml the owner has to
 // choose, a Boost project. Names, paths and texts are invented.
@@ -10,12 +11,12 @@ import { CONFIG_PATH } from './config.ts'
 import { configOf } from './fixtures/github.ts'
 import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
+import { KIT_BEGIN, SHORT_BLOCK, withBoostSection } from './fixtures/rules.ts'
 import { MOVE_GRACE_MS, MOVE_TRAILER, ORCA_YAML, moveHolds, moveKey, planMove, runMove, setupPlan, withOrcaSetup, type MoveDeps } from './move.ts'
 import { orcaSetup } from './project.ts'
 import type { MoveRecord, ProjectRef } from './protocol.ts'
 import { mayTakeNew } from './queue.ts'
-import { RULE_MARK, SHORT_RULE } from './rule.ts'
-import { BEGIN, BOOST_SECTION, END, GUIDELINE, KIT_BEGIN, boostSection, fileBlock, ruleEdits, withBoostSection } from './rulefile.ts'
+import { END, GUIDELINE, kitRemovals } from './rulefile.ts'
 import { STATUS_KEY } from './status.ts'
 import type { Sys } from './sys.ts'
 
@@ -28,8 +29,8 @@ afterEach(async () => {
 /** The kit's rule as the kit wrote it (the first line names its version), and a file with it in the kit's block. */
 const KIT = '<!-- agent-queue rule v12 -->\n# Agent Task Queue\n\nКод меняют через очередь задач.'
 const kitFile = (before: string): string => `${before}${before === '' ? '' : '\n'}${KIT_BEGIN}\n${KIT}\n${END}\n`
-/** The short block as the move writes it. */
-const SHORT_BLOCK = `${BEGIN}\n${SHORT_RULE}\n${END}\n`
+const CLAUDE = '# my-shop\n\nПроект магазина.\n'
+const FRAME = '# my-shop\n\n<laravel-boost-guidelines>\n=== foundation rules ===\n\nBoost.\n</laravel-boost-guidelines>\n'
 const NAME = 'my-shop: очередь агентов'
 const SETUP = 'composer install --no-interaction\ncp <main>/.env .env'
 
@@ -46,7 +47,7 @@ type World = {
 async function world(options: { files?: Record<string, string>; config?: Record<string, unknown> } = {}): Promise<World> {
   const files: Record<string, string> = {
     [CONFIG_PATH]: configOf('kit', { worktree_setup: { run: SETUP }, ...(options.config ?? {}) }),
-    'CLAUDE.md': kitFile('# my-shop\n\nПроект магазина.\n'),
+    'CLAUDE.md': kitFile(CLAUDE),
     'AGENTS.md': kitFile(''),
     ...(options.files ?? {})
   }
@@ -90,13 +91,11 @@ async function moves(w: World): Promise<{ message: string; files: string[] }[]> 
   return out
 }
 
+/** A file of origin/master now; null when it has none. */
 const originFile = async (w: World, path: string): Promise<string | null> => {
   await w.b.git(w.b.main, 'fetch', '--quiet', 'origin')
-  try {
-    return await w.b.git(w.b.main, 'show', `origin/master:${path}`)
-  } catch {
-    return null
-  }
+  const listed = (await w.b.git(w.b.main, 'ls-tree', '--name-only', 'origin/master', '--', path)).trim()
+  return listed === '' ? null : w.b.git(w.b.main, 'show', `origin/master:${path}`)
 }
 
 const automation = (w: World, id: string) => w.o.automations.find((a) => a.id === id)?.enabled
@@ -123,58 +122,58 @@ test('orca.yaml with the kit\'s setup: a new file, a file with another setup and
   assert.throws(() => withOrcaSetup('scripts: { setup: npm ci }\n', 'make setup', true), /not a block of keys/)
 })
 
-test('the rule files of the move: the short block in place of the kit\'s, the rest of each file kept; for Boost the guideline and the section', () => {
+test('the rule files of the move: the kit\'s rule out, nothing in its place, the rest of each file kept; for Boost the guideline and the section', () => {
   const claude = kitFile('# my-shop\n\nПроект.\n')
   const agents = kitFile('')
-  const edits = ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': claude, 'AGENTS.md': agents })
-  assert.deepEqual(edits, [
-    { file: 'CLAUDE.md', text: `# my-shop\n\nПроект.\n\n${SHORT_BLOCK}` },
-    { file: 'AGENTS.md', text: SHORT_BLOCK }
+  assert.deepEqual(kitRemovals('files', { 'CLAUDE.md': claude, 'AGENTS.md': agents }), [
+    { file: 'CLAUDE.md', text: '# my-shop\n\nПроект.\n' },
+    { file: 'AGENTS.md', text: null }
   ])
-  // Files without a block get it appended (a missing file is created); a file with the block already changes nothing.
-  assert.deepEqual(ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': '# Notes\n', 'AGENTS.md': null }), [
-    { file: 'CLAUDE.md', text: `# Notes\n\n${SHORT_BLOCK}` },
-    { file: 'AGENTS.md', text: SHORT_BLOCK }
+  // Files without the kit's rule — without a block, or with the plugin's — are not touched.
+  assert.deepEqual(kitRemovals('files', { 'CLAUDE.md': '# Notes\n', 'AGENTS.md': null }), [])
+  assert.deepEqual(kitRemovals('files', { 'CLAUDE.md': SHORT_BLOCK, 'AGENTS.md': SHORT_BLOCK }), [])
+  // Boost: the guideline deleted, the section out of Boost's frame of both files, Boost's own sections kept.
+  const framed = withBoostSection(FRAME, KIT)
+  assert.deepEqual(kitRemovals('boost', { [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': framed, 'AGENTS.md': framed }), [
+    { file: GUIDELINE, text: null },
+    { file: 'CLAUDE.md', text: FRAME },
+    { file: 'AGENTS.md', text: FRAME }
   ])
-  assert.deepEqual(ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': SHORT_BLOCK, 'AGENTS.md': SHORT_BLOCK }), [])
-  // Boost: the guideline and the section in Boost's frame of both files.
-  const framed = withBoostSection('# my-shop\n\n<laravel-boost-guidelines>\n=== foundation rules ===\n\nBoost.\n</laravel-boost-guidelines>\n', KIT)
-  const boosted = ruleEdits('boost', SHORT_RULE, { [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': framed, 'AGENTS.md': framed })
-  assert.deepEqual(boosted.map((e) => e.file), [GUIDELINE, 'CLAUDE.md', 'AGENTS.md'])
-  assert.equal(boosted[0].text, `${SHORT_RULE}\n`)
-  assert.equal(boostSection(boosted[1].text)?.trim(), SHORT_RULE)
-  assert.ok(boosted[1].text.includes(BOOST_SECTION) && boosted[1].text.includes('=== foundation rules ===') && !boosted[1].text.includes('rule v12'))
 })
 
 // --- the move --------------------------------------------------------------------------------------------------------
 
-test('«Перевести на плагин»: the kit\'s automation off, one commit with the mark, the rule out and the setup in orca.yaml, pushed', async () => {
+test('«Перевести на плагин»: the kit\'s automation off, one commit with the mark, the kit\'s rule out and the setup in orca.yaml, pushed', async () => {
   const w = await world()
   const plan = await planMove(w.deps, w.project)
   assert.deepEqual(
-    [plan.moved, plan.blocked, plan.automation, plan.entryRule, plan.setup.kind, plan.pending],
-    [false, null, { name: NAME, found: true, enabled: true }, 'files', 'add', false]
+    [plan.moved, plan.blocked, plan.automation, plan.entryRule, plan.kitRule, plan.setup.kind, plan.pending],
+    [false, null, { name: NAME, found: true, enabled: true }, 'files', ['CLAUDE.md', 'AGENTS.md'], 'add', false]
   )
   const answer = await runMove(w.deps, w.project, null)
   assert.ok(answer.ok, JSON.stringify(answer))
-  assert.deepEqual([answer.pushed, answer.automation, answer.rule, answer.setup], [true, 'disabled', 'block', 'add'])
+  assert.deepEqual([answer.pushed, answer.automation, answer.rule, answer.setup], [true, 'disabled', 'removed', 'add'])
   // Orca switched the kit's automation of this project off, and only it.
   assert.deepEqual([automation(w, 'a1'), automation(w, 'a2')], [false, true])
   assert.deepEqual(w.o.callsOf('automation.update'), [{ automationId: 'a1', enabled: false }])
-  // One commit on origin/master: the mark, the short block in place of the kit's rule, the setup in orca.yaml.
+  // One commit on origin/master: the mark, the kit's rule out with nothing in its place, the setup in orca.yaml.
   const made = await moves(w)
   assert.equal(made.length, 1)
   assert.deepEqual(made[0].files, ['.agent-queue/config.json', 'AGENTS.md', 'CLAUDE.md', 'orca.yaml'])
   assert.ok(made[0].message.split('\n').includes(MOVE_TRAILER), made[0].message)
+  assert.ok(made[0].message.includes('Правило кита убрано из CLAUDE.md и AGENTS.md, вместо него ничего нет'), made[0].message)
+  assert.ok(!/короткий блок/.test(made[0].message), made[0].message)
   assert.equal((JSON.parse((await originFile(w, CONFIG_PATH)) ?? '{}') as { plugin?: { queue?: string } }).plugin?.queue, 'plugin')
-  assert.equal(await originFile(w, 'CLAUDE.md'), `# my-shop\n\nПроект магазина.\n\n${SHORT_BLOCK}`)
-  assert.equal(await originFile(w, 'AGENTS.md'), SHORT_BLOCK)
+  // CLAUDE.md as it was before the kit's block; AGENTS.md had nothing else — it is deleted.
+  assert.equal(await originFile(w, 'CLAUDE.md'), CLAUDE)
+  assert.equal(await originFile(w, 'AGENTS.md'), null)
   const yaml = (await originFile(w, ORCA_YAML)) ?? ''
   assert.equal(orcaSetup(yaml), 'composer install --no-interaction\ncp "$ORCA_ROOT_PATH"/.env .env')
   assert.ok(yaml.includes('setupAgentStartupPolicy: wait-for-setup'))
   // The main checkout is at that commit, with nothing left over.
   assert.equal((await w.b.git(w.b.main, 'status', '--porcelain')).trim(), '')
   assert.equal((await w.b.git(w.b.main, 'rev-parse', 'HEAD')).trim(), answer.commit)
+  assert.equal(await w.b.sys.readText(`${w.b.main}/AGENTS.md`), null)
   // The plugin takes no task of the project for a while after the push, then it does.
   assert.equal(record(w)?.stage, 'done')
   assert.equal(await moveHolds(w.o.orca.storage, 'p1', w.clock.t + MOVE_GRACE_MS - 1), true)
@@ -207,7 +206,8 @@ test('a failure between every two steps: the plugin takes nothing, and the move 
   assert.deepEqual(answer, { ok: false, error: { code: 'dirty', files: ['CLAUDE.md'] }, stage: 'commit' })
   assert.deepEqual([automation(w, 'a1'), (await moves(w)).length, await takes()], [false, 0, null])
 
-  // 3. The commit is made, the push fails: origin has no mark, so the kit still leads; the plugin takes nothing.
+  // 3. The commit is made (AGENTS.md deleted by it), the push fails: origin has no mark, so the kit still leads; the
+  // plugin takes nothing.
   await w.b.git(w.b.main, 'checkout', '--', 'CLAUDE.md')
   await w.b.git(w.b.main, 'remote', 'set-url', '--push', 'origin', `${w.b.root}/nowhere.git`)
   answer = await runMove(w.deps, w.project, null)
@@ -241,7 +241,9 @@ test('a commit that fails (a hook of the project refuses it): the files of the m
   const answer = await runMove(w.deps, w.project, null)
   assert.equal(answer.ok, false)
   assert.deepEqual(!answer.ok && [answer.stage, answer.error.code], ['commit', 'git'])
+  // The files back as they were — AGENTS.md, which the move deletes, too.
   assert.equal((await w.b.git(w.b.main, 'status', '--porcelain')).trim(), '')
+  assert.equal(await w.b.sys.readText(`${w.b.main}/AGENTS.md`), kitFile(''))
   assert.equal((await moves(w)).length, 0)
   await w.b.write(`${w.b.main}/.git/hooks/pre-commit`, '#!/bin/sh\nexit 0\n')
   const again = await runMove(w.deps, w.project, null)
@@ -276,13 +278,9 @@ test('no check before the move: no tag of the version, no connection of Claude, 
   assert.deepEqual([plan.blocked, plan.setup.kind, 'rule' in plan], [null, 'none', false])
   const answer = await runMove(w.deps, w.project, null)
   assert.ok(answer.ok, JSON.stringify(answer))
-  assert.deepEqual([answer.rule, answer.setup], ['block', 'none'])
+  assert.deepEqual([answer.rule, answer.setup], ['removed', 'none'])
   assert.deepEqual((await moves(w))[0].files, ['.agent-queue/config.json', 'AGENTS.md', 'CLAUDE.md'])
-  for (const file of ['CLAUDE.md', 'AGENTS.md']) {
-    const block = fileBlock(await originFile(w, file), file) ?? ''
-    assert.equal(block, SHORT_RULE, file)
-    assert.ok(!block.includes(RULE_MARK) && !block.includes('agent-queue rule v12'))
-  }
+  assert.deepEqual([await originFile(w, 'CLAUDE.md'), await originFile(w, 'AGENTS.md')], [CLAUDE, null])
   // gh was asked neither about check runs of a tag nor about issues of an MVP.
   assert.deepEqual(w.ghCalls.filter((c) => c.some((a) => /check-runs|agent:mvp/.test(a))), [])
 })
@@ -307,22 +305,44 @@ test('orca.yaml with another setup: no move before the owner chooses; «оста
   }
 })
 
-test('a Boost project (boost.json, no entry_rule): the short block in the guideline and in its section in Boost\'s frame', async () => {
-  const framed = withBoostSection('# my-shop\n\n<laravel-boost-guidelines>\n=== foundation rules ===\n\nBoost.\n</laravel-boost-guidelines>\n', KIT)
+test('a Boost project (boost.json, no entry_rule): the guideline deleted, the section out of Boost\'s frame, a frame of its own out with it', async () => {
   const w = await world({
-    files: { 'boost.json': '{}\n', [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': framed, 'AGENTS.md': framed },
+    files: { 'boost.json': '{}\n', [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': withBoostSection(FRAME, KIT), 'AGENTS.md': withBoostSection(CLAUDE, KIT) },
     config: { worktree_setup: null }
   })
   const plan = await planMove(w.deps, w.project)
-  assert.equal(plan.entryRule, 'boost')
+  assert.deepEqual([plan.entryRule, plan.kitRule], ['boost', [GUIDELINE, 'CLAUDE.md', 'AGENTS.md']])
   const answer = await runMove(w.deps, w.project, null)
   assert.ok(answer.ok, JSON.stringify(answer))
-  assert.equal(answer.rule, 'block')
-  assert.deepEqual((await moves(w))[0].files, ['.agent-queue/config.json', '.ai/guidelines/agent-queue.md', 'AGENTS.md', 'CLAUDE.md'])
-  assert.equal(await originFile(w, GUIDELINE), `${SHORT_RULE}\n`)
-  for (const file of ['CLAUDE.md', 'AGENTS.md']) {
-    const text = (await originFile(w, file)) ?? ''
-    assert.equal(boostSection(text)?.trim(), SHORT_RULE)
-    assert.ok(text.includes('=== foundation rules ===') && !text.includes('rule v12'))
-  }
+  assert.equal(answer.rule, 'removed')
+  const made = (await moves(w))[0]
+  assert.deepEqual(made.files, ['.agent-queue/config.json', '.ai/guidelines/agent-queue.md', 'AGENTS.md', 'CLAUDE.md'])
+  assert.ok(made.message.includes('Правило кита убрано из .ai/guidelines/agent-queue.md, CLAUDE.md и AGENTS.md'), made.message)
+  assert.equal(await originFile(w, GUIDELINE), null)
+  // Boost's own frame and sections stay; the frame of its own after the text of AGENTS.md goes.
+  assert.equal(await originFile(w, 'CLAUDE.md'), FRAME)
+  assert.equal(await originFile(w, 'AGENTS.md'), CLAUDE)
+  assert.equal(await originFile(w, 'boost.json'), '{}\n')
+})
+
+test('no kit\'s rule in the files: the move does not touch them — no line about the rule, only the mark committed', async () => {
+  // The kit's rule only in CLAUDE.md, AGENTS.md with the owner's own text: only CLAUDE.md changes.
+  const one = await world({ files: { 'AGENTS.md': '# Agents\n' }, config: { worktree_setup: null } })
+  assert.deepEqual((await planMove(one.deps, one.project)).kitRule, ['CLAUDE.md'])
+  assert.ok((await runMove(one.deps, one.project, null)).ok)
+  const made = (await moves(one))[0]
+  assert.deepEqual(made.files, ['.agent-queue/config.json', 'CLAUDE.md'])
+  assert.ok(made.message.includes('Правило кита убрано из CLAUDE.md, вместо него ничего нет'), made.message)
+  assert.deepEqual([await originFile(one, 'CLAUDE.md'), await originFile(one, 'AGENTS.md')], [CLAUDE, '# Agents\n'])
+  await open?.done()
+  // No kit's rule at all — the owner's text, and a block of the plugin left from somewhere: none of them changes.
+  const none = await world({ files: { 'CLAUDE.md': CLAUDE, 'AGENTS.md': SHORT_BLOCK }, config: { worktree_setup: null } })
+  assert.deepEqual((await planMove(none.deps, none.project)).kitRule, [])
+  const answer = await runMove(none.deps, none.project, null)
+  assert.ok(answer.ok, JSON.stringify(answer))
+  assert.equal(answer.rule, 'kept')
+  const only = (await moves(none))[0]
+  assert.deepEqual(only.files, ['.agent-queue/config.json'])
+  assert.ok(!/Правило кита/.test(only.message), only.message)
+  assert.deepEqual([await originFile(none, 'CLAUDE.md'), await originFile(none, 'AGENTS.md')], [CLAUDE, SHORT_BLOCK])
 })

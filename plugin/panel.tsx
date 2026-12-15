@@ -25,19 +25,21 @@
 // runs. A computer where the project's first setup failed has the card «На этом компьютере проект не подготовить» over
 // the queue, with «Открыть терминал Setup» and «Включить очередь снова»; the task it gave back is «вернулась с …».
 //
-// A project of the kit shows «Проект на ките» over its queue, with what «Перевести на плагин» will do (plugin/move.ts).
-// A project of the plugin whose files still hold the full copy of the rule shows «Старое правило в файлах проекта» over
-// its queue (screen Б of the picture of task #94) with «Обновить правило» (plugin/ruleupdate.ts): after it «Правило
-// обновлено: коммит … в …» (screen В), gone at the next opening of the panel; a refusal — «Правило не обновлено» with
-// its reason and «Повторить», which stays while a commit of the update is left unpushed.
+// A project of the kit shows «Проект на ките» over its queue, with what «Перевести на плагин» will do (plugin/move.ts):
+// the line about the rule — «Правило кита уйдёт из CLAUDE.md и AGENTS.md, вместо него ничего не встанет: …» — names the
+// files that hold the kit's rule, and is not there when none does.
 //
-// The form of a project of the plugin has, last in «Дополнительно», the field «Правило очереди в файлах проекта» (task
-// #106): where the plugin's block lies — «✓ CLAUDE.md, AGENTS.md — короткий блок плагина» (or the old full copy) — with
-// «Убрать правило», whose confirmation «Убрать правило из CLAUDE.md и AGENTS.md?» takes the place of the field with
-// «Убрать» and «Отмена»; without a block, «Блока правила в файлах нет» with «Записать правило». Each press is one commit
-// of the files of the rule (plugin/ruleupdate.ts), never a «Сохранить»: over the field «Правило убрано: коммит … в …»
-// or «Правило записано: коммит … в …», a refusal «Правило не убрано» / «Правило не записано» with «Повторить». A commit
-// of the rule left unpushed, or done while no panel showed it, also shows over the queue.
+// The plugin writes no rule into the files of a project (task #122). The form of a project of the plugin whose files
+// still hold a block of the plugin — the short block of 0.2.0–0.3.5 or the full copy of the rule of versions before —
+// has, last in «Дополнительно», the field «Правило очереди в файлах проекта» (task #106): «⚠ CLAUDE.md, AGENTS.md —
+// блок правила плагина» (or «— полная копия правила плагина (старая)»), «Блок больше не нужен: …» and «Убрать правило»,
+// whose confirmation «Убрать правило из CLAUDE.md и AGENTS.md?» takes the place of the field with «Убрать» and
+// «Отмена»; with no block in the files there is no field, and the hint of «Дополнительно» does not name it. The press is
+// one commit of the files of the rule (plugin/ruleupdate.ts), never a «Сохранить»: over the field's place «Правило
+// убрано: коммит … в …», and the field is gone; a refusal «Правило не убрано» with «Повторить». A commit of the rule left
+// unpushed — of «Убрать правило», or of «Обновить правило» and «Записать правило» of an earlier version — shows its
+// refusal with «Повторить» over the queue and in the form, and a commit done while no panel showed it shows over the
+// queue once.
 //
 // Under the heading, a warning when the MCP server of the plugin did not start on this computer (the worker keeps its
 // state in the plugin's storage, plugin/status.ts, which this panel reads and follows).
@@ -164,10 +166,9 @@ const movePlanError = atom<string | null>(null)
 const moveChoice = atom<'orca' | 'kit' | null>(null)
 const moving = atom(false)
 const moveOutcome = atom<{ answer: MoveAnswer; base: string } | null>(null)
-/** The rule in the files of a project of the plugin (null while it is read) and why it was not read; «Обновить
- *  правило»: a press of the rule going on (any of its buttons), what the press did. */
+/** The rule in the files of a project of the plugin (null while it is read, or not read); a press of the rule going on
+ *  (any of its buttons), what a «Повторить» over the queue did. */
 const rulePlan = atom<RulePlan | null>(null)
-const rulePlanError = atom<string | null>(null)
 const ruleRunning = atom(false)
 const ruleOutcome = atom<RuleAnswer | null>(null)
 /** The field «Правило очереди в файлах проекта» of the form: the confirmation of «Убрать правило» in place of the field,
@@ -366,60 +367,41 @@ async function runMove(id: string, base: string): Promise<void> {
   await loadMovePlan(id)
 }
 
-/** Reads whether a project of the plugin still holds the full copy of the rule (and an update of this computer left
- *  unpushed, or done and not shown yet). A plan not read leaves the plaque out. */
+/** Reads where the plugin's block lies in the files of a project of the plugin (and a commit of the rule of this
+ *  computer left unpushed, or done and not shown yet). A plan not read leaves the plaques and the field out. */
 async function loadRulePlan(id: string): Promise<void> {
   try {
     const plan = await plugin.request('queue.rulePlan', { projectId: id }, { timeoutMs: 60_000 })
-    if (read(picked) !== id) return
-    set(rulePlan, plan)
-    set(rulePlanError, null)
-  } catch (error) {
-    if (read(picked) !== id) return
-    set(rulePlan, null)
-    set(rulePlanError, errorText(error))
+    if (read(picked) === id) set(rulePlan, plan)
+  } catch {
+    if (read(picked) === id) set(rulePlan, null)
   }
-}
-
-/** «Обновить правило» or «Повторить»: the worker commits the short block and pushes it (or pushes the commit of a failed
- *  push again); the panel keeps the outcome and reads the plan again. */
-async function runRuleUpdate(id: string): Promise<void> {
-  if (read(ruleRunning)) return
-  set(ruleRunning, true)
-  let answer: RuleAnswer
-  try {
-    answer = await plugin.request('queue.ruleUpdate', { projectId: id }, { timeoutMs: 120_000 })
-  } catch (error) {
-    answer = { ok: false, error: { code: 'request', detail: errorText(error) } }
-  } finally {
-    set(ruleRunning, false)
-  }
-  if (read(picked) !== id) return
-  set(ruleOutcome, answer)
-  await loadRulePlan(id)
 }
 
 /**
- * A press of the field «Правило очереди в файлах проекта»: «Убрать» (after the confirmation), «Записать правило», or
- * «Повторить» of a refusal — the worker commits the files of the rule and pushes them (or pushes the commit of a failed
- * push again). The panel keeps the outcome over the field and reads the files again; a commit it shows there is not
- * shown again over the queue. The values of the form stay as they are, saved or not.
+ * A press of the rule: «Убрать» after the confirmation of the field «Правило очереди в файлах проекта», or «Повторить»
+ * of a refusal with the action it refused — the worker commits the files of the rule and pushes them, or pushes the
+ * commit of a failed push again (also one of «Обновить правило» or «Записать правило» an earlier version left). The
+ * panel keeps the outcome where the press was — in the form (`field`) or over the queue — and reads the files again; a
+ * commit it shows in the form is not shown again over the queue. The values of the form stay as they are, saved or not.
  */
-async function runRuleChange(id: string, action: RuleAction): Promise<void> {
+async function runRule(id: string, action: RuleAction, where: 'field' | 'queue'): Promise<void> {
   if (read(ruleRunning)) return
   set(ruleRunning, true)
   let answer: RuleAnswer
   try {
-    answer =
-      action === 'update'
-        ? await plugin.request('queue.ruleUpdate', { projectId: id }, { timeoutMs: 120_000 })
-        : await plugin.request('queue.ruleChange', { projectId: id, action }, { timeoutMs: 120_000 })
+    answer = await plugin.request('queue.ruleChange', { projectId: id, action }, { timeoutMs: 120_000 })
   } catch (error) {
     answer = { ok: false, action, error: { code: 'request', detail: errorText(error) } }
   } finally {
     set(ruleRunning, false)
   }
   if (read(picked) !== id) return
+  if (where === 'queue') {
+    set(ruleOutcome, answer)
+    await loadRulePlan(id)
+    return
+  }
   set(ruleConfirm, false)
   set(ruleFieldOutcome, { action, answer })
   await loadRulePlan(id)
@@ -442,7 +424,6 @@ async function loadProject(id: string): Promise<void> {
   set(moveChoice, null)
   set(moveOutcome, null)
   set(rulePlan, null)
-  set(rulePlanError, null)
   set(ruleOutcome, null)
   set(ruleConfirm, false)
   set(ruleFieldOutcome, null)
@@ -649,9 +630,11 @@ function MoveOutcome({ t, state }: { t: Texts; state: ProjectState }) {
   )
 }
 
-/** The plan of «Перевести на плагин» in the callout «Проект на ките»: the automation, the rule, the setup, the commit. */
+/** The plan of «Перевести на плагин» in the callout «Проект на ките»: the automation, the rule (only when the files hold
+ *  the kit's rule), the setup, the commit. */
 function MovePlanView({ t, state }: { t: Texts; state: ProjectState }) {
   const plan = read(movePlan)
+  const lang = read(language) ?? DEFAULT_LANGUAGE
   const error = read(movePlanError)
   const base = state.values.baseBranch || 'master'
   if (error) return <Text tone="warning" size="sm">{fill(t.movePlanFailed, { detail: error })}</Text>
@@ -668,13 +651,14 @@ function MovePlanView({ t, state }: { t: Texts; state: ProjectState }) {
   }
   const a = plan.automation
   const automation = !a.found ? t.moveAutomationNone : a.enabled ? t.moveAutomationOff : t.moveAutomationAlready
-  const rule = plan.entryRule === 'boost' ? t.moveRuleBoost : t.moveRule
+  // A worker of another version may give no list: no line then.
+  const kitRule = plan.kitRule ?? []
   const s = plan.setup
   const choice = read(moveChoice)
   return (
     <Stack gap="sm">
       <Text size="sm">{fill(automation, { name: a.name })}</Text>
-      <Text size="sm">{rule}</Text>
+      {kitRule.length > 0 ? <Text size="sm">{fill(t.moveRule, { files: filesText(lang, kitRule) })}</Text> : null}
       {s.kind === 'add' ? (
         <Stack gap="xs">
           <Text size="sm">{t.moveSetupAdd}</Text>
@@ -789,57 +773,49 @@ const pendingWhy = (t: Texts, record: RuleRecord): string =>
   record.error ? ruleErrorOf(t, record.error) : fill(t.errRulePush, { detail: '—', commit: record.commit.slice(0, 7) })
 
 /**
- * Over the queue of a project of the plugin: «Обновить правило» — screen Б while its files hold the full copy of the
- * rule, screen В once the update is done (the outcome of the press); a commit of the rule done while no panel showed it
- * (its record, given once: «Правило обновлено», «Правило убрано», «Правило записано»); the refusal with «Повторить»
- * (the outcome of the press, or a commit of the rule left unpushed); nothing otherwise.
+ * Over the queue of a project of the plugin: a commit of the rule done while no panel showed it (its record, given once:
+ * «Правило убрано», or «Правило обновлено», «Правило записано» of an earlier version), or one left unpushed — its
+ * refusal with «Повторить», and what that press did; nothing otherwise.
  */
 function RuleView({ t, state }: { t: Texts; state: ProjectState }) {
   const plan = read(rulePlan)
   const outcome = read(ruleOutcome)
-  const lang = read(language) ?? DEFAULT_LANGUAGE
   const id = state.project.id
-  const running = read(ruleRunning)
   const record = plan?.record ?? null
   const done = outcome?.ok ? outcome : record?.stage === 'done' && !outcome ? record : null
   if (done) {
     if (done.commit === null) return null
     return <RuleDone t={t} action={done.action ?? 'update'} commit={done.commit} base={done.base} files={done.files} />
   }
-  if (outcome && !outcome.ok) return <RuleFailed t={t} action={outcome.action ?? 'update'} why={ruleErrorOf(t, outcome.error)} onRetry={() => runRuleUpdate(id)} />
-  if (record?.stage === 'push') return <RuleFailed t={t} action={record.action ?? 'update'} why={pendingWhy(t, record)} onRetry={() => runRuleUpdate(id)} />
-  if (plan === null || plan.old.length === 0) return null
-  return (
-    <Callout tone="neutral" title={t.ruleOldTitle} icon="info">
-      <Stack gap="sm">
-        <Text>{fill(t.ruleOldHint, { files: filesText(lang, plan.old) })}</Text>
-        <Text size="sm" muted>
-          {fill(t.ruleCommit, { base: plan.base, files: filesText(lang, plan.files) })}
-        </Text>
-        {running ? (
-          <Spinner label={t.ruleRunning} />
-        ) : (
-          <Button variant="solid" icon="refresh" onPress={() => runRuleUpdate(id)}>
-            {t.ruleButton}
-          </Button>
-        )}
-      </Stack>
-    </Callout>
-  )
+  if (outcome && !outcome.ok) {
+    const action = outcome.action ?? 'update'
+    return <RuleFailed t={t} action={action} why={ruleErrorOf(t, outcome.error)} onRetry={() => runRule(id, action, 'queue')} />
+  }
+  if (record?.stage === 'push') {
+    const action = record.action ?? 'update'
+    return <RuleFailed t={t} action={action} why={pendingWhy(t, record)} onRetry={() => runRule(id, action, 'queue')} />
+  }
+  return null
 }
 
-/** The field «Правило очереди в файлах проекта» is the form's: a project of the plugin whose files hold no kit's rule. */
-const ruleFieldShown = (state: ProjectState): boolean => state.status === 'plugin' && read(rulePlan)?.kit !== true
+/** The field «Правило очереди в файлах проекта» is the form's: a project of the plugin whose files hold a block of the
+ *  plugin — the short block or the old full copy —, or a block with broken markers; never the kit's rule. */
+const ruleFieldShown = (state: ProjectState): boolean => {
+  const plan = read(rulePlan)
+  // A worker of another version may give no list: no block then.
+  return state.status === 'plugin' && plan !== null && !plan.kit && ((plan.blocks ?? []).length > 0 || plan.broken !== null)
+}
 
 /**
- * The field «Правило очереди в файлах проекта», last in «Дополнительно» of the form (task #106): where the plugin's
- * block lies (the files with the short block, the files with the old full copy) with «Убрать правило» — whose
- * confirmation takes the place of the field —, or «Блока правила в файлах нет» with «Записать правило»; over it, what
- * the last press did, or a commit of the rule left unpushed with «Повторить» (the buttons wait for it). Broken markers
- * of a block: the refusal with the file, no button. Only the files of the rule are committed: the form is not saved.
+ * The field «Правило очереди в файлах проекта», last in «Дополнительно» of the form (task #106), only while a block of
+ * the plugin lies in the files (task #122): where it lies (the files with the short block, the files with the old full
+ * copy), that it is no longer needed, and «Убрать правило» — whose confirmation takes the place of the field. Over its
+ * place, what the last press did — after «Убрать», «Правило убрано» and no field —, or a commit of the rule left
+ * unpushed with «Повторить» (the button waits for it). Broken markers of a block: the refusal with the file, no
+ * button. Only the files of the rule are committed: the form is not saved.
  */
 function RuleField({ t, state }: { t: Texts; state: ProjectState }) {
-  if (!ruleFieldShown(state)) return null
+  if (state.status !== 'plugin') return null
   const plan = read(rulePlan)
   const lang = read(language) ?? DEFAULT_LANGUAGE
   const id = state.project.id
@@ -848,7 +824,6 @@ function RuleField({ t, state }: { t: Texts; state: ProjectState }) {
   const outcome = read(ruleFieldOutcome)
   const record = plan?.record ?? null
   const pending = record?.stage === 'push'
-  // A worker of another version may give no list: no block then.
   const blocks = plan?.blocks ?? []
   let plaque = null
   if (outcome?.answer.ok) {
@@ -856,13 +831,14 @@ function RuleField({ t, state }: { t: Texts; state: ProjectState }) {
     if (a.commit !== null) plaque = <RuleDone t={t} action={a.action ?? outcome.action} commit={a.commit} base={a.base} files={a.files} />
   } else if (outcome && !outcome.answer.ok) {
     const action = outcome.answer.action ?? outcome.action
-    plaque = <RuleFailed t={t} action={action} why={ruleErrorOf(t, outcome.answer.error)} onRetry={() => runRuleChange(id, action)} />
+    plaque = <RuleFailed t={t} action={action} why={ruleErrorOf(t, outcome.answer.error)} onRetry={() => runRule(id, action, 'field')} />
   }
   if (plaque === null && record && pending) {
     const action = record.action ?? 'update'
-    plaque = <RuleFailed t={t} action={action} why={pendingWhy(t, record)} onRetry={() => runRuleChange(id, action)} />
+    plaque = <RuleFailed t={t} action={action} why={pendingWhy(t, record)} onRetry={() => runRule(id, action, 'field')} />
   }
-  if (read(ruleConfirm) && plan !== null && blocks.length > 0) {
+  if (plan === null || !ruleFieldShown(state)) return plaque
+  if (read(ruleConfirm) && blocks.length > 0) {
     return (
       <Stack gap="sm">
         {plaque}
@@ -876,7 +852,7 @@ function RuleField({ t, state }: { t: Texts; state: ProjectState }) {
               <Spinner label={t.ruleRemoving} />
             ) : (
               <Row gap="sm">
-                <Button variant="solid" tone="danger" disabled={busy || pending} onPress={() => runRuleChange(id, 'remove')}>
+                <Button variant="solid" tone="danger" disabled={busy || pending} onPress={() => runRule(id, 'remove', 'field')}>
                   {t.ruleConfirmRemove}
                 </Button>
                 <Button variant="ghost" onPress={() => set(ruleConfirm, false)}>
@@ -890,12 +866,9 @@ function RuleField({ t, state }: { t: Texts; state: ProjectState }) {
     )
   }
   let body
-  if (plan === null) {
-    const error = read(rulePlanError)
-    body = error ? <Text tone="warning" size="sm">{fill(t.ruleFieldFailed, { detail: error })}</Text> : <Spinner label={t.ruleFieldChecking} />
-  } else if (plan.broken) {
+  if (plan.broken) {
     body = <Text tone="danger">{fill(t.ruleFieldBroken, { file: plan.broken.file, marks: plan.broken.marks })}</Text>
-  } else if (blocks.length > 0) {
+  } else {
     const kinds = (['short', 'old'] as const).map((kind) => ({ kind, files: blocks.filter((b) => b.kind === kind).map((b) => b.file) }))
     body = (
       <Stack gap="xs">
@@ -903,7 +876,7 @@ function RuleField({ t, state }: { t: Texts; state: ProjectState }) {
           .filter((k) => k.files.length > 0)
           .map((k) => (
             <Row key={k.kind} gap="xs" align="center" wrap>
-              <Text tone="success">✓</Text>
+              <Text tone="warning">⚠</Text>
               <Text>{`${k.files.join(', ')} — ${k.kind === 'old' ? t.ruleFieldOld : t.ruleFieldShort}`}</Text>
             </Row>
           ))}
@@ -913,22 +886,6 @@ function RuleField({ t, state }: { t: Texts; state: ProjectState }) {
         <Button variant="outline" icon="close" disabled={busy || pending} onPress={() => set(ruleConfirm, true)}>
           {t.ruleRemoveButton}
         </Button>
-      </Stack>
-    )
-  } else {
-    body = (
-      <Stack gap="xs">
-        <Text muted>{t.ruleFieldNone}</Text>
-        <Text muted size="sm">
-          {t.ruleFieldNoneHint}
-        </Text>
-        {running ? (
-          <Spinner label={t.ruleWriting} />
-        ) : (
-          <Button variant="outline" icon="refresh" disabled={busy || pending} onPress={() => runRuleChange(id, 'write')}>
-            {t.ruleWriteButton}
-          </Button>
-        )}
       </Stack>
     )
   }

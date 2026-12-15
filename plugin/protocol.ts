@@ -320,8 +320,11 @@ export type MovePlan = {
   blocked: MoveError | null
   /** The kit's automation «<project>: очередь агентов» on this computer: whether Orca has it, and whether it is on. */
   automation: { name: string; found: boolean; enabled: boolean }
-  /** Where the short block of the rule goes: CLAUDE.md and AGENTS.md, or for Boost also .ai/guidelines/agent-queue.md. */
+  /** The files of the rule of the project: CLAUDE.md and AGENTS.md, or for Boost also .ai/guidelines/agent-queue.md. */
   entryRule: 'files' | 'boost'
+  /** Those of them that hold the kit's rule now, which the move takes out (nothing in its place); empty: the move does
+   *  not touch them, and the plan has no line about the rule. */
+  kitRule: string[]
   setup: MoveSetup
   /** The move of this computer, when one started; `pending` — a step is left to do on this computer (its automation
    *  still on, the commit not pushed, a move that stopped). */
@@ -329,15 +332,15 @@ export type MovePlan = {
   pending: boolean
 }
 
-/** The outcome of «Перевести на плагин»: what it did (`rule`: the short block written, or kept — origin had the move
- *  already), or why it stopped (nothing after that step was done). */
+/** The outcome of «Перевести на плагин»: what it did (`rule`: the kit's rule taken out of the files, or kept — none in
+ *  them, or origin had the move already), or why it stopped (nothing after that step was done). */
 export type MoveAnswer =
-  | { ok: true; commit: string | null; pushed: boolean; automation: 'disabled' | 'off' | 'missing'; rule: 'block' | 'kept'; setup: MoveSetup['kind'] | 'kit' | 'orca' }
+  | { ok: true; commit: string | null; pushed: boolean; automation: 'disabled' | 'off' | 'missing'; rule: 'removed' | 'kept'; setup: MoveSetup['kind'] | 'kit' | 'orca' }
   | { ok: false; error: MoveError; stage: MoveStage }
 
 /**
- * Why «Обновить правило», «Убрать правило» or «Записать правило» stopped (screen Б of the picture of task #94, the list
- * «Отказы»; task #106): the project not on the plugin, the main checkout not on the base branch, uncommitted changes in
+ * Why a commit of the rule stopped — «Убрать правило», or «Повторить» of a commit left unpushed (the list «Отказы» of
+ * task #94; task #106): the project not on the plugin, the main checkout not on the base branch, uncommitted changes in
  * the files of the rule, the base branch diverged from origin or ahead of it, the push failed (its commit stays,
  * unpushed), the commit of a failed push no longer fits on origin/<base>; the files hold the kit's rule (`kit-rule`) or
  * a block with broken markers (`broken`: the file and its markers) — nothing changed then.
@@ -350,8 +353,9 @@ export type RuleError =
   | { code: 'push-diverged'; base: string; commit: string }
   | SaveError
 
-/** What a commit of the rule does: «Обновить правило» (the short block in place of the old copy), «Убрать правило»
- *  (the plugin's rule out of the files), «Записать правило» (the short block back). */
+/** What a commit of the rule does: «Убрать правило» (the plugin's rule out of the files); and, made by versions before
+ *  0.3.6 only, «Обновить правило» (the short block in place of the old copy) and «Записать правило» (the short block
+ *  back) — since 0.3.6 they only send a commit of theirs left unpushed (task #122). */
 export type RuleAction = 'update' | 'remove' | 'write'
 
 /** The commit of the rule of this computer that is left unpushed (`push`), or was pushed (`done`, kept until a panel
@@ -371,26 +375,23 @@ export type RuleRecord = {
 /** The plugin's rule in a file of the rule: the short block, or the old full copy (v1). */
 export type RuleBlockView = { file: string; kind: 'short' | 'old' }
 
-/** The rule in the files of a project of the plugin: for «Обновить правило», the files of its main checkout that still
- *  hold the full copy of the plugin's rule (`old`; empty: nothing to update) and the files the update writes; for the
- *  field «Правило очереди в файлах проекта» (task #106), where the plugin's rule lies (`blocks`; empty: «Записать
- *  правило»), whether the files hold the kit's rule (`kit`: no field) or a block with broken markers (`broken`: the
- *  field says so, without a button); and the record of a commit of the rule of this computer, if any. */
+/** The rule in the files of the main checkout of a project of the plugin, for the field «Правило очереди в файлах
+ *  проекта» (task #106; since 0.3.6 there only while a block lies there, task #122): where the plugin's rule lies
+ *  (`blocks`; empty: no field), whether the files hold the kit's rule (`kit`: no field) or a block with broken markers
+ *  (`broken`: the field says so, without a button); and the record of a commit of the rule of this computer, if any. */
 export type RulePlan = {
   projectId: string
   base: string
   entryRule: 'files' | 'boost'
-  old: string[]
-  files: string[]
   blocks: RuleBlockView[]
   kit: boolean
   broken: { file: string; marks: string } | null
   record: RuleRecord | null
 }
 
-/** The outcome of a commit of the rule: the commit in the base branch (null: none was needed — the files of origin had
- *  what the press asks for already) and what it did (for «Повторить», the action of the commit it pushed; absent: an
- *  update), or why it stopped. */
+/** The outcome of a commit of the rule: the commit in the base branch (null: none was needed — no block left in the
+ *  files of origin, or no commit of «Обновить правило» or «Записать правило» left to send) and what it did (for
+ *  «Повторить», the action of the commit it pushed; absent: an update), or why it stopped. */
 export type RuleAnswer =
   | { ok: true; action?: RuleAction; commit: string | null; base: string; files: string[] }
   | { ok: false; action?: RuleAction; error: RuleError }
@@ -425,19 +426,17 @@ declare module 'orca' {
     /** What «Перевести на плагин» will do for a project of the kit (and whether a move of this computer is left
      *  unfinished). */
     'queue.movePlan': { input: { projectId: string }; output: MovePlan }
-    /** «Перевести на плагин»: the kit's automation off, one commit (the mark, the rule, orca.yaml) pushed into the base
-     *  branch; again after a failure, it does only what is left. `setup` — the owner's choice when orca.yaml has another
-     *  setup: keep orca.yaml's, or take the kit's command. */
+    /** «Перевести на плагин»: the kit's automation off, one commit (the mark, the kit's rule out, orca.yaml) pushed into
+     *  the base branch; again after a failure, it does only what is left. `setup` — the owner's choice when orca.yaml
+     *  has another setup: keep orca.yaml's, or take the kit's command. */
     'queue.move': { input: { projectId: string; setup: 'orca' | 'kit' | null }; output: MoveAnswer }
-    /** The rule in the files of a project of the plugin: what «Обновить правило» will do, where the plugin's block lies
-     *  for «Убрать правило» and «Записать правило», and a commit of the rule of this computer left unpushed. */
+    /** The rule in the files of a project of the plugin: where the plugin's block lies for «Убрать правило», and a commit
+     *  of the rule of this computer left unpushed. */
     'queue.rulePlan': { input: { projectId: string }; output: RulePlan }
-    /** «Обновить правило» (or «Повторить»): one commit of the short block into the base branch, pushed; again after a
-     *  failed push, the same commit. */
-    'queue.ruleUpdate': { input: { projectId: string }; output: RuleAnswer }
-    /** «Убрать правило» or «Записать правило» of the field «Правило очереди в файлах проекта» (or its «Повторить»): one
-     *  commit of the files of the rule into the base branch, pushed; after a failed push, the same commit. */
-    'queue.ruleChange': { input: { projectId: string; action: 'remove' | 'write' }; output: RuleAnswer }
+    /** «Убрать правило» of the field «Правило очереди в файлах проекта»: one commit of the files of the rule into the
+     *  base branch, pushed; after a failed push, the same commit. «Повторить» of a commit left unpushed sends its own
+     *  action — `update` and `write` of earlier versions too, which make no commit of their own since 0.3.6. */
+    'queue.ruleChange': { input: { projectId: string; action: RuleAction }; output: RuleAnswer }
   }
   interface PluginPanelEvents {
     /** A run of «Проверить запуском» started or ended. */

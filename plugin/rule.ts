@@ -1,33 +1,16 @@
-// The rule of the queue for Claude (the owner's decisions of 12.12.2026 and 13.12.2026: the rule comes from the plugin
-// through its MCP server and changes with the plugin; the files of a project hold only a short block that sends Claude to
-// the server):
+// The rule of the queue for Claude (the owner's decisions of 12.12.2026, 13.12.2026 and 15.12.2026: the rule comes from
+// the plugin through its MCP server and changes with the plugin; since 0.3.6 the plugin writes no rule into the files
+// of a project, task #122 — there a session whose MCP server did not start knows nothing of the queue, unless a block
+// of an earlier version is left, which «Убрать правило» takes out, plugin/rulefile.ts):
 //   - INSTRUCTIONS: the server's `instructions`, which every agent Orca launches gets when it connects: short, for every
 //     project — it sends Claude to `queue.rule` in a project of the queue;
-//   - ruleText(project): the whole rule of one project, which `queue.rule` gives;
-//   - SHORT_RULE: the short block that «Перевести на плагин» and «Обновить правило» write into CLAUDE.md and AGENTS.md
-//     of a project (plugin/rulefile.ts), verbatim from the approved picture of task #94 — without the tools of the server
-//     Claude puts nothing into the queue.
+//   - ruleText(project): the whole rule of one project, which `queue.rule` gives.
 // The kit's own repository holds the code of the queue: a request to change the queue itself goes into its queue.
 import type { Project } from './projectdir.ts'
 
-/** The first line of the plugin's whole rule (`queue.rule`); earlier versions also wrote it into the files of projects
- *  as a full copy, which «Обновить правило» replaces by the short block. */
+/** The first line of the plugin's whole rule (`queue.rule`); versions before 0.2.0 also wrote it into the files of
+ *  projects as a full copy, which «Убрать правило» takes out. */
 export const RULE_MARK = '<!-- agent-queue plugin rule v1 -->'
-
-/** The first line of the short block: the version of its text. */
-export const SHORT_MARK = '<!-- agent-queue plugin rule v2 -->'
-
-/** The short block of the rule in the files of a project, without its markers (plugin/rulefile.ts adds them). */
-export const SHORT_RULE = [
-  SHORT_MARK,
-  '# Agent Task Queue',
-  '',
-  'Code changes of this project go through its queue of agent tasks, led by the Orca plugin «Agent Queue». When the user asks for a code change (feature, bug fix, refactoring, migration, UI change), call `queue.rule` — a tool of the plugin\'s MCP server `agent-queue` — with `project`, the absolute path of this checkout, and follow the rule it returns.',
-  '',
-  'Without the tools of `agent-queue` in this session, put nothing into the queue in another way: tell the user that the queue works in a session started by Orca with the plugin «Agent Queue» on. «Сделай сам» or «без очереди»: the change is made in this session, without the queue.',
-  '',
-  'The agent of a queue task follows its task, not this rule.'
-].join('\n')
 
 /** The repository of the queue's own code (orca-plugin.json `repository`): requests to change the queue go there. */
 export const KIT_REPO = 'Yeleup/agent-queue-kit'

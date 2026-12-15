@@ -4,12 +4,14 @@
 // folded —, also with «Claude › Opus 5.5 › high» chosen for «Делает задачи»; the queue of a connected project, screen
 // A2, in both languages; the queue after «Сохранить» (step 6 of the picture of task #104): «Сохранено: коммит … в
 // master · новые задачи — Claude · Opus 5.5 · high» and the task in progress «Claude · Opus 5.5 · high · пишет код», and
-// a task whose agent was resumed without its effort; a project of the kit with «Перевести на плагин» and what the move will do; a project of the plugin whose
-// files hold the full copy of the rule, with «Обновить правило» (screen Б of task #94), and the same project after the
-// update (screen В), in both languages; the plaques of the field «Правило очереди в файлах проекта» (task #106) over the
-// queue — «Правило убрано: коммит … в …» and «Правило записано: коммит … в …» of a press no panel showed, «Правило не
-// убрано» and «Правило не записано» with «Повторить» of a commit left unpushed —, in both languages (the field itself
-// opens with «Настройки очереди», a press no check makes: plugin/panel.test.tsx presses through it); a computer
+// a task whose agent was resumed without its effort; a project of the kit with «Перевести на плагин» and what the move
+// will do — the kit's rule out of CLAUDE.md and AGENTS.md with nothing in its place (task #122), in both languages, and
+// no line about the rule when the files do not hold it; a project of the plugin whose files hold the old full copy of
+// the rule — no plaque over its queue any more (task #122); the plaques of a commit of the rule over the queue —
+// «Правило убрано: коммит … в …» of a press no panel showed, «Правило не убрано» with «Повторить» of a commit left
+// unpushed, and «Правило обновлено», «Правило не обновлено», «Правило записано», «Правило не записано» of a commit of
+// an earlier version —, in both languages (the field «Правило очереди в файлах проекта» itself opens with «Настройки
+// очереди», a press no check makes: plugin/panel.test.tsx presses through it); a computer
 // where the project cannot be prepared (task #108): the card «На этом компьютере проект не подготовить» over the queue,
 // its switch off and the task back in the queue «вернулась с …», in both languages (the steps of a task stopped by its
 // setup or by Claude Code's first screen open with «Шаги задачи», a press no check makes: plugin/panel.test.tsx); a
@@ -102,7 +104,7 @@ const queue = (kit: boolean, launch: LaunchView | null = null): QueueAnswer => {
   return { ok: true, queue: view }
 }
 
-const project = (state: ProjectState, rule: RulePlan = rulePlan([], null), launch: LaunchView | null = null) => ({
+const project = (state: ProjectState, rule: RulePlan = rulePlan(null), launch: LaunchView | null = null, move: MovePlan = movePlan(state.status === 'kit')) => ({
   'queue.projects': {
     projects: [
       { ...PROJECT, connected: state.status !== 'none' },
@@ -114,16 +116,18 @@ const project = (state: ProjectState, rule: RulePlan = rulePlan([], null), launc
   'queue.checkState': null,
   'queue.list': queue(state.status === 'kit', launch),
   'queue.setEnabled': { enabled: true },
-  'queue.movePlan': movePlan(state.status === 'kit'),
+  'queue.movePlan': move,
   'queue.rulePlan': rule
 })
-/** What «Перевести на плагин» will do: the kit's automation off, the rule out, the kit's setup into orca.yaml. */
-const movePlan = (kit: boolean): MovePlan => ({
+/** What «Перевести на плагин» will do: the kit's automation off, the kit's rule out of `kitRule` (by default both files),
+ *  the kit's setup into orca.yaml. */
+const movePlan = (kit: boolean, kitRule: string[] = kit ? ['CLAUDE.md', 'AGENTS.md'] : []): MovePlan => ({
   projectId: 'p1',
   moved: !kit,
   blocked: null,
   automation: { name: 'my-shop: очередь агентов', found: true, enabled: kit },
   entryRule: 'files',
+  kitRule,
   setup: { kind: 'add', command: 'make setup' },
   record: null,
   pending: false
@@ -135,31 +139,33 @@ const saved: ProjectState = {
   values: chosen.values,
   saved: { commit: '3f2a91c0d4e5b6a7980c1d2e3f4a5b6c7d8e9f01', base: 'master', fresh: false, agent: 'Claude · Opus 5.5 · high' }
 }
-/** «Обновить правило»: the files with the full copy of the rule, and an update this computer did (invented commit). */
+/** The rule in the files of my-shop: by default the short block an earlier version wrote in both files (the field
+ *  offers «Убрать правило»), and a commit of the rule this computer made (invented commits). */
 const RULE_FILES = ['CLAUDE.md', 'AGENTS.md']
-const rulePlan = (old: string[], record: RulePlan['record'], blocks: RulePlan['blocks'] = RULE_FILES.map((file) => ({ file, kind: old.includes(file) ? 'old' : 'short' }))): RulePlan => ({
+const rulePlan = (record: RulePlan['record'], blocks: RulePlan['blocks'] = RULE_FILES.map((file) => ({ file, kind: 'short' }))): RulePlan => ({
   projectId: 'p1',
   base: 'master',
   entryRule: 'files',
-  old,
-  files: old,
   blocks,
   kit: false,
   broken: null,
   record
 })
-/** Screen Б: the files hold the full copy. */
-const ruleOld = rulePlan(RULE_FILES, null)
-/** Screen В: the update done, shown once. */
-const ruleDone = rulePlan([], { stage: 'done', commit: '7b3f0d1c2e4a5968b7c6d5e4f3a2b1c0d9e8f7a6', base: 'master', files: RULE_FILES, at: NOW, error: null })
-/** The field «Правило очереди в файлах проекта» (invented commits): «Убрать» and «Записать» done while no panel showed
- *  them, and their commits left unpushed. */
+/** The files hold the old full copy: no plaque over the queue, the field offers «Убрать правило». */
+const ruleOld = rulePlan(
+  null,
+  RULE_FILES.map((file) => ({ file, kind: 'old' }))
+)
+/** «Убрать правило» done while no panel showed it, and its commit left unpushed; commits of «Обновить правило» and
+ *  «Записать правило» an earlier version made, done or left unpushed. */
 const REMOVED = '4d2e6f8a0b1c3d5e7f9a1b2c3d4e5f6a7b8c9d0e'
+const UPDATED = '7b3f0d1c2e4a5968b7c6d5e4f3a2b1c0d9e8f7a6'
 const WRITTEN = '8e1f3a5b7c9d0e2f4a6b8c0d1e3f5a7b9c1d3e5f'
-const fieldDone = (action: 'remove' | 'write', commit: string) =>
-  rulePlan([], { action, stage: 'done', commit, base: 'master', files: RULE_FILES, at: NOW, error: null }, action === 'remove' ? [] : undefined)
-const fieldUnpushed = (action: 'remove' | 'write', commit: string) =>
-  rulePlan([], { action, stage: 'push', commit, base: 'master', files: RULE_FILES, at: NOW, error: { code: 'push', detail: 'Could not resolve host', commit } }, action === 'remove' ? [] : undefined)
+const ruleDone = (action: 'remove' | 'update' | 'write', commit: string) =>
+  rulePlan({ action, stage: 'done', commit, base: 'master', files: RULE_FILES, at: NOW, error: null }, action === 'remove' ? [] : undefined)
+const ruleUnpushed = (action: 'remove' | 'update' | 'write', commit: string) =>
+  rulePlan({ action, stage: 'push', commit, base: 'master', files: RULE_FILES, at: NOW, error: { code: 'push', detail: 'Could not resolve host', commit } }, action === 'remove' ? [] : undefined)
+const kitState: ProjectState = { ...found, status: 'kit', sources: { baseBranch: 'config', testsFull: 'config' }, setup: { kind: 'kit-run', command: 'make setup' } }
 
 export default defineCheck({
   default: { requests: NONE },
@@ -169,31 +175,28 @@ export default defineCheck({
   'connect en': { settings: { language: 'en' }, requests: project(found) },
   'connect opus high': { requests: project(chosen) },
   'connect opus high en': { settings: { language: 'en' }, requests: project(chosen) },
-  saved: { requests: project(saved, rulePlan([], null), OPUS) },
-  'saved en': { settings: { language: 'en' }, requests: project(saved, rulePlan([], null), OPUS) },
-  resumed: { requests: project(plugged, rulePlan([], null), { ...OPUS, resumed: ['effort'] }) },
+  saved: { requests: project(saved, rulePlan(null), OPUS) },
+  'saved en': { settings: { language: 'en' }, requests: project(saved, rulePlan(null), OPUS) },
+  resumed: { requests: project(plugged, rulePlan(null), { ...OPUS, resumed: ['effort'] }) },
   queue: { requests: project(plugged) },
   'queue en': { settings: { language: 'en' }, requests: project(plugged) },
   'rule old': { requests: project(plugged, ruleOld) },
   'rule old en': { settings: { language: 'en' }, requests: project(plugged, ruleOld) },
-  'rule updated': { requests: project(plugged, ruleDone) },
-  'rule updated en': { settings: { language: 'en' }, requests: project(plugged, ruleDone) },
-  'rule removed': { requests: project(plugged, fieldDone('remove', REMOVED)) },
-  'rule removed en': { settings: { language: 'en' }, requests: project(plugged, fieldDone('remove', REMOVED)) },
-  'rule written': { requests: project(plugged, fieldDone('write', WRITTEN)) },
-  'rule written en': { settings: { language: 'en' }, requests: project(plugged, fieldDone('write', WRITTEN)) },
-  'rule not removed': { requests: project(plugged, fieldUnpushed('remove', REMOVED)) },
-  'rule not removed en': { settings: { language: 'en' }, requests: project(plugged, fieldUnpushed('remove', REMOVED)) },
-  'rule not written': { requests: project(plugged, fieldUnpushed('write', WRITTEN)) },
-  'rule not written en': { settings: { language: 'en' }, requests: project(plugged, fieldUnpushed('write', WRITTEN)) },
-  kit: {
-    requests: project({
-      ...found,
-      status: 'kit',
-      sources: { baseBranch: 'config', testsFull: 'config' },
-      setup: { kind: 'kit-run', command: 'make setup' }
-    })
-  },
+  'rule removed': { requests: project(plugged, ruleDone('remove', REMOVED)) },
+  'rule removed en': { settings: { language: 'en' }, requests: project(plugged, ruleDone('remove', REMOVED)) },
+  'rule not removed': { requests: project(plugged, ruleUnpushed('remove', REMOVED)) },
+  'rule not removed en': { settings: { language: 'en' }, requests: project(plugged, ruleUnpushed('remove', REMOVED)) },
+  'rule updated': { requests: project(plugged, ruleDone('update', UPDATED)) },
+  'rule updated en': { settings: { language: 'en' }, requests: project(plugged, ruleDone('update', UPDATED)) },
+  'rule not updated': { requests: project(plugged, ruleUnpushed('update', UPDATED)) },
+  'rule not updated en': { settings: { language: 'en' }, requests: project(plugged, ruleUnpushed('update', UPDATED)) },
+  'rule written': { requests: project(plugged, ruleDone('write', WRITTEN)) },
+  'rule written en': { settings: { language: 'en' }, requests: project(plugged, ruleDone('write', WRITTEN)) },
+  'rule not written': { requests: project(plugged, ruleUnpushed('write', WRITTEN)) },
+  'rule not written en': { settings: { language: 'en' }, requests: project(plugged, ruleUnpushed('write', WRITTEN)) },
+  kit: { requests: project(kitState) },
+  'kit en': { settings: { language: 'en' }, requests: project(kitState) },
+  'kit no rule': { requests: project(kitState, rulePlan(null), null, movePlan(true, [])) },
   unprepared: { requests: { ...project(plugged), 'queue.list': unprepared(queue(false)), 'queue.setEnabled': { enabled: false } } },
   'unprepared en': { settings: { language: 'en' }, requests: { ...project(plugged), 'queue.list': unprepared(queue(false)), 'queue.setEnabled': { enabled: false } } },
   'no gh': { requests: project({ ...found, gh: { ok: false, problem: 'missing', detail: '' } }) }

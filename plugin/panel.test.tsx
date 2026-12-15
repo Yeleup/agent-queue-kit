@@ -10,11 +10,13 @@
 // for its owner, A4 — the agent's question, «Твой ответ», «Ответить агенту», «Открыть агента»; Orca's setup step of A3,
 // a task stopped by its setup or by Claude Code's first screen («Задача остановлена» with «Открыть терминал Setup» or
 // «Открыть агента»), the card «На этом компьютере проект не подготовить» and «вернулась с …» (task #108); «Перевести на плагин»
-// with the short block in place of the kit's rule; «Обновить правило» of a project of the plugin whose files hold the
-// full copy of the rule (screens Б and В of task #94) and each refusal with «Повторить»; the field «Правило очереди в
-// файлах проекта» of «Дополнительно» (task #106) — where the block lies, «Убрать правило» with its confirmation,
-// «Отмена», «Убрать», «Записать правило», the plaques after each press, each refusal with «Повторить», a commit of the
-// rule left unpushed, no field for the kit's rule, broken markers —; above them, the warning that
+// with the line about the kit's rule leaving the files, nothing in its place (task #122); no plaque of the rule over
+// the queue but a commit of it — «Повторить» of one an earlier version left unpushed, with its action —; the field
+// «Правило очереди в файлах проекта» of «Дополнительно» (tasks #106, #122) only while a block of the plugin lies in the
+// files — «⚠ … — блок правила плагина» or the old full copy, «Убрать правило» with its confirmation, «Отмена»,
+// «Убрать», «Правило убрано» and no field after it, no «Записать правило», each refusal with «Повторить», a commit of
+// the rule left unpushed, no field for no block, the kit's rule or a plan not read, broken markers —; above them, the
+// warning that
 // the MCP server did not start (the state the worker keeps in storage). The worker is a stand-in here (mockHost `requests`); plugin/worker.test.ts,
 // plugin/queue.test.ts and plugin/project.test.ts test the worker itself.
 import { afterEach, assert, hostError, mockHost, mount, test, type MockRequests, type TestPanel } from 'orca/testing'
@@ -22,7 +24,7 @@ import { settings, storage, type JsonValue } from 'orca'
 import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
-import type { AnswerOutcome, CheckState, LaunchView, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, RuleAnswer, RulePlan, SaveAnswer, TaskView } from './protocol.ts'
+import type { AnswerOutcome, CheckState, LaunchView, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, RuleAction, RuleAnswer, RulePlan, SaveAnswer, TaskView } from './protocol.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -119,8 +121,7 @@ function worker(
     move?: MoveAnswer
     moved?: ProjectState
     rule?: RulePlan | (() => RulePlan)
-    ruleUpdate?: RuleAnswer | (() => RuleAnswer)
-    ruleChange?: RuleAnswer | ((input: { projectId: string; action: 'remove' | 'write' }) => RuleAnswer)
+    ruleChange?: RuleAnswer | ((input: { projectId: string; action: RuleAction }) => RuleAnswer)
   } = {}
 ) {
   const calls: { name: string; input: unknown }[] = []
@@ -133,18 +134,13 @@ function worker(
     },
     'queue.move': (input) => {
       calls.push({ name: 'queue.move', input })
-      const answer = options.move ?? { ok: true, commit: '9f8e7d6c5b4a3210', pushed: true, automation: 'disabled', rule: 'block', setup: 'add' }
+      const answer = options.move ?? { ok: true, commit: '9f8e7d6c5b4a3210', pushed: true, automation: 'disabled', rule: 'removed', setup: 'add' }
       if (answer.ok && options.moved) state = options.moved
       return answer
     },
     'queue.rulePlan': (input) => {
       calls.push({ name: 'queue.rulePlan', input })
       const r = options.rule ?? rulePlan()
-      return typeof r === 'function' ? r() : r
-    },
-    'queue.ruleUpdate': (input) => {
-      calls.push({ name: 'queue.ruleUpdate', input })
-      const r = options.ruleUpdate ?? { ok: true, commit: '5d4c3b2a19087f6e', base: 'master', files: ['CLAUDE.md', 'AGENTS.md'] }
       return typeof r === 'function' ? r() : r
     },
     'queue.ruleChange': (input) => {
@@ -189,26 +185,26 @@ function worker(
 
 const button = (text: string | RegExp) => ({ type: 'Button', text })
 
-/** What «Перевести на плагин» will do for my-shop (invented): the automation on, the short block, the setup into orca.yaml. */
+/** What «Перевести на плагин» will do for my-shop (invented): the automation on, the kit's rule out of both files, the
+ *  setup into orca.yaml. */
 const movePlan = (over: Partial<MovePlan> = {}): MovePlan => ({
   projectId: 'p1',
   moved: false,
   blocked: null,
   automation: { name: 'my-shop: очередь агентов', found: true, enabled: true },
   entryRule: 'files',
+  kitRule: ['CLAUDE.md', 'AGENTS.md'],
   setup: { kind: 'add', command: 'make setup' },
   record: null,
   pending: false,
   ...over
 })
 
-/** The rule in the files of my-shop (invented): by default the short block in both files — no full copy to update. */
+/** The rule in the files of my-shop (invented): by default the short block of an earlier version in both files. */
 const rulePlan = (over: Partial<RulePlan> = {}): RulePlan => ({
   projectId: 'p1',
   base: 'master',
   entryRule: 'files',
-  old: [],
-  files: [],
   blocks: [
     { file: 'CLAUDE.md', kind: 'short' },
     { file: 'AGENTS.md', kind: 'short' }
@@ -415,11 +411,12 @@ test('a project of the kit: «Перевести на плагин» with what i
   const shown = textsOf(panel, 'Text')
   for (const line of [
     'Автоматизация «my-shop: очередь агентов» на этом компьютере выключится — Orca спросит разрешение.',
-    'Вместо правила кита в CLAUDE.md и AGENTS.md встанет короткий блок: правило очереди Claude берёт у плагина.',
+    'Правило кита уйдёт из CLAUDE.md и AGENTS.md, вместо него ничего не встанет: правило очереди Claude берёт у плагина.',
     'Подготовка worktree кита станет скриптом setup в orca.yaml:',
     'Один коммит в master: признак перевода, правило и orca.yaml. Кит на всех компьютерах перестаёт брать задачи проекта, открытые задачи доводит плагин.'
   ])
     assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
+  assert.ok(!shown.some((l) => /короткий блок/.test(l ?? '')), JSON.stringify(shown))
   assert.ok(panel.find({ type: 'Code', text: 'make setup' }))
   assert.equal(panel.find(button('Перевести на плагин'))?.disabled, false)
   await panel.press(button('Перевести на плагин'))
@@ -430,18 +427,36 @@ test('a project of the kit: «Перевести на плагин» with what i
   assert.ok(panel.find({ type: 'Switch' }))
 })
 
-test('a Boost project without the kit\'s automation and setup: the short block in the guideline too; nothing blocks the move', async () => {
-  const plan = movePlan({ entryRule: 'boost', setup: { kind: 'none' }, automation: { name: 'my-shop: очередь агентов', found: false, enabled: false } })
+test('a Boost project without the kit\'s automation and setup: the guideline in the line of the rule; nothing blocks the move', async () => {
+  const plan = movePlan({
+    entryRule: 'boost',
+    kitRule: ['.ai/guidelines/agent-queue.md', 'CLAUDE.md', 'AGENTS.md'],
+    setup: { kind: 'none' },
+    automation: { name: 'my-shop: очередь агентов', found: false, enabled: false }
+  })
   panel = await mount(panelModule, { host: mockHost({ requests: worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, plan }).requests }) })
   const shown = textsOf(panel, 'Text')
   for (const line of [
     'Автоматизации «my-shop: очередь агентов» на этом компьютере нет — выключать нечего.',
-    'Вместо правила кита в .ai/guidelines/agent-queue.md и в CLAUDE.md и AGENTS.md встанет короткий блок: правило очереди Claude берёт у плагина.',
+    'Правило кита уйдёт из .ai/guidelines/agent-queue.md, CLAUDE.md и AGENTS.md, вместо него ничего не встанет: правило очереди Claude берёт у плагина.',
     'У кита нет подготовки worktree — orca.yaml не меняется.'
   ])
     assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
   assert.equal(panel.find(button('Перевести на плагин'))?.disabled, false)
   assert.ok(!shown.some((l) => /MVP|тег|подключался|файловое правило/.test(l ?? '')), JSON.stringify(shown))
+})
+
+test('no kit\'s rule in the files of the project: the plan has no line about the rule; the rule only in one file — that file', async () => {
+  const none = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, plan: movePlan({ kitRule: [] }) })
+  panel = await mount(panelModule, { host: mockHost({ requests: none.requests }) })
+  const shown = textsOf(panel, 'Text')
+  assert.ok(!shown.some((l) => /Правило кита|короткий блок/.test(l ?? '')), JSON.stringify(shown))
+  assert.ok(shown.includes('Подготовка worktree кита станет скриптом setup в orca.yaml:'), JSON.stringify(shown))
+  assert.equal(panel.find(button('Перевести на плагин'))?.disabled, false)
+  panel.unmount()
+  const one = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, plan: movePlan({ kitRule: ['CLAUDE.md'] }) })
+  panel = await mount(panelModule, { host: mockHost({ requests: one.requests }) })
+  assert.ok(textsOf(panel, 'Text').includes('Правило кита уйдёт из CLAUDE.md, вместо него ничего не встанет: правило очереди Claude берёт у плагина.'))
 })
 
 test('orca.yaml with another setup: «Перевести на плагин» waits for the owner\'s choice and sends it', async () => {
@@ -492,7 +507,7 @@ test('«Перевести на плагин» in English', async () => {
   panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' } }) })
   assert.ok(panel.find({ type: 'Callout', label: 'A project of the kit' }))
   assert.ok(panel.find(button('Move to the plugin')))
-  assert.ok(textsOf(panel, 'Text').includes("A short block takes the place of the kit's rule in CLAUDE.md and AGENTS.md: Claude takes the rule of the queue from the plugin."))
+  assert.ok(textsOf(panel, 'Text').includes("The kit's rule leaves CLAUDE.md and AGENTS.md, and nothing takes its place: Claude takes the rule of the queue from the plugin."))
 })
 
 test('«Отмена» closes the form of a connected project without saving', async () => {
@@ -779,137 +794,100 @@ test('the warning appears in an open panel as soon as the worker records it', as
   assert.ok(panel.find({ type: 'Callout', label: 'MCP-сервер agent-queue не запустился' }))
 })
 
-// --- «Обновить правило» (screens Б and В of task #94) --------------------------------------------------------------
+// --- the rule over the queue: only a commit of the rule (tasks #94, #106, #122) -------------------------------------
 
-const OLD = ['CLAUDE.md', 'AGENTS.md']
 const UPDATED = '5d4c3b2a19087f6e'
-
-test('screen Б: «Старое правило в файлах проекта» over the queue of a project of the plugin whose files hold the full copy', async () => {
-  const { calls, requests } = worker(plugged(), { rule: rulePlan({ old: OLD, files: OLD }) })
-  panel = await mount(panelModule, { host: mockHost({ requests }) })
-  assert.equal(panel.summary()[1], 'Callout neutral "Старое правило в файлах проекта"')
-  const shown = textsOf(panel, 'Text')
-  for (const line of [
-    'В CLAUDE.md и AGENTS.md лежит полная копия правила очереди. Плагин заменит её коротким блоком, а само правило Claude возьмёт у плагина.',
-    'Один коммит в master: CLAUDE.md и AGENTS.md.'
-  ])
-    assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
-  assert.equal(panel.find(button('Обновить правило'))?.disabled, false)
-  assert.deepEqual(calls.filter((c) => c.name === 'queue.rulePlan').map((c) => c.input), [{ projectId: 'p1' }])
-  assert.ok(panel.find({ type: 'Switch' }))
-  assert.deepEqual(panel.errors, [])
-})
-
-test('no full copy, or a project of the kit: no plaque of the rule, and the kit\'s project is not even asked', async () => {
-  const plugin = worker(plugged())
-  panel = await mount(panelModule, { host: mockHost({ requests: plugin.requests }) })
-  assert.equal(panel.find(button('Обновить правило')), null)
-  assert.equal(panel.find({ type: 'Callout', label: /Правило/ }), null)
-  panel.unmount()
-  const ofKit = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, rule: rulePlan({ old: OLD, files: OLD }) })
-  panel = await mount(panelModule, { host: mockHost({ requests: ofKit.requests }) })
-  assert.equal(panel.find(button('Обновить правило')), null)
-  assert.deepEqual(ofKit.calls.filter((c) => c.name === 'queue.rulePlan'), [])
-})
-
-test('the press: one request, then screen В «Правило обновлено: коммит … в master» and no button; gone at the next opening', async () => {
-  let updated = false
-  const { calls, requests } = worker(plugged(), {
-    rule: () => (updated ? rulePlan({ record: { stage: 'done', commit: UPDATED, base: 'master', files: OLD, at: 1, error: null } }) : rulePlan({ old: OLD, files: OLD })),
-    ruleUpdate: () => {
-      updated = true
-      return { ok: true, commit: UPDATED, base: 'master', files: OLD }
-    }
-  })
-  panel = await mount(panelModule, { host: mockHost({ requests }) })
-  await panel.press(button('Обновить правило'))
-  assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleUpdate').map((c) => c.input), [{ projectId: 'p1' }])
-  assert.equal(panel.summary()[1], 'Callout success "Правило обновлено: коммит 5d4c3b2 в master"')
-  assert.ok(panel.find({ type: 'Text', text: 'В CLAUDE.md и AGENTS.md теперь короткий блок.' }))
-  assert.equal(panel.find(button('Обновить правило')), null)
-  assert.equal(panel.find(button('Повторить')), null)
-  panel.unmount()
-  // The worker shows a done update once; the next opening finds nothing to do.
-  const next = worker(plugged())
-  panel = await mount(panelModule, { host: mockHost({ requests: next.requests }) })
-  assert.equal(panel.find({ type: 'Callout', label: /Правило/ }), null)
-})
-
-test('screen В of an update the worker did while no panel showed it (its record, read once)', async () => {
-  const done = rulePlan({ record: { stage: 'done', commit: UPDATED, base: 'main', files: ['.ai/guidelines/agent-queue.md', 'CLAUDE.md', 'AGENTS.md'], at: 1, error: null } })
-  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: done }).requests, settings: { language: 'en' } }) })
-  assert.equal(panel.summary()[1], 'Callout success "Rule updated: commit 5d4c3b2 to main"')
-  assert.ok(panel.find({ type: 'Text', text: 'There is the short block in .ai/guidelines/agent-queue.md, CLAUDE.md and AGENTS.md now.' }))
-})
-
-test('each refusal of «Обновить правило»: «Правило не обновлено», the reason and «Повторить», which asks again', async () => {
-  const refusals: [RuleAnswer & { ok: false }, string][] = [
-    [{ ok: false, error: { code: 'not-on-base', branch: 'feature/x', base: 'master' } }, 'Основная копия на ветке feature/x, а нужна master: переключите её на master и нажмите ещё раз.'],
-    [{ ok: false, error: { code: 'dirty', files: ['CLAUDE.md'] } }, 'В основной копии незакоммиченные правки в CLAUDE.md: закоммитьте или уберите их и нажмите ещё раз.'],
-    [{ ok: false, error: { code: 'diverged', base: 'master', ahead: 1, behind: 2 } }, 'Ветка master основной копии разошлась с origin/master (своих коммитов 1, чужих 2): сведите их и нажмите ещё раз.'],
-    [{ ok: false, error: { code: 'ahead', base: 'master', ahead: 1, behind: 0 } }, 'Основная копия опережает origin/master своими коммитами (1): отправьте или уберите их и нажмите ещё раз.'],
-    [
-      { ok: false, error: { code: 'push', detail: 'rejected', commit: UPDATED } },
-      'Push не прошёл (rejected): коммит 5d4c3b2 остался в основной копии неотправленным. «Повторить» отправит его же — второго коммита не будет.'
-    ],
-    [
-      { ok: false, error: { code: 'push-diverged', base: 'master', commit: UPDATED } },
-      'Базовая ветка разошлась с origin: коммит 5d4c3b2 не ложится на origin/master. Сведите master с origin/master руками и нажмите «Повторить».'
-    ],
-    [{ ok: false, error: { code: 'not-plugin' } }, 'Проект не переведён на плагин: правило в его файлах ведёт кит.']
-  ]
-  for (const [answer, line] of refusals) {
-    const { calls, requests } = worker(plugged(), { rule: rulePlan({ old: OLD, files: OLD }), ruleUpdate: answer })
-    panel = await mount(panelModule, { host: mockHost({ requests }) })
-    await panel.press(button('Обновить правило'))
-    assert.equal(panel.summary()[1], 'Callout danger "Правило не обновлено"', answer.error.code)
-    assert.ok(panel.find({ type: 'Text', text: line }), `${answer.error.code}: ${JSON.stringify(textsOf(panel, 'Text'))}`)
-    assert.equal(panel.find(button('Обновить правило')), null)
-    await panel.press(button('Повторить'))
-    assert.equal(calls.filter((c) => c.name === 'queue.ruleUpdate').length, 2, answer.error.code)
-    panel.unmount()
-  }
-  panel = undefined
-})
-
-test('a commit of the update left unpushed (its record): «Правило не обновлено» at the opening, and «Повторить» sends it, then В', async () => {
-  let pushed = false
-  const record = { stage: 'push' as const, commit: UPDATED, base: 'master', files: OLD, at: 1, error: { code: 'push' as const, detail: 'network', commit: UPDATED } }
-  const { calls, requests } = worker(plugged(), {
-    rule: () => (pushed ? rulePlan() : rulePlan({ record })),
-    ruleUpdate: () => {
-      pushed = true
-      return { ok: true, commit: UPDATED, base: 'master', files: OLD }
-    }
-  })
-  panel = await mount(panelModule, { host: mockHost({ requests }) })
-  assert.equal(panel.summary()[1], 'Callout danger "Правило не обновлено"')
-  assert.ok(panel.find({ type: 'Text', text: /^Push не прошёл \(network\): коммит 5d4c3b2/ }))
-  assert.equal(panel.find(button('Обновить правило')), null)
-  await panel.press(button('Повторить'))
-  assert.equal(calls.filter((c) => c.name === 'queue.ruleUpdate').length, 1)
-  assert.equal(panel.summary()[1], 'Callout success "Правило обновлено: коммит 5d4c3b2 в master"')
-})
-
-test('the worker does not answer the press: the refusal says so, with «Повторить»', async () => {
-  const { requests } = worker(plugged(), { rule: rulePlan({ old: OLD, files: OLD }) })
-  requests['queue.ruleUpdate'] = () => {
-    throw hostError('timeout', 'no answer in time')
-  }
-  panel = await mount(panelModule, { host: mockHost({ requests }) })
-  await panel.press(button('Обновить правило'))
-  assert.equal(panel.summary()[1], 'Callout danger "Правило не обновлено"')
-  assert.ok(panel.find({ type: 'Text', text: /^Работник плагина не ответил/ }))
-  assert.ok(panel.find(button('Повторить')))
-})
-
-// --- the field «Правило очереди в файлах проекта» (task #106) -------------------------------------------------------
-
 const RULE_FIELD = 'Правило очереди в файлах проекта'
 const REMOVED = 'c0ffee1234abcd56'
 const WRITTEN = 'beef5678dead9012'
 const BOTH = ['CLAUDE.md', 'AGENTS.md']
 const NO_BLOCK = rulePlan({ blocks: [] })
+const OLD_COPY = rulePlan({ blocks: [{ file: 'CLAUDE.md', kind: 'old' }, { file: 'AGENTS.md', kind: 'old' }] })
+
+test('the queue of a project of the plugin: no plaque of the rule, the short block or the old copy in the files alike; the kit\'s project is not even asked', async () => {
+  for (const rule of [rulePlan(), OLD_COPY, NO_BLOCK]) {
+    const plugin = worker(plugged(), { rule })
+    panel = await mount(panelModule, { host: mockHost({ requests: plugin.requests }) })
+    assert.equal(panel.find({ type: 'Callout', label: /Правило|Старое правило/ }), null)
+    assert.deepEqual([panel.find(button('Обновить правило')), panel.find(button('Записать правило'))], [null, null])
+    assert.ok(panel.find({ type: 'Switch' }))
+    assert.deepEqual(plugin.calls.filter((c) => c.name === 'queue.rulePlan').map((c) => c.input), [{ projectId: 'p1' }])
+    assert.deepEqual(panel.errors, [])
+    panel.unmount()
+  }
+  const ofKit = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) }, rule: OLD_COPY })
+  panel = await mount(panelModule, { host: mockHost({ requests: ofKit.requests }) })
+  assert.equal(panel.find({ type: 'Callout', label: /Правило|Старое правило/ }), null)
+  assert.deepEqual(ofKit.calls.filter((c) => c.name === 'queue.rulePlan'), [])
+})
+
+test('a commit of «Обновить правило» or «Записать правило» an earlier version left unpushed: its refusal over the queue; «Повторить» sends it with its action', async () => {
+  // A record of 0.3.0 and earlier has no action: an update.
+  const cases: [RuleAction | undefined, string, string, RuleAction][] = [
+    [undefined, 'Правило не обновлено', 'Правило обновлено: коммит 5d4c3b2 в master', 'update'],
+    ['update', 'Правило не обновлено', 'Правило обновлено: коммит 5d4c3b2 в master', 'update'],
+    ['write', 'Правило не записано', 'Правило записано: коммит 5d4c3b2 в master', 'write']
+  ]
+  for (const [action, refused, done, sent] of cases) {
+    let pushed = false
+    const record = { ...(action ? { action } : {}), stage: 'push' as const, commit: UPDATED, base: 'master', files: BOTH, at: 1, error: { code: 'push' as const, detail: 'network', commit: UPDATED } }
+    const { calls, requests } = worker(plugged(), {
+      rule: () => (pushed ? rulePlan() : rulePlan({ record })),
+      ruleChange: ({ action: pressed }) => {
+        pushed = true
+        return { ok: true, action: pressed, commit: UPDATED, base: 'master', files: BOTH }
+      }
+    })
+    panel = await mount(panelModule, { host: mockHost({ requests }) })
+    assert.equal(panel.summary()[1], `Callout danger "${refused}"`, String(action))
+    assert.ok(panel.find({ type: 'Text', text: /^Push не прошёл \(network\): коммит 5d4c3b2/ }))
+    await panel.press(button('Повторить'))
+    assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleChange').map((c) => c.input), [{ projectId: 'p1', action: sent }])
+    assert.equal(panel.summary()[1], `Callout success "${done}"`, String(action))
+    assert.equal(panel.find(button('Повторить')), null)
+    panel.unmount()
+  }
+  panel = undefined
+})
+
+test('«Повторить» over the queue refused again, or the worker does not answer it: the refusal says why, with «Повторить»', async () => {
+  const record = { action: 'update' as const, stage: 'push' as const, commit: UPDATED, base: 'master', files: BOTH, at: 1, error: { code: 'push' as const, detail: 'network', commit: UPDATED } }
+  const diverged = worker(plugged(), { rule: rulePlan({ record }), ruleChange: { ok: false, action: 'update', error: { code: 'push-diverged', base: 'master', commit: UPDATED } } })
+  panel = await mount(panelModule, { host: mockHost({ requests: diverged.requests }) })
+  await panel.press(button('Повторить'))
+  assert.equal(panel.summary()[1], 'Callout danger "Правило не обновлено"')
+  assert.ok(panel.find({ type: 'Text', text: 'Базовая ветка разошлась с origin: коммит 5d4c3b2 не ложится на origin/master. Сведите master с origin/master руками и нажмите «Повторить».' }))
+  await panel.press(button('Повторить'))
+  assert.equal(diverged.calls.filter((c) => c.name === 'queue.ruleChange').length, 2)
+  panel.unmount()
+  const silent = worker(plugged(), { rule: rulePlan({ record }) })
+  silent.requests['queue.ruleChange'] = () => {
+    throw hostError('timeout', 'no answer in time')
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests: silent.requests }) })
+  await panel.press(button('Повторить'))
+  assert.equal(panel.summary()[1], 'Callout danger "Правило не обновлено"')
+  assert.ok(panel.find({ type: 'Text', text: /^Работник плагина не ответил/ }))
+  assert.ok(panel.find(button('Повторить')))
+})
+
+test('a commit of the rule done while no panel showed it (its record, once): «Правило убрано», or «Правило обновлено» / «Правило записано» of an earlier version', async () => {
+  const done = (action: RuleAction | undefined, commit: string, base = 'master', files = BOTH) =>
+    rulePlan({ record: { ...(action ? { action } : {}), stage: 'done', commit, base, files, at: 1, error: null } })
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: done('remove', REMOVED) }).requests }) })
+  assert.equal(panel.summary()[1], 'Callout success "Правило убрано: коммит c0ffee1 в master"')
+  assert.ok(panel.find({ type: 'Text', text: 'В CLAUDE.md и AGENTS.md блока плагина больше нет.' }))
+  panel.unmount()
+  const boost = done(undefined, UPDATED, 'main', ['.ai/guidelines/agent-queue.md', 'CLAUDE.md', 'AGENTS.md'])
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: boost }).requests, settings: { language: 'en' } }) })
+  assert.equal(panel.summary()[1], 'Callout success "Rule updated: commit 5d4c3b2 to main"')
+  assert.ok(panel.find({ type: 'Text', text: 'There is the short block in .ai/guidelines/agent-queue.md, CLAUDE.md and AGENTS.md now.' }))
+  panel.unmount()
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: done('write', WRITTEN) }).requests, settings: { language: 'en' } }) })
+  assert.equal(panel.summary()[1], 'Callout success "Rule written: commit beef567 to master"')
+})
+
+// --- the field «Правило очереди в файлах проекта» (tasks #106, #122) ------------------------------------------------
 
 /** The form of the project opened with «Дополнительно» unfolded. */
 async function openMore(p: TestPanel): Promise<void> {
@@ -917,22 +895,22 @@ async function openMore(p: TestPanel): Promise<void> {
   await p.toggle({ type: 'Collapsible', label: 'Дополнительно' })
 }
 
-test('step 2: the field «Правило очереди в файлах проекта» last in «Дополнительно» — where the block lies, its hint, «Убрать правило»', async () => {
+test('step 1: a block in the files — the field last in «Дополнительно»: «⚠ CLAUDE.md, AGENTS.md — блок правила плагина», that it is not needed, «Убрать правило»', async () => {
   const { calls, requests } = worker(plugged())
   panel = await mount(panelModule, { host: mockHost({ requests }) })
-  // The queue first: no plaque of the rule over it, the short block is no old copy.
-  assert.equal(panel.find({ type: 'Callout', label: /Правило/ }), null)
   await panel.press(button('Настройки очереди'))
-  // Step 1: «Дополнительно» folded, its hint names the rule in the files.
+  // «Дополнительно» folded, its hint names the rule in the files.
   assert.ok(panel.find({ type: 'Collapsible', label: 'Дополнительно', text: /после слияния · чего нельзя писать в задачах · подготовка рабочего места · правило в файлах проекта/ }))
   assert.equal(panel.find({ type: 'Field', label: RULE_FIELD }), null)
   await panel.toggle({ type: 'Collapsible', label: 'Дополнительно' })
   const field = panel.find({ type: 'Field', label: RULE_FIELD })
   assert.ok(field, JSON.stringify(textsOf(panel, 'Field')))
-  assert.match(field.text, /✓\s*CLAUDE\.md, AGENTS\.md — короткий блок плагина/)
-  assert.ok(panel.find({ type: 'Text', text: 'Агенты, которых запускает Orca, берут правило у плагина и без этого блока.' }))
+  assert.match(field.text, /⚠\s*CLAUDE\.md, AGENTS\.md — блок правила плагина/)
+  assert.equal(panel.find({ type: 'Text', text: '⚠' })?.props.tone, 'warning')
+  assert.ok(panel.find({ type: 'Text', text: 'Блок больше не нужен: правило очереди Claude берёт у плагина. Уберите его одним коммитом.' }))
   assert.equal(panel.find(button('Убрать правило'))?.disabled, false)
   assert.equal(panel.find(button('Записать правило')), null)
+  assert.ok(!/короткий блок|✓/.test(field.text), field.text)
   // Last in «Дополнительно», after «Подготовка рабочего места».
   assert.deepEqual(panel.findAll({ type: 'Field' }).map((f) => f.label).slice(-2), ['Подготовка рабочего места', RULE_FIELD])
   // The files are read again when the form opens.
@@ -940,7 +918,7 @@ test('step 2: the field «Правило очереди в файлах прое
   assert.deepEqual(panel.errors, [])
 })
 
-test('step 3: «Убрать правило» shows the confirmation in place of the field — what changes, «Убрать», «Отмена»; «Отмена» commits nothing', async () => {
+test('step 2: «Убрать правило» shows the confirmation in place of the field — what changes, «Убрать», «Отмена»; «Отмена» commits nothing', async () => {
   const { calls, requests } = worker(plugged())
   panel = await mount(panelModule, { host: mockHost({ requests }) })
   await openMore(panel)
@@ -962,13 +940,13 @@ test('step 3: «Убрать правило» shows the confirmation in place of
   assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleChange' || c.name === 'queue.save'), [])
 })
 
-test('steps 4 and 5: «Убрать» — one commit, no «Сохранить»; «Правило убрано» and «Записать правило»; its press without a confirmation — «Правило записано»; the edits of the form stay', async () => {
+test('step 3: «Убрать» — one commit, no «Сохранить»; «Правило убрано» stays, the field and «· правило в файлах проекта» go together; no «Записать правило»; the edits of the form stay', async () => {
   let removed = false
   const { calls, requests } = worker(plugged(), {
     rule: () => (removed ? NO_BLOCK : rulePlan()),
     ruleChange: ({ action }) => {
       removed = action === 'remove'
-      return { ok: true, action, commit: action === 'remove' ? REMOVED : WRITTEN, base: 'master', files: BOTH }
+      return { ok: true, action, commit: REMOVED, base: 'master', files: BOTH }
     }
   })
   panel = await mount(panelModule, { host: mockHost({ requests }) })
@@ -980,55 +958,53 @@ test('steps 4 and 5: «Убрать» — one commit, no «Сохранить»;
   assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleChange').map((c) => c.input), [{ projectId: 'p1', action: 'remove' }])
   assert.ok(panel.find({ type: 'Callout', label: 'Правило убрано: коммит c0ffee1 в master' }))
   assert.ok(panel.find({ type: 'Text', text: 'В CLAUDE.md и AGENTS.md блока плагина больше нет.' }))
-  const field = panel.find({ type: 'Field', label: RULE_FIELD })
-  assert.match(field?.text ?? '', /Блока правила в файлах нет/)
-  assert.ok(panel.find({ type: 'Text', text: 'Сессии без плагина про очередь не знают. Вернуть блок — одним коммитом.' }))
-  assert.equal(panel.find(button('Убрать правило')), null)
-  assert.equal(panel.find(button('Записать правило'))?.disabled, false)
+  // No field any more, and nothing to write the block back with.
+  assert.equal(panel.find({ type: 'Field', label: RULE_FIELD }), null)
+  assert.deepEqual([panel.find(button('Убрать правило')), panel.find(button('Записать правило'))], [null, null])
+  const more = panel.find({ type: 'Collapsible', label: 'Дополнительно' })
+  assert.ok(more && /подготовка рабочего места/.test(more.text) && !/правило в файлах проекта/.test(more.text), more?.text)
   // Still the form, with the edit as it was: the press saved nothing and lost nothing.
   assert.ok(panel.find({ type: 'Heading', text: 'Настройки очереди' }))
   assert.equal(panel.valueOf({ type: 'Input', label: 'Полные тесты' }), 'make test-all')
-  // «Записать правило»: no confirmation, one commit.
-  await panel.press(button('Записать правило'))
-  assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleChange').map((c) => c.input), [
-    { projectId: 'p1', action: 'remove' },
-    { projectId: 'p1', action: 'write' }
-  ])
-  assert.ok(panel.find({ type: 'Callout', label: 'Правило записано: коммит beef567 в master' }))
-  assert.ok(panel.find({ type: 'Text', text: 'В CLAUDE.md и AGENTS.md снова короткий блок плагина.' }))
-  assert.equal(panel.find({ type: 'Callout', label: 'Правило убрано: коммит c0ffee1 в master' }), null)
-  assert.match(panel.find({ type: 'Field', label: RULE_FIELD })?.text ?? '', /CLAUDE\.md, AGENTS\.md — короткий блок плагина/)
-  assert.ok(panel.find(button('Убрать правило')))
-  assert.equal(panel.valueOf({ type: 'Input', label: 'Полные тесты' }), 'make test-all')
   // The config, the switch and the tasks are not the field's: nothing saved, nothing switched.
   assert.deepEqual(calls.filter((c) => c.name === 'queue.save' || c.name === 'queue.setEnabled'), [])
-  // Back on the queue: the plaques were the form's — none over the queue.
+  // Back on the queue: the plaque was the form's — none over the queue.
   await panel.press(panel.findAll(button('Отмена')).at(-1)!)
   assert.equal(panel.find({ type: 'Callout', label: /Правило/ }), null)
   assert.ok(panel.find({ type: 'Switch' }))
 })
 
-test('the old copy in a file: «полная копия правила плагина (старая)» for it, the plaque over the queue as before; Boost and its base branch in the confirmation', async () => {
-  const mixed = rulePlan({ old: ['AGENTS.md'], files: BOTH, blocks: [{ file: 'CLAUDE.md', kind: 'short' }, { file: 'AGENTS.md', kind: 'old' }] })
-  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: mixed }).requests }) })
-  assert.equal(panel.summary()[1], 'Callout neutral "Старое правило в файлах проекта"')
+test('step 4: the old full copy — no plaque over the queue; the same field «— полная копия правила плагина (старая)» with «Убрать правило»; Boost and its base branch in the confirmation', async () => {
+  const { calls, requests } = worker(plugged(), { rule: OLD_COPY })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.equal(panel.find({ type: 'Callout', label: /Правило|Старое правило/ }), null)
   await openMore(panel)
   const field = panel.find({ type: 'Field', label: RULE_FIELD })?.text ?? ''
-  assert.match(field, /CLAUDE\.md — короткий блок плагина/)
-  assert.match(field, /AGENTS\.md — полная копия правила плагина \(старая\)/)
-  assert.ok(panel.find(button('Убрать правило')))
+  assert.match(field, /⚠\s*CLAUDE\.md, AGENTS\.md — полная копия правила плагина \(старая\)/)
+  assert.ok(panel.find({ type: 'Text', text: 'Блок больше не нужен: правило очереди Claude берёт у плагина. Уберите его одним коммитом.' }))
+  await panel.press(button('Убрать правило'))
+  await panel.press(button('Убрать'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleChange').map((c) => c.input), [{ projectId: 'p1', action: 'remove' }])
+  panel.unmount()
+  // The short block in one file, the old copy in the other: each named.
+  const mixed = rulePlan({ blocks: [{ file: 'CLAUDE.md', kind: 'short' }, { file: 'AGENTS.md', kind: 'old' }] })
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: mixed }).requests }) })
+  await openMore(panel)
+  const both = panel.find({ type: 'Field', label: RULE_FIELD })?.text ?? ''
+  assert.match(both, /CLAUDE\.md — блок правила плагина/)
+  assert.match(both, /AGENTS\.md — полная копия правила плагина \(старая\)/)
   panel.unmount()
   // The block in one file only; a Boost project with its own base branch.
   const boost = rulePlan({ base: 'main', entryRule: 'boost', blocks: [{ file: '.ai/guidelines/agent-queue.md', kind: 'short' }, { file: 'CLAUDE.md', kind: 'short' }] })
   panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: boost }).requests }) })
   await openMore(panel)
-  assert.match(panel.find({ type: 'Field', label: RULE_FIELD })?.text ?? '', /\.ai\/guidelines\/agent-queue\.md, CLAUDE\.md — короткий блок плагина/)
+  assert.match(panel.find({ type: 'Field', label: RULE_FIELD })?.text ?? '', /\.ai\/guidelines\/agent-queue\.md, CLAUDE\.md — блок правила плагина/)
   await panel.press(button('Убрать правило'))
   assert.ok(panel.find({ type: 'Callout', label: 'Убрать правило из .ai/guidelines/agent-queue.md и CLAUDE.md?' }))
   assert.ok(panel.find({ type: 'Text', text: 'Сразу один коммит в main — «Сохранить» для этого не нужен.' }))
 })
 
-test('each refusal of «Убрать» and «Записать»: «Правило не убрано» / «Правило не записано», the reason, «Повторить» asking again with the same press', async () => {
+test('each refusal of «Убрать»: «Правило не убрано», the reason, «Повторить» asking again with the same press', async () => {
   const refusals: [(RuleAnswer & { ok: false })['error'], string][] = [
     [{ code: 'not-on-base', branch: 'feature/x', base: 'master' }, 'Основная копия на ветке feature/x, а нужна master: переключите её на master и нажмите ещё раз.'],
     [{ code: 'dirty', files: ['CLAUDE.md'] }, 'В основной копии незакоммиченные правки в CLAUDE.md: закоммитьте или уберите их и нажмите ещё раз.'],
@@ -1037,37 +1013,33 @@ test('each refusal of «Убрать» and «Записать»: «Правил�
     [{ code: 'push', detail: 'rejected', commit: REMOVED }, 'Push не прошёл (rejected): коммит c0ffee1 остался в основной копии неотправленным. «Повторить» отправит его же — второго коммита не будет.'],
     [{ code: 'push-diverged', base: 'master', commit: REMOVED }, 'Базовая ветка разошлась с origin: коммит c0ffee1 не ложится на origin/master. Сведите master с origin/master руками и нажмите «Повторить».'],
     [{ code: 'kit-rule' }, 'В файлах правила — правило кита: его ведёт кит, а не плагин. Файлы не изменены.'],
-    [{ code: 'broken', file: 'AGENTS.md', marks: 'bbe' }, 'AGENTS.md: метки блока agent-queue не по порядку или не по одному разу (bbe) — поправьте файл руками и нажмите ещё раз. Файлы не изменены.']
+    [{ code: 'broken', file: 'AGENTS.md', marks: 'bbe' }, 'AGENTS.md: метки блока agent-queue не по порядку или не по одному разу (bbe) — поправьте файл руками и нажмите ещё раз. Файлы не изменены.'],
+    [{ code: 'not-plugin' }, 'Проект не переведён на плагин: правило в его файлах ведёт кит.']
   ]
-  for (const action of ['remove', 'write'] as const) {
-    for (const [error, line] of refusals) {
-      const { calls, requests } = worker(plugged(), { rule: action === 'remove' ? rulePlan() : NO_BLOCK, ruleChange: { ok: false, action, error } })
-      panel = await mount(panelModule, { host: mockHost({ requests }) })
-      await openMore(panel)
-      if (action === 'remove') {
-        await panel.press(button('Убрать правило'))
-        await panel.press(button('Убрать'))
-      } else await panel.press(button('Записать правило'))
-      const title = action === 'remove' ? 'Правило не убрано' : 'Правило не записано'
-      assert.ok(panel.find({ type: 'Callout', label: title }), `${action} ${error.code}: ${JSON.stringify(panel.summary())}`)
-      assert.ok(panel.find({ type: 'Text', text: line }), `${action} ${error.code}: ${JSON.stringify(textsOf(panel, 'Text'))}`)
-      await panel.press(button('Повторить'))
-      assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleChange').map((c) => c.input), [
-        { projectId: 'p1', action },
-        { projectId: 'p1', action }
-      ])
-      panel.unmount()
-    }
+  for (const [error, line] of refusals) {
+    const { calls, requests } = worker(plugged(), { ruleChange: { ok: false, action: 'remove', error } })
+    panel = await mount(panelModule, { host: mockHost({ requests }) })
+    await openMore(panel)
+    await panel.press(button('Убрать правило'))
+    await panel.press(button('Убрать'))
+    assert.ok(panel.find({ type: 'Callout', label: 'Правило не убрано' }), `${error.code}: ${JSON.stringify(panel.summary())}`)
+    assert.ok(panel.find({ type: 'Text', text: line }), `${error.code}: ${JSON.stringify(textsOf(panel, 'Text'))}`)
+    await panel.press(button('Повторить'))
+    assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleChange').map((c) => c.input), [
+      { projectId: 'p1', action: 'remove' },
+      { projectId: 'p1', action: 'remove' }
+    ])
+    panel.unmount()
   }
   panel = undefined
 })
 
-test('a commit of the rule left unpushed (its record): «Правило не убрано» over the queue and over the field, whose buttons wait; «Повторить» sends it', async () => {
+test('a commit of the rule left unpushed (its record): its refusal over the queue and in the form, «Убрать правило» waits; «Повторить» sends it', async () => {
   let pushed = false
   const record = { action: 'remove' as const, stage: 'push' as const, commit: REMOVED, base: 'master', files: BOTH, at: 1, error: { code: 'push' as const, detail: 'network', commit: REMOVED } }
   const { calls, requests } = worker(plugged(), {
     rule: () => (pushed ? NO_BLOCK : rulePlan({ blocks: [], record })),
-    // «Повторить» goes on with the commit of the record, whatever was pressed: the worker answers with its action.
+    // «Повторить» goes on with the commit of the record: the worker answers with its action.
     ruleChange: () => {
       pushed = true
       return { ok: true, action: 'remove', commit: REMOVED, base: 'master', files: BOTH }
@@ -1077,35 +1049,40 @@ test('a commit of the rule left unpushed (its record): «Правило не у�
   assert.equal(panel.summary()[1], 'Callout danger "Правило не убрано"')
   assert.ok(panel.find({ type: 'Text', text: /^Push не прошёл \(network\): коммит c0ffee1/ }))
   await openMore(panel)
+  // The files hold no block already: the refusal in the form, without the field.
   assert.ok(panel.find({ type: 'Callout', label: 'Правило не убрано' }))
-  // «Записать правило» would only push that same commit: it waits for «Повторить».
-  assert.equal(panel.find(button('Записать правило'))?.disabled, true)
+  assert.equal(panel.find({ type: 'Field', label: RULE_FIELD }), null)
   await panel.press(button('Повторить'))
   assert.deepEqual(calls.filter((c) => c.name === 'queue.ruleChange').map((c) => c.input), [{ projectId: 'p1', action: 'remove' }])
   assert.ok(panel.find({ type: 'Callout', label: 'Правило убрано: коммит c0ffee1 в master' }))
-  assert.equal(panel.find(button('Записать правило'))?.disabled, false)
-})
-
-test('a commit of the field done while no panel showed it (its record, once): «Правило убрано» or «Правило записано» over the queue', async () => {
-  const done = (action: 'remove' | 'write', commit: string) => rulePlan({ record: { action, stage: 'done', commit, base: 'master', files: BOTH, at: 1, error: null } })
-  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: done('remove', REMOVED) }).requests }) })
-  assert.equal(panel.summary()[1], 'Callout success "Правило убрано: коммит c0ffee1 в master"')
-  assert.ok(panel.find({ type: 'Text', text: 'В CLAUDE.md и AGENTS.md блока плагина больше нет.' }))
-  panel.unmount()
-  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: done('write', WRITTEN) }).requests, settings: { language: 'en' } }) })
-  assert.equal(panel.summary()[1], 'Callout success "Rule written: commit beef567 to master"')
-  assert.ok(panel.find({ type: 'Text', text: "There is the plugin's short block in CLAUDE.md and AGENTS.md again." }))
-})
-
-test('no field: the kit\'s rule in the files, a project of the kit, a project not connected; broken markers — the refusal with the file, no button', async () => {
-  const kitRule = worker(plugged(), { rule: rulePlan({ kit: true, blocks: [] }) })
-  panel = await mount(panelModule, { host: mockHost({ requests: kitRule.requests }) })
-  await panel.press(button('Настройки очереди'))
-  const more = panel.find({ type: 'Collapsible', label: 'Дополнительно' })
-  assert.ok(more && /подготовка рабочего места/.test(more.text) && !/правило в файлах проекта/.test(more.text), more?.text)
-  await panel.toggle({ type: 'Collapsible', label: 'Дополнительно' })
   assert.equal(panel.find({ type: 'Field', label: RULE_FIELD }), null)
   panel.unmount()
+  // A commit of «Обновить правило» of an earlier version left unpushed, the short block in the files: «Убрать правило»
+  // waits for «Повторить».
+  const update = { ...record, action: 'update' as const, commit: UPDATED, error: { code: 'push' as const, detail: 'network', commit: UPDATED } }
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugged(), { rule: rulePlan({ record: update }) }).requests }) })
+  await openMore(panel)
+  assert.ok(panel.find({ type: 'Callout', label: 'Правило не обновлено' }))
+  assert.ok(panel.find({ type: 'Field', label: RULE_FIELD }))
+  assert.equal(panel.find(button('Убрать правило'))?.disabled, true)
+})
+
+test('no field: no block in the files, the plan not read, the kit\'s rule in the files, a project of the kit, a project not connected; broken markers — the refusal with the file, no button', async () => {
+  const unread = worker(plugged())
+  unread.requests['queue.rulePlan'] = () => {
+    throw hostError('timeout', 'no answer in time')
+  }
+  for (const requests of [worker(plugged(), { rule: NO_BLOCK }).requests, unread.requests, worker(plugged(), { rule: rulePlan({ kit: true, blocks: [] }) }).requests]) {
+    panel = await mount(panelModule, { host: mockHost({ requests }) })
+    await panel.press(button('Настройки очереди'))
+    const more = panel.find({ type: 'Collapsible', label: 'Дополнительно' })
+    assert.ok(more && /подготовка рабочего места/.test(more.text) && !/правило в файлах проекта/.test(more.text), more?.text)
+    await panel.toggle({ type: 'Collapsible', label: 'Дополнительно' })
+    assert.equal(panel.find({ type: 'Field', label: RULE_FIELD }), null)
+    assert.deepEqual([panel.find(button('Убрать правило')), panel.find(button('Записать правило'))], [null, null])
+    assert.equal(panel.find({ type: 'Callout', label: /Правило/ }), null)
+    panel.unmount()
+  }
   const ofKit = worker(kit(), { queue: { ok: true, queue: view({ kit: true }) } })
   panel = await mount(panelModule, { host: mockHost({ requests: ofKit.requests }) })
   await openMore(panel)
@@ -1119,16 +1096,17 @@ test('no field: the kit\'s rule in the files, a project of the kit, a project no
   const broken = worker(plugged(), { rule: rulePlan({ blocks: [], broken: { file: 'AGENTS.md', marks: 'bbe' } }) })
   panel = await mount(panelModule, { host: mockHost({ requests: broken.requests }) })
   await openMore(panel)
+  assert.ok(panel.find({ type: 'Field', label: RULE_FIELD }))
   assert.ok(
     panel.find({
       type: 'Text',
-      text: 'AGENTS.md: метки блока agent-queue не по порядку или не по одному разу (bbe) — поправьте файл руками. Пока он не исправлен, «Убрать правило» и «Записать правило» недоступны.'
+      text: 'AGENTS.md: метки блока agent-queue не по порядку или не по одному разу (bbe) — поправьте файл руками. Пока он не исправлен, «Убрать правило» недоступна.'
     })
   )
   assert.deepEqual([panel.find(button('Убрать правило')), panel.find(button('Записать правило'))], [null, null])
 })
 
-test('the worker does not answer «Убрать»: «Правило не убрано» says so, with «Повторить»; the files not read: the field says so', async () => {
+test('the worker does not answer «Убрать»: «Правило не убрано» says so, with «Повторить»', async () => {
   const { requests } = worker(plugged())
   requests['queue.ruleChange'] = () => {
     throw hostError('timeout', 'no answer in time')
@@ -1140,17 +1118,9 @@ test('the worker does not answer «Убрать»: «Правило не убр�
   assert.ok(panel.find({ type: 'Callout', label: 'Правило не убрано' }))
   assert.ok(panel.find({ type: 'Text', text: /^Работник плагина не ответил/ }))
   assert.ok(panel.find(button('Повторить')))
-  panel.unmount()
-  const unread = worker(plugged())
-  unread.requests['queue.rulePlan'] = () => {
-    throw hostError('timeout', 'no answer in time')
-  }
-  panel = await mount(panelModule, { host: mockHost({ requests: unread.requests }) })
-  await openMore(panel)
-  assert.match(panel.find({ type: 'Field', label: RULE_FIELD })?.text ?? '', /Файлы правила не прочитаны \(timeout: no answer in time\)\./)
 })
 
-test('the field in English: «The rule of the queue in the project files», the confirmation, «Remove» and «Write the rule»', async () => {
+test('the field in English: «The rule of the queue in the project files», the confirmation, «Remove», then no field', async () => {
   let removed = false
   const { requests } = worker(plugged(), {
     rule: () => (removed ? NO_BLOCK : rulePlan()),
@@ -1163,14 +1133,17 @@ test('the field in English: «The rule of the queue in the project files», the 
   await panel.press(button('Queue settings'))
   assert.ok(panel.find({ type: 'Collapsible', label: 'More', text: /workspace setup · the rule in the project files/ }))
   await panel.toggle({ type: 'Collapsible', label: 'More' })
-  assert.match(panel.find({ type: 'Field', label: 'The rule of the queue in the project files' })?.text ?? '', /CLAUDE\.md, AGENTS\.md — the plugin's short block/)
+  assert.match(panel.find({ type: 'Field', label: 'The rule of the queue in the project files' })?.text ?? '', /⚠\s*CLAUDE\.md, AGENTS\.md — the block of the plugin's rule/)
+  assert.ok(panel.find({ type: 'Text', text: 'The block is no longer needed: Claude takes the rule of the queue from the plugin. Remove it with one commit.' }))
   await panel.press(button('Remove the rule'))
   assert.ok(panel.find({ type: 'Callout', label: 'Remove the rule from CLAUDE.md and AGENTS.md?' }))
   assert.ok(panel.find({ type: 'Text', text: 'One commit to master right away — no «Save» needed for it.' }))
   await panel.press(button('Remove'))
   assert.ok(panel.find({ type: 'Callout', label: 'Rule removed: commit c0ffee1 to master' }))
   assert.ok(panel.find({ type: 'Text', text: 'There is no block of the plugin in CLAUDE.md and AGENTS.md any more.' }))
-  assert.ok(panel.find(button('Write the rule')))
+  assert.equal(panel.find({ type: 'Field', label: 'The rule of the queue in the project files' }), null)
+  assert.equal(panel.find(button('Write the rule')), null)
+  assert.ok(!/the rule in the project files/.test(panel.find({ type: 'Collapsible', label: 'More' })?.text ?? ''))
 })
 
 // --- the screen of a task (A3) ---------------------------------------------------------------------------------------

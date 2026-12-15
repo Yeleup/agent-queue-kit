@@ -6,8 +6,8 @@
 // plugin itself (plugin/take.ts): the workspace through its hook, a restart — the gone agent going on in its session
 // through the hook agent.launch.before (#117) —, «Остановить»; and «Ждёт тебя»: a
 // notification of Orca for a task that went there (also for an agent that asks after its report: #107), the answer
-// from the panel (`queue.answer`); «Обновить правило»,
-// «Убрать правило» and «Записать правило» (`queue.rulePlan`, `queue.ruleUpdate`, `queue.ruleChange`).
+// from the panel (`queue.answer`); «Убрать правило» (`queue.rulePlan`, `queue.ruleChange`) — the plugin's block of
+// earlier versions out of the files, nothing ever written there (#122).
 import { afterEach, assert, beforeEach, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
 import { settings } from 'orca'
 import * as worker from './worker.ts'
@@ -17,9 +17,10 @@ import * as panelModule from './panel.tsx'
 import { texts } from './i18n.ts'
 import { CHECK_LIMITS, checkLine, startLine } from './check.ts'
 import { CONFIG_PATH, DATA_RULE_TEMPLATE } from './config.ts'
-import { RULE_MARK, SHORT_RULE } from './rule.ts'
-import { BEGIN, END, KIT_BEGIN } from './rulefile.ts'
+import { RULE_MARK } from './rule.ts'
+import { END } from './rulefile.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
+import { KIT_BEGIN, SHORT_BLOCK } from './fixtures/rules.ts'
 import { configOf, fakeGit, fakeGitHub, issue, quiet, type FakeGitHub } from './fixtures/github.ts'
 import { ORCA_METHODS, fakeOrca, type FakeOrca } from './fixtures/orca.ts'
 import type { CheckState, QueueAnswer, TaskView } from './protocol.ts'
@@ -177,42 +178,42 @@ test('the form of a project and «Подключить» go through the worker t
   await running.deactivate()
 })
 
-test('«Обновить правило» goes through the worker: the plan with the full copy, one commit pushed, then the plan says done once', async () => {
+test('«Убрать правило» goes through the worker: the plan with the block, one commit pushed, the plan says done once; the config as it was', async () => {
+  open = await bench({ base: 'master', files: { [CONFIG_PATH]: configOf('plugin'), 'CLAUDE.md': `# my-shop\n\n${SHORT_BLOCK}`, 'AGENTS.md': SHORT_BLOCK } })
+  worker.deps.sys = open.sys
+  worker.REFRESH.everyMs = 3_600_000
+  const running = await mountWorker(worker, { host: orcaOf(open.main) })
+  const plan = await running.request('queue.rulePlan', { projectId: 'p1' })
+  assert.deepEqual([plan.base, plan.blocks, plan.kit, plan.broken, plan.record], ['master', [{ file: 'CLAUDE.md', kind: 'short' }, { file: 'AGENTS.md', kind: 'short' }], false, null, null])
+  const removed = await running.request('queue.ruleChange', { projectId: 'p1', action: 'remove' })
+  assert.ok(removed.ok && removed.action === 'remove' && removed.commit !== null, JSON.stringify(removed))
+  assert.equal((await open.git(open.origin, 'log', '-1', '--format=%H', 'master')).trim(), removed.ok ? removed.commit : '')
+  assert.equal((await open.git(open.origin, 'show', 'master:CLAUDE.md')), '# my-shop\n')
+  assert.equal((await open.git(open.origin, 'show', `master:${CONFIG_PATH}`)), configOf('plugin'))
+  const after = await running.request('queue.rulePlan', { projectId: 'p1' })
+  assert.deepEqual([after.blocks, after.record?.stage], [[], 'done'])
+  assert.equal((await running.request('queue.rulePlan', { projectId: 'p1' })).record, null)
+  // «Записать правило» and «Обновить правило» of an earlier panel: nothing is written back.
+  for (const action of ['write', 'update'] as const) {
+    assert.deepEqual(await running.request('queue.ruleChange', { projectId: 'p1', action }), { ok: true, action, commit: null, base: 'master', files: [] })
+  }
+  // Any other action is refused before anything runs.
+  await assert.rejects(running.request('queue.ruleChange', { projectId: 'p1', action: 'bogus' as 'remove' }), /unknown action/)
+  assert.equal((await open.git(open.origin, 'rev-list', '--count', 'master')).trim(), '2')
+  await running.deactivate()
+})
+
+test('the old full copy of the rule: «Убрать правило» takes it out through the worker the same way', async () => {
   const copy = `${KIT_BEGIN}\n${RULE_MARK}\n# Agent Task Queue\n\nThe full rule.\n${END}\n`
   open = await bench({ base: 'master', files: { [CONFIG_PATH]: configOf('plugin'), 'CLAUDE.md': copy, 'AGENTS.md': copy } })
   worker.deps.sys = open.sys
   worker.REFRESH.everyMs = 3_600_000
   const running = await mountWorker(worker, { host: orcaOf(open.main) })
   const plan = await running.request('queue.rulePlan', { projectId: 'p1' })
-  assert.deepEqual([plan.base, plan.old, plan.files, plan.record], ['master', ['CLAUDE.md', 'AGENTS.md'], ['CLAUDE.md', 'AGENTS.md'], null])
-  const answer = await running.request('queue.ruleUpdate', { projectId: 'p1' })
-  assert.ok(answer.ok && answer.commit !== null, JSON.stringify(answer))
-  assert.equal((await open.git(open.origin, 'log', '-1', '--format=%H', 'master')).trim(), answer.ok ? answer.commit : '')
-  const after = await running.request('queue.rulePlan', { projectId: 'p1' })
-  assert.deepEqual([after.old, after.record?.stage], [[], 'done'])
-  assert.equal((await running.request('queue.rulePlan', { projectId: 'p1' })).record, null)
-  await running.deactivate()
-})
-
-test('«Убрать правило» and «Записать правило» go through the worker: the plan with the block, a commit each, pushed; the config as it was', async () => {
-  const block = `${BEGIN}\n${SHORT_RULE}\n${END}\n`
-  open = await bench({ base: 'master', files: { [CONFIG_PATH]: configOf('plugin'), 'CLAUDE.md': `# my-shop\n\n${block}`, 'AGENTS.md': block } })
-  worker.deps.sys = open.sys
-  worker.REFRESH.everyMs = 3_600_000
-  const running = await mountWorker(worker, { host: orcaOf(open.main) })
-  const plan = await running.request('queue.rulePlan', { projectId: 'p1' })
-  assert.deepEqual([plan.blocks, plan.kit, plan.broken], [[{ file: 'CLAUDE.md', kind: 'short' }, { file: 'AGENTS.md', kind: 'short' }], false, null])
+  assert.deepEqual(plan.blocks, [{ file: 'CLAUDE.md', kind: 'old' }, { file: 'AGENTS.md', kind: 'old' }])
   const removed = await running.request('queue.ruleChange', { projectId: 'p1', action: 'remove' })
-  assert.ok(removed.ok && removed.action === 'remove' && removed.commit !== null, JSON.stringify(removed))
-  assert.equal((await open.git(open.origin, 'log', '-1', '--format=%H', 'master')).trim(), removed.ok ? removed.commit : '')
-  assert.deepEqual((await running.request('queue.rulePlan', { projectId: 'p1' })).blocks, [])
-  const written = await running.request('queue.ruleChange', { projectId: 'p1', action: 'write' })
-  assert.ok(written.ok && written.action === 'write' && written.commit !== null, JSON.stringify(written))
-  assert.equal((await open.git(open.origin, 'show', 'master:AGENTS.md')), block)
-  assert.equal((await open.git(open.origin, 'show', `master:${CONFIG_PATH}`)), configOf('plugin'))
-  // Any other action is refused before anything runs.
-  await assert.rejects(running.request('queue.ruleChange', { projectId: 'p1', action: 'update' as 'remove' }), /unknown action/)
-  assert.equal((await open.git(open.origin, 'rev-list', '--count', 'master')).trim(), '3')
+  assert.ok(removed.ok && removed.commit !== null, JSON.stringify(removed))
+  assert.equal((await open.git(open.origin, 'ls-tree', '--name-only', 'master', '--', 'CLAUDE.md', 'AGENTS.md')).trim(), '')
   await running.deactivate()
 })
 
