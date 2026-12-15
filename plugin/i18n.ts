@@ -34,6 +34,9 @@ export type Texts = {
   /** The panel could not read what it shows. */
   loadFailed: string
   reload: string
+  /** Next to the heading «Agent Queue»: the version of the plugin (task #128). A no-break space between the word and
+   *  the number keeps them on one line when it wraps under the heading. */
+  version: string
 
   // The form (screen A1 of the picture).
   formTitle: string
@@ -389,6 +392,7 @@ const TEXTS: Record<Language, Texts> = {
     notConnectedMark: '{name} · не подключён',
     loadFailed: 'Панель не прочитала проект',
     reload: 'Обновить',
+    version: 'версия\u00a0{version}',
 
     formTitle: 'Проект ещё не подключён',
     formHint: 'Я посмотрел репозиторий и заполнил всё, что нашёл. Проверь и нажми «Подключить».',
@@ -702,6 +706,7 @@ const TEXTS: Record<Language, Texts> = {
     notConnectedMark: '{name} · not connected',
     loadFailed: 'The panel could not read the project',
     reload: 'Reload',
+    version: 'version\u00a0{version}',
 
     formTitle: 'The project is not connected yet',
     formHint: 'I looked at the repository and filled in everything I found. Check it and press «Connect».',

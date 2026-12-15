@@ -19,13 +19,17 @@
 // above, a check with my-shop ✗ (its plaque «Проект не готов к работе ИИ…», its tasks «ждёт готовности проекта», a task
 // agent:readiness taken and one merged «✗ my-shop снят»), every row ✓ — the card folded —, and the loaded frame of 12
 // projects (a name of 60 characters, reasons of 200, ✗ «· компьютер» on three), in both languages (the verdict as the
-// worker keeps it in the plugin's storage, plugin/fixtures/readiness.ts). The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`,
-// invented tasks): a check never runs git or gh on this computer.
+// worker keeps it in the plugin's storage, plugin/fixtures/readiness.ts); the version of the plugin right of the heading
+// «Agent Queue» (task #128) — in every scenario, and with other data in the header: one project with a name of 7
+// characters, and twelve with the picked one named with 60 characters (plugin/fixtures/projects.ts), in both languages.
+// The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`, invented tasks): a
+// check never runs git or gh on this computer.
 import { defineCheck } from 'orca/testing'
 import { DATA_RULE_TEMPLATE } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
-import type { LaunchView, MovePlan, ProjectState, QueueAnswer, QueueView, RulePlan } from './protocol.ts'
+import type { LaunchView, MovePlan, ProjectChoice, ProjectState, QueueAnswer, QueueView, RulePlan } from './protocol.ts'
 import { READINESS_KEY } from './readiness.ts'
+import { oneProject, twelveProjects } from './fixtures/projects.ts'
 import { heldVerdict, loadedVerdict, readyVerdict } from './fixtures/readiness.ts'
 
 const NONE = { 'queue.projects': { projects: [], current: null } }
@@ -196,6 +200,12 @@ const heldQueue = (): QueueAnswer => {
   }
 }
 const readiness = (verdict: unknown) => ({ storage: { [READINESS_KEY]: JSON.parse(JSON.stringify(verdict)) } })
+/** The header of task #128 with other data: the projects of `list`, its first picked and connected by the plugin. */
+const header = (list: ProjectChoice[]) => {
+  const [first] = list
+  const state: ProjectState = { ...plugged, project: { id: first.id, name: first.name, path: first.path } }
+  return { ...project(state), 'queue.projects': { projects: list, current: first.id } }
+}
 const kitState: ProjectState = { ...found, status: 'kit', sources: { baseBranch: 'config', testsFull: 'config' }, setup: { kind: 'kit-run', command: 'make setup' } }
 
 export default defineCheck({
@@ -236,5 +246,9 @@ export default defineCheck({
   'readiness ready en': { settings: { language: 'en' }, ...readiness(readyVerdict(CHECKED)), requests: project(plugged) },
   'readiness loaded': { ...readiness(loadedVerdict(CHECKED)), requests: { ...project(plugged), 'queue.list': heldQueue() } },
   'readiness loaded en': { settings: { language: 'en' }, ...readiness(loadedVerdict(CHECKED)), requests: { ...project(plugged), 'queue.list': heldQueue() } },
-  'no gh': { requests: project({ ...found, gh: { ok: false, problem: 'missing', detail: '' } }) }
+  'no gh': { requests: project({ ...found, gh: { ok: false, problem: 'missing', detail: '' } }) },
+  'header one project': { requests: header(oneProject()) },
+  'header one project en': { settings: { language: 'en' }, requests: header(oneProject()) },
+  'header twelve projects': { requests: header(twelveProjects()) },
+  'header twelve projects en': { settings: { language: 'en' }, requests: header(twelveProjects()) }
 })

@@ -41,8 +41,11 @@
 // refusal with «Повторить» over the queue and in the form, and a commit done while no panel showed it shows over the
 // queue once.
 //
-// Under the heading, a warning when the MCP server of the plugin did not start on this computer (the worker keeps its
-// state in the plugin's storage, plugin/status.ts, which this panel reads and follows).
+// Right of the heading «Agent Queue», muted and small, the version of the plugin — «версия 0.3.9» (task #128) — from
+// plugin/version.ts, the same constant the worker's MCP server names (orca-plugin.json `version`): on every screen of
+// the panel, as the heading is; in a narrow panel it goes under the heading whole. Under the heading, a warning when
+// the MCP server of the plugin did not start on this computer (the worker keeps its state in the plugin's storage,
+// plugin/status.ts, which this panel reads and follows).
 //
 // Over the queue, the card «Готовность к работе ИИ · этот компьютер» (task #125): «Ещё не проверялась» with «🤖
 // Проверить с агентом» until a check was made here — the press opens a tab in the main checkout of the picked project
@@ -137,6 +140,7 @@ import type {
   UnpreparedView
 } from './protocol.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
+import { VERSION } from './version.ts'
 import {
   LABEL_READINESS,
   MARK_SYMBOL,
@@ -2114,7 +2118,12 @@ export default function Panel() {
   return (
     <Stack gap="md">
       <Row gap="sm" align="center" justify="between" wrap>
-        <Heading level={2}>Agent Queue</Heading>
+        <Row gap="sm" align="center" wrap>
+          <Heading level={2}>Agent Queue</Heading>
+          <Text muted size="xs">
+            {fill(t.version, { version: VERSION })}
+          </Text>
+        </Row>
         {list && list.length > 0 ? (
           <Row gap="xs" align="center" wrap>
             {enabled !== null ? <Switch label={enabled ? t.queueEnabled : t.queueDisabled} checked={enabled} onChange={(on) => switchQueue(on)} /> : null}
