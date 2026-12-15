@@ -234,9 +234,9 @@ async function sessionSecret(orca: OrcaWorkerApi): Promise<{ secret: string; sto
 }
 
 /** Starts the MCP server, or records why it did not start; nothing is written into the projects either way. */
-async function serveMcp(orca: OrcaWorkerApi, launches: Launches): Promise<void> {
+async function serveMcp(orca: OrcaWorkerApi, launches: Launches): Promise<Reviews> {
   const reviews = new Reviews(orca, launches)
-  orca.events.on('agent.status.changed', (event) => reviews.status(event.terminalId, event.state))
+  orca.events.on('agent.status.changed', (event) => reviews.status(event.terminalId, event.state, { title: event.title, sessionId: event.sessionId }))
   const url = `http://127.0.0.1:${options.port}/mcp`
   await keepServer(orca, { state: 'starting', url, at: Date.now() })
   const { secret, store } = await sessionSecret(orca)
@@ -259,12 +259,13 @@ async function serveMcp(orca: OrcaWorkerApi, launches: Launches): Promise<void> 
     if ((error as { code?: string }).code === 'EADDRINUSE' && (await ownServerAt(url))) {
       orca.log(`the MCP server ${SERVER} at ${url} is served by another copy of this plugin`)
       await keepServer(orca, { state: 'running', url, shared: true, at: Date.now() })
-      return
+      return reviews
     }
     const why = listenError(error, options.port)
     orca.log(`the MCP server ${SERVER} did not start: ${why}`)
     await keepServer(orca, { state: 'failed', url, reason: why, at: Date.now() })
   }
+  return reviews
 }
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
@@ -669,10 +670,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.log(`the running checks were not read: ${reason(error)}`)
   }
 
-  await serveMcp(orca, launches)
+  const reviews = await serveMcp(orca, launches)
 
   // The queues now, then once a minute; the terminals of the tasks' tests and steps after the merge every few seconds,
-  // one reading at a time.
+  // one reading at a time, and then the tabs of reviewers Orca started again.
   void refreshAll()
   timer = background(setInterval(() => void refreshAll(), REFRESH.everyMs))
   let ticking = false
@@ -683,6 +684,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       void runs
         .tick()
         .catch((error) => orca.log(`the tasks' terminals were not read: ${reason(error)}`))
+        // A reviewer Orca started again in the workspace open in its window is closed (plugin/review.ts).
+        .then(() => reviews.sweep())
+        .catch((error) => orca.log(`the reviewers started again were not looked for: ${reason(error)}`))
         .finally(() => {
           ticking = false
         })

@@ -11,13 +11,22 @@
 // found), no workspace of the project, no report or no verdict, the time limit, the review cancelled. After a verdict
 // the plugin closes the reviewer's terminal and removes the directory; after «not checked» both stay, for the person
 // to look at. Its answers and progress name the reviewer («Codex сверяет…», «Claude не запустился…»).
-// The terminal is closed once the reviewer's turn is over (its status «done», by its event or by agents.list), never
-// while it still works: its report often holds the verdict a moment before its turn ends, and Orca keeps the session of
-// an agent closed in the middle of its turn and starts it again later (Orca 1.4.x: `codex resume` in a new tab of the
-// project's workspace, with a terminal id the plugin never learns — once that workspace is shown, at once or hours
-// later, and whether it was open in Orca's window or not): that was the reviewer's tab left over in the projects (#124).
-// A turn that does not end within timing.idleMs of the verdict (the reviewer waits for a person) — its terminal is
-// closed then all the same.
+//
+// The reviewer that comes back (task #124). Orca (1.4.x) keeps a record of each running agent session it can resume
+// (it notes them once a minute). A terminal closed while the project's workspace is not the one open in Orca's window,
+// or closed in the middle of the agent's turn, leaves that record; the next time the workspace is opened, Orca resumes
+// the session in a new tab of it (`codex resume <session>`, a terminal id the plugin never learns) — that was the
+// reviewer's tab left over in the projects, though the plugin had closed its terminal: its report holds the verdict a
+// moment before its turn ends, and the plugin closed it at once. A terminal closed after the turn, while its workspace
+// is open, leaves no record and never comes back (both seen on the real Orca, 15.12.2026). So the plugin closes the
+// reviewer's terminal once its turn is over (closeAfterTurn: its «done» by its event or agents.list, then
+// timing.settleMs; timing.idleMs after the verdict all the same), and keeps each review it closed — the workspace, the
+// name of the review's directory (it is in the tab's title: «Read the file …/agent-queue-review-…/prompt.md and…») and
+// the reviewer's session — in its storage (CLOSED_KEY, SWEEP.keepMs); every few seconds (the worker's tick, `sweep`) it
+// closes such a tab of the workspace open in Orca's window: a reviewer Orca started again. Not in the moment Orca
+// starts it — closed then, the record stays and the reviewer comes back at the next opening —, but SWEEP.settleMs after
+// a sweep or a status event of it first saw it; closed so, it does not come back. Only reviews this version closed are
+// kept; tabs left by earlier versions stay as they are.
 // The reviewer's task (reviewPrompt, the owner's decision of 15.12.2026, #120): three questions in order — will the
 // agent do what the picture shows (the draft against the picture's section), will the screens it shows hold other data
 // (many items and few, the longest names and texts, the width 390, with the numbers from the project's code or a named
@@ -27,7 +36,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { cp, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Launches } from './launch.ts'
 import { REVIEW_DEFAULT } from './models.ts'
@@ -78,6 +87,14 @@ export const REVIEW_MINUTES = { default: 15, min: 1, max: 60 }
  * tests shorten them.
  */
 export const timing = { pollMs: 5000, graceMs: 5000, startMs: 30_000, idleMs: 60_000, settleMs: 2000 }
+
+/** A review whose reviewer's terminal the plugin closed after its verdict: Orca may start that reviewer again in a new
+ *  tab of the workspace (the head of this file). `marker` is the name of the review's directory, `sessionId` the
+ *  reviewer's session as Orca's events named it. */
+export type ClosedReview = { workspaceId: string; marker: string; sessionId: string | null; at: number }
+/** Where the plugin keeps them; how long and how many (the newest). */
+export const CLOSED_KEY = 'reviews:closed'
+export const SWEEP = { keepMs: 30 * 24 * 3600_000, max: 50, settleMs: 5000 }
 
 /** A shell's words for a command it did not find (bash, zsh, sh, fish, PowerShell, cmd). */
 const NOT_FOUND = /command not found|not found:|unknown command|is not recognized as|не является внутренней|не найдена|No such file or directory/i
@@ -159,6 +176,15 @@ export class Reviews {
   private readonly closing = new Map<string, Waiter>()
   /** The latest state of each reviewer's terminal Orca reported while its review ran. */
   private readonly states = new Map<string, State>()
+  /** The session of each reviewer's terminal, as Orca's events named it while its review ran. */
+  private readonly sessions = new Map<string, string>()
+  /** The terminals a sweep is closing now, and the reasons already in the log (one line each). */
+  private readonly sweeping = new Set<string>()
+  /** When a sweep first saw each tab of a reviewer Orca started again. */
+  private readonly seenAt = new Map<string, number>()
+  private readonly said = new Set<string>()
+  /** The reviews closed after a verdict (CLOSED_KEY), read once. */
+  private kept: ClosedReview[] | null = null
   /** The latest events per terminal while a launch has not answered yet: an event may come before its terminal is known. */
   private readonly early = new Map<string, State[]>()
   /** How many launches have not answered yet. */
@@ -171,13 +197,15 @@ export class Reviews {
     private readonly launches: Launches = new Launches()
   ) {}
 
-  /** An agent.status.changed event of Orca. */
-  status(terminalId: string | undefined, state: State): void {
+  /** An agent.status.changed event of Orca; one of a reviewer Orca started again is closed (`sweep`). */
+  status(terminalId: string | undefined, state: State, event: { title?: string; sessionId?: string } = {}): void {
     if (!terminalId) return
     const waiter = this.waiters.get(terminalId)
     const closer = this.closing.get(terminalId)
+    if ((waiter || closer) && event.sessionId) this.sessions.set(terminalId, event.sessionId)
     if (waiter) waiter(state)
     else if (closer) closer(state)
+    else if (!this.launching && (event.title || event.sessionId)) void this.sweep({ terminalId, ...event })
     else if (this.launching > 0) {
       const states = this.early.get(terminalId) ?? []
       states.push(state)
@@ -260,12 +288,38 @@ export class Reviews {
     const outcome = named(await waiting)
     if (outcome.verdict === 'not-checked') {
       this.states.delete(terminalId)
+      this.sessions.delete(terminalId)
       outcome.reason = `${outcome.reason}; терминал ${who} в рабочем месте «${workspace.name}» и файлы сверки (${dir}) оставлены`
       return outcome
     }
     await this.closeAfterTurn(terminalId, workspace.id, who)
+    const sessionId = this.sessions.get(terminalId) ?? null
+    this.sessions.delete(terminalId)
+    // Kept before anything else can fail: Orca may start this reviewer again in a new tab (the head of this file).
+    await this.remember({ workspaceId: workspace.id, marker: basename(dir), sessionId, at: Date.now() })
     await rm(dir, { recursive: true, force: true })
     return outcome
+  }
+
+  /** The reviews closed after a verdict that are still kept (SWEEP), newest last. */
+  private async closed(): Promise<ClosedReview[]> {
+    if (this.kept === null) {
+      const kept = await this.orca.storage.get(CLOSED_KEY).catch(() => null)
+      this.kept = Array.isArray(kept)
+        ? (kept as ClosedReview[]).filter((c) => c && typeof c.workspaceId === 'string' && typeof c.marker === 'string' && typeof c.at === 'number')
+        : []
+    }
+    const since = Date.now() - SWEEP.keepMs
+    return this.kept.filter((c) => c.at >= since)
+  }
+
+  private async remember(review: ClosedReview): Promise<void> {
+    this.kept = [...(await this.closed()), review].slice(-SWEEP.max)
+    try {
+      await this.orca.storage.set(CLOSED_KEY, this.kept)
+    } catch (error) {
+      this.orca.log(`the closed review ${review.marker} was not kept: ${reason(error)}`)
+    }
   }
 
   /**
@@ -313,6 +367,62 @@ export class Reviews {
       await this.orca.host.call('terminal.close', { terminalId })
     } catch (error) {
       this.orca.log(`terminal.close of the review's ${who} failed: ${reason(error)}`)
+    }
+  }
+
+  /**
+   * Closes the tabs of reviewers Orca started again (the head of this file) in the workspace open in Orca's window —
+   * there `terminal.close` is allowed for any terminal, and the record Orca would resume them by goes with the tab:
+   * a terminal whose title holds the name of the directory of a review kept, or whose agent runs that review's session.
+   * With `seen` (a status event), only that terminal is looked at. A terminal of a review going on is never closed.
+   */
+  async sweep(seen?: { terminalId: string; title?: string; sessionId?: string }): Promise<void> {
+    const closed = await this.closed()
+    if (closed.length === 0) return
+    if (seen && !closed.some((c) => (seen.title ? seen.title.includes(c.marker) : false) || (seen.sessionId ? c.sessionId === seen.sessionId : false))) return
+    const context = await this.orca.host.call('workspace.readContext', {}).catch(() => null)
+    const workspaceId = context?.workspaceId
+    const here = workspaceId ? closed.filter((c) => c.workspaceId === workspaceId) : []
+    if (!context || !workspaceId || here.length === 0) return
+    const ours = (title: string | null | undefined, sessionId?: string | null) =>
+      here.find((c) => (title ? title.includes(c.marker) : false) || (sessionId ? c.sessionId === sessionId : false))
+    const back = new Map<string, ClosedReview>()
+    const open = new Set(context.terminals.map((t) => t.id))
+    if (seen) {
+      const review = ours(seen.title, seen.sessionId)
+      if (review && open.has(seen.terminalId)) back.set(seen.terminalId, review)
+    } else {
+      for (const t of context.terminals) {
+        const review = ours(t.title)
+        if (review) back.set(t.id, review)
+      }
+      if (here.some((c) => c.sessionId)) {
+        const { agents } = await this.orca.host.call('agents.list', { workspaceId }).catch(() => ({ agents: [] as { terminalId: string | null; title: string | null; sessionId?: string | null }[] }))
+        for (const a of agents) {
+          const review = a.terminalId && open.has(a.terminalId) ? ours(a.title, a.sessionId) : undefined
+          if (review && a.terminalId) back.set(a.terminalId, review)
+        }
+      }
+    }
+    const now = Date.now()
+    for (const [terminalId, review] of back) {
+      if (this.waiters.has(terminalId) || this.closing.has(terminalId) || this.sweeping.has(terminalId)) continue
+      // Not in the moment Orca starts it: closed then, its record stays and it comes back at the next opening.
+      const first = this.seenAt.get(terminalId)
+      if (first === undefined) this.seenAt.set(terminalId, now)
+      if (first === undefined || now - first < SWEEP.settleMs) continue
+      this.seenAt.delete(terminalId)
+      this.sweeping.add(terminalId)
+      try {
+        await this.orca.host.call('terminal.close', { terminalId })
+        this.orca.log(`the reviewer of ${review.marker} that Orca started again in a new tab is closed`)
+      } catch (error) {
+        const line = `the reviewer of ${review.marker} that Orca started again was not closed: ${reason(error)}`
+        if (!this.said.has(line)) this.orca.log(line)
+        this.said.add(line)
+      } finally {
+        this.sweeping.delete(terminalId)
+      }
     }
   }
 
