@@ -17,7 +17,7 @@ import { bench, type Bench } from './fixtures/repo.ts'
 import { readdir } from 'node:fs/promises'
 import { ATTEMPTS_DIR, DELIVER_LIMITS, afterLine, afterMergePlan, bannerLine, markedLine, prBody, testsLine } from './deliver.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED } from './queue.ts'
-import type { Sys } from './sys.ts'
+import type { RunResult, Sys } from './sys.ts'
 import { REPORT_PATH, Runs, promptOf, runKey, type Run } from './take.ts'
 import type { TaskView } from './protocol.ts'
 
@@ -253,6 +253,9 @@ test('the agent hands in while Orca shows another workspace: the full tests in a
     ].join('; ')
   ])
   assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+  // All green — every step with exit code 0, the workspace removed —: the terminal of the steps is closed (#124).
+  assert.equal(after.closed, true)
+  assert.deepEqual([(await runOf(s)).after?.planned, (await runOf(s)).after?.tab], [true, 'closed'])
   // Nothing was typed, no window switched; one terminal of the tests, still open.
   assert.deepEqual([s.o.callsOf('terminal.sendText').length, s.o.callsOf('workspace.open').length, s.o.focused], [0, 0, 'ws-9'])
   assert.deepEqual(testsTerminals(s).map((t) => t.closed), [false])
@@ -591,6 +594,9 @@ test('a main checkout on another branch: only its ref of the base moves, the ste
   const after = s.o.terminal('После слияния #44 · плагин')!
   assert.deepEqual(after.sent.length, 1)
   assert.ok(after.sent[0].includes('orca worktree rm'))
+  // The steps skipped: the terminal stays, though the removal passed (#124).
+  assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+  assert.deepEqual([after.closed, (await runOf(s)).after?.tab], [false, 'keep'])
   const final = bodies(s).at(-1)!
   assert.ok(final.includes(`- Основная копия: она на ветке \`experiment\`: обновлена только ссылка \`master\` (до \`${short(master)}\`), шаги после слияния не выполнялись.`), final)
   assert.ok(final.includes('- После слияния: шагов нет.'))
@@ -607,6 +613,7 @@ test('a dirty main checkout is not touched: the steps are skipped and said so; t
   assert.equal((await s.b.git(s.b.main, 'status', '--porcelain')).trim(), 'M README.md')
   assert.ok(bodies(s).at(-1)!.includes('- Основная копия: в ней незакоммиченные изменения: не обновлена (обновлена только `origin/master`), шаги после слияния не выполнялись.'))
   assert.equal((await runOf(s)).state, 'merged')
+  assert.deepEqual(afterTerminals(s).map((t) => t.closed), [false])
 })
 
 test('a step after the merge that fails is recorded, the others run; the task stays merged; `Closes #44` that did not close the issue — the plugin closes it', async () => {
@@ -622,6 +629,8 @@ test('a step after the merge that fails is recorded, the others run; the task st
   assert.equal(s.gh.closed.has(44), true)
   assert.deepEqual(s.o.notifications.map((n) => n.body), [`${TITLE} · упало шагов после слияния: 1`])
   assert.deepEqual([(await runOf(s)).state, s.views.at(-1)!.status], ['merged', 'merged'])
+  // A step failed: the terminal stays, its output is what the owner reads (#124).
+  assert.deepEqual(afterTerminals(s).map((t) => t.closed), [false])
 })
 
 // --- a restart --------------------------------------------------------------------------------------------------------
@@ -766,7 +775,8 @@ test('the line of the steps after the merge does not begin: its terminal is clos
   // The second terminal: Orca makes it, but its answer is lost.
   s.o.createFails = { made: true }
   await ticks(s, 3)
-  assert.deepEqual(afterTerminals(s).map((t) => t.closed), [true, false])
+  // The first closed as not started; the second, all green, closed too (#124).
+  assert.deepEqual(afterTerminals(s).map((t) => t.closed), [true, true])
   assert.ok(bodies(s).at(-1)!.includes('- После слияния: `make restart-mail` — выполнена; `make cache-clear` — выполнена; `make warm` — выполнена.'), bodies(s).at(-1))
   assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
   assert.deepEqual(s.o.notifications, [{ title: '#44 влито', body: TITLE }])
@@ -785,8 +795,165 @@ test('the steps after the merge never begin: three terminals at most, each close
   assert.deepEqual(afterTerminals(s).map((t) => t.closed), [true, true, true])
   const final = bodies(s).at(-1)!
   assert.ok(final.includes('- ⚠ терминал основной копии не принял команду (она не началась за 1 мин)'), final)
-  assert.ok(final.includes('⚠ `make restart-mail` — упала'), final)
+  // Every command written as not run is in the final comment, and the reason (#124).
+  assert.ok(final.includes('- После слияния: ⚠ `make restart-mail` — упала; ⚠ `make cache-clear` — упала; ⚠ `make warm` — упала.'), final)
+  assert.ok(final.includes(`- ⚠ Рабочее место задачи «#44 ${TITLE}» не убрано: терминал основной копии не принял команду — уберите его в Orca.`), final)
   assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), true)
+  assert.deepEqual(s.o.notifications.map((n) => n.title), ['#44 влито'])
+})
+
+// --- the terminal of the steps after the merge at their end (#124) -----------------------------------------------------
+
+/** The stand's worker anew, its commands through `over` first: a result there stands for the command's own. */
+function rewired(s: Stand, over: (file: string, args: readonly string[]) => RunResult | null): void {
+  const base = s.pulls.sys
+  const sys: Sys = { ...base, run: async (file, args, options) => over(file, args) ?? base.run(file, args, options) }
+  s.runs = new Runs(s.o.orca, sys, { now: () => s.clock.now, fetch: async () => ({ status: 404, text: async () => '' }), changed: (v) => s.views.push(v), wait: async () => undefined })
+  s.o.launchHook = (event) => s.runs.launches.apply(event)
+}
+const merged = (s: Stand) => s.pulls.prs[0]?.state === 'MERGED'
+const failed = (stderr: string): RunResult => ({ code: 1, stdout: '', stderr })
+
+test('#124: no step applies to the change of the merge — all green: the terminal of the removal is closed', async () => {
+  const s = await stand({ afterMerge: [{ run: ['make migrate'], if_changed: ['db'] }, { note: 'Миграции влиты: проверьте базу.', if_changed: ['db'] }] })
+  await work(s)
+  await done(s)
+  await ticks(s)
+  const after = s.o.terminal('После слияния #44 · плагин')!
+  assert.equal(after.sent[0].includes('make migrate'), false)
+  assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+  assert.ok(bodies(s).at(-1)!.includes('- После слияния: шагов нет.'), bodies(s).at(-1))
+  assert.deepEqual([after.closed, (await runOf(s)).after?.tab], [true, 'closed'])
+  assert.deepEqual(s.o.notifications, [{ title: '#44 влито', body: TITLE }])
+})
+
+test('#124: the main checkout not updated, the config of the base branch not read, a condition not decided — no steps, and that is no green: the terminal stays', async () => {
+  // The main checkout has no branch master (it is on another one): not updated.
+  {
+    const s = await stand()
+    await s.b.git(s.b.main, 'checkout', '--quiet', '-b', 'experiment')
+    await s.b.git(s.b.main, 'branch', '--quiet', '-D', 'master')
+    await work(s)
+    await done(s)
+    await ticks(s)
+    const final = bodies(s).at(-1)!
+    assert.ok(final.includes('- Основная копия: не обновлена (ошибка ниже), шаги после слияния не выполнялись.'), final)
+    assert.ok(final.includes('- После слияния: шагов нет.'), final)
+    assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+    assert.deepEqual([(await runOf(s)).after?.action, (await runOf(s)).after?.planned], ['failed', false])
+    assert.deepEqual(afterTerminals(s).map((t) => t.closed), [false])
+    await open?.done()
+    open = undefined
+  }
+  // The config of the base branch not read after the merge.
+  {
+    const s = await stand()
+    rewired(s, (file, args) => (merged(s) && file === 'git' && args[0] === 'show' ? failed('fatal: bad object') : null))
+    await work(s)
+    await done(s)
+    await ticks(s)
+    const final = bodies(s).at(-1)!
+    assert.ok(final.includes('- ⚠ шаги после слияния не решены: конфиг базовой ветки не прочитан'), final)
+    assert.ok(final.includes('- После слияния: шагов нет.'), final)
+    assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+    assert.deepEqual([(await runOf(s)).after?.action, (await runOf(s)).after?.planned], ['pulled', false])
+    assert.deepEqual(afterTerminals(s).map((t) => t.closed), [false])
+    await open?.done()
+    open = undefined
+  }
+  // docker ps does not answer: a step of `if_running` not decided; the step that applies passes all the same.
+  {
+    const s = await stand({ afterMerge: [{ run: ['docker restart shop-app'], if_running: 'shop-app' }, { run: ['make warm'] }] })
+    rewired(s, (file) => (file === 'docker' ? failed('Cannot connect to the Docker daemon') : null))
+    await work(s)
+    await done(s)
+    await ticks(s)
+    const final = bodies(s).at(-1)!
+    assert.ok(final.includes('- После слияния: `make warm` — выполнена.'), final)
+    assert.ok(final.includes('- ⚠ docker ps не ответил (Cannot connect to the Docker daemon): шаги с условием «контейнер запущен» пропущены'), final)
+    assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+    assert.deepEqual(afterTerminals(s).map((t) => t.closed), [false])
+  }
+})
+
+test('#124: the workspace of the task not removed — the terminal of the steps stays, though every step passed', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('orca worktree rm') ? 'fail' : 'pass')
+  await work(s)
+  await done(s)
+  await ticks(s)
+  const final = bodies(s).at(-1)!
+  assert.ok(final.includes('- После слияния: `make restart-mail` — выполнена; `make cache-clear` — выполнена; `make warm` — выполнена.'), final)
+  assert.ok(final.includes(`- ⚠ Рабочее место задачи «#44 ${TITLE}» не убрано: Orca не убрала его`), final)
+  assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), true)
+  assert.deepEqual([afterTerminals(s).map((t) => t.closed), (await runOf(s)).after?.tab], [[false], 'keep'])
+})
+
+test('#124: a restart in the middle of the steps keeps the decision — green: closed after the outcomes are kept; red: stays; a restart between the decision and the close closes it; a run an older version began stays', async () => {
+  const restart = (s: Stand) => new Runs(s.o.orca, s.pulls.sys, { now: () => s.clock.now, fetch: async () => ({ status: 404, text: async () => '' }), changed: () => undefined, wait: async () => undefined })
+  const halfway = async (s: Stand) => {
+    s.o.outcome = (text) => (text.includes('make warm') ? null : 'pass')
+    await work(s)
+    await done(s)
+    await ticks(s)
+    const after = s.o.terminal('После слияния #44 · плагин')!
+    assert.deepEqual([(await runOf(s)).after?.endedAt, (await runOf(s)).after?.index, after.closed], [null, 2, false])
+    return after
+  }
+  // Green: the new worker reads the same terminal on; the close comes after the run keeps the outcomes.
+  {
+    const s = await stand()
+    const after = await halfway(s)
+    const again = restart(s)
+    const call = s.o.orca.host.call.bind(s.o.orca.host)
+    const seen: unknown[] = []
+    s.o.orca.host.call = (async (method: string, params: Record<string, unknown>) => {
+      if (method === 'terminal.close' && params.terminalId === after.id) seen.push((s.storage.get(runKey('p1', 44)) as Run).after)
+      return call(method as never, params as never)
+    }) as typeof s.o.orca.host.call
+    s.o.finish(after.id, 'pass')
+    for (let i = 0; i < 6; i++) await again.tick()
+    assert.equal(after.closed, true)
+    const kept = seen[0] as Run['after']
+    assert.deepEqual([kept?.index, kept?.failed, kept?.removal, kept?.tab, kept?.endedAt !== null], [3, [], 'done', 'close', true])
+    assert.deepEqual((await runOf(s)).after?.tab, 'closed')
+    assert.equal(bodies(s).filter((b) => b.startsWith('🤖 Влито:')).length, 1)
+    // A restart between the decision and the close: the next tick closes it, once.
+    const stored = s.storage.get(runKey('p1', 44)) as Run
+    s.storage.set(runKey('p1', 44), { ...stored, after: { ...stored.after, tab: 'close' } })
+    after.closed = false
+    for (let i = 0; i < 3; i++) await restart(s).tick()
+    assert.equal(after.closed, true)
+    assert.deepEqual([(await runOf(s)).after?.tab, s.o.callsOf('terminal.close').filter((p) => p.terminalId === after.id).length], ['closed', 2])
+    assert.equal(bodies(s).filter((b) => b.startsWith('🤖 Влито:')).length, 1)
+    await open?.done()
+    open = undefined
+  }
+  // Red: the last step fails after the restart — the terminal stays.
+  {
+    const s = await stand()
+    const after = await halfway(s)
+    const again = restart(s)
+    s.o.finish(after.id, 'fail')
+    for (let i = 0; i < 6; i++) await again.tick()
+    assert.ok(bodies(s).at(-1)!.includes('⚠ `make warm` — упала'), bodies(s).at(-1))
+    assert.deepEqual([after.closed, (await runOf(s)).after?.tab], [false, 'keep'])
+    await open?.done()
+    open = undefined
+  }
+  // A run an older version began (no `planned`): the terminal stays, all green as it is.
+  {
+    const s = await stand()
+    const after = await halfway(s)
+    const stored = s.storage.get(runKey('p1', 44)) as Run
+    const { planned: _planned, ...older } = stored.after!
+    s.storage.set(runKey('p1', 44), { ...stored, after: older })
+    const again = restart(s)
+    s.o.finish(after.id, 'pass')
+    for (let i = 0; i < 6; i++) await again.tick()
+    assert.equal(s.o.workspaces.some((w) => w.id === 'ws-1'), false)
+    assert.deepEqual([after.closed, (await runOf(s)).after?.tab], [false, 'keep'])
+  }
 })
 
 // --- the parts ---------------------------------------------------------------------------------------------------------
@@ -845,14 +1012,17 @@ test('the steps after the merge that apply, as the kit decides them: `if_changed
     { note: 'Миграции: проверьте базу.', if_changed: ['db'] },
     { run: ['make warm'] }
   ])
-  assert.deepEqual(plan, { steps: ['make migrate', 'docker restart shop-app', 'make warm'], notes: ['Миграции: проверьте базу.'] })
+  assert.deepEqual(plan, { steps: ['make migrate', 'docker restart shop-app', 'make warm'], notes: ['Миграции: проверьте базу.'], decided: true })
   assert.deepEqual(calls[0], ['git', 'diff', '--name-only', '--no-relative', 'a1', 'b2', '--', 'db'])
   // docker is asked once; when it does not answer, its steps are skipped with a note.
   assert.equal(calls.filter((c) => c[0] === 'docker').length, 1)
   const down = await afterMergePlan({ ...sys, run: async (file) => (file === 'docker' ? { code: 127, stdout: '', stderr: 'docker: not found', missing: true } : { code: 0, stdout: '', stderr: '' }) }, '/w', 'a', 'b', [
     { run: ['docker restart shop-app'], if_running: 'shop-app' }
   ])
-  assert.deepEqual(down, { steps: [], notes: ['⚠ docker ps не ответил (docker: not found): шаги с условием «контейнер запущен» пропущены'] })
+  assert.deepEqual(down, { steps: [], notes: ['⚠ docker ps не ответил (docker: not found): шаги с условием «контейнер запущен» пропущены'], decided: false })
+  // git diff that fails: its step skipped with a note, the plan not decided.
+  const blind = await afterMergePlan({ ...sys, run: async () => ({ code: 128, stdout: '', stderr: 'fatal: bad revision' }) }, '/w', 'a', 'b', [{ run: ['make migrate'], if_changed: ['db'] }, { run: ['make warm'] }])
+  assert.deepEqual([blind.steps, blind.decided], [['make warm'], false])
 })
 
 test('the PR body: why, the commits, the plugin\'s full run, the section «Самопроверка» as it is, Closes #N', () => {

@@ -11,12 +11,12 @@ import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import * as worker from './worker.ts'
 import { McpClient, project, until, type Project as TempProject } from './fixtures/world.ts'
 import { readProject, type Project } from './projectdir.ts'
 import { Launches } from './launch.ts'
-import { Reviews, reviewPrompt, timing, type ReviewInput } from './review.ts'
+import { CLOSED_KEY, Reviews, SWEEP, reviewPrompt, timing, type ClosedReview, type ReviewInput } from './review.ts'
 import { QueueError } from './run.ts'
 import { quiet } from './fixtures/github.ts'
 
@@ -28,6 +28,8 @@ worker.options.port = 0
 timing.pollMs = 50
 timing.graceMs = 150
 timing.startMs = 200
+timing.idleMs = 400
+timing.settleMs = 10
 
 const DRAFT = 'Раздел картины: «Задача 1 · Выгрузка заказов»\n\n## Готово, когда\n\n- Есть кнопка «Скачать CSV».\n'
 const REQUEST = '> Сделай выгрузку заказов в CSV\n\nРешение: только за выбранный период.'
@@ -40,13 +42,30 @@ const reportOf = (prompt: string) => /Write your report into (.+)\.$/.exec(promp
 const promptFileOf = (prompt: string) => /^Read the file (.+?) and do the review/.exec(prompt)![1]
 const exists = (path: string) => stat(path).then(() => true, () => false)
 
-/** A mock Orca for Reviews: its workspaces, a launch that does `codex`, and every call. */
-function orcaWith(options: { workspaces: { id: string; name: string; path: string; hostId?: string | null }[]; codex?: (launch: Launch, terminalId: string) => void | Promise<void> }) {
+/** A row of agents.list in the mock. */
+type AgentRow = { terminalId: string; state: 'working' | 'blocked' | 'waiting' | 'done'; title?: string | null; sessionId?: string | null }
+
+/** A mock Orca for Reviews: its workspaces, a launch that does `codex`, the agents it lists (`agents`; without it
+ *  agents.list is an unknown method), the focused workspace (`context`, null by default), `terminal.close` (`close`;
+ *  it closes by default), the plugin's storage, and every call. */
+function orcaWith(options: {
+  workspaces: { id: string; name: string; path: string; hostId?: string | null }[]
+  codex?: (launch: Launch, terminalId: string) => void | Promise<void>
+  agents?: (workspaceId: string) => AgentRow[]
+  context?: () => { workspaceId?: string; branch: string; displayName: string; terminals: { id: string; title?: string }[] } | null
+  close?: (terminalId: string) => void
+  storage?: Map<string, unknown>
+}) {
   const calls: { method: string; params: any }[] = []
   const logs: string[] = []
+  const storage = options.storage ?? new Map<string, unknown>()
   let terminals = 0
   const orca = {
     log: (line: string) => logs.push(line),
+    storage: {
+      get: async (key: string) => (storage.has(key) ? structuredClone(storage.get(key)) : null),
+      set: async (key: string, value: unknown) => void storage.set(key, structuredClone(value))
+    },
     host: {
       call: async (method: string, params: any) => {
         calls.push({ method, params })
@@ -58,12 +77,19 @@ function orcaWith(options: { workspaces: { id: string; name: string; path: strin
           await options.codex?.(params, terminalId)
           return { terminalId }
         }
-        if (method === 'terminal.close') return { closed: true }
+        if (method === 'terminal.close') {
+          options.close?.(params.terminalId)
+          return { closed: true }
+        }
+        if (method === 'workspace.readContext') return options.context?.() ?? null
+        if (method === 'agents.list' && options.agents) {
+          return { agents: options.agents(params.workspaceId).map((a) => ({ title: null, ...a, agent: 'codex', stateStartedAt: 0 })) }
+        }
         throw hostError('unknown_method', method)
       }
     }
   }
-  return { orca: orca as unknown as OrcaWorkerApi, calls, logs }
+  return { orca: orca as unknown as OrcaWorkerApi, calls, logs, storage }
 }
 
 async function world(): Promise<{ p: TempProject; project: Project; pages: string; remove: () => Promise<void> }> {
@@ -240,6 +266,217 @@ test('events that come before Orca answers the launch, and a report with its eve
   }
 })
 
+test('#124: a verdict in the report while the reviewer still works — its terminal is closed only once its turn is over, never in the middle of it; the answer after the close', async () => {
+  const w = await world()
+  let reviews: Reviews
+  let prompt = ''
+  const mock = orcaWith({
+    workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }],
+    codex: async (launch, terminalId) => {
+      prompt = launch.prompt!
+      setTimeout(async () => {
+        reviews.status(terminalId, 'working')
+        // The report with its verdict is there; the reviewer goes on with its turn (it reads the report once more).
+        await writeFile(reportOf(prompt), '1. В тексте нет пункта про период.\nVERDICT: changes\n')
+      }, 10)
+    }
+  })
+  reviews = new Reviews(mock.orca)
+  try {
+    let settled = false
+    const review = reviews.review(input(w), new AbortController().signal)
+    void review.then(() => (settled = true), () => (settled = true))
+    await until(() => prompt !== '')
+    // Several looks at the report file later: the verdict is read, but the reviewer has not ended its turn.
+    await sleep(6 * timing.pollMs)
+    assert.equal(settled, false, 'the answer waits for the end of the reviewer\'s turn')
+    assert.equal(mock.calls.some((c) => c.method === 'terminal.close'), false, 'never closed in the middle of the reviewer\'s turn')
+    reviews.status('term-1', 'done')
+    const outcome = await review
+    assert.equal(outcome.verdict, 'changes')
+    assert.deepEqual(mock.calls.filter((c) => c.method === 'terminal.close').map((c) => c.params), [{ terminalId: 'term-1' }])
+    assert.equal(await exists(join(promptFileOf(prompt), '..')), false, 'the files of the review are removed')
+  } finally {
+    await w.remove()
+  }
+})
+
+test('#124: the end of the reviewer\'s turn with its events lost — agents.list shows it done, or lists it no more: closed then; a turn that never ends — closed all the same after the limit, said in the log', async () => {
+  const w = await world()
+  try {
+    const run = async (state: () => 'working' | 'done' | null) => {
+      let launched = false
+      const mock = orcaWith({
+        workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }],
+        // No event ever comes; the report file holds the verdict at once.
+        codex: async (launch) => {
+          launched = true
+          await writeFile(reportOf(launch.prompt!), 'VERDICT: approve\n')
+        },
+        agents: (workspaceId) => {
+          const now = launched ? state() : null
+          return workspaceId === 'ws-main' && now !== null ? [{ terminalId: 'term-1', state: now }] : []
+        }
+      })
+      const started = Date.now()
+      const outcome = await new Reviews(mock.orca).review(input(w), new AbortController().signal)
+      assert.equal(outcome.verdict, 'approve')
+      assert.deepEqual(mock.calls.filter((c) => c.method === 'terminal.close').map((c) => c.params), [{ terminalId: 'term-1' }])
+      const prompt = mock.calls.find((c) => c.method === 'agent.launch')!.params.prompt
+      assert.equal(await exists(join(promptFileOf(prompt), '..')), false, 'the files of the review are removed')
+      return { ms: Date.now() - started, logs: mock.logs, lists: mock.calls.filter((c) => c.method === 'agents.list').map((c) => c.params) }
+    }
+    // Listed working first, then done.
+    let looks = 0
+    const done = await run(() => (++looks < 3 ? 'working' : 'done'))
+    assert.ok(done.ms < timing.idleMs, `closed at its «done», ${done.ms} ms`)
+    assert.ok(done.lists.length >= 3 && done.lists.every((p) => p.workspaceId === 'ws-main'), JSON.stringify(done.lists))
+    assert.deepEqual(done.logs, [])
+    // No longer listed: its agent is gone from the terminal.
+    const gone = await run(() => null)
+    assert.ok(gone.ms < timing.idleMs, `closed once it is listed no more, ${gone.ms} ms`)
+    // Working on and on: the limit, then closed all the same.
+    const never = await run(() => 'working')
+    assert.ok(never.ms >= timing.idleMs, `closed after the limit, ${never.ms} ms`)
+    assert.ok(never.logs.some((l) => /did not end its turn within .* its terminal is closed all the same/.test(l)), JSON.stringify(never.logs))
+  } finally {
+    await w.remove()
+  }
+})
+
+test('#124: after a verdict the reviewer\'s terminal is closed and the review kept; Orca starts the reviewer again in a new tab of that workspace — closed once the workspace is open in Orca\'s window, SWEEP.settleMs after a sweep or its status event saw it: by the name of the review\'s directory in the title, by its session, after a restart; other tabs stay', async () => {
+  const w = await world()
+  const storage = new Map<string, unknown>()
+  let focused = 'ws-blog'
+  const tabs: { id: string; title: string; workspaceId: string }[] = []
+  const rows: (AgentRow & { workspaceId: string })[] = []
+  let reviews: Reviews
+  const mock = orcaWith({
+    workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }],
+    storage,
+    codex: async (launch, terminalId) => {
+      setTimeout(async () => {
+        reviews.status(terminalId, 'working', { sessionId: 'session-review-1', title: 'Read the file …' })
+        await writeFile(reportOf(launch.prompt!), 'VERDICT: approve\n')
+        reviews.status(terminalId, 'done', { sessionId: 'session-review-1' })
+      }, 10)
+    },
+    context: () => ({ workspaceId: focused, branch: 'main', displayName: focused, terminals: tabs.filter((t) => t.workspaceId === focused).map(({ id, title }) => ({ id, title })) }),
+    agents: (workspaceId) => rows.filter((r) => r.workspaceId === workspaceId),
+    close: (terminalId) => {
+      const tab = tabs.find((t) => t.id === terminalId)
+      // As the real Orca: the plugin's own terminal closes anywhere, another only in the focused workspace.
+      if (tab && tab.workspaceId !== focused) throw hostError('action_failed', 'terminal.close closes only terminals of the focused workspace or ones this plugin opened')
+      if (tab) tabs.splice(tabs.indexOf(tab), 1)
+    }
+  })
+  reviews = new Reviews(mock.orca)
+  const closes = () => mock.calls.filter((c) => c.method === 'terminal.close').map((c) => c.params.terminalId)
+  // A tab is closed once a sweep saw it SWEEP.settleMs before (not in the moment Orca starts it): here at once, at the
+  // second sweep that sees it.
+  const settleMs = SWEEP.settleMs
+  SWEEP.settleMs = 0
+  const sweeps = async (r: Reviews = reviews) => {
+    await r.sweep()
+    await r.sweep()
+  }
+  try {
+    const outcome = await reviews.review(input(w), new AbortController().signal)
+    assert.equal(outcome.verdict, 'approve')
+    const prompt = mock.calls.find((c) => c.method === 'agent.launch')!.params.prompt
+    const marker = basename(join(promptFileOf(prompt), '..'))
+    assert.match(marker, /^agent-queue-review-/)
+    assert.deepEqual(closes(), ['term-1'])
+    assert.deepEqual((storage.get(CLOSED_KEY) as ClosedReview[]).map((c) => [c.workspaceId, c.marker, c.sessionId]), [['ws-main', marker, 'session-review-1']])
+    // Orca starts the reviewer again in a new tab of the project's workspace; beside it, a shell and the reviewer of a
+    // review an earlier version closed.
+    tabs.push(
+      { id: 'term-back-1', title: `Read the file /tmp/${marker}/... | example-shop`, workspaceId: 'ws-main' },
+      { id: 'term-shell', title: 'owner@pc: ~/example-shop', workspaceId: 'ws-main' },
+      { id: 'term-old', title: 'Read the file /tmp/agent-queue-review-OLD123/prompt.md and…', workspaceId: 'ws-main' }
+    )
+    // Another workspace open in Orca's window: nothing to close there, nothing tried.
+    await sweeps()
+    assert.deepEqual(closes(), ['term-1'])
+    // The project's workspace opened: the first sweep that sees the reviewer that came back leaves it, the next one
+    // closes it; the other tabs stay.
+    focused = 'ws-main'
+    await reviews.sweep()
+    assert.deepEqual(closes(), ['term-1'])
+    await reviews.sweep()
+    assert.deepEqual(closes(), ['term-1', 'term-back-1'])
+    assert.deepEqual(tabs.map((t) => t.id), ['term-shell', 'term-old'])
+    // Again, its title without the name of the directory: its agent runs the review's session.
+    tabs.push({ id: 'term-back-2', title: 'Terminal 3', workspaceId: 'ws-main' })
+    rows.push({ terminalId: 'term-back-2', state: 'done', title: null, sessionId: 'session-review-1', workspaceId: 'ws-main' }, { terminalId: 'term-shell', state: 'done', title: null, sessionId: 'session-other', workspaceId: 'ws-main' })
+    await sweeps()
+    assert.deepEqual(closes(), ['term-1', 'term-back-1', 'term-back-2'])
+    // A status event of a reviewer started again counts as the first look; the next sweep closes it.
+    tabs.push({ id: 'term-back-3', title: `Read the file /tmp/${marker}/prompt.md and…`, workspaceId: 'ws-main' })
+    reviews.status('term-back-3', 'done', { title: `Read the file /tmp/${marker}/prompt.md and…` })
+    await sleep(30)
+    assert.equal(closes().includes('term-back-3'), false)
+    await reviews.sweep()
+    assert.equal(closes().includes('term-back-3'), true)
+    // Seen less than SWEEP.settleMs ago: not yet.
+    SWEEP.settleMs = 60_000
+    tabs.push({ id: 'term-back-6', title: `Read the file /tmp/${marker}/...`, workspaceId: 'ws-main' })
+    await sweeps()
+    assert.equal(closes().includes('term-back-6'), false)
+    SWEEP.settleMs = 0
+    await reviews.sweep()
+    assert.equal(closes().includes('term-back-6'), true)
+    // After a restart of the plugin: the review is still kept.
+    tabs.push({ id: 'term-back-4', title: `Read the file /tmp/${marker}/... | example-shop`, workspaceId: 'ws-main' })
+    await sweeps(new Reviews(mock.orca))
+    assert.deepEqual(closes(), ['term-1', 'term-back-1', 'term-back-2', 'term-back-3', 'term-back-6', 'term-back-4'])
+    assert.deepEqual(tabs.map((t) => t.id), ['term-shell', 'term-old'])
+    assert.ok(mock.logs.some((l) => l === `the reviewer of ${marker} that Orca started again in a new tab is closed`), JSON.stringify(mock.logs))
+    // A review kept longer than SWEEP.keepMs is forgotten.
+    storage.set(CLOSED_KEY, [{ workspaceId: 'ws-main', marker, sessionId: null, at: Date.now() - SWEEP.keepMs - 1000 }])
+    tabs.push({ id: 'term-back-5', title: `Read the file /tmp/${marker}/...`, workspaceId: 'ws-main' })
+    await sweeps(new Reviews(mock.orca))
+    assert.equal(closes().includes('term-back-5'), false)
+  } finally {
+    SWEEP.settleMs = settleMs
+    await w.remove()
+  }
+})
+
+test('#124: a review «не проверял» keeps nothing to close: its tab stays, also in the workspace open in Orca\'s window', async () => {
+  const w = await world()
+  const storage = new Map<string, unknown>()
+  let reviews: Reviews
+  let marker = ''
+  const mock = orcaWith({
+    workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }],
+    storage,
+    codex: async (launch, terminalId) => {
+      marker = basename(join(promptFileOf(launch.prompt!), '..'))
+      setTimeout(async () => {
+        reviews.status(terminalId, 'working')
+        await writeFile(reportOf(launch.prompt!), '1. Замечание без вердикта.\n')
+        reviews.status(terminalId, 'done')
+      }, 10)
+    },
+    context: () => ({ workspaceId: 'ws-main', branch: 'main', displayName: 'example-shop', terminals: [{ id: 'term-1', title: `Read the file /tmp/${marker}/prompt.md and…` }] })
+  })
+  reviews = new Reviews(mock.orca)
+  try {
+    const outcome = await reviews.review(input(w), new AbortController().signal)
+    assert.equal(outcome.verdict, 'not-checked')
+    await reviews.sweep()
+    reviews.status('term-1', 'done', { title: `Read the file /tmp/${marker}/prompt.md and…` })
+    await sleep(50)
+    await reviews.sweep()
+    assert.deepEqual(mock.calls.filter((c) => c.method === 'terminal.close'), [])
+    assert.equal(storage.has(CLOSED_KEY), false)
+    await rm(join(promptFileOf(mock.calls.find((c) => c.method === 'agent.launch')!.params.prompt), '..'), { recursive: true, force: true })
+  } finally {
+    await w.remove()
+  }
+})
+
 test('«не проверил» with the reason, the terminal and the files left for a look: no report, a report without a verdict, the time limit, a cancel', async () => {
   const w = await world()
   try {
@@ -393,6 +630,46 @@ test('queue.review through the MCP server: Codex started by the worker, its stat
   }
 })
 
+test('#124: the worker closes a reviewer Orca started again — at its tick, in the workspace open in Orca\'s window, SWEEP.settleMs after it saw it; a review kept in the plugin\'s storage before a restart', async () => {
+  const marker = 'agent-queue-review-AbC123'
+  const terminals = [
+    { id: 'term-back', title: `Read the file /tmp/${marker}/... | example-shop` },
+    { id: 'term-shell', title: 'owner@pc: ~/example-shop' }
+  ]
+  const host = mockHost({
+    storage: { [CLOSED_KEY]: [{ workspaceId: 'ws-main', marker, sessionId: null, at: Date.now() }] },
+    results: {
+      'workspace.list': () => ({ workspaces: [], truncated: false }),
+      'workspace.readContext': () => ({ workspaceId: 'ws-main', branch: 'main', displayName: 'example-shop', terminals: terminals.map((t) => ({ ...t })) }),
+      'terminal.close': (params: { terminalId: string }) => {
+        terminals.splice(terminals.findIndex((t) => t.id === params.terminalId), 1)
+        return { closed: true }
+      }
+    }
+  })
+  const tickMs = worker.REFRESH.tickMs
+  const everyMs = worker.REFRESH.everyMs
+  worker.REFRESH.everyMs = 3_600_000
+  worker.deps.sys = quiet
+  const settleMs = SWEEP.settleMs
+  SWEEP.settleMs = 100
+  try {
+    // The worker's tick finds it in the workspace open in Orca's window and closes it SWEEP.settleMs after it saw it.
+    worker.REFRESH.tickMs = 20
+    const started = Date.now()
+    const running = await mountWorker(worker, { host })
+    await until(() => host.callsOf('terminal.close').length === 1)
+    assert.ok(Date.now() - started >= SWEEP.settleMs, `not in the moment it was seen: ${Date.now() - started} ms`)
+    assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'term-back' }])
+    assert.deepEqual(terminals.map((t) => t.id), ['term-shell'])
+    await running.deactivate()
+  } finally {
+    SWEEP.settleMs = settleMs
+    worker.REFRESH.tickMs = tickMs
+    worker.REFRESH.everyMs = everyMs
+  }
+})
+
 test('queue.review: «working» → «done» → «working» again before the wait for the report is over, then «done» with the report — its verdict, not «Codex не проверял»; the terminal closed, the files removed', async () => {
   const w = await world()
   const host = mockHost({
@@ -505,6 +782,10 @@ test('the reviewer not installed: Orca refuses it, or its terminal says its comm
     assert.equal(missing.verdict, 'not-checked')
     assert.match(missing.reason!, /^Claude не запустился: команды агента нет на этом компьютере/)
     assert.match(missing.reason!, /терминал Claude в рабочем месте «example-shop» и файлы сверки \(.+\) оставлены$/)
+    // The files left for a look are the test's to remove: a run of the tests leaves no directory of a review behind.
+    const left = promptFileOf(shell.calls.find((c) => c.method === 'agent.launch')!.params.prompt)
+    assert.equal(await exists(left), true, 'the files of the review stay')
+    await rm(join(left, '..'), { recursive: true, force: true })
   } finally {
     await w.remove()
   }

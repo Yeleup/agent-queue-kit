@@ -311,24 +311,26 @@ test('«Проверить запуском» with the fake Orca of the other te
     const ended = (marker: unknown) => until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).marker === marker && (p.payload as CheckState).state !== 'running'))
     assert.equal(((await ended(first.marker)).payload as CheckState).state, 'passed')
     const terminal = o.terminal(texts('ru').checkTerminal)!
-    assert.deepEqual([terminal.workspaceId, terminal.sent.length, terminal.closed, o.focused], ['w-main', 1, false, 'w-blog'])
+    // Passed: its terminal is closed — though its workspace is not the one open in Orca's window —, «Прошла» kept.
+    await until(() => terminal.closed || undefined)
+    assert.deepEqual([terminal.workspaceId, terminal.sent.length, terminal.closed, o.focused], ['w-main', 1, true, 'w-blog'])
+    assert.equal((host.data().storage['check:p1'] as CheckState).state, 'passed')
+    assert.equal((await running.request('queue.checkState', { projectId: 'p1' }))?.state, 'passed')
     assert.deepEqual(o.callsOf('terminal.sendText'), [])
-    // Text typed into that terminal would be refused, as the real Orca refuses it.
-    await assert.rejects(o.orca.host.call('terminal.sendText', { terminalId: terminal.id, text: 'make test', enter: true }), /terminal is outside the active worktree/)
     // The next press: its line does not begin — the terminal is closed, the outcome unknown.
     CHECK_LIMITS.startMs = 30
     o.starts = () => false
     const second = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
     const end = (await ended(second.marker)).payload as CheckState
     assert.deepEqual([end.state, end.detail], ['unknown', 'not started'])
-    assert.deepEqual(o.terminals.map((t) => t.closed), [false, true])
+    assert.deepEqual(o.terminals.map((t) => t.closed), [true, true])
   } finally {
     CHECK_LIMITS.startMs = startMs
     await running.deactivate()
   }
 })
 
-test('«Проверить запуском» that passes', async () => {
+test('«Проверить запуском» that passes (#124): «Прошла» kept, then its terminal closed; a close Orca refuses — «Прошла» all the same, the reason in the log', async () => {
   CHECK_LIMITS.pollMs = 5
   worker.deps.sys = quiet
   const terminals = checkTerminals()
@@ -338,6 +340,57 @@ test('«Проверить запуском» that passes', async () => {
   terminals.screen().push('ok', `${state.marker}-pass`)
   const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
   assert.equal((end.payload as CheckState).state, 'passed')
+  await until(() => terminals.closed.length > 0 || undefined)
+  assert.deepEqual(terminals.closed, ['t1'])
+  // The outcome was kept before the close: a restart after it shows «Прошла».
+  assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 't1' }])
+  assert.equal((host.data().storage['check:p1'] as CheckState).state, 'passed')
+  assert.equal((await running.request('queue.checkState', { projectId: 'p1' }))?.state, 'passed')
+  await running.deactivate()
+
+  const refusing = checkTerminals()
+  refusing.handlers['terminal.close'] = () => {
+    throw hostError('action_failed', 'terminal.close closes only terminals of the focused workspace or ones this plugin opened')
+  }
+  const host2 = orcaOf('/work/my-shop', refusing.handlers)
+  const again = await mountWorker(worker, { host: host2 })
+  const second = await again.request('queue.check', { projectId: 'p1', command: 'make test' })
+  refusing.screen().push(`${second.marker}-pass`)
+  await until(() => host2.callsOf('terminal.close').length > 0 || undefined)
+  await until(() => (host2.data().storage['check:p1'] as CheckState).state === 'passed' || undefined)
+  assert.equal((await again.request('queue.checkState', { projectId: 'p1' }))?.state, 'passed')
+  assert.ok(again.logs.some((l) => /the terminal of the passed check of p1 was not closed: .*focused workspace/.test(l)), JSON.stringify(again.logs))
+  await again.deactivate()
+})
+
+test('«Проверить запуском» whose outcome is unknown for another reason — the run too long, its terminal gone: nothing closed (#124)', async () => {
+  CHECK_LIMITS.pollMs = 5
+  const runMs = CHECK_LIMITS.runMs
+  CHECK_LIMITS.runMs = 40
+  try {
+    worker.deps.sys = quiet
+    const terminals = checkTerminals()
+    const host = orcaOf('/work/my-shop', terminals.handlers)
+    const running = await mountWorker(worker, { host })
+    await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+    const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
+    assert.deepEqual([(end.payload as CheckState).state, (end.payload as CheckState).detail], ['unknown', 'too long'])
+    assert.deepEqual(terminals.closed, [])
+    await running.deactivate()
+  } finally {
+    CHECK_LIMITS.runMs = runMs
+  }
+  CHECK_LIMITS.pollMs = 5
+  const gone = checkTerminals()
+  gone.handlers['terminal.read'] = () => {
+    throw hostError('invalid_params', 'no terminal has that id')
+  }
+  const host = orcaOf('/work/my-shop', gone.handlers)
+  const running = await mountWorker(worker, { host })
+  await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+  const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
+  assert.deepEqual([(end.payload as CheckState).state, (end.payload as CheckState).detail], ['unknown', 'terminal: invalid_params'])
+  assert.deepEqual(gone.closed, [])
   await running.deactivate()
 })
 

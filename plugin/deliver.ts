@@ -44,6 +44,16 @@
 // tests: its terminal is closed and the record dropped; the next hand-in of the commit opens a new one, and the steps
 // after the merge get a new terminal (a few times at most). A terminal of red tests stays open: the comments point to
 // its output.
+//
+// The terminal «После слияния #N · плагин» is closed once the steps after the merge are all green (task #124): the
+// steps were decided as usual (`planned`: the main checkout moved forward on the base and the config of the base branch
+// was read, each condition of a step decided — or the main checkout on the base was at the merge already; no step that
+// applies is all green too), every step that applies ended with exit code 0, and the removal of the task's workspace
+// counted. The decision is kept in the run with the outcomes of the steps (`tab`), and the terminal is closed only
+// after that: a restart in between closes it on the next tick; the final comment and the notification «#N влито» go
+// out as before, whatever they meet. A step that failed, steps skipped (the main checkout on another branch, not clean,
+// diverged, not updated, the config of the base branch not read, a condition not decided) or a workspace not removed —
+// the terminal stays, for the owner to read. A run of an older version has no `planned`: its terminal stays.
 import { CHECK_LIMITS, Shells, checkLine, newMarker, outcomeOf, quotePath, startLine, startedIn, type CheckHost, type Shell } from './check.ts'
 import { fill, texts, type Language } from './i18n.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, baseConfig, type AfterMergeStep } from './queue.ts'
@@ -118,6 +128,11 @@ export type AfterRun = {
   /** The branch of the task on origin deleted, or why not. */
   branchDeleted: boolean | string
   endedAt: number | null
+  /** The steps were decided as usual (the head of this file): absent in a run of an older version. */
+  planned?: boolean
+  /** The terminal of the steps at their end: `close` — all green, to be closed (a restart closes it); `closed` — the
+   *  close done (a close Orca refused is in the log); `keep` — it stays. Absent before the end and in older runs. */
+  tab?: 'close' | 'closed' | 'keep'
 }
 
 /** What the steps 4–6 of the plugin need of the run of a task (plugin/take.ts gives them). */
@@ -209,16 +224,24 @@ export function afterLine(steps: readonly string[], from: number, removal: strin
 /** The steps of `after_merge` for the change old..new of the main checkout, as after_merge_plan of the kit decides
  *  them: a step with `if_changed` only when old..new changes one of its paths, with `if_running` only while a container
  *  of exactly that name runs (`docker ps`); its commands in order, its note. A condition that cannot be decided skips
- *  its step with a note. */
-export async function afterMergePlan(sys: Sys, main: string, old: string, next: string, config: AfterMergeStep[]): Promise<{ steps: string[]; notes: string[] }> {
+ *  its step with a note, and the plan is not `decided`. */
+export async function afterMergePlan(
+  sys: Sys,
+  main: string,
+  old: string,
+  next: string,
+  config: AfterMergeStep[]
+): Promise<{ steps: string[]; notes: string[]; decided: boolean }> {
   const steps: string[] = []
   const notes: string[] = []
+  let decided = true
   let running: string[] | null | undefined
   for (const step of config) {
     if (Array.isArray(step.if_changed) && step.if_changed.length > 0) {
       const changed = await sys.run('git', ['diff', '--name-only', '--no-relative', old, next, '--', ...step.if_changed], { cwd: main, timeoutMs: 60_000 })
       if (changed.code !== 0) {
         notes.push(`⚠ шаг после слияния пропущен: не узнать, что изменилось (git diff: ${tail(changed)}) — ${what(step)}`)
+        decided = false
         continue
       }
       if (changed.stdout.trim() === '') continue
@@ -229,12 +252,13 @@ export async function afterMergePlan(sys: Sys, main: string, old: string, next: 
         running = ps.code === 0 ? ps.stdout.split(/\r?\n/).map((l) => l.trim()) : null
         if (running === null) notes.push(`⚠ docker ps не ответил (${tail(ps)}): шаги с условием «контейнер запущен» пропущены`)
       }
+      if (running === null) decided = false
       if (running === null || !running.includes(step.if_running)) continue
     }
     if (Array.isArray(step.run)) steps.push(...step.run)
     else if (typeof step.note === 'string') notes.push(step.note)
   }
-  return { steps, notes }
+  return { steps, notes, decided }
 }
 
 const what = (step: AfterMergeStep): string => (Array.isArray(step.run) ? step.run.map((c) => `\`${c}\``).join(', ') : `«${step.note ?? ''}»`)
@@ -464,6 +488,7 @@ export class Delivery {
   async tick(run: Run): Promise<void> {
     if (run.state === 'testing' && run.tests && run.tests.outcome === null) return this.followTests(run)
     if (run.state === 'merged' && run.after && run.after.endedAt === null) return this.followAfter(run)
+    if (run.state === 'merged' && run.after?.tab === 'close') return this.closeAfter(run)
   }
 
   /** The newest lines of a terminal, or null when it cannot be read (it is closed). */
@@ -889,7 +914,9 @@ export class Delivery {
   /** The update of the main checkout, the plan of the steps after the merge, and their terminal. */
   private async startAfter(run: Run, branchDeleted: boolean | string): Promise<void> {
     const moved = await this.moveMain(run)
-    const plan = { steps: [] as string[], notes: [] as string[] }
+    // Decided as usual: pulled with the config read and every condition decided, or on the base at the merge already.
+    // Not updated, another branch, not clean, diverged, the config not read: no steps, and that is no green.
+    const plan = { steps: [] as string[], notes: [] as string[], decided: moved.action === 'up-to-date' && moved.branch === run.base }
     if (moved.action === 'pulled' && moved.old && moved.next) {
       const config = await this.config(run)
       if (config.ok) Object.assign(plan, await afterMergePlan(this.ctx.sys, run.main, moved.old, moved.next, config.afterMerge))
@@ -916,7 +943,8 @@ export class Delivery {
       removal: 'pending',
       removalDetail: null,
       branchDeleted,
-      endedAt: null
+      endedAt: null,
+      planned: plan.decided
     }
     run.after = after
     await this.ctx.save(run)
@@ -1086,11 +1114,33 @@ export class Delivery {
     return this.finishAfter(run)
   }
 
-  /** The end: the notification «#N влито» and the final comment; the run stays, as merged, for the panel. */
+  /** All green after the merge: the steps decided as usual, none failed or left not run, the workspace removed, and a
+   *  terminal of them there. */
+  private static green(after: AfterRun): boolean {
+    return after.planned === true && after.failed.length === 0 && after.index >= after.steps.length && after.removal === 'done' && after.terminalId !== null
+  }
+
+  /** Closes the terminal of steps that are all green, once; a close Orca refuses is in the log, the terminal stays. */
+  private async closeAfter(run: Run): Promise<void> {
+    const after = run.after as AfterRun
+    if (after.tab !== 'close') return
+    if (after.terminalId !== null) {
+      await this.terminals
+        .close(after.terminalId)
+        .catch((error) => this.ctx.orca.log(`#${run.number}: the terminal of the steps after the merge was not closed: ${reason(error)}`))
+    }
+    after.tab = 'closed'
+    await this.ctx.save(run)
+  }
+
+  /** The end: the terminal of the steps closed when all is green (kept first, with the outcomes of the steps), the
+   *  notification «#N влито» and the final comment; the run stays, as merged, for the panel. */
   private async finishAfter(run: Run): Promise<void> {
     const after = run.after as AfterRun
     after.endedAt = this.ctx.now()
+    after.tab = Delivery.green(after) ? 'close' : 'keep'
     await this.ctx.save(run)
+    if (after.tab === 'close') await this.closeAfter(run)
     const t = await this.t()
     const merge = run.merge as MergeRun
     const skipped = after.action !== 'pulled' && after.action !== 'up-to-date'
