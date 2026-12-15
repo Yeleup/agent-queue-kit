@@ -28,6 +28,8 @@ worker.options.port = 0
 timing.pollMs = 50
 timing.graceMs = 150
 timing.startMs = 200
+timing.idleMs = 400
+timing.settleMs = 10
 
 const DRAFT = 'Раздел картины: «Задача 1 · Выгрузка заказов»\n\n## Готово, когда\n\n- Есть кнопка «Скачать CSV».\n'
 const REQUEST = '> Сделай выгрузку заказов в CSV\n\nРешение: только за выбранный период.'
@@ -40,8 +42,13 @@ const reportOf = (prompt: string) => /Write your report into (.+)\.$/.exec(promp
 const promptFileOf = (prompt: string) => /^Read the file (.+?) and do the review/.exec(prompt)![1]
 const exists = (path: string) => stat(path).then(() => true, () => false)
 
-/** A mock Orca for Reviews: its workspaces, a launch that does `codex`, and every call. */
-function orcaWith(options: { workspaces: { id: string; name: string; path: string; hostId?: string | null }[]; codex?: (launch: Launch, terminalId: string) => void | Promise<void> }) {
+/** A mock Orca for Reviews: its workspaces, a launch that does `codex`, the agents it lists (`agents`; without it
+ *  agents.list is an unknown method), and every call. */
+function orcaWith(options: {
+  workspaces: { id: string; name: string; path: string; hostId?: string | null }[]
+  codex?: (launch: Launch, terminalId: string) => void | Promise<void>
+  agents?: (workspaceId: string) => { terminalId: string; state: 'working' | 'blocked' | 'waiting' | 'done' }[]
+}) {
   const calls: { method: string; params: any }[] = []
   const logs: string[] = []
   let terminals = 0
@@ -59,6 +66,9 @@ function orcaWith(options: { workspaces: { id: string; name: string; path: strin
           return { terminalId }
         }
         if (method === 'terminal.close') return { closed: true }
+        if (method === 'agents.list' && options.agents) {
+          return { agents: options.agents(params.workspaceId).map((a) => ({ ...a, title: null, agent: 'codex', stateStartedAt: 0 })) }
+        }
         throw hostError('unknown_method', method)
       }
     }
@@ -235,6 +245,84 @@ test('events that come before Orca answers the launch, and a report with its eve
       codex: (launch) => void setTimeout(() => void writeFile(reportOf(launch.prompt!), 'VERDICT: changes\n'), 30)
     })
     assert.equal((await new Reviews(lost.orca).review(input(w), new AbortController().signal)).verdict, 'changes')
+  } finally {
+    await w.remove()
+  }
+})
+
+test('#124: a verdict in the report while the reviewer still works — its terminal is closed only once its turn is over, never in the middle of it; the answer after the close', async () => {
+  const w = await world()
+  let reviews: Reviews
+  let prompt = ''
+  const mock = orcaWith({
+    workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }],
+    codex: async (launch, terminalId) => {
+      prompt = launch.prompt!
+      setTimeout(async () => {
+        reviews.status(terminalId, 'working')
+        // The report with its verdict is there; the reviewer goes on with its turn (it reads the report once more).
+        await writeFile(reportOf(prompt), '1. В тексте нет пункта про период.\nVERDICT: changes\n')
+      }, 10)
+    }
+  })
+  reviews = new Reviews(mock.orca)
+  try {
+    let settled = false
+    const review = reviews.review(input(w), new AbortController().signal)
+    void review.then(() => (settled = true), () => (settled = true))
+    await until(() => prompt !== '')
+    // Several looks at the report file later: the verdict is read, but the reviewer has not ended its turn.
+    await sleep(6 * timing.pollMs)
+    assert.equal(settled, false, 'the answer waits for the end of the reviewer\'s turn')
+    assert.equal(mock.calls.some((c) => c.method === 'terminal.close'), false, 'never closed in the middle of the reviewer\'s turn')
+    reviews.status('term-1', 'done')
+    const outcome = await review
+    assert.equal(outcome.verdict, 'changes')
+    assert.deepEqual(mock.calls.filter((c) => c.method === 'terminal.close').map((c) => c.params), [{ terminalId: 'term-1' }])
+    assert.equal(await exists(join(promptFileOf(prompt), '..')), false, 'the files of the review are removed')
+  } finally {
+    await w.remove()
+  }
+})
+
+test('#124: the end of the reviewer\'s turn with its events lost — agents.list shows it done, or lists it no more: closed then; a turn that never ends — closed all the same after the limit, said in the log', async () => {
+  const w = await world()
+  try {
+    const run = async (state: () => 'working' | 'done' | null) => {
+      let launched = false
+      const mock = orcaWith({
+        workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }],
+        // No event ever comes; the report file holds the verdict at once.
+        codex: async (launch) => {
+          launched = true
+          await writeFile(reportOf(launch.prompt!), 'VERDICT: approve\n')
+        },
+        agents: (workspaceId) => {
+          const now = launched ? state() : null
+          return workspaceId === 'ws-main' && now !== null ? [{ terminalId: 'term-1', state: now }] : []
+        }
+      })
+      const started = Date.now()
+      const outcome = await new Reviews(mock.orca).review(input(w), new AbortController().signal)
+      assert.equal(outcome.verdict, 'approve')
+      assert.deepEqual(mock.calls.filter((c) => c.method === 'terminal.close').map((c) => c.params), [{ terminalId: 'term-1' }])
+      const prompt = mock.calls.find((c) => c.method === 'agent.launch')!.params.prompt
+      assert.equal(await exists(join(promptFileOf(prompt), '..')), false, 'the files of the review are removed')
+      return { ms: Date.now() - started, logs: mock.logs, lists: mock.calls.filter((c) => c.method === 'agents.list').map((c) => c.params) }
+    }
+    // Listed working first, then done.
+    let looks = 0
+    const done = await run(() => (++looks < 3 ? 'working' : 'done'))
+    assert.ok(done.ms < timing.idleMs, `closed at its «done», ${done.ms} ms`)
+    assert.ok(done.lists.length >= 3 && done.lists.every((p) => p.workspaceId === 'ws-main'), JSON.stringify(done.lists))
+    assert.deepEqual(done.logs, [])
+    // No longer listed: its agent is gone from the terminal.
+    const gone = await run(() => null)
+    assert.ok(gone.ms < timing.idleMs, `closed once it is listed no more, ${gone.ms} ms`)
+    // Working on and on: the limit, then closed all the same.
+    const never = await run(() => 'working')
+    assert.ok(never.ms >= timing.idleMs, `closed after the limit, ${never.ms} ms`)
+    assert.ok(never.logs.some((l) => /did not end its turn within .* its terminal is closed all the same/.test(l)), JSON.stringify(never.logs))
   } finally {
     await w.remove()
   }
@@ -505,6 +593,10 @@ test('the reviewer not installed: Orca refuses it, or its terminal says its comm
     assert.equal(missing.verdict, 'not-checked')
     assert.match(missing.reason!, /^Claude не запустился: команды агента нет на этом компьютере/)
     assert.match(missing.reason!, /терминал Claude в рабочем месте «example-shop» и файлы сверки \(.+\) оставлены$/)
+    // The files left for a look are the test's to remove: a run of the tests leaves no directory of a review behind.
+    const left = promptFileOf(shell.calls.find((c) => c.method === 'agent.launch')!.params.prompt)
+    assert.equal(await exists(left), true, 'the files of the review stay')
+    await rm(join(left, '..'), { recursive: true, force: true })
   } finally {
     await w.remove()
   }

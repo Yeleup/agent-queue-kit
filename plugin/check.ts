@@ -11,6 +11,10 @@
 // command did not begin — no mark of its start, nor more output than a read gives, within CHECK_LIMITS.startMs — is
 // closed (terminal.close), and the outcome is unknown («not started»); the next press opens a new one.
 //
+// The terminal of a run that passed is closed once its outcome is kept (task #124: the terminals of the main checkout
+// no longer pile up there) — the form keeps «Прошла»; one that failed stays open, its output is what the owner reads,
+// and so does one whose outcome is unknown for another reason (too long, the terminal gone or not read).
+//
 // The shell. Orca types the line into the shell it starts in a new terminal: on Linux and macOS the login shell — a
 // POSIX shell (checked on a real Orca: bash got the line after its prompt), or fish —, on Windows the one of Orca's
 // settings — PowerShell (its default), cmd, Git Bash, or the shell of WSL in a WSL project. A terminal opened with its
@@ -150,13 +154,14 @@ export async function startCheck(
 
 /**
  * Reads the terminal of a running check until its mark appears, the terminal goes, the run is too long — or its line
- * does not begin in time: then its terminal is closed. `keep` stores the state once the line began.
+ * does not begin in time: then its terminal is closed. `keep` stores the state once the line began, and the end of a
+ * run that passed before its terminal is closed (a close that fails goes to `log`).
  */
 export async function follow(
   host: CheckHost,
   state: CheckState,
   stopped: () => boolean,
-  options: { keep?: (state: CheckState) => Promise<void>; shells?: Shells } = {}
+  options: { keep?: (state: CheckState) => Promise<void>; shells?: Shells; log?: (message: string) => void } = {}
 ): Promise<CheckState> {
   if (!state.terminalId || !state.marker) return { ...state, state: 'unknown', detail: 'no terminal', endedAt: Date.now() }
   const terminalId = state.terminalId
@@ -171,6 +176,13 @@ export async function follow(
       return { ...now, state: 'unknown', detail: `terminal: ${code}`, endedAt: Date.now() }
     }
     const outcome = outcomeOf(read.lines, marker)
+    if (outcome === 'passed') {
+      // Kept first: a restart in between still shows «Прошла», never the outcome of a terminal gone.
+      const end: CheckState = { ...now, state: 'passed', endedAt: Date.now() }
+      await options.keep?.(end)
+      await host.close(terminalId).catch((error: unknown) => options.log?.(`the terminal of the passed check of ${now.projectId} was not closed: ${error instanceof Error ? error.message : String(error)}`))
+      return end
+    }
     if (outcome) return { ...now, state: outcome, endedAt: Date.now() }
     // A state an older version kept has no `began`: it typed the command into the terminal itself.
     if (now.began === false) {

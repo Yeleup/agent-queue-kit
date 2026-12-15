@@ -1250,7 +1250,7 @@ export class Runs {
    */
   async tick(): Promise<void> {
     for (const run of await this.all()) {
-      if (run.state !== 'testing' && !(run.state === 'merged' && run.after && run.after.endedAt === null)) continue
+      if (run.state !== 'testing' && !(run.state === 'merged' && run.after && (run.after.endedAt === null || run.after.tab === 'close'))) continue
       try {
         await this.locked(run.projectId, run.number, async () => {
           const now = await this.get(run.projectId, run.number)

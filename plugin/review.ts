@@ -11,6 +11,13 @@
 // found), no workspace of the project, no report or no verdict, the time limit, the review cancelled. After a verdict
 // the plugin closes the reviewer's terminal and removes the directory; after «not checked» both stay, for the person
 // to look at. Its answers and progress name the reviewer («Codex сверяет…», «Claude не запустился…»).
+// The terminal is closed once the reviewer's turn is over (its status «done», by its event or by agents.list), never
+// while it still works: its report often holds the verdict a moment before its turn ends, and Orca keeps the session of
+// an agent closed in the middle of its turn and starts it again later (Orca 1.4.x: `codex resume` in a new tab of the
+// project's workspace, with a terminal id the plugin never learns — once that workspace is shown, at once or hours
+// later, and whether it was open in Orca's window or not): that was the reviewer's tab left over in the projects (#124).
+// A turn that does not end within timing.idleMs of the verdict (the reviewer waits for a person) — its terminal is
+// closed then all the same.
 // The reviewer's task (reviewPrompt, the owner's decision of 15.12.2026, #120): three questions in order — will the
 // agent do what the picture shows (the draft against the picture's section), will the screens it shows hold other data
 // (many items and few, the longest names and texts, the width 390, with the numbers from the project's code or a named
@@ -63,11 +70,14 @@ type State = 'working' | 'blocked' | 'waiting' | 'done'
 /** The default time limit of a review and the bounds of the one the agent may ask for. */
 export const REVIEW_MINUTES = { default: 15, min: 1, max: 60 }
 /**
- * pollMs: how often the report file is looked at besides the events (a lost event never makes a review hang);
- * graceMs: how long a report may take to appear after the reviewer's turn ended; startMs: how long after its launch
- * without an event of it its terminal is read for a command not found. The tests shorten them.
+ * pollMs: how often the report file is looked at besides the events (a lost event never makes a review hang), and the
+ * reviewer's state in agents.list after the verdict; graceMs: how long a report may take to appear after the reviewer's
+ * turn ended; startMs: how long after its launch without an event of it its terminal is read for a command not found;
+ * idleMs: how long after the verdict the end of the reviewer's turn is waited for before its terminal is closed all the
+ * same; settleMs: the moment between the end of its turn and the close, for Orca to note that the turn is over. The
+ * tests shorten them.
  */
-export const timing = { pollMs: 5000, graceMs: 5000, startMs: 30_000 }
+export const timing = { pollMs: 5000, graceMs: 5000, startMs: 30_000, idleMs: 60_000, settleMs: 2000 }
 
 /** A shell's words for a command it did not find (bash, zsh, sh, fish, PowerShell, cmd). */
 const NOT_FOUND = /command not found|not found:|unknown command|is not recognized as|не является внутренней|не найдена|No such file or directory/i
@@ -138,11 +148,17 @@ export function reviewPrompt(input: { copy: string; report: string } & Pick<Revi
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
 type Waiter = (state: State) => void
 
 /** The reviews of one worker: the status events of Orca reach the review whose Codex terminal they name. */
 export class Reviews {
   private readonly waiters = new Map<string, Waiter>()
+  /** The terminals of reviews with a verdict whose reviewer's turn is not over yet: their close waits for its end. */
+  private readonly closing = new Map<string, Waiter>()
+  /** The latest state of each reviewer's terminal Orca reported while its review ran. */
+  private readonly states = new Map<string, State>()
   /** The latest events per terminal while a launch has not answered yet: an event may come before its terminal is known. */
   private readonly early = new Map<string, State[]>()
   /** How many launches have not answered yet. */
@@ -159,7 +175,9 @@ export class Reviews {
   status(terminalId: string | undefined, state: State): void {
     if (!terminalId) return
     const waiter = this.waiters.get(terminalId)
+    const closer = this.closing.get(terminalId)
     if (waiter) waiter(state)
+    else if (closer) closer(state)
     else if (this.launching > 0) {
       const states = this.early.get(terminalId) ?? []
       states.push(state)
@@ -241,16 +259,61 @@ export class Reviews {
     progress(`${who} сверяет текст задачи с картиной (терминал в рабочем месте «${workspace.name}»)`)
     const outcome = named(await waiting)
     if (outcome.verdict === 'not-checked') {
+      this.states.delete(terminalId)
       outcome.reason = `${outcome.reason}; терминал ${who} в рабочем месте «${workspace.name}» и файлы сверки (${dir}) оставлены`
       return outcome
     }
+    await this.closeAfterTurn(terminalId, workspace.id, who)
+    await rm(dir, { recursive: true, force: true })
+    return outcome
+  }
+
+  /**
+   * Closes the terminal of a reviewer that gave its verdict once its turn is over: at once when Orca's last word of it
+   * was «done», otherwise at its «done» — its event, or agents.list of the workspace that lists it done or no longer
+   * lists it —, after timing.settleMs; timing.idleMs after the verdict all the same. Closed in the middle of its turn,
+   * the reviewer would come back: Orca starts the session of such an agent again in a new tab (the head of this file).
+   * A close Orca refuses is in the plugin's log.
+   */
+  private async closeAfterTurn(terminalId: string, workspaceId: string, who: string): Promise<void> {
+    const ended = await new Promise<boolean>((resolve) => {
+      let over = false
+      let unread = false
+      const end = (done: boolean) => {
+        if (over) return
+        over = true
+        clearTimeout(limit)
+        clearInterval(poll)
+        this.closing.delete(terminalId)
+        resolve(done)
+      }
+      const look = async () => {
+        try {
+          const { agents } = await this.orca.host.call('agents.list', { workspaceId })
+          const agent = agents.find((a) => a.terminalId === terminalId)
+          if (!agent || agent.state === 'done') end(true)
+        } catch (error) {
+          // Its event still ends the wait, or the limit does.
+          if (!unread) this.orca.log(`the agents of the review's workspace were not read: ${reason(error)}`)
+          unread = true
+        }
+      }
+      const limit = setTimeout(() => end(false), timing.idleMs)
+      const poll = setInterval(() => void look(), timing.pollMs)
+      this.closing.set(terminalId, (state) => {
+        this.states.set(terminalId, state)
+        if (state === 'done') end(true)
+      })
+      if (this.states.get(terminalId) === 'done') end(true)
+    })
+    this.states.delete(terminalId)
+    if (ended) await sleep(timing.settleMs)
+    else this.orca.log(`the review's ${who} did not end its turn within ${Math.round(timing.idleMs / 1000)} s of its verdict: its terminal is closed all the same`)
     try {
       await this.orca.host.call('terminal.close', { terminalId })
     } catch (error) {
       this.orca.log(`terminal.close of the review's ${who} failed: ${reason(error)}`)
     }
-    await rm(dir, { recursive: true, force: true })
-    return outcome
   }
 
   /**
@@ -314,6 +377,7 @@ export class Reviews {
       }
       const onState = (state: State) => {
         if (finished) return
+        this.states.set(terminalId, state)
         heard = true
         if (state === 'working') {
           worked = true
