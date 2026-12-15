@@ -10,6 +10,10 @@
 // A value of the config goes into a shell command (the hook's `command` is a line a shell runs): a model is letters,
 // digits and . _ - : / with a letter or digit first, an effort lowercase latin letters — never a space, a quote or
 // anything else a shell reads. A value that is not so adds nothing to the command.
+//
+// A launch of the plugin's own may also continue the agent's session, its prompt the session's next message (task
+// #117: the agent gone without its report goes on in its chat): only Claude (Claude Code: `--resume <session>`, the same
+// session id), and only a session id that is one word for a shell (Claude Code's are UUIDs).
 import type { Sys } from './sys.ts'
 
 /** A model of the form's list: its id as the agent takes it, and the name the panel shows. */
@@ -123,6 +127,21 @@ export function flagsOf(choice: Choice): string[] {
   return []
 }
 
+/** A session id the plugin puts into a command: letters, digits, `-` and `_`, a letter or digit first. */
+export const SESSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+
+/** The flag of an agent's CLI that continues its session in a new launch, the launch's prompt its next message. */
+const CONTINUE_FLAGS: Record<string, string> = { claude: '--resume' }
+
+/** Whether a launch of the plugin's own can continue this session of the agent, with its prompt as the next message. */
+export const continuable = (agent: string, sessionId: string | null): boolean =>
+  sessionId !== null && CONTINUE_FLAGS[agent] !== undefined && SESSION_PATTERN.test(sessionId)
+
+/** The flags that continue a session (`--resume <session>`); none when the agent cannot, or for no session. */
+export function continueFlags(agent: string, sessionId: string | null): string[] {
+  return continuable(agent, sessionId) ? [CONTINUE_FLAGS[agent], sessionId as string] : []
+}
+
 /** The executables of an agent's CLI, as a command names them. */
 const EXECUTABLES: Record<string, string> = { claude: 'claude', codex: 'codex' }
 
@@ -170,12 +189,13 @@ const programName = (word: string): string =>
     : (word.split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.(exe|cmd|bat|ps1|js|mjs|cjs)$/, '')
 
 /**
- * The command of an agent's launch with its model and effort: the flags right after the word that runs the agent's CLI
- * (`claude`, `/home/u/.local/bin/claude`, `& 'C:\…\codex.cmd'`), before its own arguments and the prompt; null when
- * there is nothing to add or no word runs the CLI (the command stays as Orca made it).
+ * The command of an agent's launch with its model and effort — and the session it continues, when given: the flags
+ * right after the word that runs the agent's CLI (`claude`, `/home/u/.local/bin/claude`, `& 'C:\…\codex.cmd'`), before
+ * its own arguments and the prompt; null when there is nothing to add or no word runs the CLI (the command stays as
+ * Orca made it).
  */
-export function withChoice(command: string, choice: Choice): string | null {
-  const flags = flagsOf(choice)
+export function withChoice(command: string, choice: Choice, sessionId: string | null = null): string | null {
+  const flags = [...continueFlags(choice.agent, sessionId), ...flagsOf(choice)]
   const exe = EXECUTABLES[choice.agent]
   if (flags.length === 0 || exe === undefined) return null
   const at = words(command).find((w) => programName(w.word) === exe)

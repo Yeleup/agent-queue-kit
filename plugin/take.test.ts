@@ -537,27 +537,30 @@ test('a takeover the old owner answers in time: an author comment after the read
 
 // --- a restart -------------------------------------------------------------------------------------------------------
 
-test('after a restart the task goes on from its step: its agent is found, a gone one is resumed with its session', async () => {
+test('after a restart the task goes on from its step: its agent is found, a gone one goes on in its session', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
   const storage = new Map<string, unknown>()
   const clock = { now: NOW }
   const first = computer(gh, { storage, clock })
   await round(first, gh)
   const agent = first.o.agents[0]
-  // Orca and the plugin restart: the same storage, the same workspace and agent.
+  // Orca and the plugin restart: the same storage, the same workspace and agent, the same chats of the sessions.
   const second = computer(gh, { storage, clock })
   second.o.workspaces.push(...first.o.workspaces)
   second.o.agents.push(agent)
+  for (const [id, chat] of first.o.chats) second.o.chats.set(id, chat)
   assert.equal(await round(second, gh), false)
   assert.deepEqual([second.o.callsOf('workspace.create'), second.o.callsOf('agent.launch'), second.o.callsOf('agent.resume')], [[], [], []])
   assert.equal((await runOf(second, 44)).sessionId, agent.sessionId)
-  // The agent stops: it is missing once, then again half a minute later — and is resumed with its session.
+  // The agent stops: it is missing once, then again half a minute later — and, without a report of its self-check,
+  // goes on in its session with the message to go on (#117: plugin/restart.test.ts).
   second.o.stopAgent(agent.terminalId)
   await round(second, gh)
-  assert.deepEqual(second.o.callsOf('agent.resume'), [])
+  assert.deepEqual(second.o.callsOf('agent.launch'), [])
   clock.now += LIMITS.missingMs
   await round(second, gh)
-  assert.deepEqual(second.o.callsOf('agent.resume'), [{ workspaceId: 'ws-1', agent: 'claude', sessionId: agent.sessionId }])
+  assert.deepEqual(second.o.callsOf('agent.launch').map((p) => [p.workspaceId, p.agent]), [['ws-1', 'claude']])
+  assert.deepEqual([second.o.callsOf('agent.resume'), second.o.agents.map((a) => a.sessionId)], [[], [agent.sessionId]])
   assert.equal(second.o.agents.length, 1)
   assert.deepEqual(second.o.callsOf('workspace.create'), [])
   // An agent that keeps stopping: after a few starts the task is blocked, never a loop.
@@ -1387,7 +1390,10 @@ test('an agent the plugin launches again in the task\'s workspace gets the choic
   await round(c, gh)
   await round(c, gh)
   const agent = c.o.agents[0]
-  // Gone: resumed with its session — Orca runs no hook for a resume; Claude keeps the model of its session, not the effort.
+  // Gone with its report fresh: resumed with its session — Orca runs no hook for a resume; Claude keeps the model of its
+  // session, not the effort. (Gone without a fresh report, it goes on through a launch of the plugin's own, with the
+  // choice: plugin/restart.test.ts.)
+  reported(gh, 'e'.repeat(40))
   c.o.stopAgent(agent.terminalId)
   await round(c, gh)
   clock.now += LIMITS.missingMs
@@ -1405,10 +1411,12 @@ test('Codex resumed keeps neither its model nor its effort: both marked', async 
   const c = computer(gh, { clock })
   await round(c, gh)
   await round(c, gh)
+  reported(gh, 'e'.repeat(40))
   c.o.stopAgent(c.o.agents[0].terminalId)
   await round(c, gh)
   clock.now += LIMITS.missingMs
   await round(c, gh)
+  assert.equal(c.o.callsOf('agent.resume').length, 1)
   assert.deepEqual(await c.runs.launchOf('p1', 44), { agent: 'Codex', model: 'Demo 2.1', effort: 'low', resumed: ['model', 'effort'] })
 })
 

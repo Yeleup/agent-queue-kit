@@ -3,14 +3,16 @@
 // a project and its save (on a real git repository with a fake gh, plugin/fixtures/repo.ts), «Проверить запуском» in a
 // terminal of the main checkout, the queue of a project (a stand-in GitHub, plugin/fixtures/github.ts) and its switch;
 // it reads the queues again after Orca's agent events and once a minute; it takes the tasks of a project of the
-// plugin itself (plugin/take.ts): the workspace through its hook, a restart, «Остановить»; and «Ждёт тебя»: a
+// plugin itself (plugin/take.ts): the workspace through its hook, a restart — the gone agent going on in its session
+// through the hook agent.launch.before (#117) —, «Остановить»; and «Ждёт тебя»: a
 // notification of Orca for a task that went there (also for an agent that asks after its report: #107), the answer
 // from the panel (`queue.answer`); «Обновить правило»,
 // «Убрать правило» and «Записать правило» (`queue.rulePlan`, `queue.ruleUpdate`, `queue.ruleChange`).
 import { afterEach, assert, beforeEach, hostError, mockHost, mount, mountWorker, test, type MockHost } from 'orca/testing'
 import { settings } from 'orca'
 import * as worker from './worker.ts'
-import { ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT } from './launch.ts'
+import { ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT, type LaunchAnswer, type LaunchEvent } from './launch.ts'
+import { CONTINUE_MESSAGE } from './take.ts'
 import * as panelModule from './panel.tsx'
 import { texts } from './i18n.ts'
 import { CHECK_LIMITS, checkLine, startLine } from './check.ts'
@@ -639,7 +641,17 @@ test('the hook agent.launch.before and Orca\'s wrapper of a workspace\'s setup: 
   await running.deactivate()
 })
 
-test('after a restart of the worker the task goes on: no second workspace, a gone agent resumed with its session', async () => {
+/** The stand-in Orca runs its launches through the worker's own hook agent.launch.before, as Orca does: it answers
+ *  `agent.launch` first and runs the hook after (the harness fires a hook once no host call is pending). */
+function throughHook(o: FakeOrca, running: Awaited<ReturnType<typeof mountWorker>>, command = (c: string) => c): void {
+  o.answersFirst = true
+  o.launchHook = async (event: LaunchEvent): Promise<LaunchAnswer> => {
+    const decided = await running.hooks.fire('agent.launch.before', { ...event, command: command(event.command), workspaceKind: 'worktree', env: {} })
+    return decided.kind === 'deny' ? { deny: decided.reason } : { command: decided.event.command, env: decided.event.env }
+  }
+}
+
+test('after a restart of the worker the task goes on: no second workspace, a gone agent without its report goes on in its session with the message (#117)', async () => {
   const first = takeBench()
   worker.REFRESH.everyMs = 3_600_000
   const one = await first.mount()
@@ -664,12 +676,50 @@ test('after a restart of the worker the task goes on: no second workspace, a gon
   // Two rounds of the new worker: the agent missed, then missing for a while.
   const listed = first.o.callsOf('agents.list').length
   const two = await second.mount()
+  throughHook(first.o, two)
   await until(() => (first.o.callsOf('agents.list').length >= listed + 2 ? true : undefined))
   now.t += 31_000
-  await until(() => (first.o.callsOf('agent.resume').length === 1 ? true : undefined))
-  assert.deepEqual(first.o.callsOf('agent.resume'), [{ workspaceId: 'ws-1', agent: 'claude', sessionId: agent.sessionId }])
-  assert.equal(first.o.callsOf('workspace.create').length, 1)
+  // No report of its self-check: the plugin's own launch with the message, and the worker's hook continues the session.
+  await until(() => (first.o.callsOf('agent.launch').length === 1 ? true : undefined))
+  assert.deepEqual(first.o.callsOf('agent.launch'), [{ workspaceId: 'ws-1', agent: 'claude', prompt: CONTINUE_MESSAGE }])
+  assert.deepEqual(first.o.callsOf('agent.resume'), [])
+  const goesOn = await until(() => first.o.agents.find((a) => a.terminalId !== agent.terminalId))
+  assert.deepEqual([goesOn.command, goesOn.sessionId], [`claude --resume ${agent.sessionId} --orca-flags -- 'the prompt'`, agent.sessionId])
+  assert.deepEqual(first.o.chats.get(agent.sessionId!)?.slice(1), [CONTINUE_MESSAGE])
+  assert.deepEqual([first.o.agents.length, first.o.callsOf('workspace.create').length, first.o.callsOf('terminal.sendText')], [1, 1, []])
   await two.deactivate()
+  worker.deps.now = () => Date.now()
+})
+
+test('#117: a launch whose command cannot take the session — the worker\'s hook refuses it, Orca takes the refusal; missing again, the agent is launched anew with its assignment and the message', async () => {
+  const bench = takeBench()
+  const now = { t: Date.now() }
+  worker.deps.now = () => now.t
+  worker.REFRESH.everyMs = 40
+  const running = await bench.mount()
+  const agent = await until(() => bench.o.agents[0])
+  await until(() => (bench.o.callsOf('agents.list').length >= 2 ? true : undefined))
+  // Orca's command of the launch does not start Claude by its name.
+  throughHook(bench.o, running, (command) => command.replace(/^claude /, 'ai-cli '))
+  const gone = async () => {
+    const listed = bench.o.callsOf('agents.list').length
+    await until(() => (bench.o.callsOf('agents.list').length >= listed + 2 ? true : undefined))
+    now.t += 31_000
+  }
+  bench.o.stopAgent(agent.terminalId)
+  await gone()
+  const refused = await until(() => bench.o.agents.find((a) => a.terminalId !== agent.terminalId && a.exited))
+  assert.deepEqual(bench.o.callsOf('agent.launch').map((p) => p.prompt), [CONTINUE_MESSAGE])
+  assert.match(bench.o.screens.get(refused.terminalId)?.join('\n') ?? '', /Agent Queue: the command of this launch does not start claude/)
+  assert.ok(!running.logs.some((l) => l.includes('result ignored')), running.logs.join('\n'))
+  await gone()
+  const anew = await until(() => bench.o.agents.find((a) => !a.exited))
+  const prompts = bench.o.callsOf('agent.launch').map((p) => String(p.prompt))
+  assert.equal(prompts.length, 2)
+  assert.ok(prompts[1].startsWith(`${CONTINUE_MESSAGE} Ты агент задачи #44 очереди этого проекта`), prompts[1])
+  assert.deepEqual([bench.o.agents.length, anew.command, bench.o.callsOf('terminal.close')], [1, "ai-cli --orca-flags -- 'the prompt'", [{ terminalId: refused.terminalId }]])
+  assert.deepEqual([bench.o.callsOf('agent.resume'), bench.o.callsOf('terminal.sendText'), running.refusals], [[], [], []])
+  await running.deactivate()
   worker.deps.now = () => Date.now()
 })
 
