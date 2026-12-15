@@ -15,10 +15,12 @@
 //             the picture in force. The full run is the plugin's own, of the same commit.
 //   merge     the PR (made when there is none) gets the section «Самопроверка» the plugin makes, and is merged as
 //             `agent-queue merge` merges it: the branch on origin is the tested commit, the base its ancestor, the
-//             branch leaves `.agent-queue/` alone, the review holds right before; `gh pr merge --merge
+//             branch leaves `.agent-queue/` alone (a task labelled `agent:readiness` may change
+//             `.agent-queue/task-rules.md` and only it, task #125), the review holds right before; `gh pr merge --merge
 //             --match-head-commit <tested>`, then the PR checked MERGED at that commit into the base, which origin's base
 //             contains; the branch deleted only while it is still at that commit; the issue closed once the merge is
-//             confirmed (by `Closes #N`, or by the plugin).
+//             confirmed (by `Closes #N`, or by the plugin). The merge of a task `agent:readiness` fixes the reasons ✗ of
+//             its project on this computer of the source «проект» (plugin/readiness.ts).
 //   after     the main checkout moves forward as the kit's sync-main moves it (on the base and clean: fast-forward; on
 //             another branch: only the local ref of the base), the steps of `after_merge` that apply (`if_changed`,
 //             `if_running`) run in the order of the config in a terminal of the main checkout «После слияния #N ·
@@ -57,6 +59,7 @@
 import { CHECK_LIMITS, Shells, checkLine, newMarker, outcomeOf, quotePath, startLine, startedIn, type CheckHost, type Shell } from './check.ts'
 import { fill, texts, type Language } from './i18n.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, baseConfig, type AfterMergeStep } from './queue.ts'
+import { TASK_RULES, isReadinessTask } from './readiness.ts'
 import { readThread } from './sections.ts'
 import { reportProblems, selfCheckSection } from './selfcheck.ts'
 import type { RunResult, Sys } from './sys.ts'
@@ -158,6 +161,9 @@ export type DeliverCtx = {
   /** Starts the task's agent anew in its workspace with a prompt, with the task's model and effort (plugin/take.ts);
    *  its terminal. Without it, a plain `agent.launch`. */
   launch?(run: Run, workspaceId: string, prompt: string): Promise<string>
+  /** The PR of a task labelled `agent:readiness` was merged at `at` (task #125): the reasons ✗ of its project on this
+   *  computer of the source «проект» are fixed (plugin/readiness.ts). */
+  readinessMerged?(run: Run, at: number): Promise<void>
 }
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
@@ -734,10 +740,15 @@ export class Delivery {
     const ancestor = await this.git(run.main, ['merge-base', '--is-ancestor', `refs/remotes/origin/${run.base}`, sha])
     if (ancestor.code === 1) return this.askUpdate(run, sha, await this.baseMoved(run, sha))
     if (ancestor.code !== 0) throw new Error(`git merge-base: ${tail(ancestor)}`)
-    const touched = await this.git(run.main, ['diff', '--name-only', `refs/remotes/origin/${run.base}...${sha}`, '--', ':(top,literal,icase).agent-queue'])
+    // Without renames: a file renamed into .agent-queue/task-rules.md is the change of the file it was, too.
+    const touched = await this.git(run.main, ['diff', '--name-only', '--no-renames', `refs/remotes/origin/${run.base}...${sha}`, '--', ':(top,literal,icase).agent-queue'])
     if (touched.code !== 0) throw new Error(`git diff: ${tail(touched)}`)
-    if (touched.stdout.trim() !== '') {
-      const files = touched.stdout.trim().split(/\r?\n/).join(', ')
+    // A task labelled agent:readiness («Рабочее место для ИИ», task #125) may change .agent-queue/task-rules.md, and
+    // only it: config.json and the rest of .agent-queue/ are the owner's.
+    run.readiness = isReadinessTask(thread.labels)
+    const changed = touched.stdout.trim() === '' ? [] : touched.stdout.trim().split(/\r?\n/)
+    if (changed.length > 0 && !(run.readiness && changed.every((f) => f === TASK_RULES))) {
+      const files = changed.join(', ')
       return this.ctx.block(run, `🤖 Ветка меняет настройки очереди (${files}): их меняет только владелец. Не вливаю — уберите эти изменения из ветки или решите сами, затем снимите метку \`agent:blocked\`.`)
     }
     // The PR, its body with the section «Самопроверка», ready; then the merge bound to the tested commit.
@@ -850,6 +861,9 @@ export class Delivery {
     run.merge = { ...(run.merge as MergeRun), pr: pr.number, prUrl: pr.url, at: run.merge?.at ?? this.ctx.now(), commit: pr.commit }
     run.state = 'merged'
     await this.ctx.save(run)
+    if (run.readiness === true) {
+      await this.ctx.readinessMerged?.(run, (run.merge as MergeRun).at ?? this.ctx.now()).catch((error: unknown) => this.ctx.orca.log(`#${run.number}: the readiness was not fixed: ${reason(error)}`))
+    }
     await this.close(run)
   }
 

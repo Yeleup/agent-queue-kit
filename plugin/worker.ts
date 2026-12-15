@@ -45,6 +45,12 @@
 // project's settings (Codex by default) for the review of a task (plugin/review.ts) and hears its status
 // (agent.status.changed). The hook agent.launch.before gives the plugin's own launches of agents — a task's agent, the
 // reviewer — the model and effort of the project's settings (plugin/launch.ts); every other launch runs as Orca made it.
+//
+// «Готовность к работе ИИ» (task #125, plugin/readycheck.ts): «Проверить с агентом» of the panel is
+// `queue.readinessCheck` — a new tab in the main checkout of the project with its agent «Делает задачи» and the prompt
+// to check through the tool `queue.readiness`, whose verdict the plugin keeps in its storage (plugin/readiness.ts) and
+// the panel shows at once. A task labelled `agent:readiness` merged today — by this computer or another — fixes the
+// reasons ✗ of its project of the source «проект» here, when the worker reads the queue.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { Shells, follow, startCheck, type CheckHost } from './check.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
@@ -57,6 +63,8 @@ import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, Qu
 import { notifiedKey, toNotify } from './waiting.ts'
 import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, unpreparedOf } from './queue.ts'
 import { Reviews } from './review.ts'
+import { fixReadiness } from './readiness.ts'
+import { Readiness } from './readycheck.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
 import { planRule, runRuleCommit } from './ruleupdate.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
@@ -70,7 +78,7 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.3.7'
+export const VERSION = '0.3.8'
 
 /** The key of the secret the MCP server signs its session ids with, in the plugin's storage (plugin/mcp.ts). */
 export const SECRET_KEY = 'mcp:secret'
@@ -234,7 +242,7 @@ async function sessionSecret(orca: OrcaWorkerApi): Promise<{ secret: string; sto
 }
 
 /** Starts the MCP server, or records why it did not start; nothing is written into the projects either way. */
-async function serveMcp(orca: OrcaWorkerApi, launches: Launches): Promise<Reviews> {
+async function serveMcp(orca: OrcaWorkerApi, launches: Launches, readiness: Readiness): Promise<Reviews> {
   const reviews = new Reviews(orca, launches)
   orca.events.on('agent.status.changed', (event) => reviews.status(event.terminalId, event.state, { title: event.title, sessionId: event.sessionId }))
   const url = `http://127.0.0.1:${options.port}/mcp`
@@ -246,7 +254,7 @@ async function serveMcp(orca: OrcaWorkerApi, launches: Launches): Promise<Review
       name: SERVER,
       version: VERSION,
       instructions: INSTRUCTIONS,
-      tools: queueTools(reviews),
+      tools: queueTools(reviews, readiness),
       secret,
       log: (message) => orca.log(message)
     })
@@ -285,6 +293,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   /** The open issues of each project's last read, the states of their other numbers and when the read began: what a
    *  round takes from. */
+  /** «Готовность к работе ИИ»: the check the panel asks for, the tool of the MCP server (task #125). */
+  const readiness = new Readiness({ orca, sys, now: () => deps.now(), launches, projects: () => projects(orca) })
   const lastRead = new Map<string, ProjectRead>()
   const following = new Set<string>()
   /** The last answer of each connected project, and its last queue read. */
@@ -355,6 +365,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const read = await readQueue(sys, { main: project.path, repo: connected.repo, login: who.login, now })
     if (!read.ok) return { ok: false, error: read.error, queue: last ? { ...last, enabled, unprepared } : null }
     lastRead.set(project.id, { issues: read.issues, states: read.states, login: who.login, at: now })
+    // A task agent:readiness merged today, here or on another computer, fixes the reasons ✗ of the project here.
+    for (const task of read.groups.merged) {
+      if (task.readiness !== true || task.mergedAt === undefined) continue
+      await fixReadiness(orca.storage, project.id, task.number, task.mergedAt).catch((error: unknown) =>
+        orca.log(`the readiness of ${project.name} was not fixed by #${task.number}: ${reason(error)}`)
+      )
+    }
     // A task in progress this computer runs says what its agent was launched with («Claude · Opus 5.5 · high»).
     for (const task of read.groups.working) {
       const launch = await runs.launchOf(project.id, task.number).catch(() => undefined)
@@ -623,6 +640,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return outcome
   })
 
+  orca.panels.handle('queue.readinessCheck', async ({ projectId }) => {
+    const { opened } = await readiness.launch(await projectById(orca, projectId))
+    return { opened }
+  })
+
   orca.panels.handle('queue.checkState', async ({ projectId }) => {
     const state = (await orca.storage.get(checkKey(projectId))) as CheckState | null
     if (state?.state === 'running') track(state)
@@ -670,7 +692,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.log(`the running checks were not read: ${reason(error)}`)
   }
 
-  const reviews = await serveMcp(orca, launches)
+  const reviews = await serveMcp(orca, launches, readiness)
 
   // The queues now, then once a minute; the terminals of the tasks' tests and steps after the merge every few seconds,
   // one reading at a time, and then the tabs of reviewers Orca started again.

@@ -45,6 +45,9 @@ export type QueueTask = {
   mergedAt?: number
   /** «В работе»: what this computer launched its agent with; absent for a task it does not run (the queue's agent). */
   launch?: LaunchView
+  /** The issue is labelled `agent:readiness` — a task «Рабочее место для ИИ» (task #125): taken also while the project
+   *  is not ready for the work of AI on this computer. */
+  readiness?: boolean
 }
 
 /**
@@ -437,6 +440,9 @@ declare module 'orca' {
      *  base branch, pushed; after a failed push, the same commit. «Повторить» of a commit left unpushed sends its own
      *  action — `update` and `write` of earlier versions too, which make no commit of their own since 0.3.6. */
     'queue.ruleChange': { input: { projectId: string; action: RuleAction }; output: RuleAnswer }
+    /** «Проверить с агентом» of «Готовность к работе ИИ» (task #125): a new tab in the project's main checkout with its
+     *  agent «Делает задачи» and the prompt to check through `queue.readiness`; Orca shows it. */
+    'queue.readinessCheck': { input: { projectId: string }; output: { opened: boolean } }
   }
   interface PluginPanelEvents {
     /** A run of «Проверить запуском» started or ended. */

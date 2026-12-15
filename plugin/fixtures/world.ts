@@ -110,7 +110,7 @@ export class FakeGitHub {
     if (args[0] === 'issue' && args[1] === 'create') {
       const body = await readFile(flag('--body-file'), 'utf8')
       const number = this.next++
-      const labels = [flag('--label')]
+      const labels = args.flatMap((a, i) => (a === '--label' ? [args[i + 1]] : []))
       this.created.push({ title: flag('--title'), body, labels })
       this.add({ number, title: flag('--title'), body, labels })
       return ok(`https://github.com/${flag('-R')}/issues/${number}\n`)

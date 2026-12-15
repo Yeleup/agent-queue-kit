@@ -6,7 +6,10 @@
 //   queue.review   the reviewer of the project's settings (Codex by default) compares the draft of a task with its
 //                  approved picture, as `agent-queue review-doc --pages`, and asks whether the screens it shows hold
 //                  other data and whether the change fits into the product — three questions, findings of two kinds
-//                  (plugin/review.ts, #120).
+//                  (plugin/review.ts, #120);
+//   queue.readiness «Готовность к работе ИИ» (#125): without `verdict` the order of the check of this computer and the
+//                  projects of the queue, its list, what the plugin knows and the standard «Рабочее место для ИИ»; with
+//                  `verdict` the verdict kept on this computer, which the panel shows (plugin/readycheck.ts).
 // Every tool names the project by `project`, the absolute path of the session's working directory. A refusal (a project
 // that is not connected, a body the agent of the task could not read, gh failing) is an error result with the reason,
 // which the session tells the user; «<проверяющий> не проверял» is a result, not an error.
@@ -14,6 +17,8 @@ import type { Tool, ToolResult } from './mcp.ts'
 import { enqueue, listQueue, taskLine } from './github.ts'
 import { resolveProject } from './projectdir.ts'
 import { REVIEW_MINUTES, reviewerName, type Reviews } from './review.ts'
+import { LABEL_READINESS, MARK_SYMBOL, REASON_MAX, holding, projectMark, reasonText } from './readiness.ts'
+import type { Readiness } from './readycheck.ts'
 import { ledByKit } from './rulefile.ts'
 import { KIT_REPO, ruleText } from './rule.ts'
 import { QueueError } from './run.ts'
@@ -49,7 +54,65 @@ async function repoOf(args: Record<string, unknown>): Promise<string> {
   return (await resolveProject(args.project)).repo
 }
 
-export function queueTools(reviews: Reviews): Tool[] {
+const MARK = { type: 'string', enum: ['✓', '⚠', '✗'] }
+const ROW = {
+  type: 'object',
+  properties: {
+    mark: MARK,
+    reasons: { type: 'array', minItems: 1, items: { type: 'string', maxLength: REASON_MAX }, description: `One or more reasons, each at most ${REASON_MAX} characters.` }
+  },
+  required: ['mark', 'reasons'],
+  additionalProperties: false
+}
+const VERDICT = {
+  type: 'object',
+  description:
+    'The verdict of the check, saved at the end: the computer, the MCP servers and a row for each project of the queue — ✓, ⚠ or ✗ with reasons, each at most 200 characters, without values of .env and data of the projects.',
+  properties: {
+    computer: ROW,
+    mcp: ROW,
+    projects: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          project: { type: 'string', description: 'The main checkout of the project, as queue.readiness lists it.' },
+          mark: MARK,
+          reasons: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                mark: { type: 'string', enum: ['✗', '⚠'] },
+                text: { type: 'string', maxLength: REASON_MAX },
+                source: { type: 'string', enum: ['проект', 'компьютер'] },
+                intended: { type: 'boolean', description: 'A ⚠ «так задумано».' }
+              },
+              required: ['mark', 'text', 'source'],
+              additionalProperties: false
+            }
+          }
+        },
+        required: ['project', 'mark', 'reasons'],
+        additionalProperties: false
+      }
+    }
+  },
+  required: ['computer', 'mcp', 'projects'],
+  additionalProperties: false
+}
+
+/** The section «Рабочее место для ИИ» of the rule needs the last check of the project on this computer. */
+async function readinessOf(readiness: Readiness | null, main: string) {
+  if (readiness === null) return null
+  try {
+    return await readiness.rowOf(main)
+  } catch {
+    return null
+  }
+}
+
+export function queueTools(reviews: Reviews, readiness: Readiness | null = null): Tool[] {
   return [
     {
       name: 'queue.rule',
@@ -66,7 +129,7 @@ export function queueTools(reviews: Reviews): Tool[] {
               structured: { project: project.main, repo: project.repo, ledBy: 'kit' }
             }
           }
-          return { text: ruleText(project), structured: { project: project.main, repo: project.repo, ledBy: 'plugin' } }
+          return { text: ruleText(project, await readinessOf(readiness, project.main)), structured: { project: project.main, repo: project.repo, ledBy: 'plugin' } }
         })
     },
     {
@@ -98,7 +161,11 @@ export function queueTools(reviews: Reviews): Tool[] {
             description:
               'The issue body in Markdown: «Запрос пользователя» (quoted), «Решения пользователя», your proposals apart, the dependency lines, «## Утверждённая картина» (link, id, expiry, what it shows for this task) and last «## Готово, когда» with the checkable points.'
           },
-          kit: KIT
+          kit: KIT,
+          readiness: {
+            type: 'boolean',
+            description: `true: a task «Рабочее место для ИИ» of the check queue.readiness — labelled \`${LABEL_READINESS}\` too: taken also in a project with ✗ on a computer, and allowed to change .agent-queue/task-rules.md.`
+          }
         },
         required: ['project', 'title', 'body'],
         additionalProperties: false
@@ -106,11 +173,13 @@ export function queueTools(reviews: Reviews): Tool[] {
       call: (args) =>
         guarded(async () => {
           const repo = await repoOf(args)
-          const issue = await enqueue(repo, text(args.title, 'title'), text(args.body, 'body'))
+          const ready = args.readiness === true
+          const issue = await enqueue(repo, text(args.title, 'title'), text(args.body, 'body'), ready)
           const deps = issue.dependencies.length ? `\nЗависит от: ${issue.dependencies.map((d) => `#${d}`).join(', ')} — очередь держит задачу, пока они открыты.` : ''
+          const label = ready ? `\nМетка ${LABEL_READINESS}: задачу берут и в проекте, который на компьютере не готов к работе ИИ.` : ''
           return {
-            text: `issue #${issue.number} ${issue.url}${deps}\nЗадача в очереди ${repo}. Дальше её ведёт плагин.`,
-            structured: { repo, number: issue.number, url: issue.url, dependencies: issue.dependencies }
+            text: `issue #${issue.number} ${issue.url}${deps}${label}\nЗадача в очереди ${repo}. Дальше её ведёт плагин.`,
+            structured: { repo, number: issue.number, url: issue.url, dependencies: issue.dependencies, ...(ready ? { labels: ['agent', LABEL_READINESS] } : {}) }
           }
         })
     },
@@ -172,6 +241,43 @@ export function queueTools(reviews: Reviews): Tool[] {
             text: outcome.report ? `${head}\n\n${outcome.report}` : head,
             structured: { verdict: outcome.verdict, reviewer: who, report: outcome.report, ...(outcome.reason ? { reason: outcome.reason } : {}) }
           }
+        })
+    },
+    {
+      name: 'queue.readiness',
+      title: 'Готовность к работе ИИ',
+      description:
+        'The check of «Готовность к работе ИИ» of this computer and the projects of the queue, which the owner asked for with «Проверить с агентом» in the panel of Agent Queue. Without `verdict`: the order of the conversation, the list of the checks, what the plugin knows (the projects of the queue of this Orca, their main checkouts, agents, setup) and the standard «Рабочее место для ИИ» — follow that order. With `verdict` (at the end): the verdict is kept on this computer and shown in the panel at once; a new verdict replaces the one before. A project with ✗ takes no tasks on this computer but those labelled agent:readiness.',
+      inputSchema: {
+        type: 'object',
+        properties: { project: PROJECT, verdict: VERDICT },
+        required: ['project'],
+        additionalProperties: false
+      },
+      call: (args) =>
+        guarded(async () => {
+          if (readiness === null) throw new QueueError('Проверка готовности недоступна: сервер запущен без плагина Agent Queue')
+          const dir = text(args.project, 'project')
+          if (args.verdict === undefined) {
+            const brief = await readiness.brief(dir)
+            return { text: brief.text, structured: { projects: brief.projects.map((p) => ({ name: p.name, path: p.path, queue: p.queue })) } }
+          }
+          const saved = await readiness.save(args.verdict)
+          if ('problems' in saved) throw new QueueError(`Итог не сохранён:\n${saved.problems.map((p) => `- ${p}`).join('\n')}`)
+          const v = saved.verdict
+          const held = v.projects.filter((p) => holding(v, p.projectId).length > 0)
+          const counts = (['bad', 'warn', 'ok'] as const)
+            .map((m) => [m, v.projects.filter((p) => projectMark(p) === m).length] as const)
+            .filter(([, n]) => n > 0)
+            .map(([m, n]) => `${n} ${MARK_SYMBOL[m]}`)
+            .join(', ')
+          const lines = [
+            `Итог сохранён на этом компьютере и показан в панели Agent Queue: Компьютер ${MARK_SYMBOL[v.computer.mark]}, MCP-серверы ${MARK_SYMBOL[v.mcp.mark]}, проекты: ${counts || 'нет'}.`,
+            held.length > 0
+              ? `Задачи этих проектов на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: ${held.map((p) => `${p.name} (${holding(v, p.projectId).map(reasonText).join('; ')})`).join(', ')}.`
+              : 'Ни один проект задач не держит.'
+          ]
+          return { text: lines.join('\n'), structured: { at: v.at, held: held.map((p) => p.path) } }
         })
     }
   ]

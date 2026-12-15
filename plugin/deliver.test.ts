@@ -20,6 +20,7 @@ import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED } from './queue.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { REPORT_PATH, Runs, promptOf, runKey, type Run } from './take.ts'
 import type { TaskView } from './protocol.ts'
+import { LABEL_READINESS, READINESS_KEY, type Verdict } from './readiness.ts'
 
 const Q = LABEL_QUEUED
 const A = LABEL_ACTIVE
@@ -578,6 +579,75 @@ test('a branch that changes .agent-queue/ is never merged: the task waits for it
   assert.deepEqual(labels(s), [Q, B].sort())
   assert.ok(bodies(s).at(-1)!.startsWith('🤖 Ветка меняет настройки очереди (.agent-queue/config.json): их меняет только владелец.'))
   assert.equal(s.pulls.prs.length, 0)
+})
+
+// --- «Готовность к работе ИИ» (task #125) -------------------------------------------------------------------------------
+
+/** The verdict of a check an hour ago: my-shop ✗ by Docker of this computer and by its missing setup. */
+const VERDICT: Verdict = {
+  at: NOW - 3600_000,
+  computer: { mark: 'bad', reasons: ['Docker не отвечает'] },
+  mcp: { mark: 'ok', reasons: ['все подключаются'] },
+  projects: [
+    {
+      projectId: 'p1',
+      name: 'my-shop',
+      path: '/work/my-shop',
+      reasons: [
+        { mark: 'bad', text: 'Docker не отвечает', source: 'computer' },
+        { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' }
+      ]
+    }
+  ]
+}
+
+/** The task's tests end green and the rounds go on to the merge. */
+async function green(s: Stand): Promise<void> {
+  await done(s)
+  const tests = s.o.terminal('Тесты #44 · плагин')
+  assert.ok(tests)
+  s.o.finish(tests.id, 'pass')
+  await ticks(s)
+}
+
+test('#125: a branch of a task agent:readiness that changes .agent-queue/task-rules.md is merged as any other; the merge fixes the reason ✗ «проект» of the project here, not the one «компьютер»', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  s.gh.issues[0].labels.push({ name: LABEL_READINESS })
+  s.storage.set(READINESS_KEY, VERDICT)
+  const sha = await work(s, '.agent-queue/task-rules.md', '# Рабочее место\n\nТесты: make test-worktree.\n')
+  await green(s)
+  assert.equal(s.pulls.prs[0]?.state, 'MERGED', bodies(s).join('\n'))
+  assert.equal(await originHas(s, sha), true)
+  assert.equal((await runOf(s)).readiness, true)
+  const after = s.storage.get(READINESS_KEY) as Verdict
+  assert.deepEqual(after.projects[0].reasons, [
+    { mark: 'bad', text: 'Docker не отвечает', source: 'computer' },
+    { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project', fixedBy: 44, fixedAt: NOW }
+  ])
+})
+
+test('#125: a branch that changes another file of .agent-queue/ — config.json, with or beside task-rules.md — is never merged, agent:readiness or not; task-rules.md without the label neither', async () => {
+  for (const [label, files] of [
+    [true, ['.agent-queue/config.json']],
+    [true, ['.agent-queue/task-rules.md', '.agent-queue/config.json']],
+    [false, ['.agent-queue/task-rules.md']]
+  ] as const) {
+    const s = await stand()
+    s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+    if (label) s.gh.issues[0].labels.push({ name: LABEL_READINESS })
+    s.storage.set(READINESS_KEY, VERDICT)
+    for (const file of files.slice(0, -1)) await s.b.write(join(s.W, file), '# Правила\n')
+    await work(s, files.at(-1)!, '{"version": 2}\n')
+    await green(s)
+    assert.deepEqual(labels(s), [Q, B, ...(label ? [LABEL_READINESS] : [])].sort(), files.join(', '))
+    assert.ok(bodies(s).at(-1)!.startsWith(`🤖 Ветка меняет настройки очереди (${[...files].sort().join(', ')}): их меняет только владелец.`), bodies(s).at(-1))
+    assert.equal(s.pulls.prs.length, 0)
+    // Nothing merged, nothing fixed.
+    assert.deepEqual(s.storage.get(READINESS_KEY), VERDICT)
+    await open?.done()
+    open = undefined
+  }
 })
 
 // --- after the merge ---------------------------------------------------------------------------------------------------

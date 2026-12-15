@@ -4,9 +4,11 @@
 // of an earlier version is left, which «Убрать правило» takes out, plugin/rulefile.ts):
 //   - INSTRUCTIONS: the server's `instructions`, which every agent Orca launches gets when it connects: short, for every
 //     project — it sends Claude to `queue.rule` in a project of the queue;
-//   - ruleText(project): the whole rule of one project, which `queue.rule` gives.
+//   - ruleText(project, readiness): the whole rule of one project, which `queue.rule` gives — with the section «Рабочее
+//     место для ИИ» (task #125): the standard and the last check of the project on this computer.
 // The kit's own repository holds the code of the queue: a request to change the queue itself goes into its queue.
 import type { Project } from './projectdir.ts'
+import { LABEL_READINESS, STANDARD, TASK_RULES, rowText, whenText, type ProjectRow } from './readiness.ts'
 
 /** The first line of the plugin's whole rule (`queue.rule`); versions before 0.2.0 also wrote it into the files of
  *  projects as a full copy, which «Убрать правило» takes out. */
@@ -35,8 +37,15 @@ const t = {
   enqueueShort: '`queue.enqueue`'
 }
 
-/** The rule of one project: the whole text `queue.rule` gives. */
-export function ruleText(project: Project): string {
+/** The last check of the project on this computer, as the section «Рабочее место для ИИ» says it. */
+function checkLine(readiness: { at: number; row: ProjectRow } | null): string {
+  if (readiness === null) return 'The last check of this project on this computer: none yet — the project works as before («Проверить с агентом» in the plugin\'s panel checks it).'
+  return `The last check of this project on this computer (${whenText(readiness.at)}): ${rowText(readiness.row)}.`
+}
+
+/** The rule of one project: the whole text `queue.rule` gives; `readiness` — the project's row of the last check of
+ *  «Готовность к работе ИИ» on this computer, null when it was not checked here. */
+export function ruleText(project: Project, readiness: { at: number; row: ProjectRow } | null = null): string {
   const lines: string[] = [
     RULE_MARK,
     '# Agent Task Queue (the Orca plugin Agent Queue)',
@@ -59,10 +68,20 @@ export function ruleText(project: Project): string {
     '- Enqueueing replaces implementation in any effort or workflow mode.',
     '- If the user says «сразу» (now): enqueue it as usual, once its picture is approved and its text reviewed («Picture of a task»). The plugin hears the new issue and takes it without waiting for a schedule, in queue order — its dependencies, the project\'s queue switch and «Задач одновременно» —; there is no other priority. This session claims nothing and starts no agent: say that the task is enqueued and the plugin takes it.',
     '- If the user says «сделай сам» or «без очереди»: do the change yourself in this session, without the queue.',
-    '- The queue\'s settings (`.agent-queue/`) are changed by the owner only — in the plugin\'s panel —, never through the queue.',
+    `- The queue's settings (\`.agent-queue/\`) are changed by the owner only — in the plugin's panel —, never through the queue; the one exception: a task labelled \`${LABEL_READINESS}\` («Рабочее место для ИИ», below) may change \`${TASK_RULES}\` — \`config.json\` and the rest of \`.agent-queue/\` stay the owner's.`,
     `- The queue itself — the plugin Agent Queue, this rule and the tools of its server — is the code of agent-queue-kit (${KIT_REPO}). A request to change it is only enqueued, in the kit's queue: ${t.listKit}, then ${t.enqueueKit} (the rules for the issue body above apply; describe this project's case in general terms). It never goes into this project's queue and is never changed from this session, «сразу» and «сделай сам» included.`,
     '',
     'Questions, analysis, code review, SQL for production data fixes and other work that does not change repository files are answered directly, without the queue.',
+    '',
+    '## Рабочее место для ИИ',
+    '',
+    'The standard «Рабочее место для ИИ» — what a task «Рабочее место для ИИ» makes of a project (the plugin gives the same text to the agent of «Проверить с агентом», `queue.readiness`):',
+    '',
+    ...STANDARD.map((line, i) => `${i + 1}. ${line}`),
+    '',
+    checkLine(readiness),
+    '',
+    `- If it is ✗: before you enqueue any other task, tell the user that the project is not ready for the work of AI on this computer — its tasks are not taken here, but those labelled \`${LABEL_READINESS}\` — and offer the task «Рабочее место для ИИ»: by the standard above, only what the project lacks, with its picture and «Утверждаю» as any task, enqueued with \`readiness: true\`. A ✗ «· компьютер» is a failure of this computer: only a new check («Проверить с агентом») takes it away.`,
     '',
     '## Picture of a task',
     '',

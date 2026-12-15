@@ -245,6 +245,37 @@ export type Texts = {
   unpreparedText: string
   openSetup: string
   queueOnAgain: string
+  /** «Готовность к работе ИИ · этот компьютер» (task #125): the card over the queue, its rows and buttons, the plaque of
+   *  a project with ✗, its tasks waiting. */
+  readinessTitle: string
+  readinessHere: string
+  readinessNone: string
+  readinessCheck: string
+  readinessCheckAgain: string
+  readinessCheckedBy: string
+  readinessCheckedAt: string
+  readinessAtToday: string
+  readinessAtDay: string
+  readinessComputer: string
+  readinessMcp: string
+  readinessProjects: string
+  readinessAllReady: string
+  readinessComputerReady: string
+  readinessReadyOne: string
+  readinessReadyMany: string
+  readinessOnComputer: string
+  readinessIntended: string
+  readinessFixed: string
+  readinessShowProject: string
+  readinessRunning: string
+  readinessFailed: string
+  readinessHeldTitle: string
+  readinessHeldOnly: string
+  readinessWaits: string
+  readinessFixedTask: string
+  projectsOne: string
+  projectsFew: string
+  projectsMany: string
   mergedAt: string
   isNew: string
   minutes: string
@@ -542,6 +573,36 @@ const TEXTS: Record<Language, Texts> = {
       'Подготовка рабочего места задачи #{number} не прошла ({code}), а здесь подготовка {project} ещё ни разу не проходила. Задача вернулась в очередь, её возьмёт другой компьютер. Очередь проекта на этом компьютере выключена.',
     openSetup: 'Открыть терминал Setup',
     queueOnAgain: 'Включить очередь снова',
+    readinessTitle: 'Готовность к работе ИИ',
+    readinessHere: 'этот компьютер',
+    readinessNone:
+      'Ещё не проверялась. Агент проверит компьютер, MCP-серверы и проекты очереди, исправит на этом компьютере то, что можно, — каждый раз с вашего «да», — а проектам сделает задачи «Рабочее место для ИИ».',
+    readinessCheck: '🤖 Проверить с агентом',
+    readinessCheckAgain: '🤖 Проверить снова с агентом',
+    readinessCheckedBy: 'проверил агент · {time}',
+    readinessCheckedAt: 'проверено {when}',
+    readinessAtToday: 'в {time}',
+    readinessAtDay: '{date} в {time}',
+    readinessComputer: 'Компьютер',
+    readinessMcp: 'MCP-серверы',
+    readinessProjects: 'Проекты',
+    readinessAllReady: '✓ Компьютер и {projects} готовы к работе ИИ',
+    readinessComputerReady: '✓ Компьютер готов к работе ИИ',
+    readinessReadyOne: '✓ {projects} готов',
+    readinessReadyMany: '✓ {projects} готовы',
+    readinessOnComputer: 'компьютер',
+    readinessIntended: 'так задумано',
+    readinessFixed: 'исправлено задачей #{number} · {time}',
+    readinessShowProject: 'Показать проект {name}',
+    readinessRunning: 'Агент проверки открыт в основной копии {project}: отвечайте на его вопросы там. Итог появится здесь.',
+    readinessFailed: 'Агент проверки не запустился: {detail}',
+    readinessHeldTitle: 'Проект не готов к работе ИИ — задачи на этом компьютере не берутся',
+    readinessHeldOnly: 'Берётся только задача с меткой agent:readiness.',
+    readinessWaits: 'ждёт готовности проекта',
+    readinessFixedTask: '✗ {project} снят',
+    projectsOne: '{count} проект',
+    projectsFew: '{count} проекта',
+    projectsMany: '{count} проектов',
     mergedAt: 'PR влит · {time}',
     isNew: 'новая',
     minutes: '{m} мин',
@@ -825,6 +886,36 @@ const TEXTS: Record<Language, Texts> = {
       'The setup of the workspace of task #{number} failed ({code}), and the setup of {project} has never passed here. The task went back to the queue: another computer will take it. The queue of the project is off on this computer.',
     openSetup: 'Open the Setup terminal',
     queueOnAgain: 'Switch the queue on again',
+    readinessTitle: 'Readiness for AI work',
+    readinessHere: 'this computer',
+    readinessNone:
+      'Not checked yet. An agent checks the computer, the MCP servers and the projects of the queue, fixes on this computer what it can — each time after your «yes» — and makes tasks «Рабочее место для ИИ» for the projects.',
+    readinessCheck: '🤖 Check with an agent',
+    readinessCheckAgain: '🤖 Check again with an agent',
+    readinessCheckedBy: 'checked by an agent · {time}',
+    readinessCheckedAt: 'checked {when}',
+    readinessAtToday: 'at {time}',
+    readinessAtDay: 'on {date} at {time}',
+    readinessComputer: 'Computer',
+    readinessMcp: 'MCP servers',
+    readinessProjects: 'Projects',
+    readinessAllReady: '✓ The computer and {projects} are ready for AI work',
+    readinessComputerReady: '✓ The computer is ready for AI work',
+    readinessReadyOne: '✓ {projects} ready',
+    readinessReadyMany: '✓ {projects} are ready',
+    readinessOnComputer: 'computer',
+    readinessIntended: 'intended',
+    readinessFixed: 'fixed by task #{number} · {time}',
+    readinessShowProject: 'Show the project {name}',
+    readinessRunning: 'The agent of the check is open in the main checkout of {project}: answer its questions there. The verdict will show here.',
+    readinessFailed: 'The agent of the check did not start: {detail}',
+    readinessHeldTitle: 'The project is not ready for AI work — its tasks are not taken on this computer',
+    readinessHeldOnly: 'Only a task labelled agent:readiness is taken.',
+    readinessWaits: 'waits for the project to be ready',
+    readinessFixedTask: '✗ of {project} removed',
+    projectsOne: '{count} project',
+    projectsFew: '{count} projects',
+    projectsMany: '{count} projects',
     mergedAt: 'PR merged · {time}',
     isNew: 'new',
     minutes: '{m} min',
@@ -921,6 +1012,43 @@ const TEXTS: Record<Language, Texts> = {
 /** The texts of a language. */
 export function texts(language: Language): Texts {
   return TEXTS[language]
+}
+
+/** «12 проектов»: the number of projects with its word, as the language counts it. */
+export function projectsText(language: Language, count: number): string {
+  const t = texts(language)
+  const n10 = count % 10
+  const n100 = count % 100
+  if (language === 'en') return fill(count === 1 ? t.projectsOne : t.projectsFew, { count })
+  if (n10 === 1 && n100 !== 11) return fill(t.projectsOne, { count })
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return fill(t.projectsFew, { count })
+  return fill(t.projectsMany, { count })
+}
+
+/** «✓ 7 проектов готовы»: the folded group of the ready projects of the card «Готовность к работе ИИ». */
+export function readyGroupText(language: Language, count: number): string {
+  const t = texts(language)
+  const one = language === 'ru' ? count % 10 === 1 && count % 100 !== 11 : count === 1
+  return fill(one ? t.readinessReadyOne : t.readinessReadyMany, { projects: projectsText(language, count) })
+}
+
+/** When a check was made, on this computer's clock: «14:32» today, «14.12 14:32» another day. */
+export function stampText(at: number, now: number): string {
+  const d = new Date(at)
+  const n = new Date(now)
+  const day = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`
+  const same = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()
+  return same ? clockText(at) : `${day} ${clockText(at)}`
+}
+
+/** «в 14:32» today, «14.12 в 14:32» another day. */
+export function whenCheckedText(language: Language, at: number, now: number): string {
+  const t = texts(language)
+  const d = new Date(at)
+  const n = new Date(now)
+  const same = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()
+  const date = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`
+  return same ? fill(t.readinessAtToday, { time: clockText(at) }) : fill(t.readinessAtDay, { date, time: clockText(at) })
 }
 
 /** The text of the status bar item: how many tasks are in progress and how many wait for the owner. */

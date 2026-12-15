@@ -43,6 +43,17 @@
 //
 // Under the heading, a warning when the MCP server of the plugin did not start on this computer (the worker keeps its
 // state in the plugin's storage, plugin/status.ts, which this panel reads and follows).
+//
+// Over the queue, the card «Готовность к работе ИИ · этот компьютер» (task #125): «Ещё не проверялась» with «🤖
+// Проверить с агентом» until a check was made here — the press opens a tab in the main checkout of the picked project
+// with its agent, which checks through `queue.readiness` —; then the verdict of the last check, which the worker keeps
+// in the plugin's storage (plugin/readiness.ts) and this panel reads and follows: its time, the rows «Компьютер» and
+// «MCP-серверы» and a row for each project of the queue with ✓, ⚠ or ✗ and its reasons — a long name cut with an
+// ellipsis, in full in the tooltip of its «›», which shows that project; the ready projects folded into «✓ N проектов
+// готовы» when there are several —, and «🤖 Проверить снова с агентом»; with every row ✓ or ⚠ «так задумано», the
+// card is one folded line «✓ Компьютер и N проектов готовы к работе ИИ · проверено …». A project of the plugin with ✗
+// has the plaque «Проект не готов к работе ИИ — задачи на этом компьютере не берутся» over its queue, and its tasks in
+// the queue «ждёт готовности проекта», but those labelled `agent:readiness`.
 import {
   Badge,
   Box,
@@ -81,7 +92,23 @@ import {
   type PanelContext
 } from 'orca'
 import type { FormValues } from './config.ts'
-import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, clockText, commitsText, durationText, filesText, fill, languageOf, texts, type Language, type Texts } from './i18n.ts'
+import {
+  DEFAULT_LANGUAGE,
+  LANGUAGE_SETTING,
+  clockText,
+  commitsText,
+  durationText,
+  filesText,
+  fill,
+  languageOf,
+  projectsText,
+  readyGroupText,
+  stampText,
+  texts,
+  whenCheckedText,
+  type Language,
+  type Texts
+} from './i18n.ts'
 import { choiceLine } from './models.ts'
 import { STEPS } from './protocol.ts'
 import type {
@@ -110,6 +137,19 @@ import type {
   UnpreparedView
 } from './protocol.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
+import {
+  LABEL_READINESS,
+  MARK_SYMBOL,
+  READINESS_KEY,
+  allReady,
+  holding,
+  projectMark,
+  verdictOf,
+  type Mark,
+  type ProjectRow,
+  type Reason,
+  type Verdict
+} from './readiness.ts'
 
 /** The language of the setting; null until it is read. */
 const language = atom<Language | null>(null)
@@ -133,6 +173,13 @@ const outcome = atom<{ answer: SaveAnswer; base: string; fresh: boolean; agent: 
 const check = atom<CheckState | null>(null)
 /** The state of the MCP server that the worker keeps in storage; null before the worker wrote one. */
 const mcp = atom<McpStatus | null>(STATUS_KEY, null, { persist: 'storage' })
+/** The verdict of the last check of «Готовность к работе ИИ» on this computer, as the worker keeps it in the plugin's
+ *  storage (task #125); null before any check. */
+const readinessStored = atom<unknown>(READINESS_KEY, null, { persist: 'storage' })
+/** «Проверить с агентом» on its way, the project whose check was opened, and why it did not open. */
+const readinessStarting = atom(false)
+const readinessOpened = atom<string | null>(null)
+const readinessFailure = atom<string | null>(null)
 /** The queue of the picked project (screen A2): the worker's last answer, null until it comes. */
 const queue = atom<QueueAnswer | null>(null)
 const queueLoading = atom(false)
@@ -326,6 +373,29 @@ async function openSetup(projectId: string, number: number, onScreen: boolean): 
   } catch (error) {
     set(onScreen ? taskFailure : setupOpenFailure, fill(t.openFailed, { detail: errorText(error) }))
   }
+}
+
+/** «Проверить с агентом» (task #125): the worker opens the agent of the check in the project's main checkout. */
+async function checkReadiness(projectId: string, name: string): Promise<void> {
+  const t = texts(read(language) ?? DEFAULT_LANGUAGE)
+  set(readinessFailure, null)
+  set(readinessStarting, true)
+  try {
+    await plugin.request('queue.readinessCheck', { projectId }, { timeoutMs: 60_000 })
+    set(readinessOpened, name)
+  } catch (error) {
+    set(readinessOpened, null)
+    set(readinessFailure, fill(t.readinessFailed, { detail: errorText(error) }))
+  } finally {
+    set(readinessStarting, false)
+  }
+}
+
+/** Shows another project of the card «Готовность к работе ИИ» in the panel. */
+function pickProject(id: string): void {
+  if (read(picked) === id) return
+  set(picked, id)
+  void loadProject(id)
 }
 
 async function openLink(url: string): Promise<void> {
@@ -1261,8 +1331,14 @@ function resumedText(t: Texts, launch: LaunchView | undefined): string | null {
   return lost.includes('model') && lost.includes('effort') ? t.resumedBoth : lost.includes('model') ? t.resumedModel : t.resumedEffort
 }
 
+/** How the queue of the picked project stands by «Готовность к работе ИИ» (task #125): `held` — the project has ✗ on
+ *  this computer, its tasks but those agent:readiness wait; `name` — the project, for «✗ <проект> снят» of a merged task
+ *  agent:readiness that fixed its reasons. */
+type Hold = { held: boolean; name: string; row: ProjectRow | null }
+const NO_HOLD: Hold = { held: false, name: '', row: null }
+
 /** One task of the queue: its number and title (a link to the issue), what it is doing, how long, «новая». */
-function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; kind: Filter | 'merged'; agent: string; fresh: boolean }) {
+function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; task: QueueTask; kind: Filter | 'merged'; agent: string; fresh: boolean; hold?: Hold }) {
   const now = read(clock)
   const lang = read(language) ?? DEFAULT_LANGUAGE
   const since = task.since != null ? ` · ${durationText(lang, task.since, now)}` : ''
@@ -1271,6 +1347,8 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
   let badge = fresh ? <Badge tone="accent">{t.isNew}</Badge> : null
   let progress = null
   let resumed: string | null = null
+  // A task of the queue of a project with ✗ waits here (task #125); one agent:readiness is taken.
+  const waitsReady = kind === 'queued' && hold.held && task.readiness !== true
   if (kind === 'waiting') {
     line = `${t.agentAsks}${since}`
     mark = <Text tone="warning">●</Text>
@@ -1287,7 +1365,10 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
     )
   } else if (kind === 'merged') {
     line = fill(t.mergedAt, { time: clockText(task.mergedAt ?? 0) })
+    if (task.readiness && hold.row?.reasons.some((r) => r.fixedBy === task.number)) line = `${line} · ${fill(t.readinessFixedTask, { project: hold.name })}`
     mark = <Text tone="success">✓</Text>
+  } else if (waitsReady) {
+    line = task.waits && task.waits.length > 0 ? `${t.readinessWaits} · ${fill(t.waitsFor, { deps: task.waits.join(', ') })}` : t.readinessWaits
   } else if (task.returnedFrom) {
     // A task a computer gave back (task #108): «в очереди · вернулась с <computer>», «следующая» as its badge.
     const waits = task.waits && task.waits.length > 0 ? fill(t.waitsFor, { deps: task.waits.join(', ') }) : t.inQueue
@@ -1313,13 +1394,20 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
             <Link href={task.url}>{`#${task.number} ${task.title}`}</Link>
           </Row>
           <Row gap="xs" align="center">
+            {task.readiness ? <Badge tone="success">{LABEL_READINESS}</Badge> : null}
             {badge}
             {steps}
           </Row>
         </Row>
-        <Text muted size="sm">
-          {line}
-        </Text>
+        {waitsReady ? (
+          <Text tone="warning" size="sm">
+            {line}
+          </Text>
+        ) : (
+          <Text muted size="sm">
+            {line}
+          </Text>
+        )}
         {resumed !== null ? (
           <Text tone="warning" size="sm">
             {`⚠ ${resumed}`}
@@ -1331,7 +1419,7 @@ function TaskRow({ t, task, kind, agent, fresh }: { t: Texts; task: QueueTask; k
   )
 }
 
-function Group({ t, title, tasks, kind, view, seen }: { t: Texts; title: string; tasks: QueueTask[]; kind: Filter | 'merged'; view: QueueView; seen: number[] | null }) {
+function Group({ t, title, tasks, kind, view, seen, hold }: { t: Texts; title: string; tasks: QueueTask[]; kind: Filter | 'merged'; view: QueueView; seen: number[] | null; hold: Hold }) {
   return (
     <Stack gap="xs">
       <Text size="sm" weight="semibold" muted>
@@ -1343,7 +1431,7 @@ function Group({ t, title, tasks, kind, view, seen }: { t: Texts; title: string;
         </Text>
       ) : (
         tasks.map((task) => (
-          <TaskRow key={String(task.number)} t={t} task={task} kind={kind} agent={view.agent} fresh={seen !== null && !seen.includes(task.number)} />
+          <TaskRow key={String(task.number)} t={t} task={task} kind={kind} agent={view.agent} fresh={seen !== null && !seen.includes(task.number)} hold={hold} />
         ))
       )}
     </Stack>
@@ -1351,7 +1439,7 @@ function Group({ t, title, tasks, kind, view, seen }: { t: Texts; title: string;
 }
 
 /** The queue of a connected project: the filter, the groups, when it was read. */
-function QueueList({ t, view, seen }: { t: Texts; view: QueueView; seen: number[] | null }) {
+function QueueList({ t, view, seen, hold }: { t: Texts; view: QueueView; seen: number[] | null; hold: Hold }) {
   const groups = [
     { kind: 'waiting' as const, title: t.groupWaiting, tasks: view.waiting },
     { kind: 'working' as const, title: t.groupWorking, tasks: view.working },
@@ -1361,7 +1449,7 @@ function QueueList({ t, view, seen }: { t: Texts; view: QueueView; seen: number[
   const all = groups.filter((g) => g.tasks.length > 0)
   const one = (kind: Filter) => groups.filter((g) => g.kind === kind)
   const draw = (list: typeof groups) =>
-    list.map((g) => <Group key={g.kind} t={t} title={g.title} tasks={g.tasks} kind={g.kind} view={view} seen={seen} />)
+    list.map((g) => <Group key={g.kind} t={t} title={g.title} tasks={g.tasks} kind={g.kind} view={view} seen={seen} hold={hold} />)
   return (
     <Tabs label={t.queueFilter} value={read(filter)} onChange={(v) => set(filter, (['all', 'waiting', 'working', 'queued'].includes(v) ? v : 'all') as Filter)}>
       <Tab value="all" label={t.filterAll}>
@@ -1756,10 +1844,174 @@ function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: stri
   )
 }
 
+// --- «Готовность к работе ИИ» (task #125) ----------------------------------------------------------------------------
+
+const MARK_TONE: Record<Mark, 'success' | 'warning' | 'danger'> = { ok: 'success', warn: 'warning', bad: 'danger' }
+
+/** A reason of a project's row as the card shows it: «… · компьютер», «так задумано: …», «исправлено задачей #N · 15:02». */
+function reasonShown(t: Texts, r: Reason): string {
+  if (r.fixedBy !== undefined) return fill(t.readinessFixed, { number: r.fixedBy, time: clockText(r.fixedAt ?? 0) })
+  if (r.intended) return `⚠ ${t.readinessIntended}: ${r.text}`
+  return r.source === 'computer' ? `${r.text} · ${t.readinessOnComputer}` : r.text
+}
+
+/** A row of the card: its mark, its name — one line, cut with an ellipsis —, its reasons under it, wrapped; a project's
+ *  row has «›», whose tooltip is its whole name and which shows that project. */
+function CheckRow({ t, mark, name, reasons, projectId }: { t: Texts; mark: Mark; name: string; reasons: string[]; projectId?: string }) {
+  return (
+    <Row gap="sm" align="start" justify="between">
+      <Row gap="sm" align="start">
+        <Text tone={MARK_TONE[mark]} weight="semibold">
+          {MARK_SYMBOL[mark]}
+        </Text>
+        <Stack gap="none">
+          <Text weight="medium" truncate>
+            {name}
+          </Text>
+          {reasons.map((reason, i) => (
+            <Text key={String(i)} muted size="xs">
+              {reason}
+            </Text>
+          ))}
+        </Stack>
+      </Row>
+      {projectId ? (
+        <IconButton icon="next" label={fill(t.readinessShowProject, { name })} tooltip={name} variant="ghost" size="sm" onPress={() => pickProject(projectId)} />
+      ) : null}
+    </Row>
+  )
+}
+
+/** The rows of the projects: each one not ready, or with a note (a reason fixed, «так задумано»), on its own; the ready
+ *  ones folded into «✓ N проектов готовы» when there are several. */
+function ProjectRows({ t, verdict }: { t: Texts; verdict: Verdict }) {
+  const lang = read(language) ?? DEFAULT_LANGUAGE
+  const plain = verdict.projects.filter((p) => projectMark(p) === 'ok' && p.reasons.length === 0)
+  const order: Record<Mark, number> = { bad: 0, warn: 1, ok: 2 }
+  const own = verdict.projects.filter((p) => !plain.includes(p) || plain.length < 2).sort((a, b) => order[projectMark(a)] - order[projectMark(b)])
+  const row = (p: ProjectRow) => <CheckRow key={p.projectId} t={t} mark={projectMark(p)} name={p.name} reasons={p.reasons.map((r) => reasonShown(t, r))} projectId={p.projectId} />
+  return (
+    <Stack gap="sm">
+      {own.map(row)}
+      {plain.length >= 2 ? (
+        <Collapsible title={readyGroupText(lang, plain.length)} description={plain.map((p) => p.name).join(', ')} defaultOpen={false}>
+          <Stack gap="sm">{plain.map(row)}</Stack>
+        </Collapsible>
+      ) : null}
+    </Stack>
+  )
+}
+
+/** The verdict in full: its time, «Компьютер», «MCP-серверы», the projects with their counts, «Проверить снова». */
+function VerdictRows({ t, verdict, state }: { t: Texts; verdict: Verdict; state: ProjectState }) {
+  const count = (m: Mark) => verdict.projects.filter((p) => projectMark(p) === m).length
+  const counts = (['bad', 'warn', 'ok'] as const).filter((m) => count(m) > 0).map((m) => `${count(m)} ${MARK_SYMBOL[m]}`)
+  return (
+    <Stack gap="sm">
+      <CheckRow t={t} mark={verdict.computer.mark} name={t.readinessComputer} reasons={[verdict.computer.reasons.join('; ')]} />
+      <CheckRow t={t} mark={verdict.mcp.mark} name={t.readinessMcp} reasons={[verdict.mcp.reasons.join('; ')]} />
+      {verdict.projects.length > 0 ? (
+        <Text size="sm" weight="semibold" muted>
+          {[t.readinessProjects, ...counts].join(' · ')}
+        </Text>
+      ) : null}
+      <ProjectRows t={t} verdict={verdict} />
+      <ReadinessButton t={t} state={state} again />
+    </Stack>
+  )
+}
+
+/** «Проверить с агентом» / «Проверить снова с агентом»; with `notes`, what its last press did. */
+function ReadinessButton({ t, state, again, notes = true }: { t: Texts; state: ProjectState; again: boolean; notes?: boolean }) {
+  const failed = notes ? read(readinessFailure) : null
+  const opened = notes ? read(readinessOpened) : null
+  return (
+    <Stack gap="xs">
+      <Row gap="sm" wrap>
+        <Button variant={again ? 'outline' : 'solid'} tone={again ? undefined : 'accent'} disabled={read(readinessStarting)} onPress={() => checkReadiness(state.project.id, state.project.name)}>
+          {again ? t.readinessCheckAgain : t.readinessCheck}
+        </Button>
+      </Row>
+      {opened !== null ? (
+        <Text muted size="sm">
+          {fill(t.readinessRunning, { project: opened })}
+        </Text>
+      ) : null}
+      {failed ? (
+        <Text tone="danger" size="sm">
+          {failed}
+        </Text>
+      ) : null}
+    </Stack>
+  )
+}
+
+/** The card «Готовность к работе ИИ · этот компьютер» over the queue. */
+function ReadinessCard({ t, state, verdict }: { t: Texts; state: ProjectState; verdict: Verdict | null }) {
+  const lang = read(language) ?? DEFAULT_LANGUAGE
+  const now = read(clock)
+  if (verdict !== null && allReady(verdict)) {
+    const title = verdict.projects.length > 0 ? fill(t.readinessAllReady, { projects: projectsText(lang, verdict.projects.length) }) : t.readinessComputerReady
+    return (
+      <Box border="success" radius="md" paddingX="sm" paddingY="xs">
+        <Collapsible title={title} description={fill(t.readinessCheckedAt, { when: whenCheckedText(lang, verdict.at, now) })} defaultOpen={false}>
+          <VerdictRows t={t} verdict={verdict} state={state} />
+        </Collapsible>
+      </Box>
+    )
+  }
+  return (
+    <Box border radius="md" padding="sm">
+      <Stack gap="sm">
+        <Row gap="sm" align="center" justify="between" wrap>
+          <Row gap="sm" align="center" wrap>
+            <Text weight="semibold">{t.readinessTitle}</Text>
+            <Badge tone="neutral">{t.readinessHere}</Badge>
+          </Row>
+          {verdict !== null ? (
+            <Text muted size="xs">
+              {fill(t.readinessCheckedBy, { time: stampText(verdict.at, now) })}
+            </Text>
+          ) : null}
+        </Row>
+        {verdict === null ? (
+          <Stack gap="sm">
+            <Text muted size="sm">
+              {t.readinessNone}
+            </Text>
+            <ReadinessButton t={t} state={state} again={false} />
+          </Stack>
+        ) : (
+          <VerdictRows t={t} verdict={verdict} state={state} />
+        )}
+      </Stack>
+    </Box>
+  )
+}
+
+/** «Проект не готов к работе ИИ — задачи на этом компьютере не берутся» over the queue of a project with ✗. */
+function HeldPlaque({ t, state, reasons }: { t: Texts; state: ProjectState; reasons: Reason[] }) {
+  return (
+    <Callout tone="danger" icon="error" title={t.readinessHeldTitle}>
+      <Stack gap="sm">
+        {reasons.map((r, i) => (
+          <Text key={String(i)}>{reasonShown(t, r)}</Text>
+        ))}
+        <Text>{t.readinessHeldOnly}</Text>
+        <ReadinessButton t={t} state={state} again notes={false} />
+      </Stack>
+    </Callout>
+  )
+}
+
 function Connected({ t, state }: { t: Texts; state: ProjectState }) {
   if (read(opened) !== null) return <TaskScreen t={t} state={state} />
   const answer = read(queue)
   const seen = read(baseline)[state.project.id] ?? null
+  // «Готовность к работе ИИ» (task #125): the plugin takes the tasks of a project of the plugin, so only there a ✗ holds them.
+  const verdict = verdictOf(read(readinessStored))
+  const held = state.status === 'plugin' ? holding(verdict, state.project.id) : []
+  const hold: Hold = { held: held.length > 0, name: state.project.name, row: verdict?.projects.find((p) => p.projectId === state.project.id) ?? null }
   let body
   if (answer === null) body = <Skeleton shape="text" lines={5} label={t.groupQueued} />
   else if (answer.queue === null)
@@ -1776,7 +2028,7 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
   else
     body = (
       <Stack gap="sm">
-        <QueueList t={t} view={answer.queue} seen={seen} />
+        <QueueList t={t} view={answer.queue} seen={seen} hold={hold} />
         {answer.ok ? (
           <Text muted size="xs">
             {fill(t.queueReadAt, { time: clockText(answer.queue.readAt) })}
@@ -1790,6 +2042,7 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
     )
   return (
     <Stack gap="md">
+      <ReadinessCard t={t} state={state} verdict={verdict} />
       <MoveOutcome t={t} state={state} />
       {state.status === 'kit' ? (
         <Callout tone="neutral" title={t.kitTitle} icon="info">
@@ -1806,6 +2059,7 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
       {answer?.queue?.unprepared && !answer.queue.enabled ? (
         <UnpreparedCard t={t} card={answer.queue.unprepared} name={state.project.name} projectId={state.project.id} />
       ) : null}
+      {held.length > 0 ? <HeldPlaque t={t} state={state} reasons={held} /> : null}
       {body}
       <Button variant="ghost" icon="settings" onPress={() => openSettings(state)}>
         {t.editSettings}

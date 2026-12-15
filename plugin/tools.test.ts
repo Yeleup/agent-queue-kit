@@ -61,7 +61,7 @@ test('the server gives every agent the instructions: queue.rule in a project of 
     const { tools } = await client.rpc('tools/list')
     assert.deepEqual(
       tools.map((t: { name: string }) => t.name),
-      ['queue.rule', 'queue.list', 'queue.enqueue', 'queue.review']
+      ['queue.rule', 'queue.list', 'queue.enqueue', 'queue.review', 'queue.readiness']
     )
     for (const tool of tools) assert.deepEqual(tool.inputSchema.required.slice(0, 1), ['project'])
   } finally {
