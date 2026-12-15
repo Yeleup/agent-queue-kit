@@ -87,7 +87,12 @@
 // setup of a project on this computer goes on, no other task of it is taken. «🤖 Запустил агента задачи» is posted
 // once the agent really started (in `agents.list`, its event, the terminal's word that the setup passed, or the
 // plugin's own `agent.launch`). A terminal that says nothing of a setup: a project whose agent Orca starts beside the
-// setup, followed as before.
+// setup, followed as before. The time the plugin read Orca's line «Setup finished» in the terminal of an agent of a task
+// is kept per project (setupSeenKey of plugin/readiness.ts): only that tells the check of «Готовность к работе ИИ» that
+// the setup passed on this computer — `prepared:<project>` is set by an agent's start too.
+//
+// «Готовность к работе ИИ» (task #125): a project whose last check on this computer is ✗ (plugin/readiness.ts) takes
+// no new task here but those labelled `agent:readiness`; the tasks it runs go on.
 //
 // «Остановить» closes the agent's terminal, takes agent:in-progress off, puts agent:blocked on and says in the issue who
 // stopped it and when; the task stays stopped after a restart, until its owner takes the label off.
@@ -131,6 +136,7 @@ import { continuable, modelLabel, tuned, type Choice, type ModelOptions } from '
 import { readThread, type Picture } from './sections.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { answerSeen, noteOf, oneLine, questionOf } from './waiting.ts'
+import { fixReadiness, holding, isReadinessTask, readVerdict, setupSeenKey } from './readiness.ts'
 
 /** What of the worker's `orca` the runs use. */
 export type Host = Pick<OrcaWorkerApi, 'host' | 'storage' | 'log'>
@@ -301,6 +307,9 @@ export type Run = {
   question?: { text: string | null; at: number } | null
   /** An answer from the panel on its way. */
   answer?: RunAnswer | null
+  /** The issue is labelled `agent:readiness` (task #125), as the merge read it: its branch may change
+   *  `.agent-queue/task-rules.md`, and its merge fixes the reasons ✗ of the project on this computer. */
+  readiness?: boolean
   /** The terminals of the agents that were in the task's workspace before the plugin's agent — an agent of the kit in
    *  the worktree the plugin took over —: never taken for the task's agent. Absent in a run an earlier version kept. */
   foreign?: string[]
@@ -860,6 +869,7 @@ export function assignment(input: {
     '## How to work',
     '',
     '- Read `.agent-queue/task-rules.md` of the project when it has one, and follow it: which documents to read, the commands of its tests, what a worktree must never do.',
+    '- «Рабочее место — твоё» (this workspace is yours): the tests, the migrations and the commands of a database only with the project\'s commands for a workspace (`.agent-queue/task-rules.md`), with this workspace\'s own .env and its own database. Never the containers, the database or the .env of the main checkout (`docker exec <project>-app-1`, `docker compose exec` of its stack): that is the owner\'s development database, and RefreshDatabase wipes it. An MCP server that answers from the main checkout — for the schema and the documentation only. The setup did not pass, there is no .env or it is not this workspace\'s: never work around it with the main checkout\'s database — ask the person in this terminal.',
     `- The rule of this project's data, for commits, documents, test fixtures and the report: ${input.dataRule.trim() === '' ? '(none given)' : input.dataRule.trim()}`,
     '- A question the task and the project\'s documents do not settle — a choice of technology among them —, a dependency to add or change, a point you cannot meet or cannot check: never guess. Ask the person in this terminal and wait for the answer; in the report a point is `met: true` only when you checked it.',
     '',
@@ -984,7 +994,10 @@ export class Runs {
       prompt: (run) => promptOf(run.number, run.task ?? ''),
       readReport: (run) => this.report(run),
       forget: (run) => this.orca.storage.delete(runKey(run.projectId, run.number)),
-      launch: (run, workspaceId, prompt) => this.launchAgent(run, workspaceId, prompt)
+      launch: (run, workspaceId, prompt) => this.launchAgent(run, workspaceId, prompt),
+      readinessMerged: async (run, at) => {
+        if (await fixReadiness(this.orca.storage, run.projectId, run.number, at)) this.orca.log(`#${run.number} agent:readiness merged: the reasons ✗ of the project are fixed on this computer`)
+      }
     })
   }
 
@@ -1137,8 +1150,18 @@ export class Runs {
       }
     }
     const now = this.options.now()
-    const list = candidates(read.issues, read.states)
-    const left = abandoned(read.issues, now)
+    let list = candidates(read.issues, read.states)
+    let left = abandoned(read.issues, now)
+    // «Готовность к работе ИИ» (task #125): a project with ✗ on this computer takes only its tasks agent:readiness here.
+    const held = holding(await readVerdict(this.orca.storage), project.id)
+    if (held.length > 0) {
+      const ready = (i: GhIssue) => isReadinessTask(i.labels)
+      if (list.some((i) => !ready(i)) || left.some((i) => !ready(i))) {
+        this.orca.log(`${project.name}: not ready for the work of AI on this computer (✗ ${held.map((r) => r.text).join('; ')}) — only tasks agent:readiness are taken`)
+      }
+      list = list.filter(ready)
+      left = left.filter(ready)
+    }
     if ((list.length === 0 && left.length === 0) || take === null) return false
     const working = read.issues.filter((i) => i.labels.some((l) => l.name === LABEL_ACTIVE) && !i.labels.some((l) => l.name === LABEL_BLOCKED)).length
     const config = await take()
@@ -1547,6 +1570,10 @@ export class Runs {
   private async started(run: Run): Promise<void> {
     if (run.setup?.state === 'running') Object.assign(run.setup, { state: 'passed', code: 0, at: this.options.now() })
     if (run.setup?.state !== 'failed') await this.markPrepared(run.projectId)
+    if (run.terminalId) {
+      const lines = await this.lines(run.terminalId)
+      if (lines !== null && setupOf(lines)?.state === 'passed') await this.setupSeen(run)
+    }
     run.firstTerminal = null
     await this.announce(run)
   }
@@ -1574,6 +1601,7 @@ export class Runs {
       // Claude Code runs: the setup before it passed.
       if (seen !== null || run.setup) run.setup = { workspaceId, state: 'passed', code: 0, since, at: run.setup?.at ?? now }
       if (run.setup?.state !== 'failed') await this.markPrepared(run.projectId)
+      if (seen?.state === 'passed') await this.setupSeen(run)
       Object.assign(run, { halt: { kind: 'first-screen' }, firstTerminal: terminal, missingSince: null })
       this.orca.log(`#${run.number}: Claude Code waits on its first screen in the agent's terminal — the task is blocked, no agent started`)
       await this.block(run, firstScreenText(run))
@@ -1602,8 +1630,17 @@ export class Runs {
     if (run.setup?.state !== 'passed') run.setup = { workspaceId, state: 'passed', code: 0, since, at: now }
     run.seen = true
     await this.markPrepared(run.projectId)
+    await this.setupSeen(run)
     await this.announce(run)
     return false
+  }
+
+  /** Orca's line «Setup finished» read in the terminal of the task's agent: the setup of the project passed on this
+   *  computer, as the check of «Готовность к работе ИИ» is told (task #125). */
+  private async setupSeen(run: Run): Promise<void> {
+    await this.orca.storage
+      .set(setupSeenKey(run.projectId), { number: run.number, at: this.options.now() })
+      .catch((error: unknown) => this.orca.log(`the setup of #${run.number} seen was not kept: ${reason(error)}`))
   }
 
   /**

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { QueueError, system, tail } from './run.ts'
 import { dependencies, READY, readTask } from './sections.ts'
+import { LABEL_READINESS } from './readiness.ts'
 
 export const LABEL_QUEUED = 'agent'
 export const LABEL_ACTIVE = 'agent:in-progress'
@@ -16,6 +17,12 @@ const LABELS: readonly [string, string, string][] = [
   [LABEL_QUEUED, '1d76db', 'Очередь агентов: задача ждёт координатора'],
   [LABEL_ACTIVE, 'fbca04', 'Очередь агентов: задача в работе у координатора'],
   [LABEL_BLOCKED, 'd93f0b', 'Очередь агентов: нужен человек (вопрос в комментарии)']
+]
+/** The label of a task «Рабочее место для ИИ» (task #125): made when the repository has none. */
+const READINESS_LABEL: readonly [string, string, string] = [
+  LABEL_READINESS,
+  '0e8a16',
+  'Очередь агентов: задача «Рабочее место для ИИ» — берётся и в неготовом проекте, может менять .agent-queue/task-rules.md'
 ]
 /** How many open issues the list reads, as the kit's ISSUE_LIMIT. */
 const LIMIT = 1000
@@ -107,9 +114,10 @@ export type Enqueued = { number: number; url: string; dependencies: number[] }
  * A new task of the queue: the body is checked first — its section «Готово, когда» as the kit reads it, and every
  * number of its dependency lines an issue or PR of the repository —, then the labels are made when the repository has
  * none, and the issue is created with exactly one request, labelled `agent` (a create is never retried: it could
- * duplicate the issue).
+ * duplicate the issue). `readiness`: a task «Рабочее место для ИИ» of the check of «Готовность к работе ИИ» (task #125)
+ * — labelled `agent:readiness` too, the label made when the repository has none.
  */
-export async function enqueue(repo: string, title: string, body: string): Promise<Enqueued> {
+export async function enqueue(repo: string, title: string, body: string, readiness = false): Promise<Enqueued> {
   if (title.trim() === '') throw new QueueError('title: нужен короткий заголовок задачи')
   const problems = bodyProblems(body)
   if (problems.length > 0) {
@@ -132,11 +140,15 @@ export async function enqueue(repo: string, title: string, body: string): Promis
       await gh(['label', 'create', name, '-R', repo, '--color', color, '--description', description, '--force'])
     }
   }
+  if (readiness && !labels.some((label) => label.name === LABEL_READINESS)) {
+    const [name, color, description] = READINESS_LABEL
+    await gh(['label', 'create', name, '-R', repo, '--color', color, '--description', description, '--force'])
+  }
   const dir = await mkdtemp(join(tmpdir(), 'agent-queue-enqueue-'))
   try {
     const file = join(dir, 'body.md')
     await writeFile(file, body, { encoding: 'utf8', mode: 0o600 })
-    const out = await gh(['issue', 'create', '-R', repo, '--title', title.trim(), '--body-file', file, '--label', LABEL_QUEUED])
+    const out = await gh(['issue', 'create', '-R', repo, '--title', title.trim(), '--body-file', file, '--label', LABEL_QUEUED, ...(readiness ? ['--label', LABEL_READINESS] : [])])
     const url = out.trim().split(/\s+/).find((word) => /\/issues\/[0-9]+$/.test(word))
     if (!url) throw new QueueError(`gh issue create не дал ссылку на issue: ${out.trim().slice(0, 200)}`)
     return { number: Number(/\/issues\/([0-9]+)$/.exec(url)?.[1]), url, dependencies: deps }

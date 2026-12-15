@@ -121,7 +121,7 @@ test('#95, point 4: a session of the MCP server is known after the plugin restar
     const { tools } = await new McpClient(url, agent.session).rpc('tools/list')
     assert.deepEqual(
       tools.map((t: { name: string }) => t.name),
-      ['queue.rule', 'queue.list', 'queue.enqueue', 'queue.review']
+      ['queue.rule', 'queue.list', 'queue.enqueue', 'queue.review', 'queue.readiness']
     )
     const [nonce, signature] = agent.session.split('.')
     for (const id of ['not-issued', crypto.randomUUID(), `${nonce}.${'A'.repeat(signature?.length ?? 43)}`]) {

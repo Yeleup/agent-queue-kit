@@ -3,7 +3,8 @@
 // `workspace.create` at once with the agent's terminal, where its wrapper waits for the setup, and lists the agent only
 // once its hooks report. The case of that computer: the setup failed, Orca did not start the agent — and the plugin took
 // it for an agent gone and started another one —; Claude Code on its first screen (a computer where it never ran), after
-// a setup that passed. Also a long setup, the first setup of a project on a computer, and Orca's wait that ran out.
+// a setup that passed. Also a long setup, the first setup of a project on a computer, and Orca's wait that ran out; and
+// (task #125) the mark of the task whose terminal showed Orca's «Setup finished», which `queue.readiness` names.
 //
 // Only what the plugin had before the task is used here (Runs, LIMITS, runKey, the queue's switch), so these checks
 // fail on the code before it by what the plugin does, not by a name it lacks. GitHub, git and Orca are stand-ins
@@ -13,6 +14,7 @@ import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixture
 import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, queueEnabled, setQueueEnabled, type GhIssue } from './queue.ts'
 import { LIMITS, Runs, runKey, type Run } from './take.ts'
+import { setupSeenKey } from './readiness.ts'
 
 const Q = LABEL_QUEUED
 const A = LABEL_ACTIVE
@@ -221,6 +223,29 @@ test('#108 (в): a setup of an hour and a half — the agent is not taken for go
   assert.deepEqual([started(c), c.o.agents.length, labels(gh, 44)], [[], 1, [Q, A].sort()])
   assert.equal(launched(gh, 44).length, 1)
   assert.equal((await runOf(c, 44)).terminalId, c.o.agents[0].terminalId)
+})
+
+// --- «Готовность к работе ИИ» (#125): «прошла» only by Orca's own line -------------------------------------------------
+
+test('#125: the plugin keeps the task whose agent\'s terminal showed Orca\'s «Setup finished» — for queue.readiness; a setup that goes on or failed is no such mark', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q]), issue(45, 'Отчёт за неделю', [Q])])
+  const c = await computer(gh, { prepared: true })
+  await round(c, gh)
+  await rounds(c, gh, 5)
+  assert.equal(await c.o.orca.storage.get(setupSeenKey('p1')), null)
+  c.clock.now += MIN
+  c.o.endSetup('ws-1', 0)
+  await rounds(c, gh, 2)
+  const seen = (await c.o.orca.storage.get(setupSeenKey('p1'))) as { number: number; at: number }
+  assert.equal(seen.number, 44)
+  assert.ok(seen.at > NOW && seen.at <= c.clock.now, JSON.stringify(seen))
+  // A setup that failed on another computer leaves no mark there.
+  const other = github([issue(46, 'Скидка', [Q])])
+  const failed = await computer(other, { prepared: true })
+  await round(failed, other)
+  failed.o.endSetup('ws-1', 3)
+  await rounds(failed, other, 3)
+  assert.equal(await failed.o.orca.storage.get(setupSeenKey('p1')), null)
 })
 
 // --- (г) the first setup of a project on a computer ----------------------------------------------------------------

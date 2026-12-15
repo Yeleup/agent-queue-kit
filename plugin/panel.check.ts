@@ -15,12 +15,18 @@
 // where the project cannot be prepared (task #108): the card «На этом компьютере проект не подготовить» over the queue,
 // its switch off and the task back in the queue «вернулась с …», in both languages (the steps of a task stopped by its
 // setup or by Claude Code's first screen open with «Шаги задачи», a press no check makes: plugin/panel.test.tsx); a
-// computer without gh. The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`,
+// computer without gh; «Готовность к работе ИИ · этот компьютер» (task #125) — not checked yet over every queue
+// above, a check with my-shop ✗ (its plaque «Проект не готов к работе ИИ…», its tasks «ждёт готовности проекта», a task
+// agent:readiness taken and one merged «✗ my-shop снят»), every row ✓ — the card folded —, and the loaded frame of 12
+// projects (a name of 60 characters, reasons of 200, ✗ «· компьютер» on three), in both languages (the verdict as the
+// worker keeps it in the plugin's storage, plugin/fixtures/readiness.ts). The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`,
 // invented tasks): a check never runs git or gh on this computer.
 import { defineCheck } from 'orca/testing'
 import { DATA_RULE_TEMPLATE } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
 import type { LaunchView, MovePlan, ProjectState, QueueAnswer, QueueView, RulePlan } from './protocol.ts'
+import { READINESS_KEY } from './readiness.ts'
+import { heldVerdict, loadedVerdict, readyVerdict } from './fixtures/readiness.ts'
 
 const NONE = { 'queue.projects': { projects: [], current: null } }
 const PROJECT = { id: 'p1', name: 'my-shop', path: '/work/my-shop' }
@@ -165,6 +171,31 @@ const ruleDone = (action: 'remove' | 'update' | 'write', commit: string) =>
   rulePlan({ action, stage: 'done', commit, base: 'master', files: RULE_FILES, at: NOW, error: null }, action === 'remove' ? [] : undefined)
 const ruleUnpushed = (action: 'remove' | 'update' | 'write', commit: string) =>
   rulePlan({ action, stage: 'push', commit, base: 'master', files: RULE_FILES, at: NOW, error: { code: 'push', detail: 'Could not resolve host', commit } }, action === 'remove' ? [] : undefined)
+/** The queue of my-shop held by its ✗ (task #125): #46 «Рабочее место для ИИ» merged at 15:02 fixed the reason of the
+ *  project, #47 agent:readiness taken next, the other tasks wait for a new check where Docker answers. */
+const CHECKED = NOW - 18 * MIN
+const fixedHeld = () => {
+  const v = heldVerdict(CHECKED)
+  const [first, ...rest] = v.projects
+  return { ...v, projects: [{ ...first, reasons: [{ ...first.reasons[0], fixedBy: 46, fixedAt: today(15, 2) }, ...first.reasons.slice(1)] }, ...rest] }
+}
+const heldQueue = (): QueueAnswer => {
+  const answer = queue(false)
+  if (!answer.ok) return answer
+  return {
+    ok: true,
+    queue: {
+      ...answer.queue,
+      queued: [
+        { ...answer.queue.queued[0], next: false },
+        answer.queue.queued[1],
+        { number: 47, title: 'Рабочее место для ИИ', url: `${ISSUE}47`, createdAt: 7, next: true, waits: [], readiness: true }
+      ],
+      merged: [...answer.queue.merged, { number: 46, title: 'Рабочее место для ИИ', url: `${ISSUE}46`, createdAt: 0, mergedAt: today(15, 2), readiness: true }]
+    }
+  }
+}
+const readiness = (verdict: unknown) => ({ storage: { [READINESS_KEY]: JSON.parse(JSON.stringify(verdict)) } })
 const kitState: ProjectState = { ...found, status: 'kit', sources: { baseBranch: 'config', testsFull: 'config' }, setup: { kind: 'kit-run', command: 'make setup' } }
 
 export default defineCheck({
@@ -199,5 +230,11 @@ export default defineCheck({
   'kit no rule': { requests: project(kitState, rulePlan(null), null, movePlan(true, [])) },
   unprepared: { requests: { ...project(plugged), 'queue.list': unprepared(queue(false)), 'queue.setEnabled': { enabled: false } } },
   'unprepared en': { settings: { language: 'en' }, requests: { ...project(plugged), 'queue.list': unprepared(queue(false)), 'queue.setEnabled': { enabled: false } } },
+  'readiness held': { ...readiness(fixedHeld()), requests: { ...project(plugged), 'queue.list': heldQueue() } },
+  'readiness held en': { settings: { language: 'en' }, ...readiness(fixedHeld()), requests: { ...project(plugged), 'queue.list': heldQueue() } },
+  'readiness ready': { ...readiness(readyVerdict(CHECKED)), requests: project(plugged) },
+  'readiness ready en': { settings: { language: 'en' }, ...readiness(readyVerdict(CHECKED)), requests: project(plugged) },
+  'readiness loaded': { ...readiness(loadedVerdict(CHECKED)), requests: { ...project(plugged), 'queue.list': heldQueue() } },
+  'readiness loaded en': { settings: { language: 'en' }, ...readiness(loadedVerdict(CHECKED)), requests: { ...project(plugged), 'queue.list': heldQueue() } },
   'no gh': { requests: project({ ...found, gh: { ok: false, problem: 'missing', detail: '' } }) }
 })

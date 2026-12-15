@@ -25,6 +25,7 @@ import { moveHolds, movedLately } from './move.ts'
 import { AGENTS } from './project.ts'
 import type { ProjectRef, QueueError, QueueTask, Step, UnpreparedView } from './protocol.ts'
 import type { RunResult, Sys } from './sys.ts'
+import { isReadinessTask } from './readiness.ts'
 
 export const LABEL_QUEUED = 'agent'
 export const LABEL_ACTIVE = 'agent:in-progress'
@@ -152,7 +153,13 @@ export function lastNoteAt(issue: GhIssue): number | null {
  */
 export function groupQueue(issues: GhIssue[], states: Record<number, string>, merged: QueueTask[]): Groups {
   const open = new Set(issues.map((i) => i.number))
-  const task = (i: GhIssue): QueueTask => ({ number: i.number, title: i.title, url: i.url, createdAt: time(i.createdAt) })
+  const task = (i: GhIssue): QueueTask => ({
+    number: i.number,
+    title: i.title,
+    url: i.url,
+    createdAt: time(i.createdAt),
+    ...(isReadinessTask(i.labels) ? { readiness: true } : {})
+  })
   const order = (a: QueueTask, b: QueueTask) => a.createdAt - b.createdAt || a.number - b.number
   const groups: Groups = { waiting: [], working: [], queued: [], merged: [...merged].sort((a, b) => (a.mergedAt ?? 0) - (b.mergedAt ?? 0)) }
   for (const issue of issues) {
@@ -315,7 +322,7 @@ export async function readQueue(sys: Sys, input: { main: string; repo: string; l
     const node = read.nodes.get(n)
     if (!node || node.__typename !== 'Issue' || node.state !== 'CLOSED' || node.author?.login !== login) continue
     if (!(node.labels?.nodes ?? []).some((l) => queueLabels.has(l.name))) continue
-    done.push({ number: n, title: node.title ?? '', url: node.url ?? '', createdAt: 0, mergedAt: at })
+    done.push({ number: n, title: node.title ?? '', url: node.url ?? '', createdAt: 0, mergedAt: at, ...(isReadinessTask(node.labels?.nodes ?? []) ? { readiness: true } : {}) })
   }
   return { ok: true, groups: groupQueue(issues, states, done), issues, states }
 }
