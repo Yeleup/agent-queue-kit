@@ -25,11 +25,39 @@
 // and makes the agent wait): `terminal.read` reads them, `terminal.sendText` types into it as `typing` says, and an
 // agent that gets an answer works again (`worksOnAnswer`).
 //
+// For Orca's setup before the agent (task #108) — a project whose orca.yaml has `setupAgentStartupPolicy:
+// wait-for-setup` (`waitForSetup`) —, `workspace.create` opens the terminal «Setup» and the agent's terminal, whose
+// Orca's wrapper prints that it waits, and answers at once with the id of that terminal, as the real Orca does; the
+// agent is not among `agents.list` until its hooks report. `endSetup` ends the setup with its exit code (the wrapper
+// says so, and on 0 the agent starts), `setupTimesOut` ends Orca's wait (exit 124). With `firstRun` Claude Code was
+// never run on this computer: it stands on its first screen (the choice of a theme) and reports nothing until the
+// owner passes it there (`passFirstScreen`). The lines are Orca's and Claude Code's own (Orca 1.4.x).
+//
 // For «Перевести на плагин» (plugin/move.ts, plugin/move.test.ts) it keeps Orca's automations (`automations`):
 // `automation.list` lists them, `automation.update` switches one as the person allows it (`consent`: allowed, declined
 // — `cancelled` —, or Orca could not ask — `consent-unavailable`), or fails as Orca did not answer (`automationFails`).
 import { ORCA_SETUP_WRAPPER, type LaunchChange, type LaunchEvent } from '../launch.ts'
 import type { Host } from '../take.ts'
+
+/** What Orca's wrapper of a setup prints in the agent's terminal (Orca 1.4.x, the same on every platform). */
+export const ORCA_WAIT = 'Waiting for setup to finish before starting agent...'
+export const ORCA_PASSED = 'Setup finished; starting agent.'
+export const orcaFailed = (code: number): string => `Setup failed (exit ${code}); skipping agent startup. See the Setup terminal for details.`
+export const ORCA_TIMEOUT = 'Timed out waiting for setup before starting agent.'
+/** Claude Code's first screen on a computer where it never ran: the choice of a theme. */
+export const FIRST_SCREEN_LINES = [
+  ' Welcome to Claude Code',
+  '',
+  " Let's get started.",
+  '',
+  ' Choose the text style that looks best with your terminal',
+  ' To change this later, run /theme',
+  '',
+  ' ❯ 1. Dark mode ✔',
+  '   2. Light mode',
+  '   3. Dark mode (colorblind-friendly)',
+  '   4. Light mode (colorblind-friendly)'
+]
 
 export type FakeWorkspace = { id: string; kind: 'worktree'; name: string; projectId: string; path: string; branch: string | null; hostId: string }
 export type FakeAgent = {
@@ -44,6 +72,11 @@ export type FakeAgent = {
   env?: Record<string, string>
   /** Started after the setup: Orca's own command of the agent, which its wrapper runs from the environment. */
   startup?: string
+  /** Not among `agents.list`: its hooks never reported — it waits for the setup, stands on Claude Code's first screen,
+   *  or its terminal only shows why Orca did not start it (`exited`). */
+  listed?: boolean
+  /** No agent runs in its terminal: Orca's wrapper ended there (the setup failed, or Orca's wait ran out). */
+  exited?: boolean
 }
 /** A terminal the plugin opened: its output lines, the lines it ran (the one it opened with, or typed), the commands of
  *  them still to end (the first one running, its mark `running`), and whether it is closed. */
@@ -74,8 +107,19 @@ export type FakeOrca = {
   setupScript: boolean
   /** The next `workspace.create` fails with this error (code, retryable) after making the workspace, or before. */
   createError: { code: string; message: string; retryable: boolean; made: boolean } | null
-  /** `workspace.create` makes the workspace without starting its agent (the setup still runs). */
-  agentLater: boolean
+  /** The project asks Orca to start the agent of a new workspace after its setup (`wait-for-setup`): the terminal
+   *  «Setup» runs it, the agent's terminal waits (task #108). */
+  waitForSetup: boolean
+  /** Claude Code was never run on this computer: an agent of it stands on its first screen once it starts. */
+  firstRun: boolean
+  /** The agent `workspace.create` starts beside the setup reports nothing: its hooks are silent. */
+  silent: boolean
+  /** The setup of a workspace ends with its exit code: Orca's wrapper starts the agent (0) or says why not. */
+  endSetup(workspaceId: string, code: number): void
+  /** Orca's wait for the setup of a workspace runs out (exit 124). */
+  setupTimesOut(workspaceId: string): void
+  /** The owner passes Claude Code's first screen in a terminal: the same agent starts there, its hooks report. */
+  passFirstScreen(terminalId: string): void
   /** Closing a terminal is refused unless its workspace is the focused one. */
   closeOnlyFocused: boolean
   /** The workspace open in Orca's window. */
@@ -155,7 +199,9 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     launchHook: () => null,
     setupScript: false,
     createError: null,
-    agentLater: false,
+    waitForSetup: false,
+    firstRun: false,
+    silent: false,
     closeOnlyFocused: false,
     focused: null,
     terminals: [],
@@ -174,6 +220,28 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     callsOf: (method) => world.calls.filter((c) => c.method === method).map((c) => c.params),
     stopAgent(terminalId) {
       world.agents = world.agents.filter((a) => a.terminalId !== terminalId)
+    },
+    endSetup(workspaceId, code) {
+      const setup = world.terminals.find((t) => t.workspaceId === workspaceId && t.title === 'Setup')
+      if (setup) setup.lines.push(`__ORCA_SETUP_COMPLETE__:tok-${workspaceId}:${code}`, '$ ')
+      for (const a of world.agents.filter((x) => x.workspaceId === workspaceId && x.listed === false && !x.exited)) {
+        if (!(world.screens.get(a.terminalId) ?? []).includes(ORCA_WAIT)) continue
+        if (code !== 0) {
+          exit(a, orcaFailed(code))
+          continue
+        }
+        show(a, [ORCA_PASSED])
+        begin(a)
+      }
+    },
+    setupTimesOut(workspaceId) {
+      for (const a of world.agents.filter((x) => x.workspaceId === workspaceId && x.listed === false && !x.exited)) exit(a, ORCA_TIMEOUT)
+    },
+    passFirstScreen(terminalId) {
+      const a = world.agents.find((x) => x.terminalId === terminalId)
+      if (!a || a.exited) throw new Error(`no agent in ${terminalId}`)
+      world.screens.set(terminalId, [...(world.screens.get(terminalId) ?? []).filter((l) => !FIRST_SCREEN_LINES.includes(l)), ' ✻ Welcome to Claude Code!'])
+      report(a)
     },
     finish(terminalId, outcome) {
       const t = world.terminals.find((x) => x.id === terminalId)
@@ -231,6 +299,25 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
   /** The workspace of a terminal: the plugin's, or an agent's. */
   const workspaceOf = (terminalId: string): string | null =>
     world.terminals.find((x) => x.id === terminalId)?.workspaceId ?? world.agents.find((a) => a.terminalId === terminalId)?.workspaceId ?? null
+  /** Lines an agent's terminal prints. */
+  const show = (a: FakeAgent, lines: string[]) => world.screens.set(a.terminalId, [...(world.screens.get(a.terminalId) ?? []), ...lines])
+  /** The agent's hooks report: Orca lists it, with its session. */
+  const report = (a: FakeAgent) => {
+    a.listed = true
+    a.sessionId = a.sessionId ?? `session-${++sessions}`
+  }
+  /** Orca's wrapper starts the agent after the setup passed: Claude Code's first screen on a computer it never ran on
+   *  (nothing reported), or the agent at work. */
+  const begin = (a: FakeAgent) => {
+    if (world.firstRun && a.agent === 'claude') return void show(a, FIRST_SCREEN_LINES)
+    report(a)
+  }
+  /** Orca's wrapper ends without the agent: why, then the shell's prompt. */
+  const exit = (a: FakeAgent, why: string) => {
+    show(a, [why, '$ '])
+    a.exited = true
+    a.state = 'done'
+  }
   /** An agent starts: a new one with Orca's command as the hook leaves it — its workspace named `<project>::<path>` as
    *  Orca names a worktree —, a resumed one with Orca's command of the resume, no hook. */
   const start = (workspaceId: string, agent: string, sessionId: string | null = null, afterSetup = false): FakeAgent => {
@@ -271,8 +358,22 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       }
       world.workspaces.push(ws)
       if (error) throw hostError(error.code, `${error.message} (workspace ${ws.id})`, error.retryable)
-      if (world.agentLater || !p.agent) return { workspaceId: ws.id }
-      return { workspaceId: ws.id, terminalId: start(ws.id, String(p.agent), null, world.setupScript).terminalId }
+      if (!p.agent) return { workspaceId: ws.id }
+      if (world.waitForSetup) {
+        // Orca opens the setup's terminal and the agent's, which waits for it; it answers with the agent's terminal.
+        world.terminals.push({ id: `setup-${ws.id}`, workspaceId: ws.id, title: 'Setup', lines: ['$ ./setup.sh'], sent: [], queue: [], running: null, closed: false })
+        const a = start(ws.id, String(p.agent), null, true)
+        Object.assign(a, { listed: false, sessionId: null })
+        show(a, [`$ ${ORCA_SETUP_WRAPPER}`, ORCA_WAIT])
+        return { workspaceId: ws.id, terminalId: a.terminalId }
+      }
+      const a = start(ws.id, String(p.agent), null, world.setupScript)
+      if (world.silent) Object.assign(a, { listed: false, sessionId: null })
+      if (world.firstRun && a.agent === 'claude') {
+        Object.assign(a, { listed: false, sessionId: null })
+        show(a, FIRST_SCREEN_LINES)
+      }
+      return { workspaceId: ws.id, terminalId: a.terminalId }
     },
     'workspace.rename': (p) => {
       const ws = world.workspaces.find((w) => w.id === p.workspaceId)
@@ -288,7 +389,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       if (!world.workspaces.some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
       return {
         agents: world.agents
-          .filter((a) => a.workspaceId === p.workspaceId)
+          .filter((a) => a.workspaceId === p.workspaceId && a.listed !== false)
           .map((a) => ({ terminalId: a.terminalId, title: null, agent: a.agent, state: a.state, stateStartedAt: 0, sessionId: a.sessionId }))
       }
     },
@@ -310,9 +411,9 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       return { closed: true }
     },
     'terminal.focus': (p) => {
-      const a = world.agents.find((x) => x.terminalId === p.terminalId)
-      if (a) world.focused = a.workspaceId
-      return { focused: a !== undefined }
+      const workspaceId = workspaceOf(String(p.terminalId))
+      if (workspaceId !== null) world.focused = workspaceId
+      return { focused: workspaceId !== null }
     },
     'terminal.create': (p) => {
       if (!world.workspaces.some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')

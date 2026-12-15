@@ -7,7 +7,9 @@
 // filter, the step and time of a task in progress, «новая», the switch «Очередь включена»; a project of the kit, whose
 // queue shows the same way and whose form opens with its values; the screen of a task in progress, A3 — its steps, the
 // points of the agent's report, «Открыть агента», «Картина», «Issue», «Остановить»; the screen of a task that waits
-// for its owner, A4 — the agent's question, «Твой ответ», «Ответить агенту», «Открыть агента»; «Перевести на плагин»
+// for its owner, A4 — the agent's question, «Твой ответ», «Ответить агенту», «Открыть агента»; Orca's setup step of A3,
+// a task stopped by its setup or by Claude Code's first screen («Задача остановлена» with «Открыть терминал Setup» or
+// «Открыть агента»), the card «На этом компьютере проект не подготовить» and «вернулась с …» (task #108); «Перевести на плагин»
 // with the short block in place of the kit's rule; «Обновить правило» of a project of the plugin whose files hold the
 // full copy of the rule (screens Б and В of task #94) and each refusal with «Повторить»; the field «Правило очереди в
 // файлах проекта» of «Дополнительно» (task #106) — where the block lies, «Убрать правило» with its confirmation,
@@ -603,8 +605,9 @@ test('the switch «очередь включена» goes to the worker for this
   assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), true)
   await panel.toggle({ type: 'Switch', label: 'очередь включена' })
   assert.deepEqual(calls.filter((c) => c.name === 'queue.setEnabled').map((c) => c.input), [{ projectId: 'p1', enabled: false }])
-  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), false)
-  await panel.toggle({ type: 'Switch', label: 'очередь включена' })
+  // Switched off, it says so (task #108).
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь выключена' }), false)
+  await panel.toggle({ type: 'Switch', label: 'очередь выключена' })
   assert.deepEqual(calls.filter((c) => c.name === 'queue.setEnabled').map((c) => c.input).slice(-1), [{ projectId: 'p1', enabled: true }])
   assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), true)
 })
@@ -615,9 +618,9 @@ test('a queue switched off on this computer opens with the switch off; a switch 
     throw hostError('timeout', 'no answer')
   }
   panel = await mount(panelModule, { host: mockHost({ requests }) })
-  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), false)
-  await panel.toggle({ type: 'Switch', label: 'очередь включена' })
-  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), false)
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь выключена' }), false)
+  await panel.toggle({ type: 'Switch', label: 'очередь выключена' })
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь выключена' }), false)
 })
 
 test('«новая»: a task that was not in the list the panel showed the time before', async () => {
@@ -1233,7 +1236,7 @@ function taskWorker(first: TaskView | null = taskOf()) {
 }
 
 const stepLines = (p: TestPanel) =>
-  ['Картина утверждена', 'Плагин взял задачу и создал рабочее место', 'Агент сделал код и отчёт самопроверки', 'Агент делает код и отчёт самопроверки', 'Полные тесты', 'Полные тесты на 5b7c0de', 'Сверка с «Готово, когда»', 'PR и слияние'].filter((line) =>
+  ['Картина утверждена', 'Плагин взял задачу и создал рабочее место', 'Orca готовит рабочее место', 'Orca подготовила рабочее место', 'Агент сделал код и отчёт самопроверки', 'Агент делает код и отчёт самопроверки', 'Полные тесты', 'Полные тесты на 5b7c0de', 'Сверка с «Готово, когда»', 'PR и слияние'].filter((line) =>
     p.find({ type: 'Text', text: line })
   )
 
@@ -1317,9 +1320,24 @@ test('the worker posts a task as it moves on: the step going on, the report not 
   assert.ok(panel.find({ type: 'Text', text: 'идёт 12 мин' }))
   assert.ok(panel.find({ type: 'Text', text: 'Агент ещё не сдал отчёт самопроверки.' }))
   assert.equal(panel.find(button('Картина'))?.props.disabled, true)
-  // Orca is still preparing the workspace: the step says so.
-  await panel.post('queue.task.changed', taskOf({ ...going, steps: going.steps.map((s) => (s.step === 'code' ? { ...s, preparing: true } : s)) }))
-  assert.ok(panel.find({ type: 'Text', text: 'Orca готовит рабочее место' }))
+  // Orca is still preparing the workspace: its own step (task #108), the code step waits.
+  const preparing = [
+    going.steps[0],
+    going.steps[1],
+    { step: 'setup' as const, state: 'active' as const, at: Date.now() - 4 * MIN },
+    { step: 'code' as const, state: 'pending' as const, at: null },
+    ...going.steps.slice(3)
+  ]
+  await panel.post('queue.task.changed', taskOf({ ...going, steps: preparing }))
+  assert.deepEqual(stepLines(panel).slice(0, 4), [
+    'Плагин взял задачу и создал рабочее место',
+    'Orca готовит рабочее место',
+    'Агент делает код и отчёт самопроверки',
+    'Полные тесты'
+  ])
+  assert.ok(panel.find({ type: 'Text', text: '· идёт 4 мин' }))
+  assert.ok(panel.find({ type: 'Text', text: 'Агент начнёт после подготовки. Плагин ждёт и агента не трогает.' }))
+  await panel.post('queue.task.changed', going)
   // A report of a commit the branch has moved past.
   await panel.post('queue.task.changed', taskOf({ ...going, report: { fresh: false, sha: `9e8d7c6${'2'.repeat(33)}`, points: [{ text: 'Кнопка «Печать» на странице заказа', met: false }] } }))
   assert.ok(panel.find({ type: 'Text', text: 'Отчёт о коммите 9e8d7c6: после него в ветке есть новые коммиты — агент пишет отчёт заново.' }))
@@ -1460,6 +1478,119 @@ function waitingWorker(first: TaskView, answers: (() => AnswerOutcome)[] = [() =
   }
   return { calls, requests }
 }
+
+// --- a task stopped before its agent worked, and a computer where the project cannot be prepared (task #108) --------
+
+/** Task #43 the plugin stopped before its agent worked (invented): `halt`, the steps 3 and 4 as they stopped. */
+const haltedOf = (halt: NonNullable<TaskView['halt']>, setup: TaskView['steps'][number], code: TaskView['steps'][number]): TaskView =>
+  waitingOf(
+    { question: null, canOpen: false },
+    {
+      state: 'blocked',
+      reason: '🤖 Задача остановлена.',
+      halt,
+      steps: [
+        { step: 'picture', state: 'done', at: clockAt(9, 12) },
+        { step: 'taken', state: 'done', at: clockAt(9, 15) },
+        setup,
+        code,
+        { step: 'tests', state: 'pending', at: null },
+        { step: 'review', state: 'pending', at: null },
+        { step: 'merge', state: 'pending', at: null }
+      ]
+    }
+  )
+
+test('#108: a task whose setup failed shows its steps under «Задача остановлена» — the code, the workspace, «Открыть терминал Setup» and «Issue» —, never screen A4', async () => {
+  const halted = haltedOf(
+    { kind: 'setup', code: 1, workspace: '#43 Фильтр по дате' },
+    { step: 'setup', state: 'stopped', at: clockAt(9, 19), code: 1 },
+    { step: 'code', state: 'pending', at: null }
+  )
+  const { calls, requests } = waitingWorker(halted)
+  requests['queue.openSetup'] = (input: { projectId: string; number: number }) => {
+    calls.push({ name: 'queue.openSetup', input })
+    return { opened: true }
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.deepEqual(textsOf(panel, 'Badge'), ['задача остановлена'])
+  assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => [e.props.tone, e.props.title]), [['danger', 'Задача остановлена']])
+  assert.ok(panel.find({ type: 'Callout', text: /Подготовка рабочего места «#43 Фильтр по дате» не прошла \(код 1\), агента не запускал\. Посмотрите терминал Setup/ }))
+  assert.equal(panel.find({ type: 'Textarea', label: 'Твой ответ' }), null)
+  assert.deepEqual(stepLines(panel).slice(0, 4), ['Картина утверждена', 'Плагин взял задачу и создал рабочее место', 'Orca готовит рабочее место', 'Агент делает код и отчёт самопроверки'])
+  assert.ok(panel.find({ type: 'Text', text: 'Подготовка не прошла (код 1). Агент не запущен.' }))
+  assert.ok(panel.find({ type: 'Text', text: '✕' }))
+  const buttons = textsOf(panel, 'Button')
+  assert.deepEqual(buttons.slice(0, 2), ['Открыть терминал Setup', 'Issue'])
+  for (const gone of ['Открыть агента', 'Остановить', 'Ответить агенту']) assert.ok(!buttons.includes(gone), gone)
+  await panel.press(button('Открыть терминал Setup'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.openSetup').map((c) => c.input), [{ projectId: 'p1', number: 43 }])
+  assert.deepEqual(panel.errors, [])
+})
+
+test('#108: Orca\'s wait for the setup ran out — «код 124: Orca не дождалась её конца за 2 ч»', async () => {
+  const halted = haltedOf(
+    { kind: 'setup', code: 124, workspace: '#43 Фильтр по дате' },
+    { step: 'setup', state: 'stopped', at: clockAt(11, 15), code: 124 },
+    { step: 'code', state: 'pending', at: null }
+  )
+  const { requests } = waitingWorker(halted)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(panel.find({ type: 'Text', text: 'Подготовка не прошла (код 124: Orca не дождалась её конца за 2 ч). Агент не запущен.' }))
+})
+
+test('#108: Claude Code on its first screen — the setup done, the agent\'s step stopped, «Открыть агента» and «Issue» in the card', async () => {
+  const halted = haltedOf(
+    { kind: 'first-screen', workspace: '#43 Фильтр по дате' },
+    { step: 'setup', state: 'done', at: clockAt(9, 19) },
+    { step: 'code', state: 'stopped', at: null }
+  )
+  const { calls, requests } = waitingWorker(halted)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(panel.find({ type: 'Callout', label: 'Задача остановлена', text: /Claude Code на этом компьютере запущен впервые и ждёт ответа на своём первом экране\. Откройте терминал агента в рабочем месте «#43 Фильтр по дате»/ }))
+  assert.deepEqual(stepLines(panel).slice(2, 4), ['Orca подготовила рабочее место', 'Агент делает код и отчёт самопроверки'])
+  assert.ok(panel.find({ type: 'Text', text: 'Claude Code ждёт ответа на своём первом экране.' }))
+  assert.deepEqual(textsOf(panel, 'Button').slice(0, 2), ['Открыть агента', 'Issue'])
+  await panel.press(button('Открыть агента'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.openAgent').map((c) => c.input), [{ projectId: 'p1', number: 43 }])
+})
+
+test('#108: «На этом компьютере проект не подготовить» over the queue — the switch off, the task back in the queue «вернулась с …»; «Включить очередь снова» switches it on and the card goes', async () => {
+  const off = view({
+    enabled: false,
+    unprepared: { number: 44, title: 'Письмо о доставке', code: 1, at: Date.now() - 2 * MIN },
+    queued: [
+      { number: 44, title: 'Письмо о доставке', url: `${URL}44`, createdAt: 4, next: true, waits: [], returnedFrom: 'plugin:0a1b2c3d' },
+      { number: 45, title: 'Скидка по промокоду', url: `${URL}45`, createdAt: 5, next: false, waits: ['#44'] }
+    ]
+  })
+  const { calls, requests } = worker(plugged(), { queue: { ok: true, queue: off } })
+  requests['queue.openSetup'] = (input: { projectId: string; number: number }) => {
+    calls.push({ name: 'queue.openSetup', input })
+    return { opened: true }
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.ok(
+    panel.find({
+      type: 'Callout',
+      label: 'На этом компьютере проект не подготовить',
+      text: /Подготовка рабочего места задачи #44 не прошла \(код 1\), а здесь подготовка my-shop ещё ни разу не проходила\. Задача вернулась в очередь, её возьмёт другой компьютер\. Очередь проекта на этом компьютере выключена\./
+    })
+  )
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь выключена' }), false)
+  assert.ok(panel.find({ type: 'Text', text: 'в очереди · вернулась с plugin:0a1b2c3d' }))
+  assert.ok(panel.find({ type: 'Badge', text: 'следующая' }))
+  await panel.press(button('Открыть терминал Setup'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.openSetup').map((c) => c.input), [{ projectId: 'p1', number: 44 }])
+  await panel.press(button('Включить очередь снова'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.setEnabled').map((c) => c.input), [{ projectId: 'p1', enabled: true }])
+  assert.equal(panel.find({ type: 'Callout', label: 'На этом компьютере проект не подготовить' }), null)
+  assert.equal(panel.valueOf({ type: 'Switch', label: 'очередь включена' }), true)
+  assert.deepEqual(panel.errors, [])
+})
 
 test('a task of «Ждёт тебя» opens screen A4: the agent\'s question, «Твой ответ», «Ответить агенту» and «Открыть агента»', async () => {
   const { calls, requests } = waitingWorker(waitingOf())

@@ -16,6 +16,13 @@ export type ProjectChoice = ProjectRef & { connected: boolean }
 export const STEPS = ['picture', 'taken', 'code', 'tests', 'review', 'merge'] as const
 export type Step = (typeof STEPS)[number]
 
+/**
+ * A step of the screen of a task this computer runs (A3): the six steps, and between «taken» and «code» Orca's setup of
+ * the task's workspace (`setup`, task #108) — shown once the agent's terminal said that it waits for the setup (a
+ * project whose orca.yaml has `setupAgentStartupPolicy: wait-for-setup`), never in the queue's count of the steps.
+ */
+export type TaskStep = Step | 'setup'
+
 /** A task of the queue as the panel shows it (screen A2 of the picture). */
 export type QueueTask = {
   number: number
@@ -31,6 +38,9 @@ export type QueueTask = {
   next?: boolean
   /** «Очередь»: «#N» for each open dependency, «#N?» for one that is no issue of the repository. */
   waits?: string[]
+  /** «Очередь»: «вернулась с <computer>» — its newest 🤖 comment says a computer gave it back, its workspace not
+   *  prepared there (task #108). */
+  returnedFrom?: string
   /** «Влито сегодня»: when its PR was merged (ms). */
   mergedAt?: number
   /** «В работе»: what this computer launched its agent with; absent for a task it does not run (the queue's agent). */
@@ -66,20 +76,27 @@ export type QueueView = {
   working: QueueTask[]
   queued: QueueTask[]
   merged: QueueTask[]
+  /** «На этом компьютере проект не подготовить» (task #108): the setup of the first task of the project on this computer
+   *  failed, the task went back to the queue and the queue was switched off here; null (or absent) otherwise. */
+  unprepared?: UnpreparedView | null
 }
 
-/** A step of a task on screen A3: done (with its time), the one going on now, or still to come. */
+/** The card «На этом компьютере проект не подготовить» over the queue: the task whose setup failed, its exit code. */
+export type UnpreparedView = { number: number; title: string; code: number; at: number }
+
+/** A step of a task on screen A3: done (with its time), the one going on now, still to come, or the one where the
+ *  plugin stopped the task (`stopped`: the setup failed, Claude Code waits on its first screen — task #108). */
 export type StepView = {
-  step: Step
-  state: 'done' | 'active' | 'pending'
+  step: TaskStep
+  state: 'done' | 'active' | 'pending' | 'stopped'
   /** When it was done, or since when it goes on (ms); null when not known (a task this computer does not lead). */
   at: number | null
   /** «картина утверждена»: the task goes without a picture («без картины», or none). */
   noPicture?: boolean
   /** «код и отчёт»: how many commits the branch has over the base, when the report is in. */
   commits?: number | null
-  /** «взята» going on: the workspace is being made — Orca runs its setup before the agent starts. */
-  preparing?: boolean
+  /** «Orca готовит рабочее место» stopped: the exit code of the setup. */
+  code?: number | null
   /** «полные тесты»: the commit the plugin tests or tested (40 hex). */
   sha?: string | null
   /** «PR и слияние»: the number of the task's pull request, once there is one. */
@@ -90,9 +107,18 @@ export type StepView = {
  * Where a task this computer runs is: claimed, its agent launched (it writes the code and the report), its agent waiting
  * for a person (`waiting`: Orca's status `blocked` or `waiting` — the task is blocked until it is answered, screen A4),
  * the plugin runs the full tests of the commit handed in (`testing`), checks the report and merges the PR (`merging`),
- * runs the steps after the merge and cleans the workspace up (`merged`, until `done`); blocked or stopped for the owner.
+ * runs the steps after the merge and cleans the workspace up (`merged`, until `done`); blocked or stopped for the owner;
+ * given back to the queue (`returned`: the setup of its workspace failed on a computer where the project was never
+ * prepared — task #108).
  */
-export type RunState = 'claimed' | 'launched' | 'waiting' | 'testing' | 'merging' | 'merged' | 'blocked' | 'stopped'
+export type RunState = 'claimed' | 'launched' | 'waiting' | 'testing' | 'merging' | 'merged' | 'blocked' | 'stopped' | 'returned'
+
+/**
+ * Why the plugin stopped a task before its agent worked (task #108): the setup of its workspace failed or Orca's wait for
+ * it ran out (`setup`, its exit code — 124 for the wait), or Claude Code waits on its first screen in the agent's
+ * terminal (`first-screen`); `workspace` — the workspace's name «#N <title>».
+ */
+export type HaltView = { kind: 'setup'; code: number; workspace: string } | { kind: 'first-screen'; workspace: string }
 
 /**
  * How an answer from the panel reaches a waiting task (screen A4): `chat` — into its agent's chat (the agent of this
@@ -156,6 +182,8 @@ export type TaskView = {
   picture: string | null
   /** Why the task stopped (a block of the plugin), or null. */
   reason: string | null
+  /** The card «Задача остановлена» over the steps, while the task is stopped before its agent worked (task #108). */
+  halt?: HaltView | null
   /** When and by whom «Остановить» stopped it. */
   stopped: { at: number; by: string } | null
   /** Screen A4, while the task waits for its owner (status `waiting`). */
@@ -389,6 +417,8 @@ declare module 'orca' {
     'queue.stop': { input: { projectId: string; number: number }; output: TaskView }
     /** «Открыть агента»: shows the terminal of the task's agent (its workspace) in Orca. */
     'queue.openAgent': { input: { projectId: string; number: number }; output: { opened: boolean } }
+    /** «Открыть терминал Setup» (task #108): shows the terminal of Orca's setup of the task's workspace (or the workspace). */
+    'queue.openSetup': { input: { projectId: string; number: number }; output: { opened: boolean } }
     /** «Ответить агенту» (screen A4): the answer to a waiting task — a comment in its issue, its agent's chat, the
      *  labels. */
     'queue.answer': { input: { projectId: string; number: number; text: string }; output: AnswerOutcome }

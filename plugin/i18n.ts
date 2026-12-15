@@ -223,6 +223,8 @@ export type Texts = {
 
   // The queue of a connected project (screen A2).
   queueEnabled: string
+  /** The switch «Очередь включена» switched off. */
+  queueDisabled: string
   queueFilter: string
   filterAll: string
   filterWaiting: string
@@ -244,6 +246,13 @@ export type Texts = {
   next: string
   waitsFor: string
   inQueue: string
+  /** «вернулась с <computer>»: a task a computer gave back to the queue, its workspace not prepared there (task #108). */
+  returnedFrom: string
+  /** The card «На этом компьютере проект не подготовить» over the queue (task #108), its two buttons. */
+  unpreparedTitle: string
+  unpreparedText: string
+  openSetup: string
+  queueOnAgain: string
   mergedAt: string
   isNew: string
   minutes: string
@@ -273,6 +282,15 @@ export type Texts = {
   taskTaken: string
   taskTaking: string
   taskPreparing: string
+  /** The step of Orca's setup (task #108): done, going on (its note), stopped with its exit code; «код 1» and the code
+   *  of Orca's wait that ran out. */
+  taskPrepared: string
+  taskPreparingNote: string
+  taskSetupFailed: string
+  setupCode: string
+  setupCodeTimeout: string
+  /** The code step stopped: Claude Code waits on its first screen. */
+  taskFirstScreen: string
   taskCodeDone: string
   taskCode: string
   taskTests: string
@@ -304,6 +322,10 @@ export type Texts = {
   stopFailed: string
   openFailed: string
   taskBlocked: string
+  /** The badge of a task the plugin stopped before its agent worked, and the card's text of each reason (task #108). */
+  taskHalted: string
+  haltSetup: string
+  haltFirstScreen: string
   taskOther: string
   taskNotFound: string
 
@@ -510,6 +532,7 @@ const TEXTS: Record<Language, Texts> = {
     serverFailed: 'MCP-сервер agent-queue не запустился',
 
     queueEnabled: 'очередь включена',
+    queueDisabled: 'очередь выключена',
     queueFilter: 'Какие задачи показать',
     filterAll: 'Все',
     filterWaiting: 'Ждут {count}',
@@ -531,6 +554,12 @@ const TEXTS: Record<Language, Texts> = {
     next: 'следующая',
     waitsFor: 'ждёт {deps}',
     inQueue: 'в очереди',
+    returnedFrom: 'вернулась с {machine}',
+    unpreparedTitle: 'На этом компьютере проект не подготовить',
+    unpreparedText:
+      'Подготовка рабочего места задачи #{number} не прошла ({code}), а здесь подготовка {project} ещё ни разу не проходила. Задача вернулась в очередь, её возьмёт другой компьютер. Очередь проекта на этом компьютере выключена.',
+    openSetup: 'Открыть терминал Setup',
+    queueOnAgain: 'Включить очередь снова',
     mergedAt: 'PR влит · {time}',
     isNew: 'новая',
     minutes: '{m} мин',
@@ -558,6 +587,12 @@ const TEXTS: Record<Language, Texts> = {
     taskTaken: 'Плагин взял задачу и создал рабочее место',
     taskTaking: 'берёт задачу',
     taskPreparing: 'Orca готовит рабочее место',
+    taskPrepared: 'Orca подготовила рабочее место',
+    taskPreparingNote: 'Агент начнёт после подготовки. Плагин ждёт и агента не трогает.',
+    taskSetupFailed: 'Подготовка не прошла ({code}). Агент не запущен.',
+    setupCode: 'код {code}',
+    setupCodeTimeout: 'код {code}: Orca не дождалась её конца за 2 ч',
+    taskFirstScreen: 'Claude Code ждёт ответа на своём первом экране.',
     taskCodeDone: 'Агент сделал код и отчёт самопроверки',
     taskCode: 'Агент делает код и отчёт самопроверки',
     taskTests: 'Полные тесты',
@@ -583,6 +618,11 @@ const TEXTS: Record<Language, Texts> = {
     stopFailed: 'Не остановлено: {detail}',
     openFailed: 'Не открыто: {detail}',
     taskBlocked: 'Задача остановлена',
+    taskHalted: 'задача остановлена',
+    haltSetup:
+      'Подготовка рабочего места «{workspace}» не прошла ({code}), агента не запускал. Посмотрите терминал Setup в этом рабочем месте. Когда причина устранена, удалите рабочее место и снимите метку agent:blocked: плагин создаст новое, и Orca подготовит его заново.',
+    haltFirstScreen:
+      'Claude Code на этом компьютере запущен впервые и ждёт ответа на своём первом экране. Откройте терминал агента в рабочем месте «{workspace}», пройдите первый запуск и снимите метку agent:blocked: агент получит задачу в том же терминале.',
     taskOther: 'Задачу ведёт {owner}: шаги — по её комментариям в issue.',
     taskNotFound: 'Задачи #{number} нет среди открытых задач очереди.',
 
@@ -785,6 +825,7 @@ const TEXTS: Record<Language, Texts> = {
     serverFailed: 'The MCP server agent-queue did not start',
 
     queueEnabled: 'queue on',
+    queueDisabled: 'queue off',
     queueFilter: 'Which tasks to show',
     filterAll: 'All',
     filterWaiting: 'Waiting {count}',
@@ -806,6 +847,12 @@ const TEXTS: Record<Language, Texts> = {
     next: 'next',
     waitsFor: 'waits for {deps}',
     inQueue: 'queued',
+    returnedFrom: 'returned from {machine}',
+    unpreparedTitle: 'The project cannot be prepared on this computer',
+    unpreparedText:
+      'The setup of the workspace of task #{number} failed ({code}), and the setup of {project} has never passed here. The task went back to the queue: another computer will take it. The queue of the project is off on this computer.',
+    openSetup: 'Open the Setup terminal',
+    queueOnAgain: 'Switch the queue on again',
     mergedAt: 'PR merged · {time}',
     isNew: 'new',
     minutes: '{m} min',
@@ -833,6 +880,12 @@ const TEXTS: Record<Language, Texts> = {
     taskTaken: 'The plugin took the task and made the workspace',
     taskTaking: 'taking the task',
     taskPreparing: 'Orca prepares the workspace',
+    taskPrepared: 'Orca prepared the workspace',
+    taskPreparingNote: 'The agent starts after the setup. The plugin waits and leaves the agent alone.',
+    taskSetupFailed: 'The setup failed ({code}). No agent started.',
+    setupCode: 'exit {code}',
+    setupCodeTimeout: 'exit {code}: Orca stopped waiting for it after 2 h',
+    taskFirstScreen: 'Claude Code waits for an answer on its first screen.',
     taskCodeDone: 'The agent made the code and the self-check report',
     taskCode: 'The agent makes the code and the self-check report',
     taskTests: 'Full tests',
@@ -858,6 +911,11 @@ const TEXTS: Record<Language, Texts> = {
     stopFailed: 'Not stopped: {detail}',
     openFailed: 'Not opened: {detail}',
     taskBlocked: 'The task stopped',
+    taskHalted: 'stopped',
+    haltSetup:
+      'The setup of the workspace «{workspace}» failed ({code}); no agent was started. Look at the Setup terminal of this workspace. Once the cause is fixed, remove the workspace and take the label agent:blocked off: the plugin makes a new one, and Orca prepares it anew.',
+    haltFirstScreen:
+      'Claude Code runs on this computer for the first time and waits for an answer on its first screen. Open the agent\'s terminal in the workspace «{workspace}», go through the first run and take the label agent:blocked off: the agent gets the task in the same terminal.',
     taskOther: '{owner} leads the task: its steps from its comments in the issue.',
     taskNotFound: 'Task #{number} is not among the open tasks of the queue.',
 

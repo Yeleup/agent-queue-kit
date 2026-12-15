@@ -2,7 +2,7 @@
 // GitHub by the rules of `agent-queue list` (a stand-in gh, plugin/fixtures/github.ts), grouped by the labels and the
 // state of the issues, with the step and the times of a task from the kit's 🤖 comments — and the switch «Очередь
 // включена» of this computer and the config of the project's base branch on origin, the only way the plugin may take
-// new tasks of a project.
+// new tasks of a project; a task a computer gave back to the queue and the card of that computer (task #108).
 import { assert, test } from 'orca/testing'
 import { configOf, fakeGit, fakeGitHub, issue } from './fixtures/github.ts'
 import {
@@ -16,9 +16,12 @@ import {
   mayTakeNew,
   queueEnabled,
   readQueue,
+  returnedFrom,
   setQueueEnabled,
   startOfDay,
-  stepOf
+  stepOf,
+  switchOffUnprepared,
+  unpreparedOf
 } from './queue.ts'
 
 const Q = LABEL_QUEUED
@@ -155,6 +158,42 @@ test('the queue: by the time of creation; «следующая» is the first th
     [49, false, []]
   ])
   assert.equal(groups.queued.some((t) => 'deferredUntil' in t), false)
+})
+
+test('#108: a task a computer gave back, its workspace not prepared there — «вернулась с <computer>» by the newest 🤖 comment of its author', () => {
+  const back = '🤖 На компьютере plugin:0a1b2c3d проект не подготовить: подготовка рабочего места «#52 Экспорт» не прошла (код 1), а на этом компьютере она ещё ни разу не проходила; агента не запускал.'
+  const claim = '🤖 Взял в работу (plugin:0a1b2c3d), попытка 1.'
+  const issues = [
+    issue(52, 'Экспорт', [Q], { createdAt: '2026-12-08T08:00:00Z', comments: [{ body: claim, at: '2026-12-10T09:00:00Z' }, { body: back, at: '2026-12-10T09:05:00Z' }] }),
+    // Given back, then taken and freed by another computer: the newest comment is not the giving back.
+    issue(53, 'Отчёт', [Q], {
+      createdAt: '2026-12-08T09:00:00Z',
+      comments: [{ body: back, at: '2026-12-10T09:05:00Z' }, { body: '🤖 Взял в работу (plugin:9f8e7d6c), попытка 2.', at: '2026-12-10T10:00:00Z' }]
+    }),
+    // The words of someone else are not the plugin's.
+    issue(54, 'Чужие слова', [Q], { createdAt: '2026-12-08T10:00:00Z', comments: [{ body: back, at: '2026-12-10T09:05:00Z', author: 'someone' }] })
+  ]
+  assert.deepEqual(issues.map((i) => returnedFrom(i)), ['plugin:0a1b2c3d', null, null])
+  const groups = groupQueue(issues, {}, [])
+  assert.deepEqual(groups.queued.map((t) => [t.number, t.returnedFrom ?? null, t.next]), [
+    [52, 'plugin:0a1b2c3d', true],
+    [53, null, false],
+    [54, null, false]
+  ])
+})
+
+test('#108: the card «На этом компьютере проект не подготовить» — the queue of the project off here, the card kept while it is off; switched on by the owner, the card goes', async () => {
+  const storage = store()
+  const card = { number: 52, title: 'Экспорт', code: 1, at: NOW }
+  await switchOffUnprepared(storage, 'p1', card)
+  assert.equal(await queueEnabled(storage, 'p1'), false)
+  assert.deepEqual(await unpreparedOf(storage, 'p1'), card)
+  assert.equal(await unpreparedOf(storage, 'p2'), null)
+  await setQueueEnabled(storage, 'p1', true)
+  assert.deepEqual([await queueEnabled(storage, 'p1'), await unpreparedOf(storage, 'p1')], [true, null])
+  // Switched off again by hand: no card.
+  await setQueueEnabled(storage, 'p1', false)
+  assert.equal(await unpreparedOf(storage, 'p1'), null)
 })
 
 // --- reading GitHub -----------------------------------------------------------------------------------------------
