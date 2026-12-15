@@ -93,6 +93,54 @@ test('queue.rule: the rule of a connected project — the picture, «Утвер�
   }
 })
 
+test('queue.rule (#120): the loaded frame at 390 and 1440 before «Утверждаю», the reviewer\'s three questions, findings «меняет вид» and «не меняет вид», the points beyond the picture and the point of a check of the display; queue.review says the same', async () => {
+  const s = await setup()
+  const p = await project()
+  try {
+    const rule = (await s.client.call('queue.rule', { project: p.dir })).text as string
+    const has = (part: string) => assert.ok(rule.includes(part), `the rule names ${part}`)
+    // The picture: a loaded frame of a screen with a list, a menu or text users write, at once; empty screens and errors
+    // still a list in the text.
+    for (const part of [
+      '- The loaded frame: a screen with a list, a menu or text users write is shown at once, from the first showing, before «Утверждаю», also as a loaded frame at 390 and 1440 — the most data the code of the project allows: many items, the longest name',
+      'Empty screens and errors are still no frames — a list in the text of the task, as above.',
+      '- Short: errors, empty screens and rare states are no frames of the picture — they go into the text of the task as a list.'
+    ]) has(part)
+    // «Готово, когда»: the points of the picture, and beyond them only the points of findings «не меняет вид».
+    for (const part of [
+      'checkable points, the same as on the picture, and beyond them only the points the review\'s findings «не меняет вид» add',
+      'holds the same points as the picture (on a shared page, as the task\'s own section), and beyond them only the points of the review\'s findings «не меняет вид» (below).'
+    ]) has(part)
+    // queue.review: three questions in order, no new screens, at most 5 findings of two kinds.
+    for (const part of [
+      'which answers three questions in order: 1) will the agent do what the picture shows',
+      '2) will the screens the picture shows hold other data — many items and few, the longest names and texts, the width 390 — with the numbers from the project\'s code (seed data, migrations, validations of fields, limits, page sizes), or else an assumption named in the finding',
+      '3) will the change fit into the product — the neighbouring pages, the components the project already has, its current behaviour',
+      'It asks for no new screen, function or scenario, and look and taste are no finding; at most 5 findings'
+    ]) has(part)
+    assert.ok(!rule.includes('adds no screen, state or scenario the picture does not show'), 'the old words of the review are replaced')
+    // The two kinds of findings: «меняет вид» a new version of the picture and «Картина: утверждаю?» again; «не меняет
+    // вид» a point of «Готово, когда» with the data and the widths, or the component and its check in the code.
+    for (const part of [
+      '«меняет вид»: a new version of the picture with that frame and «Картина: утверждаю?» again, as any fix that changes what the picture shows',
+      '«не меняет вид»: a point of `## Готово, когда` in the draft, without a new version of the picture — for a check of the display the point names the data and the widths (for example «при 30 категориях на 390 и 1440 …»), for a component the project already has, the component itself and a check in the code that the change uses it.',
+      '- A point of a check of the display is written so that the agent of the task, who does not follow this rule, finds everything in the point itself: check it on the built product, with test data of what volume (never production data), at which widths, and describe in the self-check how it was checked',
+      '«на собранном сайте с 30 тестовыми категориями, у одной название в 60 знаков, на 390 и 1440 …; в самопроверке — как проверено»'
+    ]) has(part)
+    // The kinds come after the review in the rule, and the second round after them.
+    const order = ['- Review, after «Утверждаю»', '- `changes`: fix the findings by their kind.', '- A point of a check of the display', '- Then run `queue.review` again'].map((x) => rule.indexOf(x))
+    assert.ok(order.every((i) => i >= 0) && order.every((i, n) => n === 0 || i > order[n - 1]), JSON.stringify(order))
+    const { tools } = await s.client.rpc('tools/list')
+    const review = tools.find((t: { name: string }) => t.name === 'queue.review').description as string
+    for (const part of ['answers three questions in order', 'will the screens the picture shows hold other data', 'will the change fit into the product', 'No new screens, functions or scenarios', 'at most 5 findings, each of two kinds: «меняет вид»', '«не меняет вид» (a point of «Готово, когда» in the draft)']) {
+      assert.ok(review.includes(part), `queue.review says ${part}`)
+    }
+  } finally {
+    await p.remove()
+    await s.done()
+  }
+})
+
 test('queue.rule: a project the bash kit leads — its rule in the files, or no mark of the plugin in its config — keeps the kit\'s rule; a project without the queue and a relative path are refused', async () => {
   const s = await setup()
   const kit = await project({ files: { 'CLAUDE.md': `# Project\n\n${KIT_BLOCK}\n`, 'AGENTS.md': `${KIT_BLOCK}\n` } })

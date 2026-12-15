@@ -4,7 +4,9 @@
 //   queue.list     the open tasks of the queue, as `agent-queue list`;
 //   queue.enqueue  a new task, as `agent-queue enqueue`, after the checks of its body (plugin/github.ts);
 //   queue.review   the reviewer of the project's settings (Codex by default) compares the draft of a task with its
-//                  approved picture, as `agent-queue review-doc --pages` (plugin/review.ts).
+//                  approved picture, as `agent-queue review-doc --pages`, and asks whether the screens it shows hold
+//                  other data and whether the change fits into the product — three questions, findings of two kinds
+//                  (plugin/review.ts, #120).
 // Every tool names the project by `project`, the absolute path of the session's working directory. A refusal (a project
 // that is not connected, a body the agent of the task could not read, gh failing) is an error result with the reason,
 // which the session tells the user; «<проверяющий> не проверял» is a result, not an error.
@@ -116,7 +118,7 @@ export function queueTools(reviews: Reviews): Tool[] {
       name: 'queue.review',
       title: 'The reviewer compares the task with its picture',
       description:
-        'After the user\'s «Утверждаю»: the reviewer of the project\'s settings (Codex by default; «Сверяет задачу с картиной» of the plugin\'s form), started by the plugin with a clean context in this project, compares the draft of the issue body with the approved picture — the section the draft\'s first line names (`Раздел картины: «<heading>»`), its scope, «Не делаем» and the «Готово, когда» points both ways. Waits for the reviewer (minutes) and answers its report and the verdict: approve, changes, or «<reviewer> не проверял: <причина>». At most 2 rounds; the second passes `previous`, `answers` and `changed`.',
+        'After the user\'s «Утверждаю»: the reviewer of the project\'s settings (Codex by default; «Сверяет задачу с картиной» of the plugin\'s form), started by the plugin with a clean context in this project, answers three questions in order: 1) will the agent do what the picture shows — the draft of the issue body against the approved picture\'s section the draft\'s first line names (`Раздел картины: «<heading>»`): its scope, «Не делаем» and the «Готово, когда» points both ways; 2) will the screens the picture shows hold other data — many items and few, the longest names and texts, the width 390 — with the numbers from the project\'s code, or an assumption named in the finding; 3) will the change fit into the product — the neighbouring pages, the existing components, the current behaviour. No new screens, functions or scenarios, no look and taste; at most 5 findings, each of two kinds: «меняет вид» (a new version of the picture, «Утверждаю» again) or «не меняет вид» (a point of «Готово, когда» in the draft). Waits for the reviewer (minutes) and answers its report and the verdict: approve, changes, or «<reviewer> не проверял: <причина>». At most 2 rounds; the second passes `previous`, `answers` and `changed`.',
       inputSchema: {
         type: 'object',
         properties: {

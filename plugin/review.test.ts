@@ -4,7 +4,8 @@
 // gives the verdict approve or changes, or «не проверил» with the reason. Orca is a mock host here; «Codex» is the
 // mock's answer to agent.launch, which writes the report where the prompt says. The reviewer of the project's settings
 // (task #104, `plugin.review`): another agent with its model and effort, which the hook agent.launch.before puts into
-// its command; the answers name it; one not installed is «не проверял» with the reason. The same on Linux, macOS and Windows
+// its command; the answers name it; one not installed is «не проверял» with the reason. The reviewer's task (#120): three
+// questions in order, findings of two kinds, at most 5, no new screens. The same on Linux, macOS and Windows
 // (`orca plugin test` in GitHub Actions, .github/workflows/plugin.yml).
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -15,7 +16,7 @@ import * as worker from './worker.ts'
 import { McpClient, project, until, type Project as TempProject } from './fixtures/world.ts'
 import { readProject, type Project } from './projectdir.ts'
 import { Launches } from './launch.ts'
-import { Reviews, timing, type ReviewInput } from './review.ts'
+import { Reviews, reviewPrompt, timing, type ReviewInput } from './review.ts'
 import { QueueError } from './run.ts'
 import { quiet } from './fixtures/github.ts'
 
@@ -121,7 +122,7 @@ test('approve: Codex is launched in the project\'s workspace on a copy of the pi
     assert.equal(launch.workspaceId, 'ws-main')
     assert.equal(launch.agent, 'codex')
     assert.equal(copied, PAGE)
-    for (const part of [DRAFT, REQUEST, 'Задача 1 · Выгрузка заказов', 'VERDICT: approve', 'VERDICT: changes', 'index.html']) {
+    for (const part of [DRAFT, REQUEST, 'Задача 1 · Выгрузка заказов', 'VERDICT: approve', 'VERDICT: changes', 'index.html', 'Answer three questions, in this order:', '«меняет вид»', '«не меняет вид»']) {
       assert.ok(promptText.includes(part), `the prompt holds ${part}`)
     }
     assert.deepEqual(calls.filter((c) => c.method === 'terminal.close').map((c) => c.params), [{ terminalId: 'term-1' }])
@@ -158,6 +159,60 @@ test('changes: the report ending with «VERDICT: changes»; a second round gives
     for (const part of ['PREVIOUS REPORT TEXT', 'ANSWER: fixed', 'CHANGED: the second point']) assert.ok(promptText.includes(part), part)
   } finally {
     await w.remove()
+  }
+})
+
+test('the reviewer\'s task (#120): three questions in order — the picture, other data with the numbers of the code, the product —; no new screens, functions or scenarios; at most 5 findings, each with its kind beside its severity; numbers and lengths, never data of the code', () => {
+  const dir = join(tmpdir(), 'agent-queue-review-prompt')
+  const prompt = reviewPrompt({ copy: join(dir, 'picture'), report: join(dir, 'report.md'), draft: DRAFT, request: REQUEST })
+  const has = (part: string) => assert.ok(prompt.includes(part), `the reviewer's task holds ${part}`)
+  // The three questions, in this order, before the forbidden and the report.
+  const questions = [
+    'Answer three questions, in this order:',
+    '1. Will the agent of the task do what the picture shows?',
+    '2. Will the screens the picture shows hold other data?',
+    '3. Will the change fit into the product?',
+    'Never ask for a new screen, function or scenario',
+    'At most 5 findings, the important ones first.',
+    'VERDICT: approve'
+  ]
+  const at = questions.map((q) => prompt.indexOf(q))
+  assert.ok(at.every((i) => i >= 0), `every part is there: ${JSON.stringify(at)}`)
+  assert.deepEqual([...at].sort((a, b) => a - b), at, 'the questions in order, then what is never asked, then the report')
+  // 1: the draft against the picture's section, as before; points beyond it only from findings «не меняет вид».
+  for (const part of [
+    '«Не делаем» and the «Готово, когда» points both ways — every point of the section in the draft, and no point in the draft that the section does not have',
+    'except the points that findings «не меняет вид» (below) of THE PREVIOUS REPORT asked for, in a second round: check each of them against that report; they may stand beyond the picture as long as they change neither what the picture shows nor the scope of the task',
+    "contradictions with the owner's request and decisions",
+    'discrepancies with the code and documentation of this repository',
+    'points no one could check'
+  ]) has(part)
+  // 2: other data of the shown screens, with the numbers of the code or a named assumption.
+  for (const part of ['Many items and few', 'the longest names and texts', 'the phone width 390', 'the numbers from the code of the project: its seed data, migrations, validations of fields, limits, page sizes', 'where the code has none, with an assumption, named in the finding']) has(part)
+  // 3: the product.
+  for (const part of ['The neighbouring pages', 'the components the project already has', 'its current behaviour']) has(part)
+  // Still forbidden: new screens, functions and scenarios, look and taste, failures the task is not about; other data of
+  // the shown screens no longer are.
+  for (const part of [
+    'Never ask for a new screen, function or scenario, and look and taste are no finding.',
+    'Server errors, a shift of time and other failures only when the task is about them.',
+    'Other data on the screens the picture shows are no new screen or state: question 2 asks about them.'
+  ]) has(part)
+  assert.ok(!prompt.includes('Never ask for a screen, state or scenario the picture does not show'), 'the old ban of other states is gone')
+  // The findings: at most 5, the important first, the kind beside the severity, the question, numbers but no data.
+  for (const part of [
+    'Report every finding with its severity (high, medium or low) and, beside it, its kind in these very words:',
+    '- «меняет вид»: the fix needs a frame the picture does not show — a new version of the picture with that frame, which the owner approves again;',
+    '- «не меняет вид»: the fix is a point of «Готово, когда» in the draft, without a new version of the picture — a check of the display names the data and the widths',
+    'a component the project already has names that component and a check in the code that the change uses it',
+    'the number of its question (1, 2 or 3)',
+    "Of the project's code name only numbers and lengths (how many items, how many characters), never its data themselves: no names and no texts from it.",
+    'A picture you could not view at all is a finding of severity high and of the kind «меняет вид»'
+  ]) has(part)
+  // A second round: the previous findings again with their kind, the points beyond the picture against the previous report.
+  const second = reviewPrompt({ copy: join(dir, 'picture'), report: join(dir, 'report.md'), draft: DRAFT, request: REQUEST, previous: '1. не меняет вид · средняя · вопрос 2', answers: 'исправлено: пункт добавлен', changed: 'пункт «Готово, когда» по находке 1' })
+  for (const part of ['report it again, with its severity and kind', '===== BEGIN THE PREVIOUS REPORT =====\n1. не меняет вид · средняя · вопрос 2', "===== BEGIN THE AUTHOR'S ANSWERS =====", '===== BEGIN CHANGED =====']) {
+    assert.ok(second.includes(part), `the second round holds ${part}`)
   }
 })
 
