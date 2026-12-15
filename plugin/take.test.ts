@@ -292,6 +292,10 @@ test('the workspace «#N <title>» on agent/issue-N with the project agent and t
     'Never open or merge a pull request'
   ])
     assert.ok(task.includes(part), part)
+  // «Рабочее место — твоё» (task #125), a point of «How to work».
+  const own = task.indexOf('- «Рабочее место — твоё» (this workspace is yours): ')
+  assert.ok(own > task.indexOf('## How to work') && task.indexOf('## How to work') >= 0, 'the point in «How to work»')
+  assert.ok(task.includes("with this workspace's own .env and its own database. Never the containers, the database or the .env of the main checkout"))
   // The thread: the claim and the launch, in the kit's format.
   const run = await runOf(c, 44)
   assert.deepEqual(bodies(gh, 44), [
