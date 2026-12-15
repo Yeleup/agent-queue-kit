@@ -1,43 +1,42 @@
-// «Обновить правило» (task #94, screens Б and В of its picture): a project of the plugin (`plugin.queue` «plugin»)
-// whose main checkout still holds the full copy of the plugin's rule in CLAUDE.md, AGENTS.md or the Boost file (its
-// first line `<!-- agent-queue plugin rule v1 -->`, written by versions before 0.2.0) gets the short block in its place
-// (plugin/rule.ts, SHORT_RULE; plugin/rulefile.ts) — one commit into the base branch, pushed. «Убрать правило» and
-// «Записать правило» (task #106, the field «Правило очереди в файлах проекта» of the form): the same commit, which takes
-// the plugin's rule — the short block or the old copy — out of the files (ruleRemovals: a file left empty goes; for
-// Boost the guideline goes and the section leaves Boost's frame), or writes the short block back the way the move does
-// (ruleEdits). None of them touches .agent-queue/config.json or the kit's rule: files that hold the kit's rule
+// The commits of the rule of a project of the plugin (`plugin.queue` «plugin»). «Убрать правило» (task #106, the field
+// «Правило очереди в файлах проекта» of the form) takes the plugin's rule out of the files of the rule — the short
+// block that versions 0.2.0–0.3.5 wrote, or the full copy of the rule (`<!-- agent-queue plugin rule v1 -->`) of
+// versions before 0.2.0 (ruleRemovals, plugin/rulefile.ts: a file left empty goes; for Boost the guideline goes and the
+// section leaves Boost's frame) — one commit into the base branch, pushed. Since 0.3.6 the plugin writes no block into
+// the files (task #122): «Обновить правило» (task #94, the short block in place of the old copy) and «Записать правило»
+// (task #106, the short block back) are gone; a commit of theirs that an earlier version left unpushed (its record) is
+// still sent by «Повторить» — the same commit, never a second one —, and a press of them with no such commit makes
+// none. «Убрать правило» touches neither .agent-queue/config.json nor the kit's rule: files that hold the kit's rule
 // (`<!-- agent-queue rule v… -->`) are refused, without a change.
 //
-//   planRuleUpdate(deps, project)          where the plugin's rule lies in the files (per file: the short block or the
-//                                          old copy), the files that hold the copy and those the update writes, the
-//                                          kit's rule or broken markers found there, and the record of a commit of
-//                                          this computer (shown once when done, kept while its push failed)
-//   runRuleCommit(deps, project, action)   «Обновить правило» (update), «Убрать правило» (remove), «Записать правило»
-//                                          (write), or «Повторить» after a failed push; runRuleUpdate — the update
+//   planRule(deps, project)               where the plugin's rule lies in the files (per file: the short block or the
+//                                         old copy), the kit's rule or broken markers found there, and the record of a
+//                                         commit of this computer (shown once when done, kept while its push failed)
+//   runRuleCommit(deps, project, action)  «Убрать правило» (remove), or «Повторить» of a commit of the rule left
+//                                         unpushed (its own action: remove, or update and write of earlier versions)
 //
 // The checks before the commit are the move's (plugin/move.ts): the main checkout on the base branch, the files of the
 // rule without uncommitted changes, the base branch neither diverged from origin nor ahead of it — only behind: a
-// fast-forward first, and then the files are read again: the rule may have been updated, removed or written on origin
-// from another computer, and then there is no commit (the panel shows what the files hold now). The commit has the
-// trailer `Agent-Queue: rule`, and exactly it is pushed. A failed push leaves it unpushed, the files of the main
-// checkout changed already: the record in the plugin's storage (key `rule:<project id>`: the action, the stage and the
-// SHA of the commit; a record without an action, of 0.3.0 and earlier, is an update) keeps the refusal with
-// «Повторить» on the panel, not the files. Any press while it is kept — «Повторить» or another button — goes on with
-// that commit: a fetch; the SHA in the history of origin/<base> already (the answer of the push was lost) — done;
-// otherwise a push of that same SHA, only when it is a fast-forward of origin/<base>; when origin/<base> went ahead and
-// the SHA does not fit on it — the refusal «Базовая ветка разошлась с origin». Never a second commit. A record whose
-// commit is no longer in the base branch of the main checkout (the owner dropped or rewrote it while reconciling the
-// branch) is dropped: the press is a fresh one then.
+// fast-forward first, and then the files are read again: the rule may have been removed on origin from another
+// computer, and then there is no commit (the panel shows what the files hold now). The commit has the trailer
+// `Agent-Queue: rule`, and exactly it is pushed. A failed push leaves it unpushed, the files of the main checkout changed
+// already: the record in the plugin's storage (key `rule:<project id>`: the action, the stage and the SHA of the
+// commit; a record without an action, of 0.3.0 and earlier, is an update) keeps the refusal with «Повторить» on the
+// panel, not the files. Any press while it is kept goes on with that commit: a fetch; the SHA in the history of
+// origin/<base> already (the answer of the push was lost) — done; otherwise a push of that same SHA, only when it is a
+// fast-forward of origin/<base>; when origin/<base> went ahead and the SHA does not fit on it — the refusal «Базовая
+// ветка разошлась с origin». Never a second commit. A record whose commit is no longer in the base branch of the main
+// checkout (the owner dropped or rewrote it while reconciling the branch) is dropped: the press is a fresh one then.
 import type { JsonValue } from 'orca/worker'
 import { CONFIG_PATH } from './config.ts'
 import { filesText } from './i18n.ts'
 import type { ProjectRef, RuleAction, RuleAnswer, RuleError, RulePlan, RuleRecord } from './protocol.ts'
-import { SHORT_RULE } from './rule.ts'
-import { brokenFile, kitRuleIn, oldCopies, ruleBlocks, ruleEdits, ruleFiles, ruleRemovals, type RuleChange } from './rulefile.ts'
+import { brokenFile, kitRuleIn, ruleBlocks, ruleFiles, ruleRemovals } from './rulefile.ts'
 import type { Sys } from './sys.ts'
 import type { Host } from './take.ts'
 
-/** The trailer of a commit of the rule: «Обновить правило», «Убрать правило», «Записать правило». */
+/** The trailer of a commit of the rule: «Убрать правило» (and «Обновить правило», «Записать правило» of earlier
+ *  versions). */
 export const RULE_TRAILER = 'Agent-Queue: rule'
 
 export const ruleKey = (projectId: string): string => `rule:${projectId}`
@@ -64,7 +63,7 @@ const lastLine = (s: string): string =>
     .at(-1) ?? ''
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-/** The config of a project as the update reads it. */
+/** The config of a project as a commit of the rule reads it. */
 type Config = { base: string; entryRule: 'files' | 'boost'; moved: boolean }
 
 async function readConfig(sys: Sys, main: string): Promise<Config> {
@@ -96,13 +95,13 @@ async function record(storage: Pick<Store, 'get'>, projectId: string): Promise<R
 }
 
 /**
- * The rule in the files of a project of the plugin: what «Обновить правило» will do, and where the plugin's rule lies for
- * the field «Правило очереди в файлах проекта» — nothing for a project of the kit, nor for files that hold the kit's rule
- * (`kit`) or a block with broken markers (`broken`). A record of a commit that was done is given once — the panel shows
- * «Правило обновлено», «Правило убрано» or «Правило записано» from it — and goes; a record of a push that failed stays
- * until «Повторить» gets the commit through.
+ * The rule in the files of a project of the plugin: where the plugin's rule lies, for the field «Правило очереди в файлах
+ * проекта» — nothing for a project of the kit, nor for files that hold the kit's rule (`kit`) or a block with broken
+ * markers (`broken`). A record of a commit that was done is given once — the panel shows «Правило убрано» (or
+ * «Правило обновлено», «Правило записано» of a commit of an earlier version) from it — and goes; a record of a push that
+ * failed stays until «Повторить» gets the commit through.
  */
-export async function planRuleUpdate(deps: RuleDeps, project: ProjectRef): Promise<RulePlan> {
+export async function planRule(deps: RuleDeps, project: ProjectRef): Promise<RulePlan> {
   const storage = deps.orca.storage as Store
   const kept = await record(storage, project.id).catch(() => null)
   if (kept?.stage === 'done') await storage.delete(ruleKey(project.id)).catch(() => undefined)
@@ -111,8 +110,6 @@ export async function planRuleUpdate(deps: RuleDeps, project: ProjectRef): Promi
     projectId: project.id,
     base: config?.base ?? 'master',
     entryRule: config?.entryRule ?? 'files',
-    old: [],
-    files: [],
     blocks: [],
     kit: false,
     broken: null,
@@ -125,8 +122,6 @@ export async function planRuleUpdate(deps: RuleDeps, project: ProjectRef): Promi
     plan.broken = brokenFile(config.entryRule, now)
     if (plan.broken !== null) return plan
     plan.kit = kitRuleIn(config.entryRule, now)
-    plan.old = oldCopies(config.entryRule, now)
-    if (plan.old.length > 0) plan.files = ruleEdits(config.entryRule, SHORT_RULE, now).map((e) => e.file)
     if (!plan.kit) plan.blocks = ruleBlocks(config.entryRule, now)
   } catch (error) {
     deps.orca.log(`the rule files of ${project.name} were not read: ${reason(error)}`)
@@ -134,25 +129,16 @@ export async function planRuleUpdate(deps: RuleDeps, project: ProjectRef): Promi
   return plan
 }
 
-/** The message of a commit of the rule: what it did, in which files, and the trailer. */
-function commitMessage(action: RuleAction, files: string[]): string {
+/** The message of the commit of «Убрать правило»: what it did, in which files, and the trailer. */
+function commitMessage(files: string[]): string {
   const list = filesText('ru', files)
-  const [subject, body] =
-    action === 'remove'
-      ? [
-          `agent-queue: правило очереди убрано из ${list}`,
-          `Блок правила плагина Orca «Agent Queue» убран из ${list} кнопкой «Убрать правило»: агенты, которых запускает Orca с плагином, берут правило у MCP-сервера плагина (queue.rule).`
-        ]
-      : action === 'write'
-        ? [
-            `agent-queue: правило очереди записано в ${list}`,
-            `В ${list} снова короткий блок правила плагина Orca «Agent Queue» (кнопка «Записать правило»): сессия без плагина узнаёт из него, что очередь работает в Orca с плагином.`
-          ]
-        : [
-            'agent-queue: короткий блок правила очереди вместо полной копии',
-            `В ${files.join(', ')} полная копия правила плагина Orca «Agent Queue» заменена коротким блоком: правило очереди Claude берёт у MCP-сервера плагина (queue.rule).`
-          ]
-  return [subject, '', body, '', RULE_TRAILER].join('\n')
+  return [
+    `agent-queue: правило очереди убрано из ${list}`,
+    '',
+    `Блок правила плагина Orca «Agent Queue» убран из ${list} кнопкой «Убрать правило»: агенты, которых запускает Orca с плагином, берут правило у MCP-сервера плагина (queue.rule).`,
+    '',
+    RULE_TRAILER
+  ].join('\n')
 }
 
 /** What the log says a commit of the rule did. */
@@ -161,12 +147,7 @@ const DID = { update: 'is the short block now', remove: 'is out of its files now
 /** The action of a kept record: a record of 0.3.0 and earlier has none — an update. */
 const actionOf = (rec: RuleRecord | null): RuleAction => rec?.action ?? 'update'
 
-/** «Обновить правило»: runRuleCommit with `update`. */
-export function runRuleUpdate(deps: RuleDeps, project: ProjectRef): Promise<RuleAnswer> {
-  return runRuleCommit(deps, project, 'update')
-}
-
-/** «Обновить правило», «Убрать правило», «Записать правило», or «Повторить» after a failed push: see the header. */
+/** «Убрать правило», or «Повторить» after a failed push of a commit of the rule: see the header. */
 export async function runRuleCommit(deps: RuleDeps, project: ProjectRef, action: RuleAction): Promise<RuleAnswer> {
   const { sys } = deps
   const storage = deps.orca.storage as Store
@@ -234,6 +215,9 @@ export async function runRuleCommit(deps: RuleDeps, project: ProjectRef, action:
     const config = await readConfig(sys, main)
     if (!config.moved) stop({ code: 'not-plugin' })
     const base = config.base
+    // «Обновить правило» and «Записать правило» of earlier versions with no commit of theirs left: the plugin writes no
+    // block into the files any more (task #122) — no commit.
+    if (action !== 'remove') return await nothing(base)
     const files = ruleFiles(config.entryRule)
     const branch = await git(['branch', '--show-current'])
     if (branch.code !== 0) gitFail('git branch', branch)
@@ -256,21 +240,14 @@ export async function runRuleCommit(deps: RuleDeps, project: ProjectRef, action:
       if (ff.code !== 0) gitFail('git merge --ff-only', ff)
     }
 
-    // The files now — after the fast-forward the rule may be updated, removed or written already, or be the kit's.
+    // The files now — after the fast-forward the rule may be removed already, or be the kit's.
     const now = await texts(sys, main, config.entryRule)
     const broken = brokenFile(config.entryRule, now)
     if (broken !== null) stop({ code: 'broken', ...broken })
-    let edits: RuleChange[]
-    if (action === 'update') {
-      if (oldCopies(config.entryRule, now).length === 0) return await nothing(base)
-      edits = ruleEdits(config.entryRule, SHORT_RULE, now)
-    } else {
-      // The kit's rule is the kit's: neither removed nor written over.
-      if (kitRuleIn(config.entryRule, now)) stop({ code: 'kit-rule' })
-      const blocks = ruleBlocks(config.entryRule, now)
-      if (action === 'remove' ? blocks.length === 0 : blocks.length > 0) return await nothing(base)
-      edits = action === 'remove' ? ruleRemovals(config.entryRule, now) : ruleEdits(config.entryRule, SHORT_RULE, now)
-    }
+    // The kit's rule is the kit's: not removed here.
+    if (kitRuleIn(config.entryRule, now)) stop({ code: 'kit-rule' })
+    const edits = ruleRemovals(config.entryRule, now)
+    if (edits.length === 0) return await nothing(base)
     const touched = edits.map((e) => e.file)
     try {
       for (const e of edits) {
@@ -285,7 +262,7 @@ export async function runRuleCommit(deps: RuleDeps, project: ProjectRef, action:
         const add = await git(['add', '--', ...written])
         if (add.code !== 0) gitFail('git add', add)
       }
-      const made = await git(['commit', '--quiet', '-m', commitMessage(action, touched), '--', ...touched], 300_000)
+      const made = await git(['commit', '--quiet', '-m', commitMessage(touched), '--', ...touched], 300_000)
       if (made.code !== 0) gitFail('git commit', made)
     } catch (error) {
       // No commit: the files go back as HEAD has them (they had no changes of the owner).

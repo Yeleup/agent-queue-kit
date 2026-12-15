@@ -120,9 +120,9 @@ export type Texts = {
   moveAutomationOff: string
   moveAutomationAlready: string
   moveAutomationNone: string
-  /** The line of the plan about the rule: the short block in place of the kit's rule (for Boost, with the guideline). */
+  /** The line of the plan about the rule: the kit's rule out of {files}, nothing in its place; only when the files hold
+   *  it. */
   moveRule: string
-  moveRuleBoost: string
   moveSetupAdd: string
   moveSetupSame: string
   moveSetupNone: string
@@ -155,12 +155,8 @@ export type Texts = {
   savedEdit: string
   savedNothing: string
   labelsCreated: string
-  // «Обновить правило» (a project of the plugin whose files hold the full copy of the rule, plugin/ruleupdate.ts):
-  // screen Б — the plaque, its lines and its button; screen В — done; the refusals.
-  ruleOldTitle: string
-  ruleOldHint: string
-  ruleCommit: string
-  ruleButton: string
+  // «Обновить правило» of versions before 0.3.6 (plugin/ruleupdate.ts): a commit of it left unpushed, which «Повторить»
+  // sends — while it runs, done, refused; the refusals of any commit of the rule.
   ruleRunning: string
   ruleDone: string
   ruleDoneHint: string
@@ -169,20 +165,17 @@ export type Texts = {
   errRuleNotPlugin: string
   errRulePush: string
   errRulePushDiverged: string
-  // The field «Правило очереди в файлах проекта» in «Дополнительно» of the form (task #106, plugin/ruleupdate.ts): the
-  // part of the hint of «Дополнительно»; the label; where the plugin's block lies (the files, and what lies there) and
-  // its hint; no block; the confirmation of «Убрать правило»; the buttons and what they do while they run; the plaques
-  // after a press (done, refused) and over the queue; the refusals of the kit's rule and of broken markers; the files
-  // not read.
+  // The field «Правило очереди в файлах проекта» in «Дополнительно» of the form (task #106; only while a block lies in
+  // the files, task #122; plugin/ruleupdate.ts): the part of the hint of «Дополнительно»; the label; where the plugin's
+  // block lies (the files, and what lies there) and its hint; broken markers; the confirmation of «Убрать правило»; the
+  // button and what it does while it runs; the plaques after a press (done, refused) and over the queue — of «Записать
+  // правило» too, for a commit of it an earlier version left unpushed; the refusals of the kit's rule and of broken
+  // markers.
   moreHintRule: string
   ruleField: string
   ruleFieldShort: string
   ruleFieldOld: string
   ruleFieldHint: string
-  ruleFieldNone: string
-  ruleFieldNoneHint: string
-  ruleFieldChecking: string
-  ruleFieldFailed: string
   ruleFieldBroken: string
   ruleRemoveButton: string
   ruleConfirmTitle: string
@@ -190,7 +183,6 @@ export type Texts = {
   ruleConfirmHint: string
   ruleConfirmRemove: string
   ruleRemoving: string
-  ruleWriteButton: string
   ruleWriting: string
   ruleRemoved: string
   ruleRemovedHint: string
@@ -441,8 +433,7 @@ const TEXTS: Record<Language, Texts> = {
     moveAutomationOff: 'Автоматизация «{name}» на этом компьютере выключится — Orca спросит разрешение.',
     moveAutomationAlready: 'Автоматизация «{name}» на этом компьютере уже выключена.',
     moveAutomationNone: 'Автоматизации «{name}» на этом компьютере нет — выключать нечего.',
-    moveRule: 'Вместо правила кита в CLAUDE.md и AGENTS.md встанет короткий блок: правило очереди Claude берёт у плагина.',
-    moveRuleBoost: 'Вместо правила кита в .ai/guidelines/agent-queue.md и в CLAUDE.md и AGENTS.md встанет короткий блок: правило очереди Claude берёт у плагина.',
+    moveRule: 'Правило кита уйдёт из {files}, вместо него ничего не встанет: правило очереди Claude берёт у плагина.',
     moveSetupAdd: 'Подготовка worktree кита станет скриптом setup в orca.yaml:',
     moveSetupSame: 'В orca.yaml та же подготовка, что у кита.',
     moveSetupNone: 'У кита нет подготовки worktree — orca.yaml не меняется.',
@@ -475,10 +466,6 @@ const TEXTS: Record<Language, Texts> = {
     savedEdit: 'Сохранено: коммит {commit} в {base} · новые задачи — {agent}',
     savedNothing: 'Изменений нет: файл уже такой.',
     labelsCreated: 'Созданы метки в GitHub: {labels}.',
-    ruleOldTitle: 'Старое правило в файлах проекта',
-    ruleOldHint: 'В {files} лежит полная копия правила очереди. Плагин заменит её коротким блоком, а само правило Claude возьмёт у плагина.',
-    ruleCommit: 'Один коммит в {base}: {files}.',
-    ruleButton: 'Обновить правило',
     ruleRunning: 'Обновляю правило…',
     ruleDone: 'Правило обновлено: коммит {commit} в {base}',
     ruleDoneHint: 'В {files} теперь короткий блок.',
@@ -487,21 +474,16 @@ const TEXTS: Record<Language, Texts> = {
     errRuleNotPlugin: 'Проект не переведён на плагин: правило в его файлах ведёт кит.',
     moreHintRule: 'правило в файлах проекта',
     ruleField: 'Правило очереди в файлах проекта',
-    ruleFieldShort: 'короткий блок плагина',
+    ruleFieldShort: 'блок правила плагина',
     ruleFieldOld: 'полная копия правила плагина (старая)',
-    ruleFieldHint: 'Агенты, которых запускает Orca, берут правило у плагина и без этого блока.',
-    ruleFieldNone: 'Блока правила в файлах нет',
-    ruleFieldNoneHint: 'Сессии без плагина про очередь не знают. Вернуть блок — одним коммитом.',
-    ruleFieldChecking: 'Читаю файлы правила…',
-    ruleFieldFailed: 'Файлы правила не прочитаны ({detail}).',
-    ruleFieldBroken: '{file}: метки блока agent-queue не по порядку или не по одному разу ({marks}) — поправьте файл руками. Пока он не исправлен, «Убрать правило» и «Записать правило» недоступны.',
+    ruleFieldHint: 'Блок больше не нужен: правило очереди Claude берёт у плагина. Уберите его одним коммитом.',
+    ruleFieldBroken: '{file}: метки блока agent-queue не по порядку или не по одному разу ({marks}) — поправьте файл руками. Пока он не исправлен, «Убрать правило» недоступна.',
     ruleRemoveButton: 'Убрать правило',
     ruleConfirmTitle: 'Убрать правило из {files}?',
     ruleConfirmCommit: 'Сразу один коммит в {base} — «Сохранить» для этого не нужен.',
     ruleConfirmHint: 'Очередь работает дальше: агенты, которых запускает Orca с плагином, берут правило у плагина. Сессия без плагина про очередь не узнает.',
     ruleConfirmRemove: 'Убрать',
     ruleRemoving: 'Убираю правило…',
-    ruleWriteButton: 'Записать правило',
     ruleWriting: 'Записываю правило…',
     ruleRemoved: 'Правило убрано: коммит {commit} в {base}',
     ruleRemovedHint: 'В {files} блока плагина больше нет.',
@@ -734,8 +716,7 @@ const TEXTS: Record<Language, Texts> = {
     moveAutomationOff: 'The automation «{name}» on this computer will be switched off — Orca asks for permission.',
     moveAutomationAlready: 'The automation «{name}» on this computer is off already.',
     moveAutomationNone: 'No automation «{name}» on this computer — nothing to switch off.',
-    moveRule: "A short block takes the place of the kit's rule in CLAUDE.md and AGENTS.md: Claude takes the rule of the queue from the plugin.",
-    moveRuleBoost: "A short block takes the place of the kit's rule in .ai/guidelines/agent-queue.md and in CLAUDE.md and AGENTS.md: Claude takes the rule of the queue from the plugin.",
+    moveRule: "The kit's rule leaves {files}, and nothing takes its place: Claude takes the rule of the queue from the plugin.",
     moveSetupAdd: "The kit's worktree setup becomes the setup script of orca.yaml:",
     moveSetupSame: "orca.yaml has the kit's setup already.",
     moveSetupNone: 'The kit has no worktree setup — orca.yaml stays as it is.',
@@ -768,10 +749,6 @@ const TEXTS: Record<Language, Texts> = {
     savedEdit: 'Saved: commit {commit} to {base} · new tasks — {agent}',
     savedNothing: 'Nothing changed: the file says it already.',
     labelsCreated: 'Labels created in GitHub: {labels}.',
-    ruleOldTitle: 'An old rule in the project files',
-    ruleOldHint: 'There is a full copy of the rule of the queue in {files}. The plugin replaces it with a short block, and Claude takes the rule itself from the plugin.',
-    ruleCommit: 'One commit to {base}: {files}.',
-    ruleButton: 'Update the rule',
     ruleRunning: 'Updating the rule…',
     ruleDone: 'Rule updated: commit {commit} to {base}',
     ruleDoneHint: 'There is the short block in {files} now.',
@@ -780,21 +757,16 @@ const TEXTS: Record<Language, Texts> = {
     errRuleNotPlugin: 'The project is not moved to the plugin: the kit leads the rule in its files.',
     moreHintRule: 'the rule in the project files',
     ruleField: 'The rule of the queue in the project files',
-    ruleFieldShort: "the plugin's short block",
+    ruleFieldShort: "the block of the plugin's rule",
     ruleFieldOld: "the full copy of the plugin's rule (old)",
-    ruleFieldHint: 'The agents Orca launches take the rule from the plugin without this block too.',
-    ruleFieldNone: 'No block of the rule in the files',
-    ruleFieldNoneHint: 'Sessions without the plugin know nothing of the queue. One commit puts the block back.',
-    ruleFieldChecking: 'Reading the rule files…',
-    ruleFieldFailed: 'The rule files were not read ({detail}).',
-    ruleFieldBroken: '{file}: the markers of the agent-queue block are out of order or not once each ({marks}) — mend the file by hand. Until then «Remove the rule» and «Write the rule» are unavailable.',
+    ruleFieldHint: 'The block is no longer needed: Claude takes the rule of the queue from the plugin. Remove it with one commit.',
+    ruleFieldBroken: '{file}: the markers of the agent-queue block are out of order or not once each ({marks}) — mend the file by hand. Until then «Remove the rule» is unavailable.',
     ruleRemoveButton: 'Remove the rule',
     ruleConfirmTitle: 'Remove the rule from {files}?',
     ruleConfirmCommit: 'One commit to {base} right away — no «Save» needed for it.',
     ruleConfirmHint: 'The queue goes on working: the agents Orca launches with the plugin take the rule from the plugin. A session without the plugin will not learn about the queue.',
     ruleConfirmRemove: 'Remove',
     ruleRemoving: 'Removing the rule…',
-    ruleWriteButton: 'Write the rule',
     ruleWriting: 'Writing the rule…',
     ruleRemoved: 'Rule removed: commit {commit} to {base}',
     ruleRemovedHint: "There is no block of the plugin in {files} any more.",

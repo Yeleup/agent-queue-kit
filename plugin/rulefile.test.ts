@@ -1,36 +1,34 @@
-// `orca plugin test`: the rule of the queue in the files of a project (plugin/rulefile.ts) — the short block of the
-// plugin, word for word as the approved picture of task #94 shows it, between the markers in CLAUDE.md and AGENTS.md,
-// or for a project with Laravel Boost in the guideline file and in Boost's frame of both files; the begin markers of
-// earlier versions recognised, the text around the block kept; the full copy of the rule (v1) found where it is left;
-// a project the kit leads told apart; broken markers refused. «Убрать правило» (task #106): where the plugin's rule lies
-// (the short block or the old copy, per file, never the kit's rule), and the files without it — the block and the blank
-// line before it out, the rest of the file as it was, a file left with nothing deleted; for Boost the guideline deleted,
-// the section out of the frame, the frame out when nothing else is in it. Names and texts are invented.
+// `orca plugin test`: the rule of the queue in the files of a project (plugin/rulefile.ts) — since 0.3.6 the plugin
+// writes nothing there and only takes rules out (task #122). The files are built the way earlier versions wrote them
+// (plugin/fixtures/rules.ts: the short block word for word as the approved picture of task #94 shows it, between the
+// markers in CLAUDE.md and AGENTS.md, or for a project with Laravel Boost in the guideline file and in Boost's frame of
+// both files). The begin markers of every version recognised; a project the kit leads told apart; broken markers
+// refused. Where the plugin's rule lies (the short block or the old full copy, per file, never the kit's rule) and
+// where the kit's; the files without the one or the other — the block and the blank line before it out, the rest of
+// the file as it was, a file left with nothing deleted; for Boost the guideline deleted, the section out of the frame,
+// the frame out when nothing else is in it. Names and texts are invented.
 import { assert, test } from 'orca/testing'
+import { BEGIN, KIT_BEGIN, SHORT_MARK, SHORT_RULE, withBlock, withBoostSection } from './fixtures/rules.ts'
 import { KIT_BLOCK, project } from './fixtures/world.ts'
 import { readProject } from './projectdir.ts'
-import { RULE_MARK, SHORT_MARK, SHORT_RULE, ruleText } from './rule.ts'
+import { RULE_MARK, ruleText } from './rule.ts'
 import {
-  BEGIN,
   BOOST_SECTION,
   END,
   GUIDELINE,
-  KIT_BEGIN,
   boostSection,
   brokenFile,
   brokenMarks,
   fileBlock,
+  kitRemovals,
   kitRule,
+  kitRuleFiles,
   kitRuleIn,
   ledByKit,
-  oldCopies,
   ruleBlocks,
-  ruleEdits,
   ruleFiles,
   ruleRemovals,
   ruleTexts,
-  withBlock,
-  withBoostSection,
   withoutBlock,
   withoutBoostSection
 } from './rulefile.ts'
@@ -50,59 +48,21 @@ The agent of a queue task follows its task, not this rule.
 
 const FRAMED = '# Project\n\n<laravel-boost-guidelines>\n=== foundation rules ===\n\nBoost text.\n</laravel-boost-guidelines>\n'
 
-test('the short block is the one of the picture, word for word, with its markers', () => {
+test('the short block earlier versions wrote is the one of the picture, word for word, with its markers', () => {
   assert.equal(`${BEGIN}\n${SHORT_RULE}\n${END}`, PICTURE_BLOCK)
   assert.equal(SHORT_RULE.split('\n')[0], SHORT_MARK)
-  // The block sends Claude to the server; the whole rule (v1) stays the answer of `queue.rule`.
+  // The block sent Claude to the server; the whole rule (v1) stays the answer of `queue.rule`.
   assert.ok(!SHORT_RULE.includes(RULE_MARK))
-})
-
-test('files: the short block appended after the text of each file, a missing file created; the same block again changes nothing', () => {
-  const edits = ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': '# My project\n\nOwn notes.\n', 'AGENTS.md': null })
-  assert.deepEqual(edits, [
-    { file: 'CLAUDE.md', text: `# My project\n\nOwn notes.\n\n${PICTURE_BLOCK}\n` },
-    { file: 'AGENTS.md', text: `${PICTURE_BLOCK}\n` }
-  ])
-  assert.deepEqual(ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': edits[0].text, 'AGENTS.md': edits[1].text }), [])
-})
-
-test('files: a block under the kit\'s begin marker (the kit\'s rule, or the full copy of the plugin before 0.2.0) is replaced in place', () => {
-  const kit = `# Top\n\n${KIT_BEGIN}\n<!-- agent-queue rule v12 -->\nthe kit's rule\n${END}\n\n## Bottom\n`
-  const copy = `# Top\n\n${KIT_BEGIN}\n${RULE_MARK}\nthe full copy\n${END}\n\n## Bottom\n`
-  const edits = ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': kit, 'AGENTS.md': copy })
-  assert.deepEqual(edits.map((e) => e.file), ['CLAUDE.md', 'AGENTS.md'])
-  for (const e of edits) assert.equal(e.text, `# Top\n\n${PICTURE_BLOCK}\n\n## Bottom\n`)
-  // Any begin marker of the block is read as one: the block of a file is the text between it and the end marker.
-  assert.equal(fileBlock(copy, 'AGENTS.md'), `${RULE_MARK}\nthe full copy`)
-  assert.equal(fileBlock(`${BEGIN}\nx\n${END}\n`, 'CLAUDE.md'), 'x')
-})
-
-test('boost: the guideline file holds the block\'s text, and the section inside Boost\'s frame of CLAUDE.md and AGENTS.md', () => {
-  const edits = ruleEdits('boost', SHORT_RULE, { [GUIDELINE]: null, 'CLAUDE.md': FRAMED, 'AGENTS.md': null })
-  assert.deepEqual(edits.map((e) => e.file), [GUIDELINE, 'CLAUDE.md', 'AGENTS.md'])
-  assert.equal(edits[0].text, `${SHORT_RULE}\n`)
-  assert.ok(edits[1].text.includes(`Boost text.\n${BOOST_SECTION}\n\n${SHORT_MARK}`))
-  assert.ok(edits[1].text.endsWith('</laravel-boost-guidelines>\n'))
-  assert.ok(edits[2].text.startsWith(`<laravel-boost-guidelines>\n${BOOST_SECTION}\n\n${SHORT_MARK}`))
-  const texts = { [GUIDELINE]: edits[0].text, 'CLAUDE.md': edits[1].text, 'AGENTS.md': edits[2].text }
-  assert.deepEqual(ruleEdits('boost', SHORT_RULE, texts), [])
-  assert.equal(boostSection(edits[1].text)?.trim(), SHORT_RULE)
   assert.deepEqual(ruleFiles('boost'), [GUIDELINE, 'CLAUDE.md', 'AGENTS.md'])
   assert.deepEqual(ruleFiles('files'), ['CLAUDE.md', 'AGENTS.md'])
 })
 
-test('the full copy of the rule (v1) is found in each file that holds it, and only there', () => {
-  const copy = (before: string) => `${before}${KIT_BEGIN}\n${RULE_MARK}\n# Agent Task Queue\n\nThe full rule.\n${END}\n`
-  assert.deepEqual(oldCopies('files', { 'CLAUDE.md': copy('# Notes\n\n'), 'AGENTS.md': copy('') }), ['CLAUDE.md', 'AGENTS.md'])
-  assert.deepEqual(oldCopies('files', { 'CLAUDE.md': copy(''), 'AGENTS.md': `${PICTURE_BLOCK}\n` }), ['CLAUDE.md'])
-  assert.deepEqual(oldCopies('files', { 'CLAUDE.md': `${PICTURE_BLOCK}\n`, 'AGENTS.md': null }), [])
-  assert.deepEqual(oldCopies('files', { 'CLAUDE.md': `${KIT_BLOCK}\n`, 'AGENTS.md': '# Notes\n' }), [])
-  // Boost: the guideline itself, and the section of each file.
-  const rule = `${RULE_MARK}\n# Agent Task Queue\n\nThe full rule.`
-  const framed = withBoostSection(FRAMED, rule)
-  assert.deepEqual(oldCopies('boost', { [GUIDELINE]: `${rule}\n`, 'CLAUDE.md': framed, 'AGENTS.md': FRAMED }), [GUIDELINE, 'CLAUDE.md'])
-  assert.deepEqual(oldCopies('boost', { [GUIDELINE]: `${SHORT_RULE}\n`, 'CLAUDE.md': withBoostSection(FRAMED, SHORT_RULE), 'AGENTS.md': null }), [])
-  assert.throws(() => oldCopies('files', { 'CLAUDE.md': `${BEGIN}\nno end marker\n`, 'AGENTS.md': null }), (e: unknown) => e instanceof QueueError && /метки блока agent-queue/.test((e as Error).message))
+test('any begin marker opens a block: the kit\'s, the plugin\'s, the full copy under the kit\'s marker', () => {
+  const copy = `# Top\n\n${KIT_BEGIN}\n${RULE_MARK}\nthe full copy\n${END}\n\n## Bottom\n`
+  assert.equal(fileBlock(copy, 'AGENTS.md'), `${RULE_MARK}\nthe full copy`)
+  assert.equal(fileBlock(`${BEGIN}\nx\n${END}\n`, 'CLAUDE.md'), 'x')
+  assert.equal(fileBlock(`${KIT_BLOCK}\n`, 'CLAUDE.md')?.split('\n')[0], '<!-- agent-queue rule v12 -->')
+  assert.equal(fileBlock('# Notes\n', 'CLAUDE.md'), null)
 })
 
 test('the texts of the rule files of a main checkout: each file of the entry rule, null when missing', async () => {
@@ -137,7 +97,7 @@ test('a project the kit leads — the kit\'s rule in its files, or no mark of th
   }
 })
 
-// --- «Убрать правило» and «Записать правило» (task #106) -------------------------------------------------------------
+// --- «Убрать правило» (task #106) and the kit's rule at the move (task #122) ------------------------------------------
 
 /** The full copy of the plugin's rule (v1) under the kit's begin marker, as versions before 0.2.0 wrote it. */
 const V1_BLOCK = `${KIT_BEGIN}\n${RULE_MARK}\n# Agent Task Queue\n\nThe full rule.\n${END}`
@@ -230,12 +190,13 @@ test('the files without the plugin\'s rule: only those that hold it; files — t
   assert.deepEqual(ruleRemovals('files', { 'CLAUDE.md': NOTES, 'AGENTS.md': `${NOTES}\n${V1_BLOCK}\n` }), [{ file: 'AGENTS.md', text: NOTES }])
   // No files: nothing to change.
   assert.deepEqual(ruleRemovals('files', { 'CLAUDE.md': null, 'AGENTS.md': null }), [])
-  // And «Записать правило» writes the move's block back: the same texts as before the removal.
-  const back = ruleEdits('files', SHORT_RULE, { 'CLAUDE.md': NOTES, 'AGENTS.md': null })
-  assert.deepEqual(back, [
-    { file: 'CLAUDE.md', text: texts['CLAUDE.md'] },
-    { file: 'AGENTS.md', text: texts['AGENTS.md'] }
+  // As earlier versions wrote the block: the files are back to what they were before it.
+  assert.deepEqual(ruleRemovals('files', { 'CLAUDE.md': withBlock(NOTES, SHORT_RULE, 'CLAUDE.md'), 'AGENTS.md': withBlock(null, SHORT_RULE, 'AGENTS.md') }), [
+    { file: 'CLAUDE.md', text: NOTES },
+    { file: 'AGENTS.md', text: null }
   ])
+  // The kit's rule is not the plugin's: not taken out here.
+  assert.deepEqual(ruleRemovals('files', { 'CLAUDE.md': `${NOTES}\n${KIT_BLOCK}\n`, 'AGENTS.md': null }), [])
   const boost = { [GUIDELINE]: `${SHORT_RULE}\n`, 'CLAUDE.md': withBoostSection(FRAMED, SHORT_RULE), 'AGENTS.md': withBoostSection(null, SHORT_RULE) }
   assert.deepEqual(ruleRemovals('boost', boost), [
     { file: GUIDELINE, text: null },
@@ -243,4 +204,34 @@ test('the files without the plugin\'s rule: only those that hold it; files — t
     { file: 'AGENTS.md', text: null }
   ])
   assert.deepEqual(ruleRemovals('boost', { [GUIDELINE]: null, 'CLAUDE.md': FRAMED, 'AGENTS.md': null }), [])
+})
+
+test('the kit\'s rule: where it lies, per file; the files without it — the rest of each file as it was, nothing in its place', () => {
+  const texts = { 'CLAUDE.md': `${NOTES}\n${KIT_BLOCK}\n`, 'AGENTS.md': `${KIT_BLOCK}\n` }
+  assert.deepEqual(kitRuleFiles('files', texts), ['CLAUDE.md', 'AGENTS.md'])
+  assert.deepEqual(kitRemovals('files', texts), [
+    { file: 'CLAUDE.md', text: NOTES },
+    { file: 'AGENTS.md', text: null }
+  ])
+  // In the middle of a file: the text before and after it stays, one blank line between them.
+  assert.deepEqual(kitRemovals('files', { 'CLAUDE.md': `# Top\n\n${KIT_BLOCK}\n\n## Bottom\n`, 'AGENTS.md': null }), [{ file: 'CLAUDE.md', text: '# Top\n\n## Bottom\n' }])
+  // Only in one file; the other with the plugin's block or the old copy — not the kit's: not touched.
+  const one = { 'CLAUDE.md': `${NOTES}\n${KIT_BLOCK}\n`, 'AGENTS.md': `${PICTURE_BLOCK}\n` }
+  assert.deepEqual([kitRuleFiles('files', one), kitRemovals('files', one)], [['CLAUDE.md'], [{ file: 'CLAUDE.md', text: NOTES }]])
+  assert.deepEqual(kitRemovals('files', { 'CLAUDE.md': NOTES, 'AGENTS.md': `${V1_BLOCK}\n` }), [])
+  // No kit's rule in the files, or no files: nothing to change.
+  assert.deepEqual(kitRemovals('files', { 'CLAUDE.md': NOTES, 'AGENTS.md': null }), [])
+  assert.deepEqual(kitRemovals('files', { 'CLAUDE.md': null, 'AGENTS.md': null }), [])
+  // Boost: the guideline deleted, the section out of Boost's frame, a frame of its own out with it.
+  const KIT = '<!-- agent-queue rule v12 -->\n# Agent Task Queue\n\nThe rule of the kit.'
+  const boost = { [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': withBoostSection(FRAMED, KIT), 'AGENTS.md': withBoostSection(NOTES, KIT) }
+  assert.deepEqual(kitRuleFiles('boost', boost), [GUIDELINE, 'CLAUDE.md', 'AGENTS.md'])
+  assert.deepEqual(kitRemovals('boost', boost), [
+    { file: GUIDELINE, text: null },
+    { file: 'CLAUDE.md', text: FRAMED },
+    { file: 'AGENTS.md', text: NOTES }
+  ])
+  // Boost not rendered yet: only the guideline holds it.
+  assert.deepEqual(kitRemovals('boost', { [GUIDELINE]: `${KIT}\n`, 'CLAUDE.md': FRAMED, 'AGENTS.md': null }), [{ file: GUIDELINE, text: null }])
+  assert.throws(() => kitRemovals('files', { 'CLAUDE.md': `${BEGIN}\nno end marker\n`, 'AGENTS.md': null }), (e: unknown) => e instanceof QueueError && /метки блока agent-queue/.test((e as Error).message))
 })
