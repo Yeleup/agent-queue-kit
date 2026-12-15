@@ -11,6 +11,12 @@
 // found), no workspace of the project, no report or no verdict, the time limit, the review cancelled. After a verdict
 // the plugin closes the reviewer's terminal and removes the directory; after «not checked» both stay, for the person
 // to look at. Its answers and progress name the reviewer («Codex сверяет…», «Claude не запустился…»).
+// The reviewer's task (reviewPrompt, the owner's decision of 15.12.2026, #120): three questions in order — will the
+// agent do what the picture shows (the draft against the picture's section), will the screens it shows hold other data
+// (many items and few, the longest names and texts, the width 390, with the numbers from the project's code or a named
+// assumption), will the change fit into the product —; no new screen, function or scenario, no look and taste; at most 5
+// findings, the important first, each with its kind beside its severity: «меняет вид» (a new version of the picture,
+// approved again) or «не меняет вид» (a point of «Готово, когда»); numbers and lengths of the code, never its data.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { cp, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -87,14 +93,14 @@ export function reviewPrompt(input: { copy: string; report: string } & Pick<Revi
   const parts = [
     `Review the draft text of a queue task against its picture, which the owner of this project has already approved (the queue's «Picture of a task»: the owner sees the picture without a review, and this review comes after the owner's «Утверждаю», before the task is enqueued). THE DRAFT below is the draft; the approved picture is the page ${page} — a copy of the approved version, saved for this review. You are a separate reviewer with a clean context; this review is your whole task. The working directory is the main checkout of the project, read-only: read its code and documentation to check the draft against them, and change nothing there. The rules of the repository's CLAUDE.md and AGENTS.md for entry sessions (the queue for changes, the picture, the review) are not for you: do not enqueue anything and do not start another review.`,
     '',
-    `View the picture as the owner saw it: open ${pathToFileURL(page).href} in Orca's built-in browser — the Orca CLI is "\${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca): \`tab create --url <url> --json\` gives your page, then \`screenshot\`, \`snapshot\`, \`click\` and \`viewport\` with \`--page <page> --json\`, and \`tab close --page <page> --json\` when you are done — and read its source in ${input.copy}. Find the section of this task — the one the draft's first line names — and click through what it shows: its steps, its variants and the main scenario of each, its screens and states, at its sizes, and also at the phone width 390 when it shows screens at that width. A picture you could not view at all is a finding of severity high, and then your verdict is changes.`,
+    `View the picture as the owner saw it: open ${pathToFileURL(page).href} in Orca's built-in browser — the Orca CLI is "\${ORCA_CLI_COMMAND:-orca-ide}" (never a bare orca): \`tab create --url <url> --json\` gives your page, then \`screenshot\`, \`snapshot\`, \`click\` and \`viewport\` with \`--page <page> --json\`, and \`tab close --page <page> --json\` when you are done — and read its source in ${input.copy}. Find the section of this task — the one the draft's first line names — and click through what it shows: its steps, its variants and the main scenario of each, its screens and states, at its sizes, and also at the phone width 390 when it shows screens at that width. A picture you could not view at all is a finding of severity high and of the kind «меняет вид» (the picture is to be shown anew), and then your verdict is changes.`,
     '',
-    'Look for:',
-    '- discrepancies between the draft and the picture\'s section of this task: the scope, «Не делаем» and the «Готово, когда» points both ways — every point of the section in the draft, and no point in the draft that the section does not have;',
-    '- contradictions with the owner\'s request and decisions, quoted verbatim below: they bind the draft;',
-    '- discrepancies with the code and documentation of this repository;',
-    '- unclear or ambiguous wording, and points no one could check.',
-    'Never ask for a screen, state or scenario the picture does not show, and the picture\'s look is no finding.'
+    'Answer three questions, in this order:',
+    '1. Will the agent of the task do what the picture shows? The draft against the picture\'s section of this task: the scope, «Не делаем» and the «Готово, когда» points both ways — every point of the section in the draft, and no point in the draft that the section does not have, except the points that findings «не меняет вид» (below) of THE PREVIOUS REPORT asked for, in a second round: check each of them against that report; they may stand beyond the picture as long as they change neither what the picture shows nor the scope of the task. Also contradictions with the owner\'s request and decisions, quoted verbatim below: they bind the draft; discrepancies with the code and documentation of this repository; unclear or ambiguous wording, and points no one could check.',
+    '2. Will the screens the picture shows hold other data? Many items and few, the longest names and texts, the phone width 390 — with the numbers from the code of the project: its seed data, migrations, validations of fields, limits, page sizes; where the code has none, with an assumption, named in the finding.',
+    '3. Will the change fit into the product? The neighbouring pages, the components the project already has, its current behaviour.',
+    '',
+    'Never ask for a new screen, function or scenario, and look and taste are no finding. Server errors, a shift of time and other failures only when the task is about them. Other data on the screens the picture shows are no new screen or state: question 2 asks about them.'
   ]
   if (input.changed) {
     parts.push(
@@ -106,13 +112,16 @@ export function reviewPrompt(input: { copy: string; report: string } & Pick<Revi
     parts.push(
       '',
       input.answers
-        ? "THE PREVIOUS REPORT holds the findings of the previous round and THE AUTHOR'S ANSWERS the author's answer to each. Check every previous finding: report it again, with its severity, when it is not fixed and the answer does not justify leaving it as it is."
-        : 'THE PREVIOUS REPORT holds the findings of the previous round. Check every one of them: report it again, with its severity, when it is not fixed.'
+        ? "THE PREVIOUS REPORT holds the findings of the previous round and THE AUTHOR'S ANSWERS the author's answer to each. Check every previous finding: report it again, with its severity and kind, when it is not fixed and the answer does not justify leaving it as it is."
+        : 'THE PREVIOUS REPORT holds the findings of the previous round. Check every one of them: report it again, with its severity and kind, when it is not fixed.'
     )
   }
   parts.push(
     '',
-    `Report every finding with its severity (high, medium or low), where it is (the section of the draft, the screen and its state), the problem and a suggested fix. Write in the language of the owner's request. Write the whole report into the file ${input.report} — create it; write nothing else anywhere — and give it as your answer too. The last line of the report is exactly`,
+    'At most 5 findings, the important ones first. Report every finding with its severity (high, medium or low) and, beside it, its kind in these very words:',
+    '- «меняет вид»: the fix needs a frame the picture does not show — a new version of the picture with that frame, which the owner approves again;',
+    '- «не меняет вид»: the fix is a point of «Готово, когда» in the draft, without a new version of the picture — a check of the display names the data and the widths (for example «при 30 категориях на 390 и 1440 …»), a component the project already has names that component and a check in the code that the change uses it;',
+    `then the number of its question (1, 2 or 3), where it is (the section of the draft, the screen, its state and width), the problem and a suggested fix. Of the project's code name only numbers and lengths (how many items, how many characters), never its data themselves: no names and no texts from it. Write in the language of the owner's request. Write the whole report into the file ${input.report} — create it; write nothing else anywhere — and give it as your answer too. The last line of the report is exactly`,
     'VERDICT: approve',
     'when nothing must be fixed before the task is enqueued, and otherwise exactly',
     'VERDICT: changes',
