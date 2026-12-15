@@ -41,13 +41,20 @@
 // agent starts with the model and effort of the project's config (`plugin.model`, `plugin.effort`, when the task was
 // taken): every launch of the task's agent leaves its ticket for the hook agent.launch.before (plugin/launch.ts), which
 // puts them into the agent's command. A session resumed (`agent.resume`) runs no such hook: what the agent loses then —
-// Codex its model and effort, Claude its effort — is marked on the task («после возобновления — …»).
+// Codex its model and effort, Claude its effort — is marked on the task («после возобновления — …»); a session of
+// Claude the plugin's own launch continues (task #117, below) goes through the hook and keeps them.
 //
 // The state of every task this computer runs lives in the plugin's storage (`run:<project>:<N>`), so after a restart of
 // Orca or of the plugin the task goes on from its step: the next round finds the task's agent among the agents of its
 // workspace (by its session, its terminal, or the one agent of its kind there) and starts nothing more; an agent that is
-// gone in two checks at least half a minute apart is started again with its session (`agent.resume`), or anew with the
-// same assignment when its session is not known — in the same workspace, never a second one. No watchdog and no
+// gone in two checks at least half a minute apart is started again in the same workspace, never a second one. With a
+// fresh report its work is in: resumed with its session (`agent.resume`), or anew with the same assignment when its
+// session is not known, and the hand-in goes by the report. Without one (task #117: after a night the laptop was off,
+// a resumed Claude opened its chat and waited, its task «in progress» until someone wrote to it) it is started at once
+// with the message to go on (CONTINUE_MESSAGE) in the prompt of the plugin's own launch — never typed into a terminal,
+// which Orca takes only in the workspace open in its window: Claude in its session (the hook puts `--resume <session>`
+// into its command), its chat kept; an agent that cannot, a launch the hook refused, a session that did not go on —
+// anew with the assignment and the same message, as a task given back. No watchdog and no
 // automation do it. The steps of screen A3 follow the agent's events (`agent.status.changed` of its session or
 // terminal) and the report of its self-check: the file `agent-queue/report.json` of the workspace's git directory (`git
 // rev-parse --git-path`), in the format of the kit's self-check file; a report whose `sha` is not the head of the
@@ -119,8 +126,8 @@ import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, depsOf, stepOf, switchOffUnp
 import { ATTEMPTS_DIR, Delivery, REPORT_FILE, type AfterRun, type MergeRun, type TestsRun } from './deliver.ts'
 import { DEFAULT_LANGUAGE, type Language } from './i18n.ts'
 import { STEPS, type AnswerOutcome, type AnswerRoute, type HaltView, type LaunchView, type ProjectRef, type RunState, type StepView, type TaskView, type WaitingView } from './protocol.ts'
-import { Launches, type LaunchPlace } from './launch.ts'
-import { modelLabel, tuned, type Choice, type ModelOptions } from './models.ts'
+import { LAUNCH_TICKET_MS, Launches, type LaunchPlace } from './launch.ts'
+import { continuable, modelLabel, tuned, type Choice, type ModelOptions } from './models.ts'
 import { readThread, type Picture } from './sections.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { answerSeen, noteOf, oneLine, questionOf } from './waiting.ts'
@@ -266,6 +273,10 @@ export type Run = {
   /** Since when the agent is missing from its workspace; how many times in a row it was started again. */
   missingSince: number | null
   restarts: number
+  /** The plugin's launch that continues the session of the agent gone without its report, with the message to go on
+   *  (task #117), until its agent is seen: one still here when the agent is missing again — the session did not go
+   *  on. Absent in a run an earlier version kept. */
+  continued?: { sessionId: string; terminalId: string; at: number } | null
   /** Tries of a launch Orca could not answer (it was unavailable). */
   tries: number
   report: { sha: string; fresh: boolean; commits: number | null; at: number; points: { text: string; met: boolean | null }[] } | null
@@ -880,6 +891,11 @@ export function assignment(input: {
 export const promptOf = (number: number, file: string): string =>
   `Ты агент задачи #${number} очереди этого проекта (плагин Agent Queue). Прочитай файл ${file} и сделай задачу, как он говорит: это всё твоё задание.`
 
+/** The message to a task's agent the plugin starts again without a fresh report (task #117, as the approved picture
+ *  words it): in English, as the plugin's other messages to an agent. */
+export const CONTINUE_MESSAGE =
+  "Agent Queue plugin: Orca restarted and your previous turn was cut off. Go on with the task from where you stopped. If you were waiting for a person's answer, ask again and wait. When the work is ready, write the self-check report about the head of the branch and end your turn."
+
 // --- the runs of this computer ---------------------------------------------------------------------------------------
 
 export type RunsOptions = {
@@ -974,12 +990,12 @@ export class Runs {
 
   /**
    * `agent.launch` of a task's agent in a workspace Orca has, with its ticket for the hook agent.launch.before: the
-   * model and effort of the task go into its command. The agent starts with them: what a resumed session lost is no
-   * longer so.
+   * model and effort of the task go into its command — and `session`, the session it continues (Claude: `--resume`),
+   * the prompt then its next message. The agent starts with them: what a resumed session lost is no longer so.
    */
-  private async launchAgent(run: Run, workspaceId: string, prompt: string): Promise<string> {
+  private async launchAgent(run: Run, workspaceId: string, prompt: string, session: string | null = null): Promise<string> {
     const place: LaunchPlace = { workspaceId, path: run.path }
-    const drop = this.launches.expect(launchKey(run), choiceOfRun(run), place)
+    const drop = this.launches.expect(launchKey(run), choiceOfRun(run), place, LAUNCH_TICKET_MS, session)
     try {
       const { terminalId } = await this.orca.host.call('agent.launch', { workspaceId, agent: run.agent, prompt })
       run.resumed = []
@@ -996,6 +1012,41 @@ export class Runs {
     const { terminalId } = await this.orca.host.call('agent.resume', { workspaceId, agent: run.agent as 'claude', sessionId })
     run.resumed = lostOnResume(run)
     return terminalId
+  }
+
+  /**
+   * The task's agent, gone without a fresh report, goes on by itself (task #117): the message to go on
+   * (CONTINUE_MESSAGE) is the prompt of the plugin's own launch — Orca sends it once the agent is ready, whatever
+   * workspace its window shows; nothing is typed into a terminal and the window is never switched. Claude goes on in its
+   * session: the ticket of the launch has the hook put `--resume <session>` into its command, with the model and effort
+   * of the task — its chat is kept. An agent that cannot (any but Claude, its session not known), a launch that failed
+   * or the hook refused, and a session that did not go on (that launch's agent was never seen before it was missing
+   * again: its terminal is closed first) — a new launch with the assignment and the same message, as a task given back
+   * (plugin/deliver.ts, tell): its chat is lost, the work in its branch and workspace stays. One agent of the task in
+   * its workspace: `agent.resume` is not asked for here. Answers how it went, for the log.
+   */
+  private async goOn(run: Run, workspaceId: string): Promise<string> {
+    const failed = run.continued ?? null
+    run.continued = null
+    if (failed !== null) {
+      // Its launch never came: never a second agent beside a late one.
+      await this.orca.host
+        .call('terminal.close', { terminalId: failed.terminalId })
+        .catch((error) => this.orca.log(`#${run.number}: the terminal of the launch that did not go on was not closed: ${reason(error)}`))
+      this.orca.log(`#${run.number}: its session ${failed.sessionId} did not go on`)
+    } else if (run.sessionId !== null && continuable(run.agent, run.sessionId)) {
+      const sessionId = run.sessionId
+      try {
+        run.terminalId = await this.launchAgent(run, workspaceId, CONTINUE_MESSAGE, sessionId)
+        run.continued = { sessionId, terminalId: run.terminalId, at: this.options.now() }
+        return `with the message in its session ${sessionId}`
+      } catch (error) {
+        this.orca.log(`#${run.number}: the launch that continues its session ${sessionId} failed: ${reason(error)}`)
+      }
+    }
+    run.terminalId = await this.launchAgent(run, workspaceId, `${CONTINUE_MESSAGE} ${promptOf(run.number, run.task ?? '')}`)
+    run.sessionId = null
+    return 'anew with its assignment and the message'
   }
 
   /** The ticket of the agent Orca starts in a task's new workspace after its setup: by the project and the workspace's
@@ -1689,6 +1740,7 @@ export class Runs {
         seen: true,
         missingSince: null,
         restarts: 0,
+        continued: null,
         firstTerminal: null
       })
       if (first) await this.started(run)
@@ -1727,13 +1779,22 @@ export class Runs {
         `🤖 Агент задачи останавливался ${run.restarts + 1} раз подряд, плагин запускал его снова той же сессией. Посмотрите его терминал в рабочем месте «#${run.number} ${run.title}» и снимите метку \`agent:blocked\`.`
       )
     }
-    if (run.sessionId !== null) {
+    let how: string
+    if (run.report?.fresh !== true) {
+      // No fresh report: its work is not handed in — it goes on by itself, with the message (task #117).
+      how = await this.goOn(run, run.workspaceId)
+    } else if (run.sessionId !== null) {
+      // Its work is in, its report fresh: resumed as before, no message — the hand-in goes by the report.
+      run.continued = null
       run.terminalId = await this.resumeAgent(run, run.workspaceId, run.sessionId)
+      how = `with its session ${run.sessionId}`
     } else {
+      run.continued = null
       run.terminalId = await this.launchAgent(run, run.workspaceId, promptOf(run.number, run.task ?? ''))
+      how = 'with its assignment'
     }
     Object.assign(run, { restarts: run.restarts + 1, missingSince: null, agentState: null })
-    this.orca.log(`the agent of #${run.number} was gone: started again${run.sessionId ? ` with its session ${run.sessionId}` : ''}`)
+    this.orca.log(`the agent of #${run.number} was gone: started again ${how}`)
     await this.save(run, issue)
   }
 
@@ -1796,7 +1857,7 @@ export class Runs {
       if (!now) return
       const before = now.agentState
       turned(now, event.state)
-      const agent = { agentState: event.state, sessionId: event.sessionId ?? now.sessionId, terminalId: event.terminalId ?? now.terminalId, seen: true, missingSince: null }
+      const agent = { agentState: event.state, sessionId: event.sessionId ?? now.sessionId, terminalId: event.terminalId ?? now.terminalId, seen: true, missingSince: null, continued: null }
       const answer = now.answer ?? null
       if (answer !== null && !answer.delivered) {
         Object.assign(now, agent)

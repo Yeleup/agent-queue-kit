@@ -4,7 +4,8 @@
 // suffix); any other launch — the owner's Claude in the same workspace afterwards, another agent, another workspace, a
 // ticket past its time — runs as Orca made it. A new workspace with a setup script: Orca's wrapper that waits for the
 // setup (the agent's command in its environment) gets the plugin's wrapper, whose bash script puts the flags into that
-// command — run here by bash itself on Linux and macOS. The ids and paths are invented.
+// command — run here by bash itself on Linux and macOS. A launch that continues the agent's session (task #117): Claude's
+// `--resume <session>` with the model and effort, a command it cannot go into refused. The ids and paths are invented.
 import { assert, test } from 'orca/testing'
 import { spawnSync } from 'node:child_process'
 import { LAUNCH_TICKET_MS, Launches, ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT, changeOf, placeOf, type LaunchEvent } from './launch.ts'
@@ -18,11 +19,14 @@ const event = (over: Partial<{ agent: string; workspaceId: string | null; comman
   ...over
 })
 const WITH = "claude --model claude-opus-5-5 --effort high --dangerously-skip-permissions -- 'the prompt'"
-/** The command the hook gives a launch (null: as Orca made it); a command changed in place adds nothing to the env. */
+/** The command the hook gives a launch (null: as Orca made it); a command changed in place adds nothing to the env, and
+ *  the launch is not refused. */
 const commandOf = (launches: Launches, e: LaunchEvent): string | null => {
   const change = launches.apply(e)
-  if (change !== null) assert.deepEqual(change.env, {})
-  return change?.command ?? null
+  if (change === null) return null
+  assert.ok('command' in change, JSON.stringify(change))
+  assert.deepEqual(change.env, {})
+  return change.command
 }
 
 test('Orca\'s id of a worktree: «<project>::<path>»; anything else is no place', () => {
@@ -89,6 +93,51 @@ test('a command without the agent\'s word: the ticket taken, the command as Orca
   assert.equal(launches.used('task p1 #12'), true)
 })
 
+// --- a launch that continues the agent's session (task #117) ---------------------------------------------------------
+
+const SESSION = 'a1b2c3d4-0000-4000-8000-123456789abc'
+const PLAIN = { agent: 'claude', model: null, effort: null }
+
+test('#117: a launch that continues the session — `--resume <session>` right after claude, before the model and effort; without a choice the session alone; once', () => {
+  const launches = new Launches()
+  launches.expect('task p1 #12', opus, { workspaceId: 'ws-7', path: WT }, LAUNCH_TICKET_MS, SESSION)
+  assert.equal(commandOf(launches, event()), `claude --resume ${SESSION} --model claude-opus-5-5 --effort high --dangerously-skip-permissions -- 'the prompt'`)
+  assert.equal(commandOf(launches, event()), null)
+  launches.expect('task p1 #12', PLAIN, { path: WT }, LAUNCH_TICKET_MS, SESSION)
+  assert.equal(launches.waiting('task p1 #12'), true)
+  assert.equal(commandOf(launches, event()), `claude --resume ${SESSION} --dangerously-skip-permissions -- 'the prompt'`)
+  // Orca's wrapper of a workspace's setup: the session goes into the flags of the plugin's wrapper.
+  assert.equal(changeOf(ORCA_SETUP_WRAPPER, PLAIN, SESSION)?.env.AGENT_QUEUE_FLAGS, `--resume ${SESSION}`)
+})
+
+test('#117: a command without claude cannot continue the session — the launch is refused, the reason in the log (a new Claude with only the message would not know its task)', () => {
+  const logs: string[] = []
+  const launches = new Launches(Date.now, (m) => logs.push(m))
+  launches.expect('task p1 #12', opus, { path: WT }, LAUNCH_TICKET_MS, SESSION)
+  const answer = launches.apply(event({ command: 'my-wrapper -- hi' }))
+  assert.ok(answer !== null && 'deny' in answer, JSON.stringify(answer))
+  assert.match(answer.deny, /^Agent Queue: the command of this launch does not start claude/)
+  assert.deepEqual(logs, [`the launch of task p1 #12: no claude in its command (my-wrapper -- hi), its session ${SESSION} cannot go on there: refused`])
+  assert.equal(launches.used('task p1 #12'), true)
+})
+
+test('#117: only Claude continues its session in a launch, and only a session id that is one word for a shell; Codex keeps its choice', () => {
+  const launches = new Launches()
+  for (const [choice, session] of [
+    [{ agent: 'codex', model: null, effort: null }, SESSION],
+    [{ agent: 'gemini', model: null, effort: null }, SESSION],
+    [PLAIN, 'x; rm -rf ~'],
+    [PLAIN, "it's"],
+    [PLAIN, '-r'],
+    [PLAIN, '']
+  ] as const) {
+    launches.expect('task', choice, { path: WT }, LAUNCH_TICKET_MS, session)
+    assert.equal(launches.waiting('task'), false, `${choice.agent} ${session}`)
+  }
+  launches.expect('task', { agent: 'codex', model: 'demo-model-2.1', effort: 'low' }, { path: WT }, LAUNCH_TICKET_MS, SESSION)
+  assert.equal(commandOf(launches, event({ agent: 'codex', command: "codex --yolo -- 'hi'" })), "codex -m demo-model-2.1 -c model_reasoning_effort=low --yolo -- 'hi'")
+})
+
 // --- Orca's wrapper of a workspace's setup (seen on the real Orca, task #104) ---------------------------------------
 
 test('Orca\'s wrapper of a workspace\'s setup: the plugin\'s wrapper, its script and the flags in the environment; never for another wrapper', () => {
@@ -105,7 +154,8 @@ test('Orca\'s wrapper of a workspace\'s setup: the plugin\'s wrapper, its script
   // Through the tickets: the launch of the task's new workspace.
   const launches = new Launches()
   launches.expect('task', opus, { projectId: 'repo-1', name: 'agent-issue-12' })
-  assert.equal(launches.apply(event({ command: ORCA_SETUP_WRAPPER }))?.command, PLUGIN_SETUP_WRAPPER)
+  const change = launches.apply(event({ command: ORCA_SETUP_WRAPPER }))
+  assert.equal(change !== null && 'command' in change ? change.command : null, PLUGIN_SETUP_WRAPPER)
 })
 
 /** The environment every terminal of Orca has: PATH and HOME. Started without HOME, bash on a macOS runner of GitHub

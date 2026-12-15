@@ -11,8 +11,14 @@
 // (the plugin knows the path of a workspace it launches in), by the id the plugin called with, or for a new workspace by
 // its project and its name (`agent-issue-N`, Orca may add a suffix to a name taken). A ticket lives until the launch it
 // waits for: a minute or two after `agent.launch` returns (Orca may run the hook a moment after it answered), the setup
-// of a new workspace for `workspace.create`. Only a choice of a model or an effort for Claude or Codex leaves a ticket:
-// any other launch has nothing to add.
+// of a new workspace for `workspace.create`. Only a choice of a model or an effort for Claude or Codex, or a session to
+// continue, leaves a ticket: any other launch has nothing to add.
+//
+// A session to continue (task #117): the plugin's own `agent.launch` of a task's agent gone without its report, its
+// prompt the message to go on — the ticket names the session, and the hook puts `--resume <session>` into the command
+// with the model and effort (plugin/models.ts), so Claude goes on in its chat. A command the hook cannot put it into is
+// refused (`{ deny }`): a new Claude with only that message would not know its task; the plugin then launches the agent
+// anew with its assignment (plugin/take.ts).
 //
 // A new workspace whose project has a setup script (`orca.yaml`): Orca starts its agent only after the setup, through
 // its own wrapper — on Linux and macOS the command of the hook is then `bash -c 'eval "$ORCA_SEQUENCED_STARTUP_SCRIPT"'`,
@@ -22,12 +28,16 @@
 // flags right after the first word of ORCA_SEQUENCED_STARTUP_COMMAND when that word runs the agent, then runs Orca's
 // script as before. Orca's wrapper on Windows (PowerShell, an encoded command) is not changed: there the agent starts
 // with its own settings, and the log says so.
-import { executableOf, flagsOf, tuned, withChoice, type Choice } from './models.ts'
+import { continuable, continueFlags, executableOf, flagsOf, tuned, withChoice, type Choice } from './models.ts'
 
 export type LaunchEvent = { agent: string; workspaceId: string | null; terminalId?: string; command: string }
 
 /** What the hook changes in a launch: its command, and what it adds to the environment of the launch. */
 export type LaunchChange = { command: string; env: Record<string, string> }
+
+/** What the hook answers for a launch: its change, its refusal (a session to continue that its command cannot take),
+ *  or null — the launch as Orca made it. */
+export type LaunchAnswer = LaunchChange | { deny: string } | null
 
 /** Orca's command of an agent that starts after the setup of its workspace, on Linux and macOS. */
 export const ORCA_SETUP_WRAPPER = `bash -c 'eval "$ORCA_SEQUENCED_STARTUP_SCRIPT"'`
@@ -58,14 +68,14 @@ export const STARTUP_SCRIPT = [
 ].join('\n')
 
 /**
- * The change of a launch's command for a choice: the flags in the command itself, or — Orca's wrapper of a workspace's
- * setup — the plugin's wrapper with its script and the flags in the environment; null when there is nothing to add or
- * no way to add it (the command stays as Orca made it).
+ * The change of a launch's command for a choice (and the session it continues, when given): the flags in the command
+ * itself, or — Orca's wrapper of a workspace's setup — the plugin's wrapper with its script and the flags in the
+ * environment; null when there is nothing to add or no way to add it (the command stays as Orca made it).
  */
-export function changeOf(command: string, choice: Choice): LaunchChange | null {
-  const direct = withChoice(command, choice)
+export function changeOf(command: string, choice: Choice, sessionId: string | null = null): LaunchChange | null {
+  const direct = withChoice(command, choice, sessionId)
   if (direct !== null) return { command: direct, env: {} }
-  const flags = flagsOf(choice)
+  const flags = [...continueFlags(choice.agent, sessionId), ...flagsOf(choice)]
   const exe = executableOf(choice.agent)
   if (command.trim() !== ORCA_SETUP_WRAPPER || flags.length === 0 || exe === undefined) return null
   return { command: PLUGIN_SETUP_WRAPPER, env: { AGENT_QUEUE_STARTUP: STARTUP_SCRIPT, AGENT_QUEUE_FLAGS: flags.join(' '), AGENT_QUEUE_AGENT: exe } }
@@ -75,7 +85,8 @@ export function changeOf(command: string, choice: Choice): LaunchChange | null {
  *  Orca is making (its project and name). */
 export type LaunchPlace = { workspaceId?: string | null; path?: string | null; projectId?: string | null; name?: string | null }
 
-type Ticket = { key: string; choice: Choice; place: LaunchPlace; until: number }
+/** A ticket: its key, the choice, the place of its launch, until when it waits, and the session the launch continues. */
+type Ticket = { key: string; choice: Choice; place: LaunchPlace; until: number; session: string | null }
 
 /** How long a ticket of `agent.launch` waits for its hook after the launch was asked for. */
 export const LAUNCH_TICKET_MS = 2 * 60_000
@@ -104,14 +115,16 @@ export class Launches {
 
   /**
    * Leaves the ticket of a launch the plugin is about to ask for; `key` names it (a second ticket of the same key
-   * replaces the first). Nothing when the choice adds nothing. Returns what drops it (the launch failed).
+   * replaces the first), `session` — the agent's session the launch continues (only one its agent can: Claude). Nothing
+   * when the choice adds nothing and no session is continued. Returns what drops it (the launch failed).
    */
-  expect(key: string, choice: Choice, place: LaunchPlace, ms: number = LAUNCH_TICKET_MS): () => void {
+  expect(key: string, choice: Choice, place: LaunchPlace, ms: number = LAUNCH_TICKET_MS, session: string | null = null): () => void {
     this.drop(key)
     this.taken.delete(key)
     const c = tuned(choice)
-    if (c.model === null && c.effort === null) return () => {}
-    this.tickets.push({ key, choice: c, place, until: this.now() + ms })
+    const s = continuable(c.agent, session) ? session : null
+    if (c.model === null && c.effort === null && s === null) return () => {}
+    this.tickets.push({ key, choice: c, place, until: this.now() + ms, session: s })
     return () => this.drop(key)
   }
 
@@ -132,21 +145,25 @@ export class Launches {
   }
 
   /**
-   * The hook `agent.launch.before`: the change of a launch of the plugin that gives it its model and effort (its ticket
-   * taken), or null — a launch of the owner, or one with nothing to add.
+   * The hook `agent.launch.before`: the change of a launch of the plugin that gives it its model and effort, and the
+   * session it continues (its ticket taken); a refusal of a launch that must continue a session its command cannot
+   * take; or null — a launch of the owner, or one with nothing to add.
    */
-  apply(event: LaunchEvent): LaunchChange | null {
+  apply(event: LaunchEvent): LaunchAnswer {
     this.expire()
     const at = this.tickets.findIndex((t) => t.choice.agent === event.agent && matches(t.place, event))
     if (at < 0) return null
     const [ticket] = this.tickets.splice(at, 1)
     this.taken.add(ticket.key)
-    const change = changeOf(event.command, ticket.choice)
-    if (change === null) {
-      const shown = event.command.length > 120 ? `${event.command.slice(0, 120)}…` : event.command
-      this.log(`the launch of ${ticket.key}: no ${event.agent} in its command (${shown}), started without its model and effort`)
+    const change = changeOf(event.command, ticket.choice, ticket.session)
+    if (change !== null) return change
+    const shown = event.command.length > 120 ? `${event.command.slice(0, 120)}…` : event.command
+    if (ticket.session !== null) {
+      this.log(`the launch of ${ticket.key}: no ${event.agent} in its command (${shown}), its session ${ticket.session} cannot go on there: refused`)
+      return { deny: `Agent Queue: the command of this launch does not start ${event.agent}, so its session ${ticket.session} cannot go on in it; the plugin launches the agent anew with its assignment.` }
     }
-    return change
+    this.log(`the launch of ${ticket.key}: no ${event.agent} in its command (${shown}), started without its model and effort`)
+    return null
   }
 
   private expire(): void {

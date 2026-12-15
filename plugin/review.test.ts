@@ -401,7 +401,8 @@ test('plugin.review: the reviewer of the settings is launched with its model and
     workspaces: [{ id: 'ws-main', name: 'example-shop', path: w.p.main }],
     codex: async (launch, terminalId) => {
       // Orca runs the hook while it starts the agent: the event names its worktree «<project>::<path>».
-      command = launches.apply({ agent: launch.agent, workspaceId: `repo-1::${w.p.main}`, command: "claude --dangerously-skip-permissions -- 'Read the file'" })?.command ?? null
+      const change = launches.apply({ agent: launch.agent, workspaceId: `repo-1::${w.p.main}`, command: "claude --dangerously-skip-permissions -- 'Read the file'" })
+      command = change !== null && 'command' in change ? change.command : null
       setTimeout(async () => {
         reviews.status(terminalId, 'working')
         await writeFile(reportOf(launch.prompt!), 'Замечаний нет.\nVERDICT: approve\n')

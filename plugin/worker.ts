@@ -71,7 +71,7 @@ export const STATUS_ITEM = 'queue'
 export const MCP_PORT = 28647
 export const MCP_URL = `http://127.0.0.1:${MCP_PORT}/mcp`
 /** The version the server names (orca-plugin.json `version`; plugin/manifest.test.ts checks they agree). */
-export const VERSION = '0.3.3'
+export const VERSION = '0.3.4'
 
 /** The key of the secret the MCP server signs its session ids with, in the plugin's storage (plugin/mcp.ts). */
 export const SECRET_KEY = 'mcp:secret'
@@ -493,10 +493,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
 
   // A launch of the plugin's own — a task's agent, the reviewer — gets the model and effort of the project's settings
-  // in its command; any other launch (the owner's) runs as Orca made it.
+  // in its command, and the session it continues (#117); one whose command cannot take that session is refused (the
+  // plugin then launches the agent anew with its assignment). Any other launch (the owner's) runs as Orca made it.
   orca.hooks.on('agent.launch.before', (event, next) => {
     const change = launches.apply(event)
-    if (change !== null) return next({ ...event, command: change.command, env: { ...event.env, ...change.env } })
+    if (change === null) return
+    if ('deny' in change) return { deny: change.deny }
+    return next({ ...event, command: change.command, env: { ...event.env, ...change.env } })
   })
 
   orca.settings.onDidChange(({ key }) => {
