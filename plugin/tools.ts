@@ -13,12 +13,14 @@
 //                  panel shows (plugin/readycheck.ts).
 // Every tool names the project by `project`, the absolute path of the session's working directory. A refusal (a project
 // that is not connected, a body the agent of the task could not read, gh failing) is an error result with the reason,
-// which the session tells the user; «<проверяющий> не проверял» is a result, not an error.
+// which the session tells the user; «<проверяющий> не проверял» is a result, not an error. Every answer is text only
+// (#134, plugin/mcp.ts): all a tool tells — the project and its repository, the number and link of a task, the verdict
+// and its reviewer, the time of a saved readiness verdict — is in its text.
 import type { Tool, ToolResult } from './mcp.ts'
 import { enqueue, listQueue, taskLine } from './github.ts'
 import { resolveProject } from './projectdir.ts'
 import { REVIEW_MINUTES, reviewerName, type Reviews } from './review.ts'
-import { LABEL_READINESS, MARK_SYMBOL, REASON_MAX, holding, projectMark, reasonText } from './readiness.ts'
+import { LABEL_READINESS, MARK_SYMBOL, REASON_MAX, holding, projectMark, reasonText, whenText } from './readiness.ts'
 import type { Readiness } from './readycheck.ts'
 import { ledByKit } from './rulefile.ts'
 import { KIT_REPO, ruleText } from './rule.ts'
@@ -125,11 +127,10 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
           const project = await resolveProject(args.project)
           if (await ledByKit(project)) {
             return {
-              text: `Проект ${project.main} пока ведёт bash-кит agent-queue-kit (плагин его не подключал: в конфиге нет plugin.queue: plugin, или в CLAUDE.md и AGENTS.md — правило кита). Следуй правилу кита из CLAUDE.md и AGENTS.md («Agent Task Queue», команды agent-queue); нет его там — владелец пишет его командой agent-queue rules. Инструменты этого сервера для этого проекта не нужны.`,
-              structured: { project: project.main, repo: project.repo, ledBy: 'kit' }
+              text: `Проект ${project.main} (репозиторий ${project.repo}) пока ведёт bash-кит agent-queue-kit (плагин его не подключал: в конфиге нет plugin.queue: plugin, или в CLAUDE.md и AGENTS.md — правило кита). Следуй правилу кита из CLAUDE.md и AGENTS.md («Agent Task Queue», команды agent-queue); нет его там — владелец пишет его командой agent-queue rules. Инструменты этого сервера для этого проекта не нужны.`
             }
           }
-          return { text: ruleText(project, await readinessOf(readiness, project.main)), structured: { project: project.main, repo: project.repo, ledBy: 'plugin' } }
+          return { text: ruleText(project, await readinessOf(readiness, project.main)) }
         })
     },
     {
@@ -143,7 +144,7 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
           const repo = await repoOf(args)
           const tasks = await listQueue(repo)
           const head = tasks.length === 0 ? `Очередь ${repo}: открытых задач нет.` : `Очередь ${repo}, открытые задачи (${tasks.length}):`
-          return { text: [head, ...tasks.map(taskLine)].join('\n'), structured: { repo, tasks } }
+          return { text: [head, ...tasks.map(taskLine)].join('\n') }
         })
     },
     {
@@ -180,10 +181,7 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
           }
           const deps = issue.dependencies.length ? `\nЗависит от: ${issue.dependencies.map((d) => `#${d}`).join(', ')} — очередь держит задачу, пока они открыты.` : ''
           const label = ready ? `\nМетка ${LABEL_READINESS}: задачу берут и в проекте, который на компьютере не готов к работе ИИ.` : ''
-          return {
-            text: `issue #${issue.number} ${issue.url}${deps}${label}\nЗадача в очереди ${repo}. Дальше её ведёт плагин.`,
-            structured: { repo, number: issue.number, url: issue.url, dependencies: issue.dependencies, ...(ready ? { labels: ['agent', LABEL_READINESS] } : {}) }
-          }
+          return { text: `issue #${issue.number} ${issue.url}${deps}${label}\nЗадача в очереди ${repo}. Дальше её ведёт плагин.` }
         })
     },
     {
@@ -236,14 +234,11 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
           const who = outcome.reviewer ?? reviewerName(project.review.agent)
           const head =
             outcome.verdict === 'approve'
-              ? `${who} сверил текст задачи с картиной: замечаний нет`
+              ? `${who} сверил текст задачи с картиной: замечаний нет (VERDICT: approve)`
               : outcome.verdict === 'changes'
                 ? `${who} сверил текст задачи с картиной: есть замечания (VERDICT: changes)`
                 : `${who} не проверял: ${outcome.reason}`
-          return {
-            text: outcome.report ? `${head}\n\n${outcome.report}` : head,
-            structured: { verdict: outcome.verdict, reviewer: who, report: outcome.report, ...(outcome.reason ? { reason: outcome.reason } : {}) }
-          }
+          return { text: outcome.report ? `${head}\n\n${outcome.report}` : head }
         })
     },
     {
@@ -261,23 +256,23 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
         guarded(async () => {
           if (readiness === null) throw new QueueError('Проверка готовности недоступна: сервер запущен без плагина Agent Queue')
           const dir = text(args.project, 'project')
-          if (args.verdict === undefined) {
-            const brief = await readiness.brief(dir)
-            const p = brief.project
-            return { text: brief.text, structured: { project: { name: p.name, path: p.path, queue: p.queue } } }
-          }
+          // The brief names the project, its main checkout and who leads its queue («Сведения плагина»).
+          if (args.verdict === undefined) return { text: (await readiness.brief(dir)).text }
           const saved = await readiness.save(dir, args.verdict)
           if ('problems' in saved) throw new QueueError(`Итог не сохранён:\n${saved.problems.map((p) => `- ${p}`).join('\n')}`)
           const v = saved.verdict
           const held = holding(v)
           const lines = [
             `Итог ${saved.project.name} сохранён на этом компьютере и показан в карточке панели Agent Queue: Компьютер ${MARK_SYMBOL[v.computer.mark]}, MCP-серверы ${MARK_SYMBOL[v.mcp.mark]}, Проект ${MARK_SYMBOL[projectMark(v.project)]}.`,
+            `Основная копия проекта: ${saved.project.path}; итог сохранён ${whenText(v.at)} (${new Date(v.at).toISOString()}).`,
             held.length > 0
               ? `Задачи ${saved.project.name} на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: ${held.map(reasonText).join('; ')}.`
               : `Задачи ${saved.project.name} итог не держит.`,
-            ...(v.awaiting ? ['Карточка показывает, что ты ждёшь «Утверждаю» по картине подготовки.'] : [])
+            v.awaiting
+              ? 'Карточка показывает, что ты ждёшь «Утверждаю» по картине подготовки.'
+              : 'Ожидание «Утверждаю» карточка не показывает: итог сохранён без awaiting: true.'
           ]
-          return { text: lines.join('\n'), structured: { at: v.at, project: saved.project.path, held: held.length > 0, awaiting: v.awaiting !== undefined } }
+          return { text: lines.join('\n') }
         })
     }
   ]

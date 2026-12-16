@@ -5,8 +5,9 @@
 // mock's answer to agent.launch, which writes the report where the prompt says. The reviewer of the project's settings
 // (task #104, `plugin.review`): another agent with its model and effort, which the hook agent.launch.before puts into
 // its command; the answers name it; one not installed is «не проверял» with the reason. The reviewer's task (#120): three
-// questions in order, findings of two kinds, at most 5, no new screens. The same on Linux, macOS and Windows
-// (`orca plugin test` in GitHub Actions, .github/workflows/plugin.yml).
+// questions in order, findings of two kinds, at most 5, no new screens. Through the MCP server the answer is text only
+// (#134): the reviewer, the verdict and the report in it. The same on Linux, macOS and Windows (`orca plugin test` in
+// GitHub Actions, .github/workflows/plugin.yml).
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -588,14 +589,16 @@ test('«не проверил» when Orca refuses the launch (no Codex) or has n
   }
 })
 
-test('queue.review through the MCP server: Codex started by the worker, its status heard from Orca\'s events, the verdict in the answer', async () => {
+test('queue.review through the MCP server: Codex started by the worker, its status heard from Orca\'s events, the verdict in the answer — its text: the reviewer, the verdict and the report, «не проверял» with the reason', async () => {
   const w = await world()
   await mkdir(join(w.pages, 'img'), { recursive: true })
   await writeFile(join(w.pages, 'img', 'note.txt'), 'a file beside the page')
+  let refuse = false
   const host = mockHost({
     results: {
       'workspace.list': () => ({ workspaces: [{ id: 'ws-main', kind: 'folder', name: 'example-shop', path: w.p.main, branch: 'main', hostId: 'local' }], truncated: false }),
       'agent.launch': async (params: Launch) => {
+        if (refuse) throw hostError('action_failed', 'unknown agent codex')
         await writeFile(reportOf(params.prompt!), 'Замечаний нет.\nVERDICT: approve\n')
         return { terminalId: 'codex-term' }
       },
@@ -613,14 +616,21 @@ test('queue.review through the MCP server: Codex started by the worker, its stat
     }
     const result = await answer
     assert.equal(result.isError, false)
-    assert.equal(result.text, 'Codex сверил текст задачи с картиной: замечаний нет\n\nЗамечаний нет.\nVERDICT: approve')
-    assert.deepEqual(result.structured, { verdict: 'approve', reviewer: 'Codex', report: 'Замечаний нет.\nVERDICT: approve' })
+    // #134: the reviewer, the verdict (also in the head line) and the report — all in the text.
+    assert.equal(result.text, 'Codex сверил текст задачи с картиной: замечаний нет (VERDICT: approve)\n\nЗамечаний нет.\nVERDICT: approve')
     assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'codex-term' }])
     assert.deepEqual(running.refusals, [])
 
     // A second review whose events never come: the report file itself ends it.
     const polled = await client.call('queue.review', { project: w.p.dir, draft: DRAFT, request: REQUEST, pages: w.pages, timeoutMinutes: 1 })
-    assert.equal(polled.structured.verdict, 'approve')
+    assert.equal(polled.isError, false)
+    assert.ok(polled.text.startsWith('Codex сверил текст задачи с картиной: замечаний нет (VERDICT: approve)\n\n'), polled.text)
+    // Orca refuses the launch: «Codex не проверял» with the reason — a result, not an error.
+    refuse = true
+    const unchecked = await client.call('queue.review', { project: w.p.dir, draft: DRAFT, request: REQUEST, pages: w.pages, timeoutMinutes: 1 })
+    assert.equal(unchecked.isError, false)
+    assert.match(unchecked.text, /^Codex не проверял: Codex не запустился в Orca \(установлен ли он в Orca\?\): .*unknown agent codex/)
+    refuse = false
     const usage = await client.call('queue.review', { project: w.p.dir, draft: 'no section line', request: REQUEST, pages: w.pages })
     assert.equal(usage.isError, true)
     assert.match(usage.text, /Раздел картины/)
@@ -703,7 +713,6 @@ test('queue.review: «working» → «done» → «working» again before the wa
     const result = await answer
     assert.equal(result.isError, false)
     assert.equal(result.text, 'Codex сверил текст задачи с картиной: есть замечания (VERDICT: changes)\n\n1. В тексте нет пункта про период.\nVERDICT: changes')
-    assert.deepEqual(result.structured, { verdict: 'changes', reviewer: 'Codex', report: '1. В тексте нет пункта про период.\nVERDICT: changes' })
     assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 'codex-term' }])
     assert.equal(await exists(join(promptFileOf(prompt), '..')), false, 'the files of the review are removed')
   } finally {
@@ -822,8 +831,7 @@ test('queue.review through the MCP server of the worker: the reviewer of the set
     }
     const result = await answer
     assert.equal(result.isError, false)
-    assert.equal(result.text, 'Claude сверил текст задачи с картиной: замечаний нет\n\nЗамечаний нет.\nVERDICT: approve')
-    assert.deepEqual(result.structured, { verdict: 'approve', reviewer: 'Claude', report: 'Замечаний нет.\nVERDICT: approve' })
+    assert.equal(result.text, 'Claude сверил текст задачи с картиной: замечаний нет (VERDICT: approve)\n\nЗамечаний нет.\nVERDICT: approve')
   } finally {
     await running.deactivate()
     await w.remove()

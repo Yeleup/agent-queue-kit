@@ -7,6 +7,10 @@
 // later request; the id also tells apart the calls of two agents when one of them cancels its own. The server keeps no
 // state of a session and offers tools only.
 //
+// A tool's answer is its text alone (`content`, with `isError`), never `structuredContent` (#134): when an answer has
+// one, Claude Code shows the agent only that and drops the text — through 0.3.10 the agent got a short set of fields
+// instead of the rule of the queue or the order of the readiness check. What a tool knows goes into its text.
+//
 // It answers this computer's agents only, never a web page (#95): a page open in a browser here can send requests to
 // 127.0.0.1, so every request is checked before any tool is called —
 // - Host must name the server's own host and port (127.0.0.1:<port> or localhost:<port>): the defence against DNS
@@ -34,11 +38,9 @@ const MAX_BODY = 4 * 1024 * 1024
 const KEEPALIVE_MS = 15000
 
 export type ToolResult = {
-  /** The answer as text, what the agent reads. */
+  /** The whole answer as text: what the agent reads, and all it gets (#134). */
   text: string
   isError?: boolean
-  /** The same answer as data. */
-  structured?: Record<string, unknown>
 }
 
 export type ToolContext = {
@@ -177,11 +179,8 @@ export function startMcpServer(options: McpOptions): Promise<McpServer> {
               context.stream({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: token, progress: step, message: text } })
             }
           })
-          return result(id, {
-            content: [{ type: 'text', text: answer.text }],
-            ...(answer.structured ? { structuredContent: answer.structured } : {}),
-            isError: answer.isError === true
-          })
+          // The text and isError only, whatever else the tool's answer holds (#134).
+          return result(id, { content: [{ type: 'text', text: answer.text }], isError: answer.isError === true })
         } catch (error) {
           log(`tool ${tool.name} failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
           return result(id, { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true })

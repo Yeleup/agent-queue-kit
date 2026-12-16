@@ -1,10 +1,12 @@
 // `orca plugin test`: an agent Orca launched connects to the worker's MCP server «agent-queue» and does what the rule of
 // the queue asks with its tools alone, no bash command of the kit: queue.rule (the rule of the project), queue.list
 // (as `agent-queue list`) and queue.enqueue (the body checked as the kit reads it, the dependencies checked, then the
-// issue). gh answers from memory (plugin/fixtures/world.ts); git runs for real.
+// issue). Each answer is text only (#134; the client of plugin/fixtures/world.ts fails on anything else), and its text
+// holds what the short set of fields of 0.3.10 held: the project and its repository, the number and link of the task,
+// the repository and its tasks. gh answers from memory (plugin/fixtures/world.ts); git runs for real.
 import { assert, mountWorker, test } from 'orca/testing'
 import * as worker from './worker.ts'
-import { FakeGitHub, KIT_BLOCK, LOGIN, McpClient, REPO, project } from './fixtures/world.ts'
+import { FakeGitHub, KIT_BLOCK, LOGIN, McpClient, REPO, issueOf, project } from './fixtures/world.ts'
 import { KIT_REPO, RULE_MARK } from './rule.ts'
 import { quiet } from './fixtures/github.ts'
 
@@ -76,8 +78,12 @@ test('queue.rule: the rule of a connected project — the picture, «Утвер�
     for (const dir of [p.dir, `${p.dir}/src`]) {
       const rule = await s.client.call('queue.rule', { project: dir })
       assert.equal(rule.isError, false)
-      assert.deepEqual(rule.structured, { project: p.main, repo: REPO, ledBy: 'plugin' })
       assert.ok(rule.text.startsWith(RULE_MARK))
+      // #134: the project, its repository and who leads its queue — in the text, under the heading.
+      assert.equal(
+        rule.text.split('\n').slice(1, 4).join('\n'),
+        `# Agent Task Queue (the Orca plugin Agent Queue)\n\nThis project: the main checkout ${p.main}, the GitHub repository ${REPO}; its queue is led by the plugin.`
+      )
       for (const part of [
         '## Picture of a task', '«Утверждаю»', '`queue.review`', '`queue.enqueue`', '`queue.list`', '## Готово, когда',
         '«сразу»', '«сделай сам»', 'No customer data in issues.', '`"$O" artifacts share <dir>/index.html --json`',
@@ -147,11 +153,11 @@ test('queue.rule: a project the bash kit leads — its rule in the files, or no 
   const unmarked = await project({ config: { repo: REPO } })
   const plain = await project({ config: null })
   try {
-    for (const dir of [kit.dir, unmarked.dir]) {
-      const led = await s.client.call('queue.rule', { project: dir })
+    for (const p of [kit, unmarked]) {
+      const led = await s.client.call('queue.rule', { project: p.dir })
       assert.equal(led.isError, false)
-      assert.equal(led.structured.ledBy, 'kit')
-      assert.match(led.text, /пока ведёт bash-кит/)
+      // #134: the project and its repository in the text, and that the kit leads it.
+      assert.ok(led.text.startsWith(`Проект ${p.main} (репозиторий ${REPO}) пока ведёт bash-кит agent-queue-kit`), led.text)
       assert.ok(!led.text.includes(RULE_MARK))
     }
     const none = await s.client.call('queue.rule', { project: plain.dir })
@@ -172,6 +178,8 @@ test('queue.list: the open tasks of the queue as `agent-queue list` prints them,
   const s = await setup()
   const p = await project()
   try {
+    const empty = await s.client.call('queue.list', { project: p.dir })
+    assert.deepEqual(empty, { text: `Очередь ${REPO}: открытых задач нет.`, isError: false })
     s.github.add({ number: 3, title: 'Closed earlier', state: 'CLOSED', labels: ['agent'] })
     s.github.add({ number: 5, title: 'Импорт товаров', labels: ['agent', 'agent:in-progress'], updatedAt: '2026-12-02T09:00:00Z' })
     s.github.add({ number: 7, title: 'Экспорт заказов', labels: ['agent'], body: 'Зависит от #3, #5, #40\n\n## Готово, когда\n\n- пункт\n', updatedAt: '2026-12-03T09:00:00Z' })
@@ -203,7 +211,12 @@ test('queue.enqueue: the issue is created with the label agent and the body as g
     assert.equal(answer.isError, false)
     assert.match(answer.text, new RegExp(`^issue #4 https://github\\.com/${REPO}/issues/4\\n`))
     assert.match(answer.text, /Дальше её ведёт плагин/)
-    assert.deepEqual(answer.structured, { repo: REPO, number: 4, url: `https://github.com/${REPO}/issues/4`, dependencies: [3] })
+    // #134: the number, the link, the dependencies and the repository — in the text.
+    assert.deepEqual(issueOf(answer.text), { number: 4, url: `https://github.com/${REPO}/issues/4` })
+    assert.equal(
+      answer.text,
+      `issue #4 https://github.com/${REPO}/issues/4\nЗависит от: #3 — очередь держит задачу, пока они открыты.\nЗадача в очереди ${REPO}. Дальше её ведёт плагин.`
+    )
     assert.deepEqual(s.github.created, [{ title: 'Экспорт заказов в CSV', body: GOOD_BODY, labels: ['agent'] }])
     assert.deepEqual(s.github.labels, ['agent', 'agent:in-progress', 'agent:blocked'])
     // The labels exist now: the next task makes none.
@@ -248,7 +261,8 @@ test('queue.enqueue with kit: true goes to the queue of agent-queue-kit; gh miss
     s.github.labels = ['agent']
     const answer = await s.client.call('queue.enqueue', { project: p.dir, title: 'Правка правила', body: '## Готово, когда\n\n- пункт\n', kit: true })
     assert.equal(answer.isError, false)
-    assert.equal(answer.structured.repo, KIT_REPO)
+    assert.ok(answer.text.endsWith(`Задача в очереди ${KIT_REPO}. Дальше её ведёт плагин.`), answer.text)
+    assert.equal(issueOf(answer.text).url, `https://github.com/${KIT_REPO}/issues/${issueOf(answer.text).number}`)
     const create = s.github.calls.find((c) => c[0] === 'issue' && c[1] === 'create')!
     assert.equal(create[create.indexOf('-R') + 1], KIT_REPO)
     s.github.missing = true
