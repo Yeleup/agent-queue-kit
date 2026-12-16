@@ -7,9 +7,10 @@
 //                  approved picture, as `agent-queue review-doc --pages`, and asks whether the screens it shows hold
 //                  other data and whether the change fits into the product — three questions, findings of two kinds
 //                  (plugin/review.ts, #120);
-//   queue.readiness «Готовность к работе ИИ» (#125): without `verdict` the order of the check of this computer and the
-//                  projects of the queue, its list, what the plugin knows and the standard «Рабочее место для ИИ»; with
-//                  `verdict` the verdict kept on this computer, which the panel shows (plugin/readycheck.ts).
+//   queue.readiness «Готовность к работе ИИ» (#125, one project since #132): without `verdict` the order of the check
+//                  of this computer and the project of `project`, its list, what the plugin knows of it and the standard
+//                  «Рабочее место для ИИ»; with `verdict` the verdict of that project kept on this computer, which the
+//                  panel shows (plugin/readycheck.ts).
 // Every tool names the project by `project`, the absolute path of the session's working directory. A refusal (a project
 // that is not connected, a body the agent of the task could not read, gh failing) is an error result with the reason,
 // which the session tells the user; «<проверяющий> не проверял» is a result, not an error.
@@ -67,38 +68,37 @@ const ROW = {
 const VERDICT = {
   type: 'object',
   description:
-    'The verdict of the check, saved at the end: the computer, the MCP servers and a row for each project of the queue — ✓, ⚠ or ✗ with reasons, each at most 200 characters, without values of .env and data of the projects.',
+    'The verdict of the check of the project of `project`, saved right after the check (and again with awaiting while you wait for «Утверждаю», and after the changes): the computer and the MCP servers as far as this project needs them, and the row «Проект» of this project only — ✓, ⚠ or ✗ with reasons, each at most 200 characters, without values of .env and data of the projects.',
   properties: {
     computer: ROW,
     mcp: ROW,
-    projects: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          project: { type: 'string', description: 'The main checkout of the project, as queue.readiness lists it.' },
-          mark: MARK,
-          reasons: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                mark: { type: 'string', enum: ['✗', '⚠'] },
-                text: { type: 'string', maxLength: REASON_MAX },
-                source: { type: 'string', enum: ['проект', 'компьютер'] },
-                intended: { type: 'boolean', description: 'A ⚠ «так задумано».' }
-              },
-              required: ['mark', 'text', 'source'],
-              additionalProperties: false
-            }
+    project: {
+      type: 'object',
+      description: 'The row «Проект» of this project only; a row of another project is refused.',
+      properties: {
+        project: { type: 'string', description: 'Optional: the main checkout of the project, as queue.readiness names it.' },
+        mark: MARK,
+        reasons: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              mark: { type: 'string', enum: ['✗', '⚠'] },
+              text: { type: 'string', maxLength: REASON_MAX },
+              source: { type: 'string', enum: ['проект', 'компьютер'] },
+              intended: { type: 'boolean', description: 'A ⚠ «так задумано».' }
+            },
+            required: ['mark', 'text', 'source'],
+            additionalProperties: false
           }
-        },
-        required: ['project', 'mark', 'reasons'],
-        additionalProperties: false
-      }
-    }
+        }
+      },
+      required: ['mark', 'reasons'],
+      additionalProperties: false
+    },
+    awaiting: { type: 'boolean', description: 'true: you published the picture «Рабочее место для ИИ · <проект>» and wait for the owner\'s «Утверждаю»; the card of the panel says so.' }
   },
-  required: ['computer', 'mcp', 'projects'],
+  required: ['computer', 'mcp', 'project'],
   additionalProperties: false
 }
 
@@ -164,7 +164,7 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
           kit: KIT,
           readiness: {
             type: 'boolean',
-            description: `true: a task «Рабочее место для ИИ» of the check queue.readiness — labelled \`${LABEL_READINESS}\` too: taken also in a project with ✗ on a computer, and allowed to change .agent-queue/task-rules.md.`
+            description: `true: a task «Рабочее место для ИИ» of the check queue.readiness — labelled \`${LABEL_READINESS}\` too: taken also in a project with ✗ on a computer or without the command of the full tests, allowed to change .agent-queue/task-rules.md and, while the config of the base branch has no command of the full tests, to write it into tests.full; the card of the panel names it instead of the wait for «Утверждаю».`
           }
         },
         required: ['project', 'title', 'body'],
@@ -175,6 +175,9 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
           const repo = await repoOf(args)
           const ready = args.readiness === true
           const issue = await enqueue(repo, text(args.title, 'title'), text(args.body, 'body'), ready)
+          if (ready && readiness !== null && typeof args.project === 'string') {
+            await readiness.enqueued((await resolveProject(args.project)).main, issue.number).catch(() => undefined)
+          }
           const deps = issue.dependencies.length ? `\nЗависит от: ${issue.dependencies.map((d) => `#${d}`).join(', ')} — очередь держит задачу, пока они открыты.` : ''
           const label = ready ? `\nМетка ${LABEL_READINESS}: задачу берут и в проекте, который на компьютере не готов к работе ИИ.` : ''
           return {
@@ -247,7 +250,7 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
       name: 'queue.readiness',
       title: 'Готовность к работе ИИ',
       description:
-        'The check of «Готовность к работе ИИ» of this computer and the projects of the queue, which the owner asked for with «Проверить с агентом» in the panel of Agent Queue. Without `verdict`: the order of the conversation, the list of the checks, what the plugin knows (the projects of the queue of this Orca, their main checkouts, agents, setup) and the standard «Рабочее место для ИИ» — follow that order. With `verdict` (at the end): the verdict is kept on this computer and shown in the panel at once; a new verdict replaces the one before. A project with ✗ takes no tasks on this computer but those labelled agent:readiness.',
+        'The check of «Готовность к работе ИИ» of this computer and of one project — the one of `project`, picked in the panel of Agent Queue, whose card started you. Without `verdict`: the order of the conversation, the list of the checks, what the plugin knows of the project (its main checkout, agents, setup, the command of its full tests, an open task agent:readiness) and the standard «Рабочее место для ИИ» — follow that order. With `verdict`: the verdict of that project is kept on this computer and shown in its card at once, replacing the one before of that project only; awaiting: true — you wait for «Утверждаю» on the picture you published. A project with ✗ takes no tasks on this computer but those labelled agent:readiness.',
       inputSchema: {
         type: 'object',
         properties: { project: PROJECT, verdict: VERDICT },
@@ -260,24 +263,21 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
           const dir = text(args.project, 'project')
           if (args.verdict === undefined) {
             const brief = await readiness.brief(dir)
-            return { text: brief.text, structured: { projects: brief.projects.map((p) => ({ name: p.name, path: p.path, queue: p.queue })) } }
+            const p = brief.project
+            return { text: brief.text, structured: { project: { name: p.name, path: p.path, queue: p.queue } } }
           }
-          const saved = await readiness.save(args.verdict)
+          const saved = await readiness.save(dir, args.verdict)
           if ('problems' in saved) throw new QueueError(`Итог не сохранён:\n${saved.problems.map((p) => `- ${p}`).join('\n')}`)
           const v = saved.verdict
-          const held = v.projects.filter((p) => holding(v, p.projectId).length > 0)
-          const counts = (['bad', 'warn', 'ok'] as const)
-            .map((m) => [m, v.projects.filter((p) => projectMark(p) === m).length] as const)
-            .filter(([, n]) => n > 0)
-            .map(([m, n]) => `${n} ${MARK_SYMBOL[m]}`)
-            .join(', ')
+          const held = holding(v)
           const lines = [
-            `Итог сохранён на этом компьютере и показан в панели Agent Queue: Компьютер ${MARK_SYMBOL[v.computer.mark]}, MCP-серверы ${MARK_SYMBOL[v.mcp.mark]}, проекты: ${counts || 'нет'}.`,
+            `Итог ${saved.project.name} сохранён на этом компьютере и показан в карточке панели Agent Queue: Компьютер ${MARK_SYMBOL[v.computer.mark]}, MCP-серверы ${MARK_SYMBOL[v.mcp.mark]}, Проект ${MARK_SYMBOL[projectMark(v.project)]}.`,
             held.length > 0
-              ? `Задачи этих проектов на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: ${held.map((p) => `${p.name} (${holding(v, p.projectId).map(reasonText).join('; ')})`).join(', ')}.`
-              : 'Ни один проект задач не держит.'
+              ? `Задачи ${saved.project.name} на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: ${held.map(reasonText).join('; ')}.`
+              : `Задачи ${saved.project.name} итог не держит.`,
+            ...(v.awaiting ? ['Карточка показывает, что ты ждёшь «Утверждаю» по картине подготовки.'] : [])
           ]
-          return { text: lines.join('\n'), structured: { at: v.at, held: held.map((p) => p.path) } }
+          return { text: lines.join('\n'), structured: { at: v.at, project: saved.project.path, held: held.length > 0, awaiting: v.awaiting !== undefined } }
         })
     }
   ]

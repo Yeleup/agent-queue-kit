@@ -10,6 +10,8 @@
 //   queueEnabled, setQueueEnabled     the switch «Очередь включена» of a project, in the plugin's storage on this computer
 //   unpreparedOf, switchOffUnprepared the card «На этом компьютере проект не подготовить» (task #108) and its switch off
 //   baseConfig(sys, project)          the config of the project's base branch on origin, after a fetch
+//   baseState(sys, main, base)        whether the base branch names the command of the full tests, and whether it is an
+//                                     empty project (task #132): what the panel shows and how tasks are taken
 //   mayTakeNew(sys, storage, project) whether the plugin may take new tasks of a project, and the settings it takes them
 //                                     with: the only way plugin/take.ts takes one
 //
@@ -23,9 +25,9 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { CONFIG_PATH, configProblems, formOf, type Json } from './config.ts'
 import { moveHolds, movedLately } from './move.ts'
 import { AGENTS } from './project.ts'
-import type { ProjectRef, QueueError, QueueTask, Step, UnpreparedView } from './protocol.ts'
+import type { BaseView, ProjectRef, QueueError, QueueTask, Step, UnpreparedView } from './protocol.ts'
 import type { RunResult, Sys } from './sys.ts'
-import { isReadinessTask } from './readiness.ts'
+import { emptyProject, isReadinessTask } from './readiness.ts'
 
 export const LABEL_QUEUED = 'agent'
 export const LABEL_ACTIVE = 'agent:in-progress'
@@ -379,6 +381,10 @@ export type TakeConfig = {
   maxInProgress: number | null
   /** The rule of the project's data (`data_rule`), for the agent's assignment. */
   dataRule: string
+  /** The config of the base branch has no command of the full tests (task #132): `code` — the project has code, its
+   *  ordinary tasks are not taken (only those labelled agent:readiness); `empty` — an empty project, whose tasks go one
+   *  at a time and prepare it; null — the command is there. */
+  noTests: 'code' | 'empty' | null
 }
 
 /** What the plugin runs for a task of a project after its agent handed it in (plugin/deliver.ts), by the config of its
@@ -426,6 +432,13 @@ export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseCon
     after_merge?: unknown
   }
   const form = formOf(value).values
+  const tests = String(config.tests?.full ?? '')
+  let noTests: TakeConfig['noTests'] = null
+  if (tests.trim() === '') {
+    const files = await baseFiles(sys, main, base)
+    if (files === null) return { ok: false, why: `the files of origin/${base} were not listed` }
+    noTests = emptyProject(files) ? 'empty' : 'code'
+  }
   return {
     ok: true,
     plugin: config.plugin?.queue === 'plugin',
@@ -437,8 +450,57 @@ export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseCon
     effort: form.effort,
     maxInProgress: form.maxInProgress,
     dataRule: typeof config.data_rule === 'string' ? config.data_rule : '',
-    tests: String(config.tests?.full ?? ''),
+    noTests,
+    tests,
     afterMerge: Array.isArray(config.after_merge) ? (config.after_merge as AfterMergeStep[]) : []
+  }
+}
+
+/** The files of origin/<base> as the last fetch left it (`git ls-tree`); null when git does not list them. */
+async function baseFiles(sys: Sys, main: string, base: string): Promise<string[] | null> {
+  const listed = await sys.run('git', ['ls-tree', '-r', '--name-only', '-z', `origin/${base}`], { cwd: main, timeoutMs: 30_000 })
+  if (listed.code !== 0) return null
+  return listed.stdout.split('\0').filter((f) => f !== '')
+}
+
+/** What of the top-level files and folders of an empty project the panel names: those not hidden, at most five. */
+function shownEntries(files: readonly string[]): string[] {
+  return [...new Set(files.map((f) => f.split('/')[0]))].filter((f) => f !== '' && !f.startsWith('.')).sort((a, b) => a.localeCompare(b))
+}
+
+/**
+ * The base branch of a project for the panel and the reasons of its card (task #132), from origin/<base> as the last
+ * fetch left it — `fetch` fetches it first: whether its config names the command of the full tests and, without it,
+ * whether the branch is an empty project. Null when the config of the main checkout names no base branch, or origin has
+ * no config there.
+ */
+export async function baseState(sys: Sys, main: string, fetch: boolean): Promise<BaseView | null> {
+  const local = await sys.readText(`${main}/${CONFIG_PATH}`)
+  if (local === null) return null
+  let base: string
+  try {
+    base = String((JSON.parse(local) as { base_branch?: unknown }).base_branch ?? '')
+  } catch {
+    return null
+  }
+  if (!/^[A-Za-z0-9._/-]+$/.test(base) || base.startsWith('-')) return null
+  if (fetch) await sys.run('git', ['fetch', '--quiet', 'origin', base], { cwd: main, timeoutMs: 120_000 })
+  const shown = await sys.run('git', ['show', `origin/${base}:${CONFIG_PATH}`], { cwd: main, timeoutMs: 30_000 })
+  if (shown.code !== 0) return null
+  if (testsOf(shown.stdout) !== '') return { tests: true, empty: false, only: [] }
+  const files = await baseFiles(sys, main, base)
+  if (files === null) return null
+  const empty = emptyProject(files)
+  return { tests: false, empty, only: empty ? shownEntries(files).slice(0, 5) : [] }
+}
+
+/** The command of the full tests a config names (`tests.full`), trimmed; '' when it names none or is no JSON. */
+export function testsOf(configText: string): string {
+  try {
+    const full = (JSON.parse(configText) as { tests?: { full?: unknown } } | null)?.tests?.full
+    return typeof full === 'string' ? full.trim() : ''
+  } catch {
+    return ''
   }
 }
 

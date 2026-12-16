@@ -18,6 +18,8 @@ import type { RunResult, Sys } from '../sys.ts'
 export type FakeGit = {
   /** `git show origin/<base>:.agent-queue/config.json` in a main checkout; missing: no such file there. */
   baseConfig: Record<string, string>
+  /** `git ls-tree -r --name-only origin/<base>` in a main checkout (task #132); missing: a project with code. */
+  baseFiles: Record<string, string[]>
   /** Branches on origin (`git ls-remote --heads origin <branch>`). */
   remote: Set<string>
   /** The commit of a branch on origin, by branch (`git ls-remote origin refs/heads/<branch>`): what the agent pushed. */
@@ -65,7 +67,7 @@ export type FakeGitHub = {
 
 /** A git of this computer with the config of the base branch of a main checkout. */
 export function fakeGit(baseConfig: Record<string, string> = {}): FakeGit {
-  return { baseConfig, remote: new Set(), pushed: {}, heads: {}, commits: {}, fetchError: null, calls: [] }
+  return { baseConfig, baseFiles: {}, remote: new Set(), pushed: {}, heads: {}, commits: {}, fetchError: null, calls: [] }
 }
 
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' })
@@ -139,6 +141,7 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
     g.calls.push({ cwd, args: [...args] })
     const line = args.join(' ')
     if (args[0] === 'fetch') return g.fetchError ? { code: 128, stdout: '', stderr: g.fetchError } : ok('')
+    if (args[0] === 'ls-tree') return ok(`${(g.baseFiles[cwd] ?? ['README.md', '.agent-queue/config.json', 'src/app.ts']).join('\0')}\0`)
     if (args[0] === 'show') {
       const text = g.baseConfig[cwd]
       return text === undefined ? { code: 128, stdout: '', stderr: `fatal: path '.agent-queue/config.json' does not exist in '${args[1].split(':')[0]}'` } : ok(text)

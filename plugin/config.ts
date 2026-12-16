@@ -8,6 +8,8 @@
 //   unknownKeys(value)       the keys the kit does not know (its warnings)
 //   projectName(name)        a project name by the kit's rule of a new project
 //   newConfig(...)           the config a new connection writes
+//   configChange(base, branch) what a branch changes in the config: nothing, only tests.full where the base has none,
+//                            or anything else (task #132)
 //   formOf(value)            the values of the form for a config
 //   changedText(text, ...)   the config text with only the changed fields replaced, everything else as written
 //
@@ -205,10 +207,12 @@ function valueProblems(v: Json): string[] {
   opt('base_branch', branchText, 'a branch name expected')
   opt('cache_dir', pathText, 'an absolute path or ~/… expected')
   opt('history_dirs', (x) => Array.isArray(x) && x.every(pathText), 'a list of absolute paths or ~/… expected')
-  const tests = v.tests
-  if (!isObj(tests)) out.push('tests: an object with full expected')
+  // The command of the full tests may be missing or empty (task #132): the queue then takes no ordinary task of the
+  // project — the task «Рабочее место для ИИ», or the first task of an empty project, writes it.
+  const tests = has(v, 'tests') ? v.tests : {}
+  if (!isObj(tests)) out.push('tests: an object {"full": <the full test command>} expected')
   else {
-    if (!text(tests.full)) out.push('tests.full: the full test command expected')
+    if (has(tests, 'full') && typeof tests.full !== 'string') out.push('tests.full: the full test command (text) expected')
     if (has(tests, 'filtered') && !(text(tests.filtered) && tests.filtered.includes('<Name>')))
       out.push('tests.filtered: a command with <Name> expected')
     if (has(tests, 'recorder') && !relPath(tests.recorder)) out.push('tests.recorder: a path in the repository expected')
@@ -450,6 +454,46 @@ const reviewValue = (values: FormValues): Obj => ({ agent: values.reviewAgent, m
 /** The review of the form is the one without `plugin.review`: Codex with its own settings. */
 const defaultReview = (values: FormValues): boolean =>
   values.reviewAgent === PLUGIN_DEFAULTS.review.agent && values.reviewModel === null && values.reviewEffort === null
+
+/** A JSON value as one text with the keys of its objects sorted: two equal configs give the same text. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
+  if (isObj(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
+  return JSON.stringify(v)
+}
+
+/**
+ * What a branch changes in the config of the queue against the base branch (task #132): `none` — nothing (the order of
+ * keys and the spaces aside); `tests` — only the command of the full tests (`tests.full`), written where the base names
+ * none; `other` — anything else: another key, a command changed or taken away, a text that is no JSON object.
+ */
+export function configChange(baseText: string, branchText: string): 'none' | 'tests' | 'other' {
+  let base: unknown
+  let branch: unknown
+  try {
+    base = JSON.parse(baseText)
+    branch = JSON.parse(branchText)
+  } catch {
+    return 'other'
+  }
+  if (!isObj(base) || !isObj(branch)) return 'other'
+  const fullOf = (v: Obj): unknown => (isObj(v.tests) ? v.tests.full : undefined)
+  const rest = (v: Obj): string => {
+    const copy: Obj = { ...v }
+    if (isObj(copy.tests)) {
+      const { full: _full, ...tests } = copy.tests
+      if (Object.keys(tests).length === 0) delete copy.tests
+      else copy.tests = tests
+    }
+    return canonical(copy)
+  }
+  if (rest(base) !== rest(branch)) return 'other'
+  const before = fullOf(base)
+  const after = fullOf(branch)
+  if (canonical(before) === canonical(after) || ((before === undefined || before === '') && (after === undefined || after === ''))) return 'none'
+  const none = before === undefined || (typeof before === 'string' && before.trim() === '')
+  return none && typeof after === 'string' && after.trim() !== '' ? 'tests' : 'other'
+}
 
 /** The config of a new connection: the kit's format, with the plugin's own settings in `plugin` — a model, an effort and
  *  the review only when the form chose them. */

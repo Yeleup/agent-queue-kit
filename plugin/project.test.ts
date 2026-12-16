@@ -271,7 +271,7 @@ test('refusals commit and push nothing: another branch, diverged, ahead with com
   assert.deepEqual(b.gh.calls.filter((c) => c[0] === 'label'), [])
 })
 
-test('no gh, gh not logged in, a base branch git rejects, an empty test command: nothing is written', async () => {
+test('no gh, gh not logged in, a base branch git rejects: nothing is written', async () => {
   const { b, project } = await start()
   b.gh.missing = true
   assert.deepEqual(await save(b.sys, project, null, values()), { ok: false, error: { code: 'gh-missing', detail: '' } })
@@ -282,9 +282,18 @@ test('no gh, gh not logged in, a base branch git rejects, an empty test command:
   b.gh.loggedIn = true
   const branch = await save(b.sys, project, null, values({ baseBranch: 'release..1' }))
   assert.equal(branch.ok ? null : branch.error.code, 'invalid')
-  const tests = await save(b.sys, project, null, values({ testsFull: '  ' }))
-  assert.deepEqual(tests, { ok: false, error: { code: 'invalid', problems: ['tests.full: the full test command expected'] } })
   assert.equal(await b.sys.readText(`${b.main}/.agent-queue/config.json`), null)
+})
+
+test('#132: without a test command the project connects all the same — the config written with an empty tests.full, which the check of the plugin takes', async () => {
+  const { b, project } = await start()
+  const tip = await head(b, b.origin, 'main')
+  const answer = await save(b.sys, project, null, values({ testsFull: '  ' }))
+  assert.ok(answer.ok, JSON.stringify(answer))
+  assert.equal((await newCommits(b, tip)).length, 1)
+  const text = await b.git(b.origin, 'show', 'main:.agent-queue/config.json')
+  assert.deepEqual(JSON.parse(text).tests, { full: '' })
+  assert.deepEqual(configProblems(text), [])
 })
 
 test('a push that failed: the retry pushes the same one commit, never a second', async () => {

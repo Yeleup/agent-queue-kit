@@ -136,7 +136,7 @@ import { continuable, modelLabel, tuned, type Choice, type ModelOptions } from '
 import { readThread, type Picture } from './sections.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { answerSeen, noteOf, oneLine, questionOf } from './waiting.ts'
-import { fixReadiness, holding, isReadinessTask, readVerdict, setupSeenKey } from './readiness.ts'
+import { STANDARD, TASK_RULES, fixReadiness, holding, isReadinessTask, readVerdict, setupSeenKey } from './readiness.ts'
 
 /** What of the worker's `orca` the runs use. */
 export type Host = Pick<OrcaWorkerApi, 'host' | 'storage' | 'log'>
@@ -308,8 +308,13 @@ export type Run = {
   /** An answer from the panel on its way. */
   answer?: RunAnswer | null
   /** The issue is labelled `agent:readiness` (task #125), as the merge read it: its branch may change
-   *  `.agent-queue/task-rules.md`, and its merge fixes the reasons ✗ of the project on this computer. */
+   *  `.agent-queue/task-rules.md`, and its merge fixes the reasons of the source «проект» of the project on this
+   *  computer. */
   readiness?: boolean
+  /** Taken while the base branch was an empty project without the command of the full tests (task #132): the first task,
+   *  which prepares the workspace, writes the tests and their command; its branch may add `tests.full` and change
+   *  `.agent-queue/task-rules.md` while the base has no command, and its merge fixes the reasons «проект» here. */
+  prepares?: boolean
   /** The terminals of the agents that were in the task's workspace before the plugin's agent — an agent of the kit in
    *  the worktree the plugin took over —: never taken for the task's agent. Absent in a run an earlier version kept. */
   foreign?: string[]
@@ -842,6 +847,8 @@ export function assignment(input: {
   points: string[]
   picture: Picture | null
   dataRule: string
+  /** The first task of an empty project without the command of the full tests (task #132). */
+  prepares?: boolean
 }): string {
   const skeleton = JSON.stringify(reportSkeleton(input.number, input.section, input.points, input.picture), null, 2)
   const quote = (text: string) => (text.trim() === '' ? '(empty)' : text.trim())
@@ -873,6 +880,7 @@ export function assignment(input: {
     `- The rule of this project's data, for commits, documents, test fixtures and the report: ${input.dataRule.trim() === '' ? '(none given)' : input.dataRule.trim()}`,
     '- A question the task and the project\'s documents do not settle — a choice of technology among them —, a dependency to add or change, a point you cannot meet or cannot check: never guess. Ask the person in this terminal and wait for the answer; in the report a point is `met: true` only when you checked it.',
     '',
+    ...(input.prepares ? [...prepareSection(), ''] : []),
     '## The task (the issue body, verbatim)',
     '',
     quote(input.body),
@@ -896,6 +904,25 @@ export function assignment(input: {
     )
   }
   return parts.join('\n') + '\n'
+}
+
+/** The part of the assignment of the first task of an empty project without the command of the full tests (task
+ *  #132): it also prepares the workspace for AI, writes the full tests and puts their command into tests.full. */
+function prepareSection(): string[] {
+  return [
+    '## The first task of an empty project: the workspace for AI, the tests and their command',
+    '',
+    `The base branch of this project holds no code yet, and its \`.agent-queue/config.json\` names no command of the full tests (\`tests.full\`): the queue takes the project's tasks one at a time until this one is merged. Besides the task, in the same branch:`,
+    '',
+    `- prepare the workspace for AI by the standard «Рабочее место для ИИ» below, \`${TASK_RULES}\` included (the commands of the tests of a workspace and what a workspace must never do);`,
+    '- write the full tests of the code you add, and put the command that runs them into `tests.full` of `.agent-queue/config.json` — the only change of that file the plugin merges; nothing else in `.agent-queue/` but `task-rules.md`.',
+    '',
+    'The plugin runs the full tests of your commit with that command; a branch without it comes back to you. The stack of the project (the language, the framework, the test runner) is the task\'s or the owner\'s choice: when the task does not name it, ask the person in this terminal — never choose it yourself.',
+    '',
+    'The standard «Рабочее место для ИИ»:',
+    '',
+    ...STANDARD.map((line, i) => `${i + 1}. ${line}`)
+  ]
 }
 
 export const promptOf = (number: number, file: string): string =>
@@ -996,7 +1023,9 @@ export class Runs {
       forget: (run) => this.orca.storage.delete(runKey(run.projectId, run.number)),
       launch: (run, workspaceId, prompt) => this.launchAgent(run, workspaceId, prompt),
       readinessMerged: async (run, at) => {
-        if (await fixReadiness(this.orca.storage, run.projectId, run.number, at)) this.orca.log(`#${run.number} agent:readiness merged: the reasons ✗ of the project are fixed on this computer`)
+        if (await fixReadiness(this.orca.storage, run.projectId, run.number, at)) {
+          this.orca.log(`#${run.number} ${run.readiness ? 'agent:readiness' : 'the first task of the empty project'} merged: the reasons «проект» of the project are fixed on this computer`)
+        }
       }
     })
   }
@@ -1136,9 +1165,15 @@ export class Runs {
   /**
    * A round of a project after its queue was read: the tasks this computer runs go on (an agent gone is started again,
    * a task closed is forgotten), then — when the project may take new tasks (`take`, mayTakeNew) — the next one is
-   * taken while fewer of its tasks are in progress than its limit. Answers whether a task was taken. A task this
+   * taken while fewer of its tasks are in progress than its limit. Answers whether the queue is to be read again: a task
+   * was taken, or — in a project whose tasks go one at a time — another computer's claim came first. A task this
    * computer changed after the list was read (an agent's event or the panel took its lock meanwhile) is left to the
    * next round: the list says what its labels were before the change.
+   *
+   * Task #132: while the config of the base branch names no command of the full tests, a project with code takes only
+   * its tasks agent:readiness (on every computer: the base branch is the same); an empty project takes its tasks one at
+   * a time for the whole project — none while one is in progress anywhere, and only the first one of the list: a
+   * computer whose claim another one won reads the queue again rather than taking the next task of the old list.
    */
   async round(project: ProjectRef, read: ProjectRead, take: (() => Promise<TakeConfig | null>) | null): Promise<boolean> {
     const byNumber = new Map(read.issues.map((i) => [i.number, i]))
@@ -1152,20 +1187,38 @@ export class Runs {
     const now = this.options.now()
     let list = candidates(read.issues, read.states)
     let left = abandoned(read.issues, now)
-    // «Готовность к работе ИИ» (task #125): a project with ✗ on this computer takes only its tasks agent:readiness here.
-    const held = holding(await readVerdict(this.orca.storage), project.id)
+    if ((list.length === 0 && left.length === 0) || take === null) return false
+    const ready = (i: GhIssue) => isReadinessTask(i.labels)
+    const verdict = await readVerdict(this.orca.storage, project.id)
+    // «Готовность к работе ИИ» (task #125): a project with ✗ on this computer takes only its tasks agent:readiness here
+    // — and the first task of an empty project, which prepares it, is held only by a ✗ of this computer (task #132).
+    // A ✗ of this computer holds every other task whatever the base branch is: then origin is not asked.
+    const byComputer = holding(verdict).filter((r) => r.source === 'computer')
+    if (byComputer.length > 0 && !list.some(ready) && !left.some(ready)) {
+      this.orca.log(`${project.name}: not ready for the work of AI on this computer (✗ ${holding(verdict).map((r) => r.text).join('; ')}) — only tasks agent:readiness are taken`)
+      return false
+    }
+    const working = read.issues.filter((i) => i.labels.some((l) => l.name === LABEL_ACTIVE) && !i.labels.some((l) => l.name === LABEL_BLOCKED)).length
+    const config = await take()
+    if (config === null) return false
+    const held = holding(verdict).filter((r) => config.noTests !== 'empty' || r.source === 'computer')
     if (held.length > 0) {
-      const ready = (i: GhIssue) => isReadinessTask(i.labels)
       if (list.some((i) => !ready(i)) || left.some((i) => !ready(i))) {
         this.orca.log(`${project.name}: not ready for the work of AI on this computer (✗ ${held.map((r) => r.text).join('; ')}) — only tasks agent:readiness are taken`)
       }
       list = list.filter(ready)
       left = left.filter(ready)
     }
-    if ((list.length === 0 && left.length === 0) || take === null) return false
-    const working = read.issues.filter((i) => i.labels.some((l) => l.name === LABEL_ACTIVE) && !i.labels.some((l) => l.name === LABEL_BLOCKED)).length
-    const config = await take()
-    if (config === null) return false
+    // No command of the full tests in the config of the base branch (task #132): a project with code takes only its tasks
+    // agent:readiness — one of them writes the command.
+    if (config.noTests === 'code') {
+      if (list.some((i) => !ready(i)) || left.some((i) => !ready(i))) {
+        this.orca.log(`${project.name}: no command of the full tests in the config of origin/${config.base} — only tasks agent:readiness are taken`)
+      }
+      list = list.filter(ready)
+      left = left.filter(ready)
+    }
+    if (list.length === 0 && left.length === 0) return false
     // The first setup of the project on this computer is not over: no other task is taken here meanwhile (task #108) —
     // should it fail, that task goes back to the queue, and no other one is left with a workspace here.
     if (await this.firstSetupGoes(project.id)) {
@@ -1177,6 +1230,17 @@ export class Runs {
       if (await this.kitAgentLives(project.id, issue.number)) continue
       const taken = await this.locked(project.id, issue.number, () => this.takeOne(project, issue, config, read.login, true))
       if (taken) return true
+    }
+    // An empty project without the command (task #132): one task at a time for the whole project — none while one is in
+    // progress or waits for its owner, on any computer; only the first one of the list; a claim lost to another
+    // computer reads the queue again (the next round sees the task in progress there).
+    if (config.noTests === 'empty') {
+      const busy = read.issues.some((i) => i.labels.some((l) => l.name === LABEL_ACTIVE || l.name === LABEL_BLOCKED))
+      if (busy || list.length === 0) return false
+      const first = list[0]
+      const taken = await this.locked(project.id, first.number, () => this.takeOne(project, first, config, read.login))
+      if (!taken) this.orca.log(`${project.name}: its tasks go one at a time until the base branch has the command of the full tests — the queue is read again`)
+      return true
     }
     if (config.maxInProgress !== null && working >= config.maxInProgress) return false
     for (const issue of list.slice(0, 5)) {
@@ -1356,7 +1420,8 @@ export class Runs {
       setup: old?.workspaceId && old.setup?.workspaceId === old.workspaceId ? old.setup : null,
       halt: null,
       firstTerminal: old?.firstTerminal ?? null,
-      announced: false
+      announced: false,
+      ...(config.noTests === 'empty' ? { prepares: true } : {})
     }
     await this.save(run, claim.thread)
     await this.launch(run, { thread: claim.thread, resumed: claim.resumed })
@@ -1439,7 +1504,8 @@ export class Runs {
         section: reading.section,
         points: reading.points,
         picture: reading.picture,
-        dataRule: run.dataRule ?? ''
+        dataRule: run.dataRule ?? '',
+        prepares: run.prepares === true
       })
     )
     run.task = file

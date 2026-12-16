@@ -41,22 +41,27 @@
 // refusal with «Повторить» over the queue and in the form, and a commit done while no panel showed it shows over the
 // queue once.
 //
-// Right of the heading «Agent Queue», muted and small, the version of the plugin — «версия 0.3.9» (task #128) — from
+// Right of the heading «Agent Queue», muted and small, the version of the plugin — «версия X.Y.Z» (task #128) — from
 // plugin/version.ts, the same constant the worker's MCP server names (orca-plugin.json `version`): on every screen of
 // the panel, as the heading is; in a narrow panel it goes under the heading whole. Under the heading, a warning when
 // the MCP server of the plugin did not start on this computer (the worker keeps its state in the plugin's storage,
 // plugin/status.ts, which this panel reads and follows).
 //
-// Over the queue, the card «Готовность к работе ИИ · этот компьютер» (task #125): «Ещё не проверялась» with «🤖
-// Проверить с агентом» until a check was made here — the press opens a tab in the main checkout of the picked project
-// with its agent, which checks through `queue.readiness` —; then the verdict of the last check, which the worker keeps
-// in the plugin's storage (plugin/readiness.ts) and this panel reads and follows: its time, the rows «Компьютер» and
-// «MCP-серверы» and a row for each project of the queue with ✓, ⚠ or ✗ and its reasons — a long name cut with an
-// ellipsis, in full in the tooltip of its «›», which shows that project; the ready projects folded into «✓ N проектов
-// готовы» when there are several —, and «🤖 Проверить снова с агентом»; with every row ✓ or ⚠ «так задумано», the
-// card is one folded line «✓ Компьютер и N проектов готовы к работе ИИ · проверено …». A project of the plugin with ✗
-// has the plaque «Проект не готов к работе ИИ — задачи на этом компьютере не берутся» over its queue, and its tasks in
-// the queue «ждёт готовности проекта», but those labelled `agent:readiness`.
+// Over the queue, the card «Готовность к работе ИИ» of the project picked in the panel (task #125; one project per
+// check since task #132), with the label «<проект> · этот компьютер» — a long name cut with an ellipsis, in full in the
+// tooltip of «ⓘ» beside it: «Ещё не проверялся…» with «🤖 Подготовить с ИИ» until the project was checked here — the
+// press opens a tab in its main checkout with its agent, which checks through `queue.readiness` and shows at once one
+// picture of the preparation —; then the verdict of its last check, which the worker keeps in the plugin's storage by
+// project (plugin/readiness.ts) and this panel reads and follows: its time, the rows «Компьютер», «MCP-серверы» and
+// «Проект» with ✓, ⚠ or ✗ and each reason on its own line. A project with ✗ has a red border and the line «Задачи
+// <проект> на этом компьютере не берутся, кроме задачи подготовки»; while the agent of the check waits for «Утверждаю»
+// on its picture the card says so, without a button; an open task agent:readiness of the project is named — «Проект
+// готовит задача #N» — with «Проверить снова» instead of «🤖 Подготовить с ИИ». A ready project (every row ✓, ⚠ only
+// «так задумано») is one folded line «✓ <проект> готов к работе ИИ» with the time of the check, and «✗ снят задачей
+// #N в ЧЧ:ММ» when the merge of that task fixed a ✗. A project whose base branch names no command of the full tests
+// has ✗ «Нет команды тестов — задачи не берутся» without a check, and its tasks «ждёт команды тестов»; an empty project
+// has ⚠ «Проект пустой» and no button, its tasks going one at a time. The tasks of a project with ✗ wait in the queue
+// («ждёт готовности проекта»), but those labelled `agent:readiness`.
 import {
   Badge,
   Box,
@@ -104,8 +109,6 @@ import {
   filesText,
   fill,
   languageOf,
-  projectsText,
-  readyGroupText,
   stampText,
   texts,
   whenCheckedText,
@@ -145,12 +148,14 @@ import {
   LABEL_READINESS,
   MARK_SYMBOL,
   READINESS_KEY,
-  allReady,
+  fixedBad,
   holding,
+  lastFixedBad,
+  preparingTask,
   projectMark,
-  verdictOf,
+  verdictReady,
+  verdictsOf,
   type Mark,
-  type ProjectRow,
   type Reason,
   type Verdict
 } from './readiness.ts'
@@ -177,13 +182,13 @@ const outcome = atom<{ answer: SaveAnswer; base: string; fresh: boolean; agent: 
 const check = atom<CheckState | null>(null)
 /** The state of the MCP server that the worker keeps in storage; null before the worker wrote one. */
 const mcp = atom<McpStatus | null>(STATUS_KEY, null, { persist: 'storage' })
-/** The verdict of the last check of «Готовность к работе ИИ» on this computer, as the worker keeps it in the plugin's
- *  storage (task #125); null before any check. */
+/** The verdicts of «Готовность к работе ИИ» on this computer by project, as the worker keeps them in the plugin's
+ *  storage (task #125, task #132; the verdict of 0.3.8–0.3.9 is split by project as it is read); null before any check. */
 const readinessStored = atom<unknown>(READINESS_KEY, null, { persist: 'storage' })
-/** «Проверить с агентом» on its way, the project whose check was opened, and why it did not open. */
+/** «🤖 Подготовить с ИИ» / «Проверить снова» on its way, the project whose check was opened, and why it did not open. */
 const readinessStarting = atom(false)
-const readinessOpened = atom<string | null>(null)
-const readinessFailure = atom<string | null>(null)
+const readinessOpened = atom<{ id: string; name: string } | null>(null)
+const readinessFailure = atom<{ id: string; text: string } | null>(null)
 /** The queue of the picked project (screen A2): the worker's last answer, null until it comes. */
 const queue = atom<QueueAnswer | null>(null)
 const queueLoading = atom(false)
@@ -379,27 +384,21 @@ async function openSetup(projectId: string, number: number, onScreen: boolean): 
   }
 }
 
-/** «Проверить с агентом» (task #125): the worker opens the agent of the check in the project's main checkout. */
+/** «🤖 Подготовить с ИИ» / «Проверить снова» (task #125, task #132): the worker opens the agent of the check of the
+ *  project in its main checkout. */
 async function checkReadiness(projectId: string, name: string): Promise<void> {
   const t = texts(read(language) ?? DEFAULT_LANGUAGE)
   set(readinessFailure, null)
   set(readinessStarting, true)
   try {
     await plugin.request('queue.readinessCheck', { projectId }, { timeoutMs: 60_000 })
-    set(readinessOpened, name)
+    set(readinessOpened, { id: projectId, name })
   } catch (error) {
     set(readinessOpened, null)
-    set(readinessFailure, fill(t.readinessFailed, { detail: errorText(error) }))
+    set(readinessFailure, { id: projectId, text: fill(t.readinessFailed, { detail: errorText(error) }) })
   } finally {
     set(readinessStarting, false)
   }
-}
-
-/** Shows another project of the card «Готовность к работе ИИ» in the panel. */
-function pickProject(id: string): void {
-  if (read(picked) === id) return
-  set(picked, id)
-  void loadProject(id)
 }
 
 async function openLink(url: string): Promise<void> {
@@ -1206,17 +1205,30 @@ function Form({ t, state, form }: { t: Texts; state: ProjectState; form: FormVal
         options={maxOptions}
         onChange={(v) => change('maxInProgress', v === 'none' ? null : Number(v))}
       />
-      <Field label={t.testsFull} error={testsEmpty ? t.testsMissing : undefined}>
+      <Field label={t.testsFull}>
         <Row gap="sm" align="center">
           <Box grow>
-            <Input label={t.testsFull} labelHidden value={form.testsFull} invalid={testsEmpty} onChange={(v) => change('testsFull', v)} />
+            <Input
+              label={t.testsFull}
+              labelHidden
+              value={form.testsFull}
+              placeholder={testsEmpty ? t.testsEmptyPlaceholder : undefined}
+              onChange={(v) => change('testsFull', v)}
+            />
           </Box>
           {source(state.sources.testsFull)}
         </Row>
-        <Row gap="sm" align="center">
-          {testsEmpty ? <Text muted>{t.checkRun}</Text> : <Link onPress={() => runCheck()}>{t.checkRun}</Link>}
-          <CheckStatus t={t} />
-        </Row>
+        {testsEmpty ? (
+          // Without the command the project connects and saves all the same (task #132): its tasks wait for it.
+          <Text muted size="sm">
+            {fresh ? t.testsEmptyConnect : t.testsEmptySave}
+          </Text>
+        ) : (
+          <Row gap="sm" align="center">
+            <Link onPress={() => runCheck()}>{t.checkRun}</Link>
+            <CheckStatus t={t} />
+          </Row>
+        )}
       </Field>
       <Field label={t.baseBranch}>
         <Row gap="sm" align="center">
@@ -1261,7 +1273,7 @@ function Form({ t, state, form }: { t: Texts; state: ProjectState; form: FormVal
           variant="solid"
           tone="accent"
           icon={busy ? undefined : 'check'}
-          disabled={busy || testsEmpty || !state.gh.ok || read(ruleRunning)}
+          disabled={busy || !state.gh.ok || read(ruleRunning)}
           onPress={() => submit()}
         >
           {busy ? t.saving : fresh ? t.connect : t.save}
@@ -1335,11 +1347,25 @@ function resumedText(t: Texts, launch: LaunchView | undefined): string | null {
   return lost.includes('model') && lost.includes('effort') ? t.resumedBoth : lost.includes('model') ? t.resumedModel : t.resumedEffort
 }
 
-/** How the queue of the picked project stands by «Готовность к работе ИИ» (task #125): `held` — the project has ✗ on
- *  this computer, its tasks but those agent:readiness wait; `name` — the project, for «✗ <проект> снят» of a merged task
- *  agent:readiness that fixed its reasons. */
-type Hold = { held: boolean; name: string; row: ProjectRow | null }
-const NO_HOLD: Hold = { held: false, name: '', row: null }
+/** How the queue of the picked project stands by «Готовность к работе ИИ» (task #125, task #132): `held` — the project
+ *  has ✗ on this computer, its tasks but those agent:readiness wait; `noTests` — the config of its base branch names no
+ *  command of the full tests: `code` — its tasks but those agent:readiness wait for it, `empty` — an empty project, its
+ *  tasks go one at a time (`busy`: one is in progress or waits for its owner); `name` and `verdict` — for «✗ <проект>
+ *  снят» of a merged task that fixed a ✗. */
+type Hold = { held: boolean; name: string; verdict: Verdict | null; noTests: 'code' | 'empty' | null; busy: boolean }
+const NO_HOLD: Hold = { held: false, name: '', verdict: null, noTests: null, busy: false }
+
+/** The longest run of characters without a space the title of a task keeps before a break opportunity. */
+const TITLE_RUN = 24
+
+/**
+ * A title as the link of a task shows it: a zero-width space after every TITLE_RUN characters of a run without a space
+ * (task #132). Orca draws a link as a button as wide as its longest word: a title of 120 characters without a space
+ * would stick out of the panel; with these it wraps, and reads the same.
+ */
+function breakable(title: string): string {
+  return title.replace(new RegExp(`[^\\s\u200b]{${TITLE_RUN + 1},}`, 'g'), (run) => (run.match(new RegExp(`.{1,${TITLE_RUN}}`, 'gu')) ?? [run]).join('\u200b'))
+}
 
 /** One task of the queue: its number and title (a link to the issue), what it is doing, how long, «новая». */
 function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; task: QueueTask; kind: Filter | 'merged'; agent: string; fresh: boolean; hold?: Hold }) {
@@ -1351,8 +1377,13 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
   let badge = fresh ? <Badge tone="accent">{t.isNew}</Badge> : null
   let progress = null
   let resumed: string | null = null
-  // A task of the queue of a project with ✗ waits here (task #125); one agent:readiness is taken.
-  const waitsReady = kind === 'queued' && hold.held && task.readiness !== true
+  // A task of the queue of a project with ✗ waits here (task #125); one agent:readiness is taken. Without the command of
+  // the full tests (task #132) the tasks of a project with code wait for it, and those of an empty project go one by one.
+  const ordinary = kind === 'queued' && task.readiness !== true
+  const waitsTests = ordinary && hold.noTests === 'code'
+  const waitsReady = ordinary && !waitsTests && hold.held
+  const waitsOne = ordinary && !waitsTests && !waitsReady && hold.noTests === 'empty' && (hold.busy || task.next !== true)
+  const waitLine = waitsTests ? t.readinessWaitsTests : waitsReady ? t.readinessWaits : waitsOne ? t.readinessWaitsOne : null
   if (kind === 'waiting') {
     line = `${t.agentAsks}${since}`
     mark = <Text tone="warning">●</Text>
@@ -1369,10 +1400,10 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
     )
   } else if (kind === 'merged') {
     line = fill(t.mergedAt, { time: clockText(task.mergedAt ?? 0) })
-    if (task.readiness && hold.row?.reasons.some((r) => r.fixedBy === task.number)) line = `${line} · ${fill(t.readinessFixedTask, { project: hold.name })}`
+    if (fixedBad(hold.verdict, task.number)) line = `${line} · ${fill(t.readinessFixedTask, { project: hold.name })}`
     mark = <Text tone="success">✓</Text>
-  } else if (waitsReady) {
-    line = task.waits && task.waits.length > 0 ? `${t.readinessWaits} · ${fill(t.waitsFor, { deps: task.waits.join(', ') })}` : t.readinessWaits
+  } else if (waitLine !== null) {
+    line = task.waits && task.waits.length > 0 ? `${waitLine} · ${fill(t.waitsFor, { deps: task.waits.join(', ') })}` : waitLine
   } else if (task.returnedFrom) {
     // A task a computer gave back (task #108): «в очереди · вернулась с <computer>», «следующая» as its badge.
     const waits = task.waits && task.waits.length > 0 ? fill(t.waitsFor, { deps: task.waits.join(', ') }) : t.inQueue
@@ -1395,7 +1426,7 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
         <Row gap="sm" align="center" justify="between">
           <Row gap="sm" align="center">
             {mark}
-            <Link href={task.url}>{`#${task.number} ${task.title}`}</Link>
+            <Link href={task.url}>{`#${task.number} ${breakable(task.title)}`}</Link>
           </Row>
           <Row gap="xs" align="center">
             {task.readiness ? <Badge tone="success">{LABEL_READINESS}</Badge> : null}
@@ -1403,7 +1434,7 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
             {steps}
           </Row>
         </Row>
-        {waitsReady ? (
+        {waitLine !== null ? (
           <Text tone="warning" size="sm">
             {line}
           </Text>
@@ -1848,129 +1879,168 @@ function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: stri
   )
 }
 
-// --- «Готовность к работе ИИ» (task #125) ----------------------------------------------------------------------------
+// --- «Готовность к работе ИИ» (task #125, task #132) ------------------------------------------------------------------
 
 const MARK_TONE: Record<Mark, 'success' | 'warning' | 'danger'> = { ok: 'success', warn: 'warning', bad: 'danger' }
+/** A name longer than this may be cut in the label of the card: «ⓘ» beside it shows it whole. */
+const LABEL_FULL_AFTER = 24
 
-/** A reason of a project's row as the card shows it: «… · компьютер», «так задумано: …», «исправлено задачей #N · 15:02». */
+/** A reason of the row «Проект» as the card shows it: «… · компьютер», «так задумано: …», «исправлено задачей #N · 15:02». */
 function reasonShown(t: Texts, r: Reason): string {
-  if (r.fixedBy !== undefined) return fill(t.readinessFixed, { number: r.fixedBy, time: clockText(r.fixedAt ?? 0) })
-  if (r.intended) return `⚠ ${t.readinessIntended}: ${r.text}`
+  if (r.fixedBy !== undefined) return `${r.text} — ${fill(t.readinessFixed, { number: r.fixedBy, time: clockText(r.fixedAt ?? 0) })}`
+  if (r.intended) return `${t.readinessIntended}: ${r.text}`
   return r.source === 'computer' ? `${r.text} · ${t.readinessOnComputer}` : r.text
 }
 
-/** A row of the card: its mark, its name — one line, cut with an ellipsis —, its reasons under it, wrapped; a project's
- *  row has «›», whose tooltip is its whole name and which shows that project. */
-function CheckRow({ t, mark, name, reasons, projectId }: { t: Texts; mark: Mark; name: string; reasons: string[]; projectId?: string }) {
+/** A row of the card: its mark, its name, each reason on its own line under it, wrapped. */
+function CheckRow({ mark, name, reasons }: { mark: Mark; name: string; reasons: string[] }) {
   return (
-    <Row gap="sm" align="start" justify="between">
-      <Row gap="sm" align="start">
-        <Text tone={MARK_TONE[mark]} weight="semibold">
-          {MARK_SYMBOL[mark]}
-        </Text>
-        <Stack gap="none">
-          <Text weight="medium" truncate>
-            {name}
+    <Row gap="sm" align="start">
+      <Text tone={MARK_TONE[mark]} weight="semibold">
+        {MARK_SYMBOL[mark]}
+      </Text>
+      <Stack gap="none">
+        <Text weight="medium">{name}</Text>
+        {reasons.map((reason, i) => (
+          <Text key={String(i)} muted size="xs">
+            {reason}
           </Text>
-          {reasons.map((reason, i) => (
-            <Text key={String(i)} muted size="xs">
-              {reason}
-            </Text>
-          ))}
-        </Stack>
-      </Row>
-      {projectId ? (
-        <IconButton icon="next" label={fill(t.readinessShowProject, { name })} tooltip={name} variant="ghost" size="sm" onPress={() => pickProject(projectId)} />
+        ))}
+      </Stack>
+    </Row>
+  )
+}
+
+/** «<проект> · этот компьютер»: the name cut with an ellipsis when it does not fit, «ⓘ» with the whole name beside a
+ *  long one. */
+function ProjectLabel({ t, name }: { t: Texts; name: string }) {
+  return (
+    <Row gap="xs" align="center">
+      <Box direction="row" align="center" border radius="full" paddingX="sm" minWidth={0} shrink>
+        <Text size="xs" weight="medium" truncate>
+          {name}
+        </Text>
+        <Box shrink={false}>
+          <Text size="xs" muted>
+            {`\u00a0· ${t.readinessHere}`}
+          </Text>
+        </Box>
+      </Box>
+      {[...name].length > LABEL_FULL_AFTER ? (
+        <IconButton icon="info" label={fill(t.readinessFullName, { name })} tooltip={name} variant="ghost" size="xs" />
       ) : null}
     </Row>
   )
 }
 
-/** The rows of the projects: each one not ready, or with a note (a reason fixed, «так задумано»), on its own; the ready
- *  ones folded into «✓ N проектов готовы» when there are several. */
-function ProjectRows({ t, verdict }: { t: Texts; verdict: Verdict }) {
-  const lang = read(language) ?? DEFAULT_LANGUAGE
-  const plain = verdict.projects.filter((p) => projectMark(p) === 'ok' && p.reasons.length === 0)
-  const order: Record<Mark, number> = { bad: 0, warn: 1, ok: 2 }
-  const own = verdict.projects.filter((p) => !plain.includes(p) || plain.length < 2).sort((a, b) => order[projectMark(a)] - order[projectMark(b)])
-  const row = (p: ProjectRow) => <CheckRow key={p.projectId} t={t} mark={projectMark(p)} name={p.name} reasons={p.reasons.map((r) => reasonShown(t, r))} projectId={p.projectId} />
+/** The three rows of a verdict: «Компьютер», «MCP-серверы», «Проект». */
+function VerdictRows({ t, verdict }: { t: Texts; verdict: Verdict }) {
   return (
     <Stack gap="sm">
-      {own.map(row)}
-      {plain.length >= 2 ? (
-        <Collapsible title={readyGroupText(lang, plain.length)} description={plain.map((p) => p.name).join(', ')} defaultOpen={false}>
-          <Stack gap="sm">{plain.map(row)}</Stack>
-        </Collapsible>
-      ) : null}
+      <CheckRow mark={verdict.computer.mark} name={t.readinessComputer} reasons={verdict.computer.reasons} />
+      <CheckRow mark={verdict.mcp.mark} name={t.readinessMcp} reasons={verdict.mcp.reasons} />
+      <CheckRow mark={projectMark(verdict.project)} name={t.readinessProject} reasons={verdict.project.reasons.map((r) => reasonShown(t, r))} />
     </Stack>
   )
 }
 
-/** The verdict in full: its time, «Компьютер», «MCP-серверы», the projects with their counts, «Проверить снова». */
-function VerdictRows({ t, verdict, state }: { t: Texts; verdict: Verdict; state: ProjectState }) {
-  const count = (m: Mark) => verdict.projects.filter((p) => projectMark(p) === m).length
-  const counts = (['bad', 'warn', 'ok'] as const).filter((m) => count(m) > 0).map((m) => `${count(m)} ${MARK_SYMBOL[m]}`)
+/** «🤖 Подготовить с ИИ» (solid) or «Проверить снова» (outline), and what its last press did for this project. */
+function ReadinessButton({ t, state, again }: { t: Texts; state: ProjectState; again: boolean }) {
   return (
-    <Stack gap="sm">
-      <CheckRow t={t} mark={verdict.computer.mark} name={t.readinessComputer} reasons={[verdict.computer.reasons.join('; ')]} />
-      <CheckRow t={t} mark={verdict.mcp.mark} name={t.readinessMcp} reasons={[verdict.mcp.reasons.join('; ')]} />
-      {verdict.projects.length > 0 ? (
-        <Text size="sm" weight="semibold" muted>
-          {[t.readinessProjects, ...counts].join(' · ')}
-        </Text>
-      ) : null}
-      <ProjectRows t={t} verdict={verdict} />
-      <ReadinessButton t={t} state={state} again />
-    </Stack>
+    <Row gap="sm" wrap>
+      <Button variant={again ? 'outline' : 'solid'} tone={again ? undefined : 'accent'} disabled={read(readinessStarting)} onPress={() => checkReadiness(state.project.id, state.project.name)}>
+        {again ? t.readinessCheckAgain : t.readinessCheck}
+      </Button>
+    </Row>
   )
 }
 
-/** «Проверить с агентом» / «Проверить снова с агентом»; with `notes`, what its last press did. */
-function ReadinessButton({ t, state, again, notes = true }: { t: Texts; state: ProjectState; again: boolean; notes?: boolean }) {
-  const failed = notes ? read(readinessFailure) : null
-  const opened = notes ? read(readinessOpened) : null
+/** What the last press of the card did for this project: the agent's tab opened, or why it did not open. */
+function ReadinessNotes({ t, state }: { t: Texts; state: ProjectState }) {
+  const opened = read(readinessOpened)
+  const failed = read(readinessFailure)
+  const shown = opened !== null && opened.id === state.project.id
+  const wrong = failed !== null && failed.id === state.project.id
+  if (!shown && !wrong) return null
   return (
     <Stack gap="xs">
-      <Row gap="sm" wrap>
-        <Button variant={again ? 'outline' : 'solid'} tone={again ? undefined : 'accent'} disabled={read(readinessStarting)} onPress={() => checkReadiness(state.project.id, state.project.name)}>
-          {again ? t.readinessCheckAgain : t.readinessCheck}
-        </Button>
-      </Row>
-      {opened !== null ? (
+      {shown ? (
         <Text muted size="sm">
-          {fill(t.readinessRunning, { project: opened })}
+          {fill(t.readinessRunning, { project: opened.name })}
         </Text>
       ) : null}
-      {failed ? (
+      {wrong ? (
         <Text tone="danger" size="sm">
-          {failed}
+          {failed.text}
         </Text>
       ) : null}
     </Stack>
   )
 }
 
-/** The card «Готовность к работе ИИ · этот компьютер» over the queue. */
-function ReadinessCard({ t, state, verdict }: { t: Texts; state: ProjectState; verdict: Verdict | null }) {
+/** Where the preparation of the project stands: the wait for «Утверждаю» on the picture of the check, the task that
+ *  prepares it, or the button. */
+function ReadinessAction({ t, state, verdict, preparing, again }: { t: Texts; state: ProjectState; verdict: Verdict | null; preparing: number | null; again: boolean }) {
+  if (preparing !== null)
+    return (
+      <Row gap="sm" align="center" justify="between" wrap>
+        <Text weight="medium">{fill(t.readinessPreparing, { number: preparing })}</Text>
+        <ReadinessButton t={t} state={state} again />
+      </Row>
+    )
+  if (verdict?.awaiting)
+    return (
+      <Text tone="accent" weight="medium">
+        {t.readinessAwaiting}
+      </Text>
+    )
+  return <ReadinessButton t={t} state={state} again={again} />
+}
+
+/** How the base branch of the picked project stands (task #132): no command of the full tests, an empty project. */
+type BaseNote = { noTests: 'code' | 'empty' | null; only: string[] }
+
+/**
+ * The card «Готовность к работе ИИ» of the picked project (task #125, task #132): its verdict on this computer, or «Ещё
+ * не проверялся»; ✗ «Нет команды тестов» and ⚠ «Проект пустой» from its base branch; the line of a project with ✗; the
+ * wait for «Утверждаю»; the task that prepares it; folded into «✓ <проект> готов к работе ИИ» when it is ready.
+ */
+function ReadinessCard({ t, state, verdict, base = { noTests: null, only: [] }, preparing = null }: { t: Texts; state: ProjectState; verdict: Verdict | null; base?: BaseNote; preparing?: number | null }) {
   const lang = read(language) ?? DEFAULT_LANGUAGE
   const now = read(clock)
-  if (verdict !== null && allReady(verdict)) {
-    const title = verdict.projects.length > 0 ? fill(t.readinessAllReady, { projects: projectsText(lang, verdict.projects.length) }) : t.readinessComputerReady
+  const name = state.project.name
+  if (verdict !== null && base.noTests === null && preparing === null && !verdict.awaiting && verdictReady(verdict)) {
+    const fixed = lastFixedBad(verdict)
     return (
       <Box border="success" radius="md" paddingX="sm" paddingY="xs">
-        <Collapsible title={title} description={fill(t.readinessCheckedAt, { when: whenCheckedText(lang, verdict.at, now) })} defaultOpen={false}>
-          <VerdictRows t={t} verdict={verdict} state={state} />
-        </Collapsible>
+        <Stack gap="xs">
+          <Collapsible title={fill(t.readinessReady, { project: name })} description={fill(t.readinessCheckedAt, { when: whenCheckedText(lang, verdict.at, now) })} defaultOpen={false}>
+            <Stack gap="sm">
+              <VerdictRows t={t} verdict={verdict} />
+              <ReadinessButton t={t} state={state} again />
+              <ReadinessNotes t={t} state={state} />
+            </Stack>
+          </Collapsible>
+          {fixed !== null ? (
+            <Text muted size="xs">
+              {fill(t.readinessFixedBad, { number: fixed.number, when: whenCheckedText(lang, fixed.at, now) })}
+            </Text>
+          ) : null}
+        </Stack>
       </Box>
     )
   }
+  const empty = base.noTests === 'empty'
+  // An empty project's first task is held only by a ✗ of this computer.
+  const held = verdict === null ? [] : holding(verdict).filter((r) => !empty || r.source === 'computer')
+  const red = held.length > 0 || base.noTests === 'code'
   return (
-    <Box border radius="md" padding="sm">
+    <Box border={red ? 'danger' : true} radius="md" padding="sm">
       <Stack gap="sm">
         <Row gap="sm" align="center" justify="between" wrap>
           <Row gap="sm" align="center" wrap>
             <Text weight="semibold">{t.readinessTitle}</Text>
-            <Badge tone="neutral">{t.readinessHere}</Badge>
+            <ProjectLabel t={t} name={name} />
           </Row>
           {verdict !== null ? (
             <Text muted size="xs">
@@ -1978,33 +2048,35 @@ function ReadinessCard({ t, state, verdict }: { t: Texts; state: ProjectState; v
             </Text>
           ) : null}
         </Row>
-        {verdict === null ? (
-          <Stack gap="sm">
-            <Text muted size="sm">
-              {t.readinessNone}
-            </Text>
-            <ReadinessButton t={t} state={state} again={false} />
-          </Stack>
+        {base.noTests === 'code' ? <CheckRow mark="bad" name={t.readinessNoTests} reasons={[t.readinessNoTestsWhy]} /> : null}
+        {empty ? (
+          <CheckRow mark="warn" name={t.readinessEmpty} reasons={[base.only.length > 0 ? fill(t.readinessEmptyOnly, { files: base.only.join(', ') }) : t.readinessEmptyNoCode]} />
+        ) : null}
+        {verdict !== null ? <VerdictRows t={t} verdict={verdict} /> : null}
+        {held.length > 0 ? (
+          <Text tone="danger" weight="medium">
+            {fill(t.readinessHeld, { project: name })}
+          </Text>
+        ) : null}
+        {empty ? (
+          <Text muted size="sm">
+            {t.readinessEmptyHint}
+          </Text>
+        ) : verdict === null ? (
+          <Text muted size="sm">
+            {base.noTests === 'code' ? t.readinessNoTestsHint : fill(t.readinessNone, { project: name })}
+          </Text>
+        ) : null}
+        {empty ? (
+          verdict !== null ? (
+            <ReadinessButton t={t} state={state} again />
+          ) : null
         ) : (
-          <VerdictRows t={t} verdict={verdict} state={state} />
+          <ReadinessAction t={t} state={state} verdict={verdict} preparing={preparing} again={false} />
         )}
+        <ReadinessNotes t={t} state={state} />
       </Stack>
     </Box>
-  )
-}
-
-/** «Проект не готов к работе ИИ — задачи на этом компьютере не берутся» over the queue of a project with ✗. */
-function HeldPlaque({ t, state, reasons }: { t: Texts; state: ProjectState; reasons: Reason[] }) {
-  return (
-    <Callout tone="danger" icon="error" title={t.readinessHeldTitle}>
-      <Stack gap="sm">
-        {reasons.map((r, i) => (
-          <Text key={String(i)}>{reasonShown(t, r)}</Text>
-        ))}
-        <Text>{t.readinessHeldOnly}</Text>
-        <ReadinessButton t={t} state={state} again notes={false} />
-      </Stack>
-    </Callout>
   )
 }
 
@@ -2012,10 +2084,22 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
   if (read(opened) !== null) return <TaskScreen t={t} state={state} />
   const answer = read(queue)
   const seen = read(baseline)[state.project.id] ?? null
-  // «Готовность к работе ИИ» (task #125): the plugin takes the tasks of a project of the plugin, so only there a ✗ holds them.
-  const verdict = verdictOf(read(readinessStored))
-  const held = state.status === 'plugin' ? holding(verdict, state.project.id) : []
-  const hold: Hold = { held: held.length > 0, name: state.project.name, row: verdict?.projects.find((p) => p.projectId === state.project.id) ?? null }
+  // «Готовность к работе ИИ» (task #125, task #132): the verdict of this project; the plugin takes the tasks of a project
+  // of the plugin, so only there a ✗ and a missing command of the full tests hold them.
+  const verdict = verdictsOf(read(readinessStored))[state.project.id] ?? null
+  const view = answer?.queue ?? null
+  const baseView = view?.base ?? null
+  const noTests: Hold['noTests'] = baseView === null || baseView.tests ? null : baseView.empty ? 'empty' : 'code'
+  const held = state.status === 'plugin' ? holding(verdict).filter((r) => noTests !== 'empty' || r.source === 'computer') : []
+  const hold: Hold = {
+    held: held.length > 0,
+    name: state.project.name,
+    verdict,
+    noTests: state.status === 'plugin' ? noTests : null,
+    busy: view !== null && view.working.length + view.waiting.length > 0
+  }
+  const open = view === null ? null : [...view.working, ...view.waiting, ...view.queued].filter((task) => task.readiness === true).map((task) => task.number)
+  const preparing = preparingTask(open, view?.readAt ?? null, verdict)
   let body
   if (answer === null) body = <Skeleton shape="text" lines={5} label={t.groupQueued} />
   else if (answer.queue === null)
@@ -2046,7 +2130,7 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
     )
   return (
     <Stack gap="md">
-      <ReadinessCard t={t} state={state} verdict={verdict} />
+      <ReadinessCard t={t} state={state} verdict={verdict} base={{ noTests, only: baseView?.only ?? [] }} preparing={preparing} />
       <MoveOutcome t={t} state={state} />
       {state.status === 'kit' ? (
         <Callout tone="neutral" title={t.kitTitle} icon="info">
@@ -2063,7 +2147,6 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
       {answer?.queue?.unprepared && !answer.queue.enabled ? (
         <UnpreparedCard t={t} card={answer.queue.unprepared} name={state.project.name} projectId={state.project.id} />
       ) : null}
-      {held.length > 0 ? <HeldPlaque t={t} state={state} reasons={held} /> : null}
       {body}
       <Button variant="ghost" icon="settings" onPress={() => openSettings(state)}>
         {t.editSettings}

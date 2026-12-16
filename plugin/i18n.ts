@@ -70,7 +70,10 @@ export type Texts = {
   cancel: string
   saving: string
   saveHint: string
-  testsMissing: string
+  /** Under the empty field «Полные тесты» (task #132): the form connects or saves without the command. */
+  testsEmptyConnect: string
+  testsEmptySave: string
+  testsEmptyPlaceholder: string
 
   // Where a value came from.
   fromGit: string
@@ -248,10 +251,12 @@ export type Texts = {
   unpreparedText: string
   openSetup: string
   queueOnAgain: string
-  /** «Готовность к работе ИИ · этот компьютер» (task #125): the card over the queue, its rows and buttons, the plaque of
-   *  a project with ✗, its tasks waiting. */
+  /** «Готовность к работе ИИ» (task #125; the card of the project picked in the panel since task #132): the label of
+   *  the project, the rows, the buttons, the line of a project with ✗, the wait for «Утверждаю», the task that prepares
+   *  the project, a project without the command of the full tests and an empty one, the lines of their tasks. */
   readinessTitle: string
   readinessHere: string
+  readinessFullName: string
   readinessNone: string
   readinessCheck: string
   readinessCheckAgain: string
@@ -261,24 +266,28 @@ export type Texts = {
   readinessAtDay: string
   readinessComputer: string
   readinessMcp: string
-  readinessProjects: string
-  readinessAllReady: string
-  readinessComputerReady: string
-  readinessReadyOne: string
-  readinessReadyMany: string
+  readinessProject: string
+  readinessReady: string
+  readinessFixedBad: string
   readinessOnComputer: string
   readinessIntended: string
   readinessFixed: string
-  readinessShowProject: string
   readinessRunning: string
   readinessFailed: string
-  readinessHeldTitle: string
-  readinessHeldOnly: string
+  readinessHeld: string
+  readinessAwaiting: string
+  readinessPreparing: string
+  readinessNoTests: string
+  readinessNoTestsWhy: string
+  readinessNoTestsHint: string
+  readinessEmpty: string
+  readinessEmptyOnly: string
+  readinessEmptyNoCode: string
+  readinessEmptyHint: string
   readinessWaits: string
+  readinessWaitsTests: string
+  readinessWaitsOne: string
   readinessFixedTask: string
-  projectsOne: string
-  projectsFew: string
-  projectsMany: string
   mergedAt: string
   isNew: string
   minutes: string
@@ -423,7 +432,9 @@ const TEXTS: Record<Language, Texts> = {
     cancel: 'Отмена',
     saving: 'Сохраняю…',
     saveHint: 'Сохранится в .agent-queue/config.json и уйдёт коммитом в {base}.',
-    testsMissing: 'Команда тестов не найдена — впишите её, без неё подключить нельзя.',
+    testsEmptyConnect: 'Без команды тестов задачи не берутся. После подключения её подготовит ИИ — кнопкой «Подготовить с ИИ», или впишете сами.',
+    testsEmptySave: 'Без команды тестов задачи не берутся. После сохранения её подготовит ИИ — кнопкой «Подготовить с ИИ», или впишете сами.',
+    testsEmptyPlaceholder: 'можно оставить пустым',
 
     fromGit: 'из git',
     fromGh: 'из GitHub',
@@ -579,34 +590,40 @@ const TEXTS: Record<Language, Texts> = {
     queueOnAgain: 'Включить очередь снова',
     readinessTitle: 'Готовность к работе ИИ',
     readinessHere: 'этот компьютер',
+    readinessFullName: 'Полное название: {name}',
     readinessNone:
-      'Ещё не проверялась. Агент проверит компьютер, MCP-серверы и проекты очереди, исправит на этом компьютере то, что можно, — каждый раз с вашего «да», — а проектам сделает задачи «Рабочее место для ИИ».',
-    readinessCheck: '🤖 Проверить с агентом',
-    readinessCheckAgain: '🤖 Проверить снова с агентом',
+      'Ещё не проверялся. Агент проверит этот компьютер и проект {project} и сразу покажет картину: что исправит на компьютере и что сделает задача подготовки проекта. После вашего «Утверждаю» исправит и поставит задачу.',
+    readinessCheck: '🤖 Подготовить с ИИ',
+    readinessCheckAgain: 'Проверить снова',
     readinessCheckedBy: 'проверил агент · {time}',
     readinessCheckedAt: 'проверено {when}',
     readinessAtToday: 'в {time}',
     readinessAtDay: '{date} в {time}',
     readinessComputer: 'Компьютер',
     readinessMcp: 'MCP-серверы',
-    readinessProjects: 'Проекты',
-    readinessAllReady: '✓ Компьютер и {projects} готовы к работе ИИ',
-    readinessComputerReady: '✓ Компьютер готов к работе ИИ',
-    readinessReadyOne: '✓ {projects} готов',
-    readinessReadyMany: '✓ {projects} готовы',
+    readinessProject: 'Проект',
+    readinessReady: '✓ {project} готов к работе ИИ',
+    readinessFixedBad: '✗ снят задачей #{number} {when}',
     readinessOnComputer: 'компьютер',
     readinessIntended: 'так задумано',
     readinessFixed: 'исправлено задачей #{number} · {time}',
-    readinessShowProject: 'Показать проект {name}',
     readinessRunning: 'Агент проверки открыт в основной копии {project}: отвечайте на его вопросы там. Итог появится здесь.',
     readinessFailed: 'Агент проверки не запустился: {detail}',
-    readinessHeldTitle: 'Проект не готов к работе ИИ — задачи на этом компьютере не берутся',
-    readinessHeldOnly: 'Берётся только задача с меткой agent:readiness.',
+    readinessHeld: 'Задачи {project} на этом компьютере не берутся, кроме задачи подготовки.',
+    readinessAwaiting: 'Агент проверки показывает картину подготовки — ждёт вашего «Утверждаю».',
+    readinessPreparing: 'Проект готовит задача #{number}',
+    readinessNoTests: 'Нет команды тестов — задачи не берутся',
+    readinessNoTestsWhy: 'без полных тестов плагин не вливает задачи',
+    readinessNoTestsHint:
+      'Агент проверит компьютер и проект и сразу покажет картину подготовки: тесты и их команда, рабочее место, CLAUDE.md и правила. Или впишите команду сами в «Настройках очереди».',
+    readinessEmpty: 'Проект пустой',
+    readinessEmptyOnly: 'в нём пока только {files} — готовить нечего',
+    readinessEmptyNoCode: 'в нём пока нет кода — готовить нечего',
+    readinessEmptyHint: 'Тесты и рабочее место подготовит первая задача вместе с кодом. Пока команды тестов нет, задачи берутся по одной.',
     readinessWaits: 'ждёт готовности проекта',
+    readinessWaitsTests: 'ждёт команды тестов',
+    readinessWaitsOne: 'ждёт: пока нет команды тестов, задачи берутся по одной',
     readinessFixedTask: '✗ {project} снят',
-    projectsOne: '{count} проект',
-    projectsFew: '{count} проекта',
-    projectsMany: '{count} проектов',
     mergedAt: 'PR влит · {time}',
     isNew: 'новая',
     minutes: '{m} мин',
@@ -737,7 +754,9 @@ const TEXTS: Record<Language, Texts> = {
     cancel: 'Cancel',
     saving: 'Saving…',
     saveHint: 'Saved to .agent-queue/config.json and committed to {base}.',
-    testsMissing: 'No test command found — type it in; the project cannot be connected without it.',
+    testsEmptyConnect: 'Without a test command no tasks are taken. After connecting, AI prepares it — with «Prepare with AI» —, or you type it in yourself.',
+    testsEmptySave: 'Without a test command no tasks are taken. After saving, AI prepares it — with «Prepare with AI» —, or you type it in yourself.',
+    testsEmptyPlaceholder: 'may stay empty',
 
     fromGit: 'from git',
     fromGh: 'from GitHub',
@@ -893,34 +912,40 @@ const TEXTS: Record<Language, Texts> = {
     queueOnAgain: 'Switch the queue on again',
     readinessTitle: 'Readiness for AI work',
     readinessHere: 'this computer',
+    readinessFullName: 'Full name: {name}',
     readinessNone:
-      'Not checked yet. An agent checks the computer, the MCP servers and the projects of the queue, fixes on this computer what it can — each time after your «yes» — and makes tasks «Рабочее место для ИИ» for the projects.',
-    readinessCheck: '🤖 Check with an agent',
-    readinessCheckAgain: '🤖 Check again with an agent',
+      'Not checked yet. An agent checks this computer and the project {project} and at once shows a picture: what it fixes on the computer and what the task preparing the project does. After your «Утверждаю» it fixes them and enqueues the task.',
+    readinessCheck: '🤖 Prepare with AI',
+    readinessCheckAgain: 'Check again',
     readinessCheckedBy: 'checked by an agent · {time}',
     readinessCheckedAt: 'checked {when}',
     readinessAtToday: 'at {time}',
     readinessAtDay: 'on {date} at {time}',
     readinessComputer: 'Computer',
     readinessMcp: 'MCP servers',
-    readinessProjects: 'Projects',
-    readinessAllReady: '✓ The computer and {projects} are ready for AI work',
-    readinessComputerReady: '✓ The computer is ready for AI work',
-    readinessReadyOne: '✓ {projects} ready',
-    readinessReadyMany: '✓ {projects} are ready',
+    readinessProject: 'Project',
+    readinessReady: '✓ {project} is ready for AI work',
+    readinessFixedBad: '✗ removed by task #{number} {when}',
     readinessOnComputer: 'computer',
     readinessIntended: 'intended',
     readinessFixed: 'fixed by task #{number} · {time}',
-    readinessShowProject: 'Show the project {name}',
     readinessRunning: 'The agent of the check is open in the main checkout of {project}: answer its questions there. The verdict will show here.',
     readinessFailed: 'The agent of the check did not start: {detail}',
-    readinessHeldTitle: 'The project is not ready for AI work — its tasks are not taken on this computer',
-    readinessHeldOnly: 'Only a task labelled agent:readiness is taken.',
+    readinessHeld: 'Tasks of {project} are not taken on this computer, except the preparation task.',
+    readinessAwaiting: 'The agent of the check shows the picture of the preparation — it waits for your «Утверждаю».',
+    readinessPreparing: 'Task #{number} prepares the project',
+    readinessNoTests: 'No test command — tasks are not taken',
+    readinessNoTestsWhy: 'without the full tests the plugin merges no task',
+    readinessNoTestsHint:
+      'An agent checks the computer and the project and at once shows the picture of the preparation: the tests and their command, the workspace, CLAUDE.md and the rules. Or type the command in yourself in «Queue settings».',
+    readinessEmpty: 'The project is empty',
+    readinessEmptyOnly: 'it holds only {files} so far — nothing to prepare',
+    readinessEmptyNoCode: 'no code in it yet — nothing to prepare',
+    readinessEmptyHint: 'The first task prepares the tests and the workspace along with the code. Until there is a test command, tasks are taken one at a time.',
     readinessWaits: 'waits for the project to be ready',
+    readinessWaitsTests: 'waits for a test command',
+    readinessWaitsOne: 'waits: until there is a test command, tasks are taken one at a time',
     readinessFixedTask: '✗ of {project} removed',
-    projectsOne: '{count} project',
-    projectsFew: '{count} projects',
-    projectsMany: '{count} projects',
     mergedAt: 'PR merged · {time}',
     isNew: 'new',
     minutes: '{m} min',
@@ -1017,24 +1042,6 @@ const TEXTS: Record<Language, Texts> = {
 /** The texts of a language. */
 export function texts(language: Language): Texts {
   return TEXTS[language]
-}
-
-/** «12 проектов»: the number of projects with its word, as the language counts it. */
-export function projectsText(language: Language, count: number): string {
-  const t = texts(language)
-  const n10 = count % 10
-  const n100 = count % 100
-  if (language === 'en') return fill(count === 1 ? t.projectsOne : t.projectsFew, { count })
-  if (n10 === 1 && n100 !== 11) return fill(t.projectsOne, { count })
-  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return fill(t.projectsFew, { count })
-  return fill(t.projectsMany, { count })
-}
-
-/** «✓ 7 проектов готовы»: the folded group of the ready projects of the card «Готовность к работе ИИ». */
-export function readyGroupText(language: Language, count: number): string {
-  const t = texts(language)
-  const one = language === 'ru' ? count % 10 === 1 && count % 100 !== 11 : count === 1
-  return fill(one ? t.readinessReadyOne : t.readinessReadyMany, { projects: projectsText(language, count) })
 }
 
 /** When a check was made, on this computer's clock: «14:32» today, «14.12 14:32» another day. */

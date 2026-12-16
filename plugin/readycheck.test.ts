@@ -1,19 +1,25 @@
-// `orca plugin test`: «Готовность к работе ИИ» through the worker (task #125, plugin/readycheck.ts): the tool
-// `queue.readiness` of the MCP server — without `verdict` the order of the conversation, the list of the checks, what
-// the plugin knows of the projects of the queue of this Orca and the standard «Рабочее место для ИИ»; with `verdict` the
-// verdict kept in the plugin's storage with its time, a new one replacing the one before, a verdict that is not one
-// refused —; the section «Рабочее место для ИИ» of `queue.rule` and its exception for `.agent-queue/task-rules.md`;
-// `queue.enqueue` with `readiness: true` — the label agent:readiness, made when the repository has none; «Проверить с
-// агентом» of the panel (`queue.readinessCheck`) — the project's agent in a new tab of its main checkout with the short
-// prompt, its model and effort through the hook agent.launch.before. Orca, gh and the files of this computer are
-// stand-ins (plugin/fixtures); the projects and reasons are invented.
+// `orca plugin test`: «Готовность к работе ИИ» through the worker (task #125; one project, task #132,
+// plugin/readycheck.ts): the tool `queue.readiness` of the MCP server — without `verdict` the order of the
+// conversation (check, save at once, one picture «Рабочее место для ИИ · <проект>», one «Утверждаю», the changes, the
+// task, the verdict again), the list of the checks, what the plugin knows of that project only and the standard
+// «Рабочее место для ИИ»; with `verdict` the verdict of that project kept in the plugin's storage with its time, a new
+// one replacing only its project's, the row of another project and a verdict that is not one refused; `awaiting: true`
+// — the mark of the wait for «Утверждаю», gone with the enqueue of the task or the tab of the check closed —; the
+// section «Рабочее место для ИИ» of `queue.rule` and its exceptions for `.agent-queue/`; `queue.enqueue` with
+// `readiness: true` — the label agent:readiness, made when the repository has none, the task named in the card;
+// «🤖 Подготовить с ИИ» of the panel (`queue.readinessCheck`) — the project's agent in a new tab of its main checkout with
+// the prompt naming the project, its model and effort through the hook agent.launch.before; the merge of a task
+// agent:readiness — and of the first task of an empty project — fixing the reasons «проект» when the worker reads the
+// queue. Orca, gh and the files of this computer are stand-ins (plugin/fixtures); the projects and reasons are invented.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as worker from './worker.ts'
-import { configOf, fakeGitHub, issue, quiet } from './fixtures/github.ts'
+import { configOf, fakeGit, fakeGitHub, issue, quiet } from './fixtures/github.ts'
 import { FakeGitHub, McpClient, REPO, project } from './fixtures/world.ts'
-import { LABEL_READINESS, READINESS_KEY, STANDARD, setupSeenKey, type Verdict } from './readiness.ts'
-import { CHECKS, ORDER, READINESS_PROMPT } from './readycheck.ts'
+import { LABEL_READINESS, PREPARING_SETTLE_MS, READINESS_KEY, STANDARD, setupSeenKey, type Verdict } from './readiness.ts'
+import { AWAIT_UNKNOWN_MS, CHECKS, ORDER, READINESS_LAUNCH, Readiness, readinessPrompt } from './readycheck.ts'
+import { Launches } from './launch.ts'
 import { RULE_MARK } from './rule.ts'
+import { readFile } from 'node:fs/promises'
 
 worker.options.port = 0
 const DEFAULT_REFRESH = { ...worker.REFRESH }
@@ -67,78 +73,118 @@ async function bench(storage: Record<string, unknown> = {}, launch: (p: Record<s
   return { gh, host, running, client }
 }
 
-const stored = (running: Awaited<ReturnType<typeof mountWorker>>) => running.host.data().storage[READINESS_KEY] as Verdict | undefined
+/** The verdicts the worker keeps, by project. */
+const stored = (running: Awaited<ReturnType<typeof mountWorker>>) =>
+  (running.host.data().storage[READINESS_KEY] as { version: number; projects: Record<string, Verdict> } | undefined)?.projects
+const storageOf = (...verdicts: Verdict[]) => ({ [READINESS_KEY]: { version: 2, projects: Object.fromEntries(verdicts.map((v) => [v.project.projectId, v])) } })
 
-test('queue.readiness without verdict: the order of the conversation, the list of the checks, what the plugin knows, the standard', async () => {
+const shopVerdict = (at: number, over: Partial<Verdict> = {}): Verdict => ({
+  at,
+  computer: { mark: 'ok', reasons: ['…'] },
+  mcp: { mark: 'ok', reasons: ['…'] },
+  project: {
+    projectId: 'p1',
+    name: 'my-shop',
+    path: SHOP,
+    reasons: [
+      { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' },
+      { mark: 'warn', text: 'нет .agent-queue/task-rules.md', source: 'project' },
+      { mark: 'bad', text: 'Docker не отвечает', source: 'computer' }
+    ]
+  },
+  ...over
+})
+
+test('#132 queue.readiness without verdict: the order, the checks, what the plugin knows of this project only, the standard; a directory of no project of the queue is refused', async () => {
   const seenAt = new Date(2026, 11, 15, 14, 3).getTime()
-  const { running, client } = await bench({ [setupSeenKey('p1')]: { number: 44, at: seenAt } })
+  const { gh, running, client } = await bench({ [setupSeenKey('p1')]: { number: 44, at: seenAt } })
   try {
+    gh.git = fakeGit({ [SHOP]: configOf('plugin', { tests: { full: '' } }) })
     const answer = await client.call('queue.readiness', { project: SHOP })
     assert.equal(answer.isError, false, answer.text)
     const text = answer.text
-    // The order: no production servers, no .env values; each change of the computer after its own «да»; sudo and logins
-    // are the owner's; no files of the projects; the task «Рабочее место для ИИ» by the rule, with readiness: true; the
-    // verdict at the end.
+    assert.ok(text.startsWith('# Готовность к работе ИИ: этот компьютер и проект my-shop\n'), text.slice(0, 200))
     for (const line of ORDER) assert.ok(text.includes(line), line)
+    assert.equal(ORDER.length, 9)
     for (const part of [
-      'боевые серверы не проверяй и на них не заходи; значения .env и данные баз не выводи, в итог и в задачи не пиши',
-      '«… · компьютер»',
-      '⚠ «так задумано» (intended: true): задачу на него не ставь',
-      'только после «да» владельца на отдельный вопрос',
-      'Что требует пароля, sudo или входа (вход gh, запуск Docker), не делай',
-      'Файлы проектов не меняй',
-      'предлагаемый текст этих изменений (было → станет), не общее описание',
-      'поставь её через queue.enqueue с readiness: true',
-      'В конце сохрани итог: queue.readiness с verdict'
+      'боевые серверы не проверяй и на них не заходи; значения .env и данные баз не выводи, в итог, на картину и в задачи не пиши. Файлы проекта не меняй',
+      'только этот проект, другие проекты очереди не проверяй',
+      'Сразу сохрани итог: queue.readiness с verdict',
+      'Открыта задача проекта с меткой agent:readiness (сведения плагина ниже) — новой картины нет',
+      'одну картину «Рабочее место для ИИ · <проект>»',
+      '«Нашёл»',
+      '«На этом компьютере сделаю сам»',
+      '«Сделайте вы»',
+      '«Задача проекту»',
+      'сохрани итог снова с awaiting: true',
+      'Одно «Утверждаю» на всё: сделай ровно перечисленные изменения компьютера — и никаких других; затем, если на картине есть задача, сверка (queue.review) и queue.enqueue с readiness: true',
+      'Нечего менять или только «Сделайте вы» — картины нет: скажи словами в чате',
+      'Картину не опубликовать — скажи владельцу почему; итог уже сохранён, на компьютере ничего не меняй и задач не ставь.'
     ])
       assert.ok(text.includes(part), part)
-    // The list of the checks, as the table of the picture; the settings of a project in Orca by its CLI.
-    assert.equal(CHECKS.length, 8)
+    // The checks, in the scope of this project: its agent and reviewer, Docker only with a Compose file, its MCP servers.
+    assert.equal(CHECKS.length, 10)
     for (const c of CHECKS) assert.ok(text.includes(`- ${c.where}: ${c.what}. Если нет — ${c.otherwise}.`), c.what)
-    assert.ok(text.includes('"${ORCA_CLI_COMMAND:-orca-ide}" repo show --repo <основная копия> --json, поле hookSettings'))
-    // What the plugin knows: the projects of the queue of this Orca (blog has no config), their main checkouts, agents,
-    // orca.yaml, and «прошла» only by Orca's line «Setup finished» the plugin saw.
-    assert.ok(text.includes('Проекты очереди этой Orca (2)'))
-    assert.ok(text.includes(`- my-shop — основная копия ${SHOP}; ведёт плагин, acme/my-shop`))
+    for (const part of [
+      'агент «Делает задачи» этого проекта найден',
+      'Docker отвечает — когда в основной копии проекта есть файл Compose',
+      'Проверяющий «Сверяет задачу с картиной» из настроек этого проекта найден',
+      'Каждый сервер подключается в основной копии этого проекта (claude mcp list)',
+      'В конфиге базовой ветки есть команда полных тестов (tests.full), и тесты проекта есть. Если нет — ✗ «Нет команды тестов — задачи не берутся»',
+      'Есть CLAUDE.md и AGENTS.md'
+    ])
+      assert.ok(text.includes(part), part)
+    // What the plugin knows: this project only.
+    assert.ok(text.includes(`- Проект my-shop — основная копия ${SHOP}; ведёт плагин, acme/my-shop`))
     assert.ok(text.includes('«Делает задачи»: Claude · claude-opus-5-5 · high (команда claude); «Сверяет задачу с картиной»: Codex (команда codex)'))
     assert.ok(text.includes('orca.yaml основной копии: scripts.setup — есть, setupAgentStartupPolicy: wait-for-setup — есть; подготовка на этом компьютере: прошла (плагин видел строку Orca «Setup finished» у задачи #44, 15.12.2026 14:03)'))
-    assert.ok(text.includes(`- crm — основная копия ${CRM}; ведёт bash-кит, acme/crm`))
-    assert.ok(text.includes('orca.yaml основной копии: нет orca.yaml; подготовка на этом компьютере: нет сведений'))
-    assert.ok(!text.includes('blog'))
-    // The standard, four points; the format of the verdict; no check yet.
-    assert.equal(STANDARD.length, 4)
+    assert.ok(text.includes('- Команда полных тестов в конфиге базовой ветки: нет — обычные задачи проекта не берутся, задача на картине заводит тесты и вписывает их команду'), text)
+    assert.ok(text.includes(`- Открытая задача с меткой ${LABEL_READINESS}: `))
+    for (const other of ['crm', CRM, 'blog']) assert.ok(!text.includes(other), other)
+    // The standard, six points with the tests and CLAUDE.md and AGENTS.md; the format of the verdict; no check yet.
+    assert.equal(STANDARD.length, 6)
     for (const [i, s] of STANDARD.entries()) assert.ok(text.includes(`${i + 1}. ${s}`), s)
-    assert.ok(text.includes('Этот файл задаче с меткой agent:readiness менять можно, остальное в .agent-queue/ — нет.'))
+    assert.ok(STANDARD[0].includes('tests.full'))
+    assert.ok(STANDARD.some((s) => s.startsWith('CLAUDE.md и AGENTS.md')))
+    assert.ok(text.includes(' "project": {"mark": "✗",'))
+    assert.ok(text.includes(' "awaiting": false}'))
     assert.ok(text.includes('Каждая причина — до 200 знаков (лимит на каждую), без значений .env и данных проектов'))
-    assert.ok(text.endsWith('Ещё не проверялся.'))
-    // By name, as Orca's projects are listed.
-    assert.deepEqual(answer.structured.projects, [
-      { name: 'crm', path: CRM, queue: 'kit' },
-      { name: 'my-shop', path: SHOP, queue: 'plugin' }
-    ])
+    assert.ok(text.includes('Строка другого проекта не принимается.'))
+    assert.ok(text.endsWith('## Итог прошлой проверки my-shop на этом компьютере\n\nЕщё не проверялся.'), text.slice(-200))
+    assert.deepEqual(answer.structured, { project: { name: 'my-shop', path: SHOP, queue: 'plugin' } })
+    // An empty project: no picture is needed.
+    gh.git = fakeGit({ [SHOP]: configOf('plugin', { tests: undefined }) })
+    gh.git.baseFiles[SHOP] = ['README.md', 'LICENSE', '.agent-queue/config.json']
+    const empty = await client.call('queue.readiness', { project: SHOP })
+    assert.ok(empty.text.includes('- Команда полных тестов в конфиге базовой ветки: нет — проект пустой: тесты и рабочее место подготовит первая задача вместе с кодом, картина подготовки не нужна'), empty.text)
+    // crm — the other project of the queue — has its own brief.
+    const crm = await client.call('queue.readiness', { project: CRM })
+    assert.ok(crm.text.startsWith('# Готовность к работе ИИ: этот компьютер и проект crm\n'))
+    assert.ok(!crm.text.includes('my-shop'))
+    // A directory of no project of the queue: refused.
+    const blog = await client.call('queue.readiness', { project: '/work/blog' })
+    assert.equal(blog.isError, true)
+    assert.ok(blog.text.includes('/work/blog — не основная копия проекта очереди этой Orca: проверка готовности — одного проекта'), blog.text)
     assert.equal(stored(running), undefined)
   } finally {
     await running.deactivate()
   }
 })
 
-test('queue.readiness with verdict: kept on this computer with its time, the projects it holds named; a new verdict replaces it; one that is not one is refused, nothing kept', async () => {
+test('#132 queue.readiness with verdict: kept for its project only — two projects saved one after another both kept, a new check replaces only its own; the row of another project, a list of projects and data are refused', async () => {
   const { running, client } = await bench()
   try {
     const verdict = {
-      computer: { mark: '✗', reasons: ['Docker не отвечает: мешает my-shop'] },
+      computer: { mark: '✗', reasons: ['Docker не отвечает: в основной копии есть файл Compose'] },
       mcp: { mark: '✓', reasons: ['все серверы подключаются'] },
-      projects: [
-        {
-          project: SHOP,
-          mark: '✗',
-          reasons: [
-            { mark: '✗', text: 'Docker не отвечает', source: 'компьютер' },
-            { mark: '✗', text: 'нет подготовки рабочего места', source: 'проект' }
-          ]
-        },
-        { project: CRM, mark: '⚠', reasons: [{ mark: '⚠', text: 'Boost смотрит в основную копию', source: 'проект', intended: true }] }
-      ]
+      project: {
+        project: SHOP,
+        mark: '✗',
+        reasons: [
+          { mark: '✗', text: 'Docker не отвечает', source: 'компьютер' },
+          { mark: '✗', text: 'нет подготовки рабочего места', source: 'проект' }
+        ]
+      }
     }
     const before = Date.now()
     const saved = await client.call('queue.readiness', { project: SHOP, verdict })
@@ -146,45 +192,140 @@ test('queue.readiness with verdict: kept on this computer with its time, the pro
     assert.equal(
       saved.text,
       [
-        'Итог сохранён на этом компьютере и показан в панели Agent Queue: Компьютер ✗, MCP-серверы ✓, проекты: 1 ✗, 1 ⚠.',
-        `Задачи этих проектов на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: my-shop (✗ Docker не отвечает · компьютер; ✗ нет подготовки рабочего места).`
+        'Итог my-shop сохранён на этом компьютере и показан в карточке панели Agent Queue: Компьютер ✗, MCP-серверы ✓, Проект ✗.',
+        `Задачи my-shop на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: ✗ Docker не отвечает · компьютер; ✗ нет подготовки рабочего места.`
       ].join('\n')
     )
-    const kept = stored(running)!
-    assert.ok(kept.at >= before && kept.at <= Date.now())
-    assert.deepEqual(kept.projects.map((p) => [p.projectId, p.name, p.reasons.length]), [
-      ['p2', 'crm', 1],
-      ['p1', 'my-shop', 2]
-    ])
-    assert.deepEqual(saved.structured, { at: kept.at, held: [SHOP] })
-    // Without verdict now: the last check is named.
-    const brief = await client.call('queue.readiness', { project: SHOP })
-    assert.ok(brief.text.includes('- my-shop: ✗ — ✗ Docker не отвечает · компьютер; ✗ нет подготовки рабочего места'), brief.text)
-    assert.ok(brief.text.includes('- crm: ⚠ — ⚠ так задумано: Boost смотрит в основную копию'))
-    // Refused: a project missing, data in a reason — the verdict kept stays.
-    const refused = await client.call('queue.readiness', {
-      project: SHOP,
-      verdict: { ...verdict, mcp: { mark: '⚠', reasons: ['APP_KEY=base64:abc'] }, projects: [verdict.projects[0]] }
+    const shop = stored(running)!.p1
+    assert.ok(shop.at >= before && shop.at <= Date.now())
+    assert.deepEqual([shop.project.projectId, shop.project.name, shop.project.reasons.length], ['p1', 'my-shop', 2])
+    assert.deepEqual(saved.structured, { at: shop.at, project: SHOP, held: true, awaiting: false })
+    // crm, checked after it: both kept.
+    const crmSaved = await client.call('queue.readiness', {
+      project: CRM,
+      verdict: { computer: { mark: '✓', reasons: ['на месте'] }, mcp: { mark: '✓', reasons: ['на месте'] }, project: { mark: '⚠', reasons: [{ mark: '⚠', text: 'Boost смотрит в основную копию', source: 'проект', intended: true }] } }
     })
-    assert.equal(refused.isError, true)
-    assert.ok(refused.text.startsWith('Итог не сохранён:\n'), refused.text)
-    assert.ok(refused.text.includes('- mcp.reasons[0]: в причине значение переменной (.env)'))
-    assert.ok(refused.text.includes(`- projects: нет строк проектов очереди crm (${CRM}) — строка на каждый проект`))
+    assert.equal(crmSaved.isError, false, crmSaved.text)
+    assert.ok(crmSaved.text.endsWith('Задачи crm итог не держит.'))
+    assert.deepEqual(Object.keys(stored(running)!).sort(), ['p1', 'p2'])
+    assert.deepEqual(stored(running)!.p1, shop)
+    // Without verdict now: the last check of the project is named.
+    const brief = await client.call('queue.readiness', { project: SHOP })
+    assert.ok(brief.text.includes('- Проект ✗ — ✗ Docker не отвечает · компьютер; ✗ нет подготовки рабочего места'), brief.text)
+    assert.ok(!brief.text.includes('Boost'))
+    // Refused: the row of crm in the check of my-shop, a list of projects, data in a reason — the verdicts kept stay.
+    const kept = stored(running)
+    for (const [bad, part] of [
+      [{ ...verdict, project: { ...verdict.project, project: 'crm' } }, `- project.project: «crm» — строка другого проекта: проверка только проекта my-shop (${SHOP}), строки других проектов в итог не пишутся`],
+      [{ ...verdict, projects: [{ project: CRM, mark: '✓', reasons: [] }] }, `- projects: строки других проектов (${CRM}) — проверка только проекта my-shop`],
+      [{ ...verdict, mcp: { mark: '⚠', reasons: ['APP_KEY=base64:abc'] } }, '- mcp.reasons[0]: в причине значение переменной (.env)']
+    ] as const) {
+      const refused = await client.call('queue.readiness', { project: SHOP, verdict: bad })
+      assert.equal(refused.isError, true)
+      assert.ok(refused.text.startsWith('Итог не сохранён:\n'), refused.text)
+      assert.ok(refused.text.includes(part), refused.text)
+    }
     assert.deepEqual(stored(running), kept)
-    // A new verdict replaces the one before.
+    // A new check of my-shop replaces its verdict only.
     const again = await client.call('queue.readiness', {
       project: SHOP,
-      verdict: { computer: { mark: '✓', reasons: ['Docker отвечает'] }, mcp: verdict.mcp, projects: [{ project: 'my-shop', mark: '✓', reasons: [] }, { project: 'crm', mark: '✓', reasons: [] }] }
+      verdict: { computer: { mark: '✓', reasons: ['Docker отвечает'] }, mcp: verdict.mcp, project: { project: 'my-shop', mark: '✓', reasons: [] } }
     })
     assert.equal(again.isError, false, again.text)
-    assert.ok(again.text.endsWith('Ни один проект задач не держит.'))
-    assert.deepEqual(stored(running)!.projects.map((p) => p.reasons), [[], []])
+    assert.ok(again.text.endsWith('Задачи my-shop итог не держит.'))
+    assert.deepEqual(stored(running)!.p1.project.reasons, [])
+    assert.deepEqual(stored(running)!.p2, kept!.p2)
   } finally {
     await running.deactivate()
   }
 })
 
-test('queue.rule: the section «Рабочее место для ИИ» — the standard, the last check of the project on this computer, what to do with ✗; the exception of agent:readiness for task-rules.md', async () => {
+test('#132 «🤖 Подготовить с ИИ»: the agent of the project in a new tab of its main checkout with the prompt naming the project, its model and effort through the hook; the tab kept for the wait for «Утверждаю»', async () => {
+  const { host, running, client } = await bench()
+  try {
+    assert.deepEqual(await running.request('queue.readinessCheck', { projectId: 'p1' }), { opened: true })
+    assert.deepEqual(host.callsOf('agent.launch'), [{ workspaceId: 'w-main', agent: 'claude', prompt: readinessPrompt('my-shop') }])
+    assert.equal(readinessPrompt('my-shop'), 'Плагин Agent Queue: проверь, готов ли этот компьютер и проект my-shop к работе ИИ. Вызови queue.readiness и следуй его порядку.')
+    assert.deepEqual(host.callsOf('terminal.focus'), [{ terminalId: 'term-ready' }])
+    const record = running.host.data().storage[READINESS_LAUNCH('p1')] as { terminalId: string; workspaceId: string }
+    assert.deepEqual([record.terminalId, record.workspaceId], ['term-ready', 'w-main'])
+    // The launch gets the model and effort of the project's settings, once.
+    const event = { agent: 'claude', workspaceId: 'w-main', workspaceKind: 'worktree' as const, command: "claude -- 'the prompt'", env: {} }
+    assert.deepEqual(await running.hooks.fire('agent.launch.before', event), {
+      kind: 'continue',
+      event: { ...event, command: "claude --model claude-opus-5-5 --effort high -- 'the prompt'" }
+    })
+    assert.deepEqual(await running.hooks.fire('agent.launch.before', event), { kind: 'continue', event })
+    // The picture published: the verdict saved with awaiting — the tab of this launch named; saved again without it — gone.
+    const verdict = { computer: { mark: '✓', reasons: ['на месте'] }, mcp: { mark: '✓', reasons: ['на месте'] }, project: { mark: '✗', reasons: [{ mark: '✗', text: 'нет подготовки рабочего места', source: 'проект' }] } }
+    const waiting = await client.call('queue.readiness', { project: SHOP, verdict: { ...verdict, awaiting: true } })
+    assert.equal(waiting.isError, false, waiting.text)
+    assert.ok(waiting.text.endsWith('Карточка показывает, что ты ждёшь «Утверждаю» по картине подготовки.'))
+    assert.equal((waiting.structured as { awaiting: boolean }).awaiting, true)
+    const p1 = stored(running)!.p1
+    assert.deepEqual(p1.awaiting, { terminalId: 'term-ready', workspaceId: 'w-main', since: p1.at })
+    await client.call('queue.readiness', { project: SHOP, verdict })
+    assert.equal(stored(running)!.p1.awaiting, undefined)
+    // A project whose main checkout is no workspace of Orca: the press fails with the reason.
+    await assert.rejects(running.request('queue.readinessCheck', { projectId: 'p2' }), /нет рабочего места основной копии crm/)
+    assert.deepEqual(running.refusals, [])
+  } finally {
+    await running.deactivate()
+  }
+})
+
+test('#132 the mark of the wait for «Утверждаю» goes when the tab of the check is closed (or its workspace is gone, or — a tab not known — after 12 hours); the task the check enqueued is no longer named once the queue has it no more open', async () => {
+  const NOW = Date.parse('2026-12-16T10:00:00Z')
+  let clock = NOW
+  const map = new Map<string, unknown>()
+  const tabs: Record<string, string[] | Error> = { 'w-main': ['term-ready', 'term-other'], 'w-crm': [] }
+  const host = {
+    call: async (method: string, params: { workspaceId: string }) => {
+      assert.equal(method, 'terminal.list')
+      const list = tabs[params.workspaceId]
+      if (list instanceof Error) throw list
+      return { terminals: (list ?? []).map((id) => ({ id })), truncated: false }
+    }
+  }
+  const orca = { host, storage: { get: async (k: string) => map.get(k) ?? null, set: async (k: string, v: unknown) => void map.set(k, JSON.parse(JSON.stringify(v))) }, log: () => undefined }
+  const readiness = new Readiness({ orca: orca as never, sys: quiet, now: () => clock, launches: new Launches(), projects: async () => [] })
+  const crm = (over: Partial<Verdict>): Verdict => ({ ...shopVerdict(NOW, over), project: { projectId: 'p2', name: 'crm', path: CRM, reasons: [] } })
+  const bot = (over: Partial<Verdict>): Verdict => ({ ...shopVerdict(NOW, over), project: { projectId: 'p3', name: 'bot', path: '/work/bot', reasons: [] } })
+  const all = () => (map.get(READINESS_KEY) as { projects: Record<string, Verdict> }).projects
+  map.set(READINESS_KEY, {
+    version: 2,
+    projects: {
+      p1: shopVerdict(NOW, { awaiting: { terminalId: 'term-ready', workspaceId: 'w-main', since: NOW } }),
+      p2: crm({ awaiting: { terminalId: 'term-crm', workspaceId: 'w-gone', since: NOW } }),
+      p3: bot({ awaiting: { terminalId: null, workspaceId: null, since: NOW } })
+    }
+  })
+  tabs['w-gone'] = new Error('workspace not found')
+  // The tab is there: the mark stays; the workspace of crm is gone: its mark goes; the tab of bot unknown: it stays.
+  await readiness.sweep(() => [])
+  assert.ok(all().p1.awaiting)
+  assert.equal(all().p2.awaiting, undefined)
+  assert.ok(all().p3.awaiting)
+  // The tab of my-shop closed before the enqueue: the mark goes, the verdict is the same ✗ as before — the button returns.
+  tabs['w-main'] = ['term-other']
+  await readiness.sweep(() => [])
+  assert.deepEqual(all().p1, shopVerdict(NOW))
+  // 12 hours on: the unknown tab of bot is let go.
+  clock = NOW + AWAIT_UNKNOWN_MS + 1
+  await readiness.sweep(() => [])
+  assert.equal(all().p3.awaiting, undefined)
+  // The task the check enqueued: named while the queue has it open, or was read a moment after; let go after it.
+  map.set(READINESS_KEY, { version: 2, projects: { p1: shopVerdict(NOW, { preparing: { number: 47, at: clock } }) } })
+  clock += PREPARING_SETTLE_MS + 1
+  await readiness.sweep((id) => (id === 'p1' ? [47] : null))
+  assert.deepEqual(all().p1.preparing, { number: 47, at: clock - PREPARING_SETTLE_MS - 1 })
+  await readiness.sweep(() => null)
+  assert.ok(all().p1.preparing)
+  await readiness.sweep(() => [])
+  assert.equal(all().p1.preparing, undefined)
+})
+
+test('queue.rule: the section «Рабочее место для ИИ» — the standard, the last check of the project on this computer, what to do with ✗, without the command, an empty project; the exceptions of .agent-queue/', async () => {
   worker.deps.sys = quiet
   const p = await project()
   let running = await mountWorker(worker)
@@ -198,67 +339,80 @@ test('queue.rule: the section «Рабочее место для ИИ» — the 
     assert.ok(text.startsWith(RULE_MARK))
     assert.ok(text.includes('## Рабочее место для ИИ'))
     for (const [i, s] of STANDARD.entries()) assert.ok(text.includes(`${i + 1}. ${s}`), s)
-    assert.ok(text.includes('The last check of this project on this computer: none yet'))
+    assert.ok(text.includes('The last check of this project on this computer: none yet — the project works as before («🤖 Подготовить с ИИ» in the card «Готовность к работе ИИ» of the plugin\'s panel checks it).'))
     assert.ok(
       text.includes(
-        "- The queue's settings (`.agent-queue/`) are changed by the owner only — in the plugin's panel —, never through the queue; the one exception: a task labelled `agent:readiness` («Рабочее место для ИИ», below) may change `.agent-queue/task-rules.md` — `config.json` and the rest of `.agent-queue/` stay the owner's."
-      )
+        "- The queue's settings (`.agent-queue/`) are changed by the owner only — in the plugin's panel —, never through the queue; the exceptions: a task labelled `agent:readiness` («Рабочее место для ИИ», below) may change `.agent-queue/task-rules.md`; while the config of the base branch names no command of the full tests (`tests.full`), that task and the first task of an empty project may write th"
+      ),
+      text
     )
     assert.ok(text.includes('- If it is ✗: before you enqueue any other task, tell the user that the project is not ready for the work of AI on this computer'))
-    assert.ok(text.includes('offer the task «Рабочее место для ИИ»'))
-    // A verdict of this computer with ✗ of the project: its row in the rule.
+    assert.ok(text.includes('offer «🤖 Подготовить с ИИ» in the card «Готовность к работе ИИ» of the plugin\'s panel'))
+    assert.ok(text.includes('- No command of the full tests in the config of the base branch: no computer takes the project\'s ordinary tasks («ждёт команды тестов»)'))
+    // A verdict of this computer with ✗ of the project: its rows in the rule.
     const at = new Date(2026, 11, 15, 14, 32).getTime()
     const verdict: Verdict = {
       at,
-      computer: { mark: 'ok', reasons: ['…'] },
-      mcp: { mark: 'ok', reasons: ['…'] },
-      projects: [
-        {
-          projectId: 'p1',
-          name: 'example-shop',
-          path: p.main,
-          reasons: [
-            { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' },
-            { mark: 'bad', text: 'Docker не отвечает', source: 'computer' }
-          ]
-        }
-      ]
+      computer: { mark: 'ok', reasons: ['на месте'] },
+      mcp: { mark: 'ok', reasons: ['все подключаются'] },
+      project: {
+        projectId: 'p1',
+        name: 'example-shop',
+        path: p.main,
+        reasons: [
+          { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' },
+          { mark: 'bad', text: 'Docker не отвечает', source: 'computer' }
+        ]
+      }
     }
     await running.deactivate()
-    running = await mountWorker(worker, { host: mockHost({ storage: { [READINESS_KEY]: verdict as never } }) })
+    running = await mountWorker(worker, { host: mockHost({ storage: storageOf(verdict) as never }) })
     text = await rule()
-    assert.ok(
-      text.includes('The last check of this project on this computer (15.12.2026 14:32): ✗ — ✗ нет подготовки рабочего места; ✗ Docker не отвечает · компьютер.'),
-      text.slice(text.indexOf('## Рабочее место для ИИ'), text.indexOf('## Picture of a task'))
-    )
+    const section = text.slice(text.indexOf('## Рабочее место для ИИ'), text.indexOf('## Picture of a task'))
+    for (const line of ['15.12.2026 14:32', 'Компьютер ✓ — на месте', 'MCP-серверы ✓ — все подключаются', 'Проект ✗ — ✗ нет подготовки рабочего места; ✗ Docker не отвечает · компьютер'])
+      assert.ok(section.includes(line), `${line}\n---\n${section}`)
   } finally {
     await running.deactivate()
     await p.remove()
   }
 })
 
-test('queue.enqueue with readiness: true — the issue labelled agent and agent:readiness, the label made once when the repository has none', async () => {
-  worker.deps.sys = quiet
+test('queue.enqueue with readiness: true — the issue labelled agent and agent:readiness, the label made once when the repository has none; the card of the project names the task, the wait for «Утверждаю» over', async () => {
+  // The worker reads the config of the project from its files; git and gh of the worker's rounds answer nothing.
+  worker.deps.sys = { ...quiet, readText: (path: string) => readFile(path, 'utf8').catch(() => null) }
   const p = await project()
   const github = new FakeGitHub()
   const restore = github.install()
-  const running = await mountWorker(worker)
+  const at = Date.now() - 60_000
+  const waiting: Verdict = { ...shopVerdict(at), project: { ...shopVerdict(at).project, name: 'example-shop', path: p.main }, awaiting: { terminalId: 'term-ready', workspaceId: 'w-main', since: at } }
+  const running = await mountWorker(worker, {
+    host: mockHost({
+      storage: storageOf(waiting) as never,
+      results: { 'project.list': { projects: [{ id: 'p1', name: 'example-shop', kind: 'git', hostId: 'local', path: p.main }], truncated: false } }
+    })
+  })
   try {
     const client = new McpClient(worker.running.server!.url)
     await client.initialize()
     const body = '## Готово, когда\n\n- В orca.yaml есть подготовка.\n'
     const made = await client.call('queue.enqueue', { project: p.dir, title: 'Рабочее место для ИИ', body, readiness: true })
     assert.equal(made.isError, false, made.text)
-    assert.ok(made.text.includes(`Метка ${LABEL_READINESS}: задачу берут и в проекте, который на компьютере не готов к работе ИИ.`))
+    assert.ok(made.text.includes(`Метка ${LABEL_READINESS}: задачу берут и в проекте, который на компьютере не готов к работе ИИ`), made.text)
     assert.deepEqual(github.created.map((c) => c.labels), [['agent', LABEL_READINESS]])
     assert.ok(github.labels.includes(LABEL_READINESS))
+    const number = (made.structured as { number: number }).number
+    const after = stored(running)!.p1
+    assert.equal(after.awaiting, undefined)
+    assert.equal(after.preparing?.number, number)
+    assert.deepEqual(after.project, waiting.project)
     const creates = () => github.calls.filter((c) => c[0] === 'label' && c[1] === 'create' && c[2] === LABEL_READINESS).length
     assert.equal(creates(), 1)
-    // Again: the label is there; an ordinary task has only agent.
+    // Again: the label is there; an ordinary task has only agent, and names no task in the card.
     await client.call('queue.enqueue', { project: p.dir, title: 'Ещё одна', body, readiness: true })
     assert.equal(creates(), 1)
     await client.call('queue.enqueue', { project: p.dir, title: 'Обычная', body })
     assert.deepEqual(github.created.map((c) => c.labels), [['agent', LABEL_READINESS], ['agent', LABEL_READINESS], ['agent']])
+    assert.equal(stored(running)!.p1.preparing?.number, number + 1)
     assert.equal(REPO, 'example-owner/example-shop')
   } finally {
     restore()
@@ -267,47 +421,10 @@ test('queue.enqueue with readiness: true — the issue labelled agent and agent:
   }
 })
 
-test('«Проверить с агентом»: the project\'s agent in a new tab of its main checkout with the short prompt, its model and effort through the hook; Orca shows it', async () => {
-  const { host, running } = await bench()
-  try {
-    assert.deepEqual(await running.request('queue.readinessCheck', { projectId: 'p1' }), { opened: true })
-    assert.deepEqual(host.callsOf('agent.launch'), [{ workspaceId: 'w-main', agent: 'claude', prompt: READINESS_PROMPT }])
-    assert.equal(READINESS_PROMPT, 'Плагин Agent Queue: проверь, готов ли этот компьютер и проекты очереди к работе ИИ. Вызови queue.readiness и следуй его порядку.')
-    assert.deepEqual(host.callsOf('terminal.focus'), [{ terminalId: 'term-ready' }])
-    // The launch gets the model and effort of the project's settings, once.
-    const event = { agent: 'claude', workspaceId: 'w-main', workspaceKind: 'worktree' as const, command: "claude -- 'the prompt'", env: {} }
-    assert.deepEqual(await running.hooks.fire('agent.launch.before', event), {
-      kind: 'continue',
-      event: { ...event, command: "claude --model claude-opus-5-5 --effort high -- 'the prompt'" }
-    })
-    assert.deepEqual(await running.hooks.fire('agent.launch.before', event), { kind: 'continue', event })
-    // A project whose main checkout is no workspace of Orca: the press fails with the reason.
-    await assert.rejects(running.request('queue.readinessCheck', { projectId: 'p2' }), /нет рабочего места основной копии crm/)
-    assert.deepEqual(running.refusals, [])
-  } finally {
-    await running.deactivate()
-  }
-})
-
-test('a task agent:readiness merged today — here or by another computer — fixes the reasons ✗ «проект» of its project when the worker reads the queue; the queue marks the tasks agent:readiness', async () => {
+test('a task agent:readiness merged today — here or by another computer — fixes the reasons «проект» of its project, ✗ and ⚠, when the worker reads the queue; not those «компьютер»; the queue marks the tasks agent:readiness', async () => {
   const now = Date.now()
-  const verdict: Verdict = {
-    at: now - 2000,
-    computer: { mark: 'ok', reasons: ['…'] },
-    mcp: { mark: 'ok', reasons: ['…'] },
-    projects: [
-      {
-        projectId: 'p1',
-        name: 'my-shop',
-        path: SHOP,
-        reasons: [
-          { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' },
-          { mark: 'bad', text: 'Docker не отвечает', source: 'computer' }
-        ]
-      }
-    ]
-  }
-  const { gh, running } = await bench({ [READINESS_KEY]: verdict })
+  const crm: Verdict = { ...shopVerdict(now - 2000), project: { projectId: 'p2', name: 'crm', path: CRM, reasons: [{ mark: 'bad', text: 'нет подготовки', source: 'project' }] } }
+  const { gh, running } = await bench(storageOf(shopVerdict(now - 2000), crm))
   try {
     gh.byRepo['acme/my-shop'] = [issue(48, 'Рабочее место для ИИ', ['agent', LABEL_READINESS]), issue(44, 'Письмо о доставке', ['agent'])]
     gh.pulls = [{ number: 70, mergedAt: new Date(now - 1000).toISOString(), headRefName: 'agent/issue-47', closingIssuesReferences: [{ number: 47 }] }]
@@ -329,8 +446,43 @@ test('a task agent:readiness merged today — here or by another computer — fi
       [44, false],
       [48, true]
     ])
-    assert.deepEqual(stored(running)!.projects[0].reasons.map((r) => [r.source, r.fixedBy ?? null]), [
-      ['project', 47],
+    assert.deepEqual(stored(running)!.p1.project.reasons.map((r) => [r.mark, r.source, r.fixedBy ?? null]), [
+      ['bad', 'project', 47],
+      ['warn', 'project', 47],
+      ['bad', 'computer', null]
+    ])
+    // crm is another project: not touched.
+    assert.deepEqual(stored(running)!.p2, crm)
+  } finally {
+    await running.deactivate()
+  }
+})
+
+test('#132 an empty project without the command: the merge that brought the command into its base branch fixes the reasons «проект» here, though its task has no label agent:readiness; the panel gets the base branch with the queue', async () => {
+  const now = Date.now()
+  const { gh, running } = await bench(storageOf(shopVerdict(now - 60_000, { computer: { mark: 'ok', reasons: ['…'] } })))
+  try {
+    gh.git = fakeGit({ [SHOP]: configOf('plugin', { tests: undefined }) })
+    gh.git.baseFiles[SHOP] = ['README.md', '.agent-queue/config.json']
+    gh.byRepo['acme/my-shop'] = [issue(44, 'Каталог', ['agent'])]
+    let answer = await running.request('queue.list', { projectId: 'p1' })
+    assert.ok(answer.ok, JSON.stringify(answer))
+    assert.deepEqual(answer.queue.base, { tests: false, empty: true, only: ['README.md'] })
+    assert.ok(stored(running)!.p1.project.reasons.every((r) => r.fixedBy === undefined))
+    // #44 merged with the code, the tests and their command.
+    gh.git.baseConfig[SHOP] = configOf('plugin')
+    gh.git.baseFiles[SHOP] = ['README.md', '.agent-queue/config.json', 'src/app.js']
+    gh.byRepo['acme/my-shop'] = []
+    gh.pulls = [{ number: 71, mergedAt: new Date(now + 1000).toISOString(), headRefName: 'agent/issue-44', closingIssuesReferences: [{ number: 44 }] }]
+    gh.nodes = {
+      44: { __typename: 'Issue', number: 44, title: 'Каталог', url: 'https://github.com/acme/my-shop/issues/44', state: 'CLOSED', author: { login: 'owner' }, labels: { nodes: [{ name: 'agent' }] } }
+    }
+    answer = await running.request('queue.list', { projectId: 'p1' })
+    assert.ok(answer.ok, JSON.stringify(answer))
+    assert.deepEqual(answer.queue.base, { tests: true, empty: false, only: [] })
+    assert.deepEqual(stored(running)!.p1.project.reasons.map((r) => [r.source, r.fixedBy ?? null]), [
+      ['project', 44],
+      ['project', 44],
       ['computer', null]
     ])
   } finally {

@@ -29,8 +29,8 @@ import * as panelModule from './panel.tsx'
 import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
 import type { AnswerOutcome, CheckState, LaunchView, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, RuleAction, RuleAnswer, RulePlan, SaveAnswer, TaskView } from './protocol.ts'
-import { READINESS_KEY, type Verdict } from './readiness.ts'
-import { LONG_NAME, heldVerdict, loadedVerdict, readyVerdict } from './fixtures/readiness.ts'
+import { READINESS_KEY, fixedByMerge, type Verdict } from './readiness.ts'
+import { LONG_NAME, LONG_TITLE, SOLID_NAME, SOLID_TITLE, heldVerdict, loadedVerdict, oldVerdict, readyVerdict, storageOf, storedOf } from './fixtures/readiness.ts'
 import { SHORT_NAME, oneProject, twelveProjects } from './fixtures/projects.ts'
 
 let panel: TestPanel | undefined
@@ -310,16 +310,53 @@ test('«Подключить проект» sends the values of the form as edit
   assert.ok(panel.find(button('Настройки очереди')))
 })
 
-test('the test command not found: the field says so and «Подключить» is unavailable until it is typed', async () => {
-  const { requests } = worker(found({ values: { ...found().values, testsFull: '' }, sources: { baseBranch: 'git', testsFull: 'none' } }))
+test('#132: the test command not found — the field may stay empty, «Подключить проект» available, the hint under it; a project connects without it; a found command — the form as before', async () => {
+  const { calls, requests } = worker(found({ values: { ...found().values, testsFull: '' }, sources: { baseBranch: 'git', testsFull: 'none' } }))
   panel = await mount(panelModule, { host: mockHost({ requests }) })
-  assert.ok(panel.find(button('Подключить проект'))?.disabled)
-  assert.ok(panel.find({ type: 'Field', label: 'Полные тесты', text: /Команда тестов не найдена/ }))
+  assert.equal(panel.find(button('Подключить проект'))?.disabled, false)
+  const field = panel.find({ type: 'Field', label: 'Полные тесты' })
+  assert.ok(field)
+  assert.equal(field.props.error, undefined)
+  assert.equal(panel.find({ type: 'Input', label: 'Полные тесты' })?.props.placeholder, 'можно оставить пустым')
+  assert.equal(panel.find({ type: 'Input', label: 'Полные тесты' })?.props.invalid, undefined)
+  assert.ok(
+    panel.find({
+      type: 'Text',
+      text: 'Без команды тестов задачи не берутся. После подключения её подготовит ИИ — кнопкой «Подготовить с ИИ», или впишете сами.'
+    })
+  )
   assert.equal(panel.find({ type: 'Link', text: 'Проверить запуском' }), null)
   assert.ok(panel.find({ type: 'Badge', text: 'не нашёл' }))
-  await panel.type({ type: 'Input', label: 'Полные тесты' }, 'pytest')
-  assert.equal(panel.find(button('Подключить проект'))?.disabled, false)
+  // Connected without it: the empty command goes to the worker, which writes it as it is.
+  await panel.press(button('Подключить проект'))
+  assert.deepEqual(
+    calls.filter((c) => c.name === 'queue.save').map((c) => (c.input as { values: { testsFull: string } }).values.testsFull),
+    ['']
+  )
+  await panel.unmount()
+  // A command typed or found: no hint, «Проверить запуском» as before.
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(found()).requests }) })
+  assert.equal(panel.find({ type: 'Text', text: /^Без команды тестов задачи не берутся/ }), null)
   assert.ok(panel.find({ type: 'Link', text: 'Проверить запуском' }))
+  assert.equal(panel.find(button('Подключить проект'))?.disabled, false)
+})
+
+test('#132: «Настройки очереди» of a connected project with the command emptied — «Сохранить» available, the hint «После сохранения…»; in English too', async () => {
+  const plugin = found({ status: 'plugin', sources: { baseBranch: 'config', testsFull: 'config' } })
+  panel = await mount(panelModule, { host: mockHost({ requests: worker(plugin).requests }) })
+  await panel.press(button('Настройки очереди'))
+  await panel.type({ type: 'Input', label: 'Полные тесты' }, '', { replace: true })
+  assert.ok(
+    panel.find({
+      type: 'Text',
+      text: 'Без команды тестов задачи не берутся. После сохранения её подготовит ИИ — кнопкой «Подготовить с ИИ», или впишете сами.'
+    })
+  )
+  assert.equal(panel.find(button('Сохранить'))?.disabled, false)
+  await panel.unmount()
+  panel = await mount(panelModule, { host: mockHost({ settings: { language: 'en' }, requests: worker(found({ values: { ...found().values, testsFull: '' }, sources: { baseBranch: 'git', testsFull: 'none' } })).requests }) })
+  assert.ok(panel.find({ type: 'Text', text: 'Without a test command no tasks are taken. After connecting, AI prepares it — with «Prepare with AI» —, or you type it in yourself.' }))
+  assert.equal(panel.find({ type: 'Input', label: 'Full tests' })?.props.placeholder, 'may stay empty')
 })
 
 test('no gh, or gh not logged in: the panel says what to do, «Подключить» is unavailable', async () => {
@@ -582,7 +619,7 @@ test('a connected project: its queue by the groups of screen A2, with the step a
     'PR влит · 11:15'
   ])
     assert.ok(panel.find({ type: 'Text', text: line }), `${line} in ${JSON.stringify(shown)}`)
-  assert.deepEqual(textsOf(panel, 'Badge'), ['этот компьютер', 'ответить'])
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ответить'])
   // The bar of a task in progress: the share of the six steps passed before its own.
   assert.deepEqual(
     panel.findAll({ type: 'Progress' }).map((e) => [e.label, e.props.value]),
@@ -650,7 +687,7 @@ test('«новая»: a task that was not in the list the panel showed the time 
   // The previous opening showed every task but #42.
   const host = mockHost({ requests, storage: { 'seen:p1': [43, 41, 44, 45, 38, 39] } })
   panel = await mount(panelModule, { host })
-  assert.deepEqual(textsOf(panel, 'Badge'), ['этот компьютер', 'ответить', 'новая'])
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ответить', 'новая'])
   // Its row stands out: the accent border of screen A2.
   assert.deepEqual(
     panel.findAll({ type: 'Box' }).filter((b) => b.props.border === 'accent').map((b) => b.text.split(' ').slice(0, 2).join(' ')),
@@ -663,11 +700,11 @@ test('«новая»: a task that was not in the list the panel showed the time 
 test('the first opening marks nothing «новая»; a task the worker brings while the panel is open is', async () => {
   const { requests } = worker(plugged())
   panel = await mount(panelModule, { host: mockHost({ requests }) })
-  assert.deepEqual(textsOf(panel, 'Badge'), ['этот компьютер', 'ответить'])
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ответить'])
   const next = view()
   next.queued = [...next.queued, { number: 46, title: 'Отчёт по складу', url: `${URL}46`, createdAt: 6, next: false, waits: [] }]
   await panel.post('queue.list.changed', { projectId: 'p1', answer: { ok: true, queue: next } })
-  assert.deepEqual(textsOf(panel, 'Badge'), ['этот компьютер', 'ответить', 'новая'])
+  assert.deepEqual(textsOf(panel, 'Badge'), ['ответить', 'новая'])
   assert.deepEqual(textsOf(panel, 'Tab'), ['Все', 'Ждут 1', 'В работе 2', 'Очередь 3'])
   // Another project's queue does not change this one.
   await panel.post('queue.list.changed', { projectId: 'p2', answer: { ok: true, queue: view({ projectId: 'p2', queued: [] }) } })
@@ -720,7 +757,7 @@ test('the setting «English»: the queue in English', async () => {
   assert.deepEqual(textsOf(panel, 'Tab'), ['All', 'Waiting 1', 'Working 2', 'Queued 2'])
   for (const line of ['the agent asks · 5 min', 'Claude · tests on the commit · 14 min', 'next', 'waits for #44', 'PR merged · 09:40'])
     assert.ok(panel.find({ type: 'Text', text: line }), line)
-  assert.deepEqual(textsOf(panel, 'Badge'), ['this computer', 'answer'])
+  assert.deepEqual(textsOf(panel, 'Badge'), ['answer'])
   assert.equal(panel.valueOf({ type: 'Switch', label: 'queue on' }), true)
 })
 
@@ -1827,7 +1864,7 @@ test('the form in English: «Agents», «Does the tasks» and «Compares a task 
   assert.equal(panel.find({ text: /Language of texts/ }), null)
 })
 
-// --- «Готовность к работе ИИ» (task #125) -----------------------------------------------------------------------------
+// --- «Готовность к работе ИИ» (task #125; the card of one project, task #132) --------------------------------------
 
 /** 14:32 today, on this computer's clock. */
 const CHECKED = (() => {
@@ -1835,95 +1872,180 @@ const CHECKED = (() => {
   d.setHours(14, 32, 0, 0)
   return d.getTime()
 })()
+const at = (h: number, m: number) => new Date(new Date().setHours(h, m, 0, 0)).getTime()
 
 const VERDICT = heldVerdict(CHECKED)
 const READY = readyVerdict(CHECKED)
+const CRM = { projectId: 'p2', name: 'crm', path: '/work/crm' }
 
 const texts = (p: TestPanel) => p.findAll({ type: 'Text' }).map((e) => e.text)
 
-test('«Готовность к работе ИИ · этот компьютер» not checked yet: «Ещё не проверялась», «Проверить с агентом» opens the agent of the project; a launch that fails says why', async () => {
-  const { requests } = worker(plugged())
+/** The card «Готовность к работе ИИ» as drawn: the bordered box over the queue. */
+function cardOf(p: TestPanel): TreeSnapshot | null {
+  const all = (n: TreeSnapshot | string): string =>
+    typeof n === 'string' ? n : [String(n.props?.title ?? ''), ...(n.children ?? []).map((c) => all(c as TreeSnapshot | string))].join(' ')
+  const walk = (n: TreeSnapshot | string | null): TreeSnapshot | null => {
+    if (n === null || typeof n === 'string') return null
+    if (n.type === 'Box' && n.props?.border !== undefined && n.props?.border !== false && /Готовность к работе ИИ|готов к работе ИИ/.test(all(n))) return n
+    for (const c of n.children ?? []) {
+      const found = walk(c as TreeSnapshot | string)
+      if (found) return found
+    }
+    return null
+  }
+  return walk(p.tree())
+}
+
+/** The worker for two projects of the plugin, my-shop (p1) and crm (p2); its answers by the project asked. */
+function twoProjects(queue: (projectId: string) => QueueAnswer = () => ({ ok: true, queue: view() })) {
+  const { calls, requests } = worker(plugged())
   const asked: unknown[] = []
+  let picked = 'p1'
+  requests['queue.projects'] = () => ({
+    projects: [
+      { ...PROJECT, connected: true },
+      { id: 'p2', name: 'crm', path: '/work/crm', connected: true }
+    ],
+    current: 'p1'
+  })
+  requests['queue.project'] = (input) => {
+    picked = input.projectId
+    return input.projectId === 'p2' ? plugged({ project: { id: 'p2', name: 'crm', path: '/work/crm' } }) : plugged()
+  }
+  requests['queue.list'] = (input) => queue(input.projectId)
   requests['queue.readinessCheck'] = (input) => {
     asked.push(input)
     return { opened: true }
   }
-  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  return { calls, requests, asked, picked: () => picked }
+}
+
+test('#132: a project not checked here — «Ещё не проверялся…» with «🤖 Подготовить с ИИ», even when another project was checked; the press opens the agent of this project; a launch that fails says why', async () => {
+  const { requests, asked } = twoProjects()
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(readyVerdict(CHECKED, CRM)) }) })
   assert.ok(panel.find({ type: 'Text', text: 'Готовность к работе ИИ' }))
-  assert.ok(panel.find({ type: 'Text', text: /^Ещё не проверялась\. Агент проверит компьютер, MCP-серверы и проекты очереди/ }))
+  // The label: the project's name (cut when it does not fit) and «· этот компьютер»; a short name needs no «ⓘ».
+  assert.equal(panel.find({ type: 'Text', text: 'my-shop' })?.props.truncate, true)
+  assert.ok(panel.find({ type: 'Text', text: '\u00a0· этот компьютер' }))
+  assert.equal(panel.find({ type: 'IconButton', label: /^Полное название/ }), null)
+  assert.ok(
+    panel.find({
+      type: 'Text',
+      text: 'Ещё не проверялся. Агент проверит этот компьютер и проект my-shop и сразу покажет картину: что исправит на компьютере и что сделает задача подготовки проекта. После вашего «Утверждаю» исправит и поставит задачу.'
+    })
+  )
   assert.equal(panel.find({ type: 'Text', text: /^проверил агент/ }), null)
-  await panel.press(button('🤖 Проверить с агентом'))
+  assert.equal(panel.find({ type: 'Text', text: /crm/ }), null)
+  await panel.press(button('🤖 Подготовить с ИИ'))
   assert.deepEqual(asked, [{ projectId: 'p1' }])
   assert.ok(panel.find({ type: 'Text', text: 'Агент проверки открыт в основной копии my-shop: отвечайте на его вопросы там. Итог появится здесь.' }))
-  // Nothing holds the queue of a project never checked: its tasks as before.
-  assert.equal(panel.find({ type: 'Callout', label: /Проект не готов к работе ИИ/ }), null)
+  // Nothing holds the queue of a project never checked: its tasks as before, no plaque over the queue.
+  assert.equal(panel.find({ type: 'Callout', label: /не готов к работе ИИ/ }), null)
   assert.ok(panel.find({ type: 'Text', text: 'следующая' }))
+  // Another project picked in the panel: its own verdict at once — crm is ready, the note of my-shop's press is not its.
+  await panel.select({ type: 'Select', label: 'Проект' }, 'p2')
+  assert.ok(panel.find({ type: 'Collapsible', label: '✓ crm готов к работе ИИ' }))
+  assert.equal(panel.find({ type: 'Text', text: /^Агент проверки открыт/ }), null)
   panel.unmount()
   requests['queue.readinessCheck'] = () => {
     throw hostError('internal_error', 'в Orca нет рабочего места основной копии my-shop (/work/my-shop)')
   }
   panel = await mount(panelModule, { host: mockHost({ requests }) })
-  await panel.press(button('🤖 Проверить с агентом'))
+  await panel.press(button('🤖 Подготовить с ИИ'))
   assert.ok(panel.find({ type: 'Text', text: /^Агент проверки не запустился: .*нет рабочего места основной копии my-shop/ }))
   assert.deepEqual(panel.errors, [])
 })
 
-test('after a check: its time, «Компьютер», «MCP-серверы», a row per project with ✓, ⚠ or ✗ and its reasons; «Проверить снова с агентом»; it shows as soon as the worker keeps it', async () => {
-  const { requests } = worker(plugged())
-  const asked: unknown[] = []
-  requests['queue.readinessCheck'] = (input) => {
-    asked.push(input)
-    return { opened: true }
-  }
-  panel = await mount(panelModule, { host: mockHost({ requests }) })
-  assert.ok(panel.find(button('🤖 Проверить с агентом')))
-  await storage.set(READINESS_KEY, VERDICT as unknown as JsonValue)
+test('#132: after a check — «my-shop · этот компьютер», the time, «Компьютер», «MCP-серверы», «Проект» with each reason on its line; ✗ — the red border and «Задачи my-shop на этом компьютере не берутся…»; no rows of other projects, no «Проекты · …», no «›», no plaque over the queue', async () => {
+  const { requests, asked } = twoProjects()
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(readyVerdict(CHECKED, CRM)) }) })
+  assert.ok(panel.find(button('🤖 Подготовить с ИИ')))
+  await storage.set(READINESS_KEY, storedOf(VERDICT, readyVerdict(CHECKED, CRM)) as unknown as JsonValue)
   await panel.settled()
-  assert.equal(panel.find(button('🤖 Проверить с агентом')), null)
+  const card = cardOf(panel)
+  assert.ok(card)
+  assert.equal(card.props?.border, 'danger')
   const shown = texts(panel)
-  for (const line of [
+  const rows = [
     'проверил агент · 14:32',
     'Компьютер',
-    'Docker не отвечает',
+    'Docker не отвечает: в основной копии есть файл Compose',
     'MCP-серверы',
-    'Проекты · 1 ✗ · 1 ⚠ · 1 ✓',
-    'my-shop',
+    'context-tools (настройки пользователя) не подключается: нет входа',
+    'Проект',
     'нет подготовки рабочего места',
     'Docker не отвечает · компьютер',
-    'crm',
-    '⚠ так задумано: Boost смотрит в основную копию',
-    'bot'
-  ])
-    assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
-  // ✗ first, then ⚠, then ✓; one ready project is a row of its own.
-  assert.ok(shown.indexOf('my-shop') < shown.indexOf('crm') && shown.indexOf('crm') < shown.indexOf('bot'))
-  assert.equal(panel.find({ type: 'Collapsible', label: /готов/ }), null)
-  // The plaque over the queue of my-shop: the reasons, only agent:readiness is taken, its own «Проверить снова».
-  const plaque = panel.find({ type: 'Callout', label: 'Проект не готов к работе ИИ — задачи на этом компьютере не берутся' })
-  assert.ok(plaque)
-  assert.equal(plaque.props.tone, 'danger')
-  assert.ok(panel.find({ type: 'Text', text: 'Берётся только задача с меткой agent:readiness.' }))
-  const again = panel.findAll(button('🤖 Проверить снова с агентом'))
-  assert.equal(again.length, 2)
-  await panel.press(button('🤖 Проверить снова с агентом'))
+    'Задачи my-shop на этом компьютере не берутся, кроме задачи подготовки.'
+  ]
+  for (const line of rows) assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
+  assert.ok(rows.every((line, k) => k === 0 || shown.indexOf(rows[k - 1]) < shown.indexOf(line)), JSON.stringify(shown))
+  assert.equal(panel.find({ type: 'Text', text: 'Задачи my-shop на этом компьютере не берутся, кроме задачи подготовки.' })?.props.tone, 'danger')
+  for (const gone of [/^Проекты/, /crm/, /так задумано/]) assert.equal(panel.find({ type: 'Text', text: gone }), null, String(gone))
+  assert.equal(panel.find({ type: 'IconButton', label: /^Показать проект/ }), null)
+  assert.equal(panel.find({ type: 'Callout', label: /не готов к работе ИИ/ }), null)
+  // ✗ without an open task of its preparation: «🤖 Подготовить с ИИ», solid.
+  const prepare = panel.find(button('🤖 Подготовить с ИИ'))
+  assert.equal(prepare?.props.variant, 'solid')
+  await panel.press(button('🤖 Подготовить с ИИ'))
   assert.deepEqual(asked, [{ projectId: 'p1' }])
-  // «Показать проект crm» opens crm in the panel.
-  assert.equal(panel.find({ type: 'IconButton', label: 'Показать проект crm' })?.props.tooltip, 'crm')
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.warnings, [])
 })
 
-test('the queue of a project with ✗: its tasks «ждёт готовности проекта», a task agent:readiness with its badge goes on; a merged one that fixed its reasons «✗ my-shop снят»', async () => {
-  const mergedAt = new Date(new Date().setHours(15, 2, 0, 0)).getTime()
+test('#132 ReadinessCard: the agent of the check waits for «Утверждаю» — the line without a button, only for its project; enqueued — «Проект готовит задача #47» and «Проверить снова»; the tab closed before — the card of the same ✗ without an open task', async () => {
+  const open = (projectId: string): QueueAnswer =>
+    projectId === 'p1'
+      ? { ok: true, queue: view({ queued: [...view().queued, { number: 47, title: 'Рабочее место для ИИ', url: `${URL}47`, createdAt: 7, next: false, waits: [], readiness: true }] }) }
+      : { ok: true, queue: view({ projectId: 'p2' }) }
+  // 1. Waiting: the verdict saved with the mark, the queue without the task yet.
+  const waiting: Verdict = { ...VERDICT, awaiting: { terminalId: 'term-check', workspaceId: 'w-main', since: CHECKED } }
+  let bench = twoProjects()
+  panel = await mount(panelModule, { host: mockHost({ requests: bench.requests, storage: storageOf(waiting, heldVerdict(CHECKED, CRM)) }) })
+  const line = panel.find({ type: 'Text', text: 'Агент проверки показывает картину подготовки — ждёт вашего «Утверждаю».' })
+  assert.ok(line)
+  for (const label of ['🤖 Подготовить с ИИ', 'Проверить снова']) assert.equal(panel.find(button(label)), null, label)
+  assert.equal(panel.find({ type: 'Text', text: /^Проект готовит задача/ }), null)
+  // crm, checked with ✗ too but without the mark: its button, no line of the wait.
+  await panel.select({ type: 'Select', label: 'Проект' }, 'p2')
+  assert.equal(panel.find({ type: 'Text', text: /ждёт вашего «Утверждаю»/ }), null)
+  assert.ok(panel.find(button('🤖 Подготовить с ИИ')))
+  panel.unmount()
+  // 2. Enqueued: the mark taken off, the task named — by the check's record until the queue lists it, then by the queue.
+  const enqueued: Verdict = { ...VERDICT, preparing: { number: 47, at: Date.now() } }
+  bench = twoProjects()
+  panel = await mount(panelModule, { host: mockHost({ requests: bench.requests, storage: storageOf(enqueued) }) })
+  assert.ok(panel.find({ type: 'Text', text: 'Проект готовит задача #47' }))
+  assert.equal(panel.find(button('Проверить снова'))?.props.variant, 'outline')
+  assert.equal(panel.find(button('🤖 Подготовить с ИИ')), null)
+  assert.equal(panel.find({ type: 'Text', text: /ждёт вашего «Утверждаю»/ }), null)
+  panel.unmount()
+  bench = twoProjects(open)
+  panel = await mount(panelModule, { host: mockHost({ requests: bench.requests, storage: storageOf(VERDICT) }) })
+  assert.ok(panel.find({ type: 'Text', text: 'Проект готовит задача #47' }))
+  assert.ok(panel.find(button('Проверить снова')))
+  assert.equal(panel.find(button('🤖 Подготовить с ИИ')), null)
+  panel.unmount()
+  // 3. The tab closed before the enqueue: the worker took the mark off — the card is that of the same ✗ without an
+  //    open task: no line of the wait, no number of a task, «🤖 Подготовить с ИИ».
+  bench = twoProjects()
+  panel = await mount(panelModule, { host: mockHost({ requests: bench.requests, storage: storageOf(waiting) }) })
+  await storage.set(READINESS_KEY, storedOf(VERDICT) as unknown as JsonValue)
+  await panel.settled()
+  const closed = cardOf(panel)
+  assert.equal(panel.find({ type: 'Text', text: /ждёт вашего «Утверждаю»/ }), null)
+  assert.equal(panel.find({ type: 'Text', text: /^Проект готовит задача/ }), null)
+  assert.equal(panel.find(button('🤖 Подготовить с ИИ'))?.disabled, false)
+  panel.unmount()
+  bench = twoProjects()
+  panel = await mount(panelModule, { host: mockHost({ requests: bench.requests, storage: storageOf(VERDICT) }) })
+  assert.deepEqual(closed, cardOf(panel))
+})
+
+test('the queue of a project with ✗: its tasks «ждёт готовности проекта», a task agent:readiness with its badge goes on; a merged one that fixed a ✗ «✗ my-shop снят»; a project of the kit holds nothing', async () => {
+  const mergedAt = at(15, 2)
   const fixed: Verdict = {
     ...VERDICT,
-    projects: [
-      {
-        ...VERDICT.projects[0],
-        reasons: [{ ...VERDICT.projects[0].reasons[0], fixedBy: 46, fixedAt: mergedAt }, VERDICT.projects[0].reasons[1]]
-      },
-      ...VERDICT.projects.slice(1)
-    ]
+    project: { ...VERDICT.project, reasons: [{ ...VERDICT.project.reasons[0], fixedBy: 46, fixedAt: mergedAt }, VERDICT.project.reasons[1]] }
   }
   const queued = view({
     queued: [
@@ -1934,61 +2056,207 @@ test('the queue of a project with ✗: its tasks «ждёт готовности
     merged: [{ number: 46, title: 'Рабочее место для ИИ', url: `${URL}46`, createdAt: 0, mergedAt, readiness: true }]
   })
   const { requests } = worker(plugged(), { queue: { ok: true, queue: queued } })
-  panel = await mount(panelModule, { host: mockHost({ requests, storage: { [READINESS_KEY]: fixed as unknown as JsonValue } }) })
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(fixed) }) })
   const shown = texts(panel)
-  for (const line of ['ждёт готовности проекта', 'ждёт готовности проекта · ждёт #44', 'следующая', 'PR влит · 15:02 · ✗ my-shop снят', 'исправлено задачей #46 · 15:02', 'Docker не отвечает · компьютер'])
+  for (const line of [
+    'ждёт готовности проекта',
+    'ждёт готовности проекта · ждёт #44',
+    'следующая',
+    'PR влит · 15:02 · ✗ my-shop снят',
+    'нет подготовки рабочего места — исправлено задачей #46 · 15:02',
+    'Docker не отвечает · компьютер',
+    'Проект готовит задача #47',
+    'Задачи my-shop на этом компьютере не берутся, кроме задачи подготовки.'
+  ])
     assert.ok(shown.includes(line), `${line} in ${JSON.stringify(shown)}`)
   assert.equal(textsOf(panel, 'Badge').filter((b) => b === 'agent:readiness').length, 2)
-  // Still ✗ by the computer: the plaque stays, with the reason left.
-  assert.ok(panel.find({ type: 'Callout', label: /^Проект не готов к работе ИИ/ }))
   // A project of the kit: the plugin does not take its tasks, nothing holds there.
   panel.unmount()
   const { requests: kit } = worker(found({ status: 'kit', sources: { baseBranch: 'config', testsFull: 'config' } }), { queue: { ok: true, queue: { ...queued, kit: true } } })
-  panel = await mount(panelModule, { host: mockHost({ requests: kit, storage: { [READINESS_KEY]: fixed as unknown as JsonValue } }) })
-  assert.equal(panel.find({ type: 'Callout', label: /^Проект не готов к работе ИИ/ }), null)
+  panel = await mount(panelModule, { host: mockHost({ requests: kit, storage: storageOf(fixed) }) })
   assert.equal(panel.find({ type: 'Text', text: /ждёт готовности проекта/ }), null)
 })
 
-test('all rows ✓ or ⚠ «так задумано»: the card folded — «✓ Компьютер и 3 проекта готовы к работе ИИ · проверено в 14:32»; in English too', async () => {
-  const { requests } = worker(plugged())
-  panel = await mount(panelModule, { host: mockHost({ requests, storage: { [READINESS_KEY]: READY as unknown as JsonValue } }) })
-  const card = panel.find({ type: 'Collapsible', label: '✓ Компьютер и 3 проекта готовы к работе ИИ' })
+test('#132: a ready project — one folded line «✓ my-shop готов к работе ИИ» with the time of the check, inside the rows and «Проверить снова»; in English too', async () => {
+  const { requests, asked } = twoProjects()
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(READY) }) })
+  const card = panel.find({ type: 'Collapsible', label: '✓ my-shop готов к работе ИИ' })
   assert.ok(card, JSON.stringify(panel.findAll({ type: 'Collapsible' }).map((c) => c.label)))
   assert.equal(card.props.description, 'проверено в 14:32')
-  assert.equal(panel.find({ type: 'Callout', label: /Проект не готов/ }), null)
+  assert.equal(card.props.defaultOpen, false)
+  assert.equal(cardOf(panel)?.props?.border, 'success')
   assert.equal(panel.find({ type: 'Text', text: 'Готовность к работе ИИ' }), null)
-  await panel.toggle({ type: 'Collapsible', label: '✓ Компьютер и 3 проекта готовы к работе ИИ' })
-  assert.ok(panel.find(button('🤖 Проверить снова с агентом')))
+  assert.equal(panel.find({ type: 'Text', text: /снят задачей/ }), null)
+  await panel.toggle({ type: 'Collapsible', label: '✓ my-shop готов к работе ИИ' })
+  for (const line of ['Компьютер', 'MCP-серверы', 'Проект', 'так задумано: Boost смотрит в основную копию']) assert.ok(texts(panel).includes(line), line)
+  await panel.press(button('Проверить снова'))
+  assert.deepEqual(asked, [{ projectId: 'p1' }])
   panel.unmount()
-  panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' }, storage: { [READINESS_KEY]: READY as unknown as JsonValue } }) })
-  assert.ok(panel.find({ type: 'Collapsible', label: '✓ The computer and 3 projects are ready for AI work' }))
+  panel = await mount(panelModule, { host: mockHost({ requests, settings: { language: 'en' }, storage: storageOf(READY) }) })
+  assert.ok(panel.find({ type: 'Collapsible', label: '✓ my-shop is ready for AI work' }))
 })
 
-test('a loaded check: 12 projects — the ready ones folded into «✓ 7 проектов готовы», a name of 60 characters cut with an ellipsis and whole in its tooltip, reasons of 200 characters wrapped', async () => {
-  const loaded = loadedVerdict(CHECKED)
-  const { requests } = worker(plugged())
-  panel = await mount(panelModule, { host: mockHost({ requests, storage: { [READINESS_KEY]: loaded as unknown as JsonValue } }) })
-  assert.ok(panel.find({ type: 'Text', text: 'Проекты · 4 ✗ · 1 ⚠ · 7 ✓' }))
-  const group = panel.find({ type: 'Collapsible', label: '✓ 7 проектов готовы' })
-  assert.ok(group)
-  assert.equal(group.props.description, ['api', 'docs', 'mobile', 'landing', 'admin', 'reports', 'chat'].join(', '))
-  const name = LONG_NAME
-  assert.equal(name.length, 60)
-  const title = panel.find({ type: 'Text', text: name })
-  assert.ok(title)
-  assert.equal(title.props.truncate, true)
-  assert.equal(panel.find({ type: 'IconButton', label: `Показать проект ${name}` })?.props.tooltip, name)
-  // The reasons: whole, never cut — they wrap.
-  const reasons = panel.findAll({ type: 'Text' }).filter((e) => e.text.length >= 200)
-  // Four in the card, the two of my-shop (p1, the project of the panel) again in its plaque.
-  assert.equal(reasons.length, 6)
-  assert.ok(reasons.every((r) => r.text.length === 200))
-  for (const r of reasons) assert.notEqual(r.props.truncate, true)
-  assert.equal(panel.findAll({ type: 'Text', text: 'Docker не отвечает · компьютер' }).length, 3)
-  assert.deepEqual(panel.errors, [])
-  assert.deepEqual(panel.warnings, [])
+test('#132: the merge of a task agent:readiness fixes the reasons «проект» — ✗ and ⚠ — and folds the card with «✗ снят задачей #46 в 15:02»; a ⚠ «так задумано», a ⚠ of «MCP-серверы» and a ✗ «· компьютер» stay; after a merge of only a ⚠ — no word of a ✗ removed', async () => {
+  const mergedAt = at(15, 2)
+  const merged = (verdict: Verdict) => fixedByMerge(verdict, 46, mergedAt) ?? verdict
+  const ok = { mark: 'ok' as const, reasons: ['на месте'] }
+  const before: Verdict = {
+    at: CHECKED,
+    computer: ok,
+    mcp: ok,
+    project: {
+      ...VERDICT.project,
+      reasons: [
+        { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' },
+        { mark: 'warn', text: 'нет .agent-queue/task-rules.md', source: 'project' }
+      ]
+    }
+  }
+  const withTask = view({ merged: [{ number: 46, title: 'Рабочее место для ИИ', url: `${URL}46`, createdAt: 0, mergedAt, readiness: true }] })
+  const { requests } = worker(plugged(), { queue: { ok: true, queue: withTask } })
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(merged(before)) }) })
+  assert.ok(panel.find({ type: 'Collapsible', label: '✓ my-shop готов к работе ИИ' }))
+  assert.ok(panel.find({ type: 'Text', text: '✗ снят задачей #46 в 15:02' }))
+  assert.ok(panel.find({ type: 'Text', text: 'PR влит · 15:02 · ✗ my-shop снят' }))
+  panel.unmount()
+  // What a merge never fixes: ⚠ «так задумано», the rows «Компьютер» and «MCP-серверы», a ✗ «· компьютер».
+  const kept: Verdict = {
+    ...before,
+    mcp: { mark: 'warn', reasons: ['context-tools не подключается: нет входа'] },
+    project: {
+      ...before.project,
+      reasons: [...before.project.reasons, { mark: 'warn', text: 'Boost смотрит в основную копию', source: 'project', intended: true }, { mark: 'bad', text: 'Docker не отвечает', source: 'computer' }]
+    }
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(merged(kept)) }) })
+  assert.equal(panel.find({ type: 'Collapsible', label: /готов к работе ИИ/ }), null)
+  for (const line of ['context-tools не подключается: нет входа', 'так задумано: Boost смотрит в основную копию', 'Docker не отвечает · компьютер', 'нет .agent-queue/task-rules.md — исправлено задачей #46 · 15:02'])
+    assert.ok(texts(panel).includes(line), `${line} in ${JSON.stringify(texts(panel))}`)
+  assert.ok(panel.find({ type: 'Text', text: 'Задачи my-shop на этом компьютере не берутся, кроме задачи подготовки.' }))
+  panel.unmount()
+  // Only an ordinary ⚠ «проект» before the merge, «Компьютер» and «MCP-серверы» ✓: the card folds, no ✗ was removed.
+  const warnOnly: Verdict = { ...before, project: { ...before.project, reasons: [before.project.reasons[1]] } }
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(merged(warnOnly)) }) })
+  assert.ok(panel.find({ type: 'Collapsible', label: '✓ my-shop готов к работе ИИ' }))
+  assert.equal(panel.find({ type: 'Text', text: /снят/ }), null)
+  assert.ok(texts(panel).includes('PR влит · 15:02'))
 })
 
+test('#132: no command of the full tests in the base branch — ✗ «Нет команды тестов — задачи не берутся» without a check, «🤖 Подготовить с ИИ», the red border; its tasks «ждёт команды тестов», a task agent:readiness goes on; in English too', async () => {
+  const noTests = view({
+    queued: [...view().queued, { number: 47, title: 'Рабочее место для ИИ', url: `${URL}47`, createdAt: 7, next: false, waits: [], readiness: true }],
+    base: { tests: false, empty: false, only: [] }
+  })
+  const { requests, asked } = twoProjects(() => ({ ok: true, queue: { ...noTests, queued: noTests.queued.slice(0, 2) } }))
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.equal(cardOf(panel)?.props?.border, 'danger')
+  for (const line of [
+    'Нет команды тестов — задачи не берутся',
+    'без полных тестов плагин не вливает задачи',
+    'Агент проверит компьютер и проект и сразу покажет картину подготовки: тесты и их команда, рабочее место, CLAUDE.md и правила. Или впишите команду сами в «Настройках очереди».',
+    'ждёт команды тестов',
+    'ждёт команды тестов · ждёт #44'
+  ])
+    assert.ok(texts(panel).includes(line), `${line} in ${JSON.stringify(texts(panel))}`)
+  assert.equal(panel.find({ type: 'Text', text: /^Ещё не проверялся/ }), null)
+  await panel.press(button('🤖 Подготовить с ИИ'))
+  assert.deepEqual(asked, [{ projectId: 'p1' }])
+  panel.unmount()
+  // Its task agent:readiness is not held: «Проект готовит задача #47».
+  const withTask = twoProjects(() => ({ ok: true, queue: noTests }))
+  panel = await mount(panelModule, { host: mockHost({ requests: withTask.requests }) })
+  assert.ok(panel.find({ type: 'Text', text: 'Проект готовит задача #47' }))
+  assert.equal(texts(panel).filter((l) => l === 'ждёт команды тестов').length, 1)
+  panel.unmount()
+  panel = await mount(panelModule, { host: mockHost({ requests: withTask.requests, settings: { language: 'en' } }) })
+  for (const line of ['No test command — tasks are not taken', 'waits for a test command']) assert.ok(texts(panel).includes(line), line)
+})
+
+test('#132: an empty project — ⚠ «Проект пустой», what it holds, «Тесты и рабочее место подготовит первая задача вместе с кодом»; no button of the preparation; its tasks one at a time', async () => {
+  const base = { tests: false, empty: true, only: ['LICENSE', 'README.md'] }
+  const one = view({ waiting: [], working: [view().working[0]], queued: view().queued.map((t) => ({ ...t, waits: [] })), merged: [], base })
+  const { requests } = twoProjects(() => ({ ok: true, queue: one }))
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  for (const line of [
+    'Проект пустой',
+    'в нём пока только LICENSE, README.md — готовить нечего',
+    'Тесты и рабочее место подготовит первая задача вместе с кодом. Пока команды тестов нет, задачи берутся по одной.'
+  ])
+    assert.ok(texts(panel).includes(line), `${line} in ${JSON.stringify(texts(panel))}`)
+  assert.equal(cardOf(panel)?.props?.border, true)
+  for (const label of ['🤖 Подготовить с ИИ', 'Проверить снова']) assert.equal(panel.find(button(label)), null, label)
+  // One in progress: both queued ones wait.
+  assert.equal(texts(panel).filter((l) => l === 'ждёт: пока нет команды тестов, задачи берутся по одной').length, 2)
+  panel.unmount()
+  // None in progress: the first is next, the other waits.
+  const idle = twoProjects(() => ({ ok: true, queue: { ...one, working: [] } }))
+  panel = await mount(panelModule, { host: mockHost({ requests: idle.requests }) })
+  assert.ok(texts(panel).includes('следующая'))
+  assert.equal(texts(panel).filter((l) => l === 'ждёт: пока нет команды тестов, задачи берутся по одной').length, 1)
+  // An old verdict with ✗ «проект» does not hold the first task of an empty project.
+  panel.unmount()
+  panel = await mount(panelModule, { host: mockHost({ requests: idle.requests, storage: storageOf({ ...VERDICT, project: { ...VERDICT.project, reasons: [VERDICT.project.reasons[0]] } }) }) })
+  assert.equal(panel.find({ type: 'Text', text: /ждёт готовности проекта/ }), null)
+  assert.equal(panel.find({ type: 'Text', text: /^Задачи my-shop на этом компьютере не берутся/ }), null)
+})
+
+for (const [name, title] of [
+  [LONG_NAME, LONG_TITLE],
+  [SOLID_NAME, SOLID_TITLE]
+] as const) {
+  test(`#132 a loaded card: «${name.slice(0, 12)}…» — the name of 60 characters cut in the label and whole in its tooltip, wrapped in the red line; «Компьютер» with 2 reasons, «Проект» with 5 (one of 200 characters), 12 tasks waiting, one titled with 120 characters — nothing cut`, async () => {
+    assert.equal([...name].length, 60)
+    assert.equal([...title].length, 120)
+    const state = plugged({ project: { id: 'p1', name, path: `/work/${name}` } })
+    const titles = ['Страница контактов', title, 'Фильтр каталога', 'Экспорт в CSV', 'Поиск по коду', 'Промокоды', 'История заказов', 'Статусы заказа', 'Пункты выдачи', 'Отзывы', 'Сравнение', 'Подписка на цену']
+    const queued = view({
+      waiting: [],
+      working: [{ number: 14, title: 'Рабочее место для ИИ', url: `${URL}14`, createdAt: 0, step: 'tests', since: Date.now() - 22 * MIN, readiness: true }],
+      queued: titles.map((t, k) => ({ number: k + 1, title: t, url: `${URL}${k + 1}`, createdAt: k + 1, next: k === 0, waits: [] })),
+      merged: []
+    })
+    const { requests } = worker(state, { queue: { ok: true, queue: queued } })
+    panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(loadedVerdict(CHECKED, name)) }) })
+    const label = panel.find({ type: 'Text', text: name })
+    assert.equal(label?.props.truncate, true)
+    assert.equal(panel.find({ type: 'IconButton', label: `Полное название: ${name}` })?.props.tooltip, name)
+    const held = panel.find({ type: 'Text', text: `Задачи ${name} на этом компьютере не берутся, кроме задачи подготовки.` })
+    assert.ok(held)
+    assert.notEqual(held.props.truncate, true)
+    // Each reason whole on its line — 2 of «Компьютер», 1 of «MCP-серверы», 5 of «Проект», one of exactly 200 characters.
+    const verdict = loadedVerdict(CHECKED, name)
+    const lines = [...verdict.computer.reasons, ...verdict.mcp.reasons, ...verdict.project.reasons.map((r) => (r.source === 'computer' ? `${r.text} · компьютер` : r.text))]
+    assert.deepEqual([verdict.computer.reasons.length, verdict.project.reasons.length], [2, 5])
+    assert.equal(lines.filter((l) => [...l].length === 200).length, 1)
+    for (const line of lines) {
+      const shown = panel.find({ type: 'Text', text: line })
+      assert.ok(shown, line)
+      assert.notEqual(shown.props.truncate, true, line)
+    }
+    assert.equal(texts(panel).filter((l) => l === 'ждёт готовности проекта').length, 12)
+    // The title whole in its link; a run without a space gets a break opportunity (a zero-width space) every 24
+    // characters — Orca draws a link as a button as wide as its longest word.
+    const link = panel.findAll({ type: 'Link' }).find((l) => l.text.replace(/\u200b/g, '') === `#2 ${title}`)
+    assert.ok(link, JSON.stringify(panel.findAll({ type: 'Link' }).map((l) => l.text)))
+    assert.ok(link.text.split(/[\s\u200b]/).every((word) => [...word].length <= 24), link.text)
+    assert.equal(link.text.includes('\u200b'), title === SOLID_TITLE)
+    assert.ok(panel.find({ type: 'Text', text: 'Проект готовит задача #14' }))
+    assert.deepEqual(panel.errors, [])
+    assert.deepEqual(panel.warnings, [])
+  })
+}
+
+test('#132: the verdict of 0.3.8–0.3.9 — one for the computer — is split as it is read: each project its row, «Компьютер», «MCP-серверы» and the time of that check', async () => {
+  const { requests } = twoProjects()
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: { [READINESS_KEY]: oldVerdict(CHECKED) as JsonValue } }) })
+  for (const line of ['проверил агент · 14:32', 'Docker не отвечает', 'Boost в crm смотрит в основную копию — так задумано', 'нет подготовки рабочего места', 'Docker не отвечает · компьютер'])
+    assert.ok(texts(panel).includes(line), `${line} in ${JSON.stringify(texts(panel))}`)
+  assert.equal(panel.find({ type: 'Text', text: /Boost смотрит/ }), null)
+  await panel.select({ type: 'Select', label: 'Проект' }, 'p2')
+  for (const line of ['проверил агент · 14:32', 'Docker не отвечает', 'так задумано: Boost смотрит в основную копию'])
+    assert.ok(texts(panel).includes(line), `${line} in ${JSON.stringify(texts(panel))}`)
+  assert.equal(panel.find({ type: 'Text', text: 'нет подготовки рабочего места' }), null)
+})
 
 // --- the version of the plugin next to the heading (task #128) -----------------------------------------------------
 
