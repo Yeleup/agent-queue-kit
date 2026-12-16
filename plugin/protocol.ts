@@ -82,7 +82,18 @@ export type QueueView = {
   /** «На этом компьютере проект не подготовить» (task #108): the setup of the first task of the project on this computer
    *  failed, the task went back to the queue and the queue was switched off here; null (or absent) otherwise. */
   unprepared?: UnpreparedView | null
+  /** The base branch of the project as the queue last read it (task #132); null (or absent) when it was not read. */
+  base?: BaseView | null
 }
+
+/**
+ * The base branch of a project, as the queue reads it (task #132): `tests` — its `.agent-queue/config.json` names the
+ * command of the full tests (`tests.full`); `empty` — without that command, the branch holds no code (README, LICENSE,
+ * .gitignore and the like only: plugin/readiness.ts, isCode), with its top-level files and folders not hidden in `only`.
+ * A project without the command takes no ordinary task on any computer — but an empty one, which takes its tasks one at
+ * a time.
+ */
+export type BaseView = { tests: boolean; empty: boolean; only: string[] }
 
 /** The card «На этом компьютере проект не подготовить» over the queue: the task whose setup failed, its exit code. */
 export type UnpreparedView = { number: number; title: string; code: number; at: number }

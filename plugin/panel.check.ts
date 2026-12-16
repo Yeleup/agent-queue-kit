@@ -15,11 +15,16 @@
 // where the project cannot be prepared (task #108): the card «На этом компьютере проект не подготовить» over the queue,
 // its switch off and the task back in the queue «вернулась с …», in both languages (the steps of a task stopped by its
 // setup or by Claude Code's first screen open with «Шаги задачи», a press no check makes: plugin/panel.test.tsx); a
-// computer without gh; «Готовность к работе ИИ · этот компьютер» (task #125) — not checked yet over every queue
-// above, a check with my-shop ✗ (its plaque «Проект не готов к работе ИИ…», its tasks «ждёт готовности проекта», a task
-// agent:readiness taken and one merged «✗ my-shop снят»), every row ✓ — the card folded —, and the loaded frame of 12
-// projects (a name of 60 characters, reasons of 200, ✗ «· компьютер» on three), in both languages (the verdict as the
-// worker keeps it in the plugin's storage, plugin/fixtures/readiness.ts); the version of the plugin right of the heading
+// computer without gh; the card «Готовность к работе ИИ» of the picked project (task #125, one project since task
+// #132) — not checked yet over every queue above, my-shop ✗ (red, «Задачи my-shop на этом компьютере не берутся…», its
+// tasks «ждёт готовности проекта», «Проект готовит задача #47» with «Проверить снова», one merged «✗ my-shop снят»), the
+// agent of the check waiting for «Утверждаю», ready — the card folded with «✗ снят задачей #46 в 15:02» —, a project
+// without the command of the full tests (✗ «Нет команды тестов», its tasks «ждёт команды тестов»), an empty project (⚠
+// «Проект пустой», its tasks one at a time), and the loaded frame — the project named with 60 characters (and with 60
+// letters without a hyphen), «Компьютер» with 2 reasons, «Проект» with 5 (one of 200 characters), 12 tasks «ждёт
+// готовности проекта», one titled with 120 characters (and with 120 without a space) —, in both languages (the verdict as
+// the worker keeps it in the plugin's storage, plugin/fixtures/readiness.ts); the form without a test command found —
+// the field may stay empty, «Подключить проект» available — in both languages; the version of the plugin right of the heading
 // «Agent Queue» (task #128) — in every scenario, and with other data in the header: one project with a name of 7
 // characters, and twelve with the picked one named with 60 characters (plugin/fixtures/projects.ts), in both languages.
 // The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`, invented tasks): a
@@ -28,9 +33,9 @@ import { defineCheck } from 'orca/testing'
 import { DATA_RULE_TEMPLATE } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
 import type { LaunchView, MovePlan, ProjectChoice, ProjectState, QueueAnswer, QueueView, RulePlan } from './protocol.ts'
-import { READINESS_KEY } from './readiness.ts'
+import type { Verdict } from './readiness.ts'
 import { oneProject, twelveProjects } from './fixtures/projects.ts'
-import { heldVerdict, loadedVerdict, readyVerdict } from './fixtures/readiness.ts'
+import { LONG_NAME, LONG_TITLE, SOLID_NAME, SOLID_TITLE, heldVerdict, loadedVerdict, readyVerdict, storageOf } from './fixtures/readiness.ts'
 
 const NONE = { 'queue.projects': { projects: [], current: null } }
 const PROJECT = { id: 'p1', name: 'my-shop', path: '/work/my-shop' }
@@ -176,13 +181,21 @@ const ruleDone = (action: 'remove' | 'update' | 'write', commit: string) =>
 const ruleUnpushed = (action: 'remove' | 'update' | 'write', commit: string) =>
   rulePlan({ action, stage: 'push', commit, base: 'master', files: RULE_FILES, at: NOW, error: { code: 'push', detail: 'Could not resolve host', commit } }, action === 'remove' ? [] : undefined)
 /** The queue of my-shop held by its ✗ (task #125): #46 «Рабочее место для ИИ» merged at 15:02 fixed the reason of the
- *  project, #47 agent:readiness taken next, the other tasks wait for a new check where Docker answers. */
+ *  project, #47 agent:readiness queued next — «Проект готовит задача #47» —, the other tasks wait for a new check where
+ *  Docker answers. */
 const CHECKED = NOW - 18 * MIN
-const fixedHeld = () => {
+const fixedHeld = (): Verdict => {
   const v = heldVerdict(CHECKED)
-  const [first, ...rest] = v.projects
-  return { ...v, projects: [{ ...first, reasons: [{ ...first.reasons[0], fixedBy: 46, fixedAt: today(15, 2) }, ...first.reasons.slice(1)] }, ...rest] }
+  const [first, ...rest] = v.project.reasons
+  return { ...v, project: { ...v.project, reasons: [{ ...first, fixedBy: 46, fixedAt: today(15, 2) }, ...rest] } }
 }
+/** Ready, after #46 fixed its ✗ at 15:02: the card folded with «✗ снят задачей #46 в 15:02». */
+const fixedReady = (): Verdict => {
+  const v = readyVerdict(CHECKED)
+  return { ...v, project: { ...v.project, reasons: [{ mark: 'bad', text: 'нет подготовки рабочего места', source: 'project', fixedBy: 46, fixedAt: today(15, 2) }, ...v.project.reasons] } }
+}
+/** The agent of the check showed its picture and waits for «Утверждаю». */
+const awaiting = (): Verdict => ({ ...heldVerdict(CHECKED), awaiting: { terminalId: 'term-check', workspaceId: 'w-main', since: CHECKED } })
 const heldQueue = (): QueueAnswer => {
   const answer = queue(false)
   if (!answer.ok) return answer
@@ -199,7 +212,55 @@ const heldQueue = (): QueueAnswer => {
     }
   }
 }
-const readiness = (verdict: unknown) => ({ storage: { [READINESS_KEY]: JSON.parse(JSON.stringify(verdict)) } })
+/** The queue of a project whose base branch names no command of the full tests (task #132): its tasks wait for it. */
+const noTestsQueue = (): QueueAnswer => {
+  const answer = queue(false)
+  if (!answer.ok) return answer
+  return { ok: true, queue: { ...answer.queue, waiting: [], working: [], base: { tests: false, empty: false, only: [] } } }
+}
+/** An empty project without the command: its first task in progress, the next one waits — one at a time. */
+const emptyQueue = (): QueueAnswer => {
+  const answer = queue(false)
+  if (!answer.ok) return answer
+  const [first] = answer.queue.working
+  return {
+    ok: true,
+    queue: {
+      ...answer.queue,
+      waiting: [],
+      working: [first],
+      queued: answer.queue.queued.map((t) => ({ ...t, waits: [] })),
+      merged: [],
+      base: { tests: false, empty: true, only: ['LICENSE', 'README.md'] }
+    }
+  }
+}
+/** The loaded frame: 12 tasks «ждёт готовности проекта», one titled with 120 characters, and #14 «Рабочее место для ИИ»
+ *  of the check in progress. */
+const loadedQueue = (title: string): QueueAnswer => {
+  const answer = queue(false)
+  if (!answer.ok) return answer
+  const titles = ['Страница контактов', title, 'Фильтр каталога', 'Экспорт в CSV', 'Поиск по коду', 'Промокоды', 'История заказов', 'Статусы заказа', 'Пункты выдачи', 'Отзывы', 'Сравнение', 'Подписка на цену']
+  return {
+    ok: true,
+    queue: {
+      ...answer.queue,
+      waiting: [],
+      working: [{ number: 14, title: 'Рабочее место для ИИ', url: `${ISSUE}14`, createdAt: 0, step: 'tests', since: NOW - 22 * MIN, readiness: true }],
+      queued: titles.map((t, k) => ({ number: k + 1, title: t, url: `${ISSUE}${k + 1}`, createdAt: k + 1, next: k === 0, waits: [] })),
+      merged: []
+    }
+  }
+}
+const readiness = (verdict: Verdict) => ({ storage: storageOf(verdict) })
+/** The loaded project, picked and connected, named `name`. */
+const loaded = (name: string, title: string) => {
+  const state: ProjectState = { ...plugged, project: { id: 'p1', name, path: `/work/${name}` } }
+  const projects = { projects: [{ id: 'p1', name, path: `/work/${name}`, connected: true }, { id: 'p2', name: 'blog', path: '/work/blog', connected: false }], current: 'p1' }
+  return { ...readiness(loadedVerdict(CHECKED, name)), requests: { ...project(state), 'queue.projects': projects, 'queue.list': loadedQueue(title) } }
+}
+/** The form of a new project whose test command was not found: the field empty, «не нашёл». */
+const noTests: ProjectState = { ...found, values: { ...found.values, testsFull: '' }, sources: { ...found.sources, testsFull: 'none' } }
 /** The header of task #128 with other data: the projects of `list`, its first picked and connected by the plugin. */
 const header = (list: ProjectChoice[]) => {
   const [first] = list
@@ -242,10 +303,20 @@ export default defineCheck({
   'unprepared en': { settings: { language: 'en' }, requests: { ...project(plugged), 'queue.list': unprepared(queue(false)), 'queue.setEnabled': { enabled: false } } },
   'readiness held': { ...readiness(fixedHeld()), requests: { ...project(plugged), 'queue.list': heldQueue() } },
   'readiness held en': { settings: { language: 'en' }, ...readiness(fixedHeld()), requests: { ...project(plugged), 'queue.list': heldQueue() } },
-  'readiness ready': { ...readiness(readyVerdict(CHECKED)), requests: project(plugged) },
-  'readiness ready en': { settings: { language: 'en' }, ...readiness(readyVerdict(CHECKED)), requests: project(plugged) },
-  'readiness loaded': { ...readiness(loadedVerdict(CHECKED)), requests: { ...project(plugged), 'queue.list': heldQueue() } },
-  'readiness loaded en': { settings: { language: 'en' }, ...readiness(loadedVerdict(CHECKED)), requests: { ...project(plugged), 'queue.list': heldQueue() } },
+  'readiness awaiting': { ...readiness(awaiting()), requests: project(plugged) },
+  'readiness awaiting en': { settings: { language: 'en' }, ...readiness(awaiting()), requests: project(plugged) },
+  'readiness ready': { ...readiness(fixedReady()), requests: project(plugged) },
+  'readiness ready en': { settings: { language: 'en' }, ...readiness(fixedReady()), requests: project(plugged) },
+  'readiness no tests': { requests: { ...project(plugged), 'queue.list': noTestsQueue() } },
+  'readiness no tests en': { settings: { language: 'en' }, requests: { ...project(plugged), 'queue.list': noTestsQueue() } },
+  'readiness empty': { requests: { ...project(plugged), 'queue.list': emptyQueue() } },
+  'readiness empty en': { settings: { language: 'en' }, requests: { ...project(plugged), 'queue.list': emptyQueue() } },
+  'readiness loaded': loaded(LONG_NAME, LONG_TITLE),
+  'readiness loaded en': { settings: { language: 'en' }, ...loaded(LONG_NAME, LONG_TITLE) },
+  'readiness loaded solid': loaded(SOLID_NAME, SOLID_TITLE),
+  'readiness loaded solid en': { settings: { language: 'en' }, ...loaded(SOLID_NAME, SOLID_TITLE) },
+  'connect no tests': { requests: project(noTests) },
+  'connect no tests en': { settings: { language: 'en' }, requests: project(noTests) },
   'no gh': { requests: project({ ...found, gh: { ok: false, problem: 'missing', detail: '' } }) },
   'header one project': { requests: header(oneProject()) },
   'header one project en': { settings: { language: 'en' }, requests: header(oneProject()) },

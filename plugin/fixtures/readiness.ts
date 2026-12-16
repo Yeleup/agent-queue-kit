@@ -1,12 +1,19 @@
-// Verdicts of «Готовность к работе ИИ» (task #125) for the panel's tests and scenarios (plugin/panel.test.tsx,
-// plugin/panel.check.ts): one of three projects — my-shop ✗ by its setup and by Docker of the computer, crm ⚠ «так
-// задумано», bot ✓ —, the same with every row ✓ or ⚠ «так задумано», and a loaded one — 12 projects, a name of exactly
-// 60 characters, projects with two reasons of exactly 200 characters, ✗ «· компьютер» on three, seven ready. The projects and reasons are invented. Orca never loads
-// this file: no entry of orca-plugin.json imports it.
-import type { Reason, Verdict } from '../readiness.ts'
+// Verdicts of «Готовность к работе ИИ» (task #125; one project per check since task #132) for the panel's tests and
+// scenarios (plugin/panel.test.tsx, plugin/panel.check.ts) and the worker's: the verdict of one project as the worker
+// keeps it — my-shop ✗ by its setup and by Docker of the computer; every row ✓ but a ⚠ «так задумано»; a loaded one —
+// a name of exactly 60 characters (or 60 lowercase letters without a hyphen), «Компьютер» with 2 reasons, «Проект» with
+// 5, one of exactly 200 characters —; the stored value of the verdicts by project, and the one verdict of the computer
+// of 0.3.8–0.3.9; the titles of the tasks of a loaded queue (120 characters, with spaces and without). The projects,
+// reasons and titles are invented. Orca never loads this file: no entry of orca-plugin.json imports it.
+import { READINESS_KEY, type Reason, type Verdict } from '../readiness.ts'
 
 /** The name of exactly 60 characters. */
 export const LONG_NAME = 'a-very-long-invented-project-name-to-check-the-panel-width-x'
+/** The name of exactly 60 lowercase latin letters, without a hyphen or a space: no place to break it. */
+export const SOLID_NAME = 'averylonginventedprojectnamewithoutanybreakstocheckthepanelx'
+/** A task title of exactly 120 characters, and one of 120 characters without a space. */
+export const LONG_TITLE = 'Придуманная задача: выгрузка отчёта о продажах за выбранный период с группировкой по складам, менеджерам и видам оплаты.'
+export const SOLID_TITLE = 'Придуманнаязадачаоченьдлинноеназваниебезпробеловчтобыпроверитьпереносстрокивпанелиочередиипроверитьчтоничегоневылезаетза'
 
 /** A reason of exactly 200 characters, starting with `seed`. */
 export function reason200(seed: string): string {
@@ -15,8 +22,68 @@ export function reason200(seed: string): string {
 
 const DOCKER: Reason = { mark: 'bad', text: 'Docker не отвечает', source: 'computer' }
 
-/** my-shop ✗ by its setup and by Docker, crm ⚠ «так задумано», bot ✓. */
-export function heldVerdict(at: number): Verdict {
+/** The project the verdicts are of: p1 my-shop by default. */
+type Of = { projectId: string; name: string; path: string }
+const SHOP: Of = { projectId: 'p1', name: 'my-shop', path: '/work/my-shop' }
+
+/** my-shop ✗ by its setup and by Docker; «Компьютер» ✗, «MCP-серверы» ⚠. */
+export function heldVerdict(at: number, of: Of = SHOP): Verdict {
+  return {
+    at,
+    computer: { mark: 'bad', reasons: ['Docker не отвечает: в основной копии есть файл Compose'] },
+    mcp: { mark: 'warn', reasons: ['context-tools (настройки пользователя) не подключается: нет входа'] },
+    project: { ...of, reasons: [{ mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' }, DOCKER] }
+  }
+}
+
+/** Every row ✓, the row «Проект» ⚠ «так задумано» only: the card folds. */
+export function readyVerdict(at: number, of: Of = SHOP): Verdict {
+  return {
+    at,
+    computer: { mark: 'ok', reasons: ['git, gh, Claude Code, Docker — на месте'] },
+    mcp: { mark: 'ok', reasons: ['все подключаются'] },
+    project: { ...of, reasons: [{ mark: 'warn', text: 'Boost смотрит в основную копию', source: 'project', intended: true }] }
+  }
+}
+
+/** The loaded verdict: the project named `name` (LONG_NAME by default), «Компьютер» ✗ with 2 reasons, «MCP-серверы» ⚠,
+ *  «Проект» ✗ with 5 reasons — one of exactly 200 characters, one «· компьютер». */
+export function loadedVerdict(at: number, name: string = LONG_NAME): Verdict {
+  return {
+    at,
+    computer: {
+      mark: 'bad',
+      reasons: ['Docker не отвечает: в основной копии есть файл Compose — запустите Docker и проверьте снова', 'Проверяющий из настроек проекта не найден: сверка картины не запустится']
+    },
+    mcp: { mark: 'warn', reasons: ['context-tools (настройки пользователя) не подключается в проекте: нет входа; задачам не мешает'] },
+    project: {
+      projectId: 'p1',
+      name,
+      path: `/work/${name}`,
+      reasons: [
+        DOCKER,
+        { mark: 'bad', text: reason200('подготовка'), source: 'project' },
+        { mark: 'bad', text: 'Orca здесь не запускает подготовку из orca.yaml', source: 'project' },
+        { mark: 'warn', text: 'MCP-сервер рабочего места смотрит в основную копию', source: 'project' },
+        { mark: 'warn', text: 'нет .agent-queue/task-rules.md', source: 'project' }
+      ]
+    }
+  }
+}
+
+/** The value the worker keeps under READINESS_KEY: the verdicts by the id of their project. */
+export function storedOf(...verdicts: Verdict[]): { version: 2; projects: Record<string, Verdict> } {
+  return { version: 2, projects: Object.fromEntries(verdicts.map((v) => [v.project.projectId, v])) }
+}
+
+/** The storage of the plugin holding these verdicts, for mockHost (a copy). */
+export function storageOf(...verdicts: Verdict[]): Record<string, never> {
+  return { [READINESS_KEY]: JSON.parse(JSON.stringify(storedOf(...verdicts))) as never }
+}
+
+/** The one verdict of the computer of 0.3.8–0.3.9: my-shop ✗ (one reason of the project, one of the computer), crm ⚠
+ *  «так задумано», bot ✓. */
+export function oldVerdict(at: number): unknown {
   return {
     at,
     computer: { mark: 'bad', reasons: ['Docker не отвечает'] },
@@ -26,38 +93,5 @@ export function heldVerdict(at: number): Verdict {
       { projectId: 'p2', name: 'crm', path: '/work/crm', reasons: [{ mark: 'warn', text: 'Boost смотрит в основную копию', source: 'project', intended: true }] },
       { projectId: 'p3', name: 'bot', path: '/work/bot', reasons: [] }
     ]
-  }
-}
-
-/** The same three projects, every row ✓ or ⚠ «так задумано»: the card folds. */
-export function readyVerdict(at: number): Verdict {
-  const v = heldVerdict(at)
-  return {
-    ...v,
-    computer: { mark: 'ok', reasons: ['git, gh, Claude Code, Docker — на месте'] },
-    mcp: { mark: 'ok', reasons: ['все подключаются'] },
-    projects: v.projects.map((p) => ({ ...p, reasons: p.reasons.filter((r) => r.intended === true) }))
-  }
-}
-
-/** 12 projects: 4 ✗ (three of them by the computer), 1 ⚠ «так задумано», 7 ✓; my-shop (p1, the project of the panel)
- *  ✗ by two reasons of 200 characters, the name of 60 characters ✗ by Docker and two reasons of 200 characters. */
-export function loadedVerdict(at: number): Verdict {
-  const names = ['my-shop', LONG_NAME, 'bot', 'tools', 'blog', 'api', 'docs', 'mobile', 'landing', 'admin', 'reports', 'chat']
-  const reasons: Reason[][] = [
-    [
-      { mark: 'bad', text: reason200('подготовка'), source: 'project' },
-      { mark: 'bad', text: reason200('базы'), source: 'project' }
-    ],
-    [DOCKER, { mark: 'bad', text: reason200('тесты'), source: 'project' }, { mark: 'warn', text: reason200('MCP'), source: 'project' }],
-    [DOCKER],
-    [DOCKER],
-    [{ mark: 'warn', text: 'Boost смотрит в основную копию', source: 'project', intended: true }]
-  ]
-  return {
-    at,
-    computer: { mark: 'bad', reasons: ['Docker не отвечает: мешает трём проектам'] },
-    mcp: { mark: 'ok', reasons: ['все подключаются'] },
-    projects: names.map((name, i) => ({ projectId: `p${i + 1}`, name, path: `/work/${name}`, reasons: reasons[i] ?? [] }))
   }
 }

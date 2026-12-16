@@ -46,11 +46,17 @@
 // (agent.status.changed). The hook agent.launch.before gives the plugin's own launches of agents — a task's agent, the
 // reviewer — the model and effort of the project's settings (plugin/launch.ts); every other launch runs as Orca made it.
 //
-// «Готовность к работе ИИ» (task #125, plugin/readycheck.ts): «Проверить с агентом» of the panel is
-// `queue.readinessCheck` — a new tab in the main checkout of the project with its agent «Делает задачи» and the prompt
-// to check through the tool `queue.readiness`, whose verdict the plugin keeps in its storage (plugin/readiness.ts) and
-// the panel shows at once. A task labelled `agent:readiness` merged today — by this computer or another — fixes the
-// reasons ✗ of its project of the source «проект» here, when the worker reads the queue.
+// «Готовность к работе ИИ» (task #125, one project per check since task #132, plugin/readycheck.ts): «🤖 Подготовить с
+// ИИ» and «Проверить снова» of the card are `queue.readinessCheck` — a new tab in the main checkout of the project
+// picked in the panel with its agent «Делает задачи» and the prompt naming the project, to check through the tool
+// `queue.readiness`, whose verdict of that project the plugin keeps in its storage (plugin/readiness.ts) and the panel
+// shows at once. A task labelled `agent:readiness` merged today — by this computer or another — fixes the reasons of
+// the source «проект» of its project here (✗ and ⚠, not «так задумано»), when the worker reads the queue; so does the
+// first task of an empty project, the merge that brought the command of the full tests into its base branch. After each
+// round the mark of the wait for «Утверждаю» goes once the tab of the check was closed, and the task the check enqueued
+// is no longer named once the queue has it no more open. The verdict of 0.3.8–0.3.9 — one for the computer — is split by
+// project at the start. Each read of a queue gives the panel the base branch: the command of the full tests in its
+// config, and whether it is an empty project (fetched again every BASE_FETCH_MS, and after a merge).
 import type { OrcaWorkerApi } from 'orca/worker'
 import { Shells, follow, startCheck, type CheckHost } from './check.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
@@ -61,9 +67,9 @@ import { planMove, runMove } from './move.ts'
 import { AGENTS, describe, save } from './project.ts'
 import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAction, RuleAnswer, SavedNote } from './protocol.ts'
 import { notifiedKey, toNotify } from './waiting.ts'
-import { connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, unpreparedOf } from './queue.ts'
+import { baseState, connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, unpreparedOf } from './queue.ts'
 import { Reviews } from './review.ts'
-import { fixReadiness } from './readiness.ts'
+import { READINESS_KEY, fixReadiness, isOldVerdict, isReadinessTask, storedVerdicts, verdictsOf } from './readiness.ts'
 import { Readiness } from './readycheck.ts'
 import { INSTRUCTIONS, SERVER } from './rule.ts'
 import { planRule, runRuleCommit } from './ruleupdate.ts'
@@ -102,6 +108,10 @@ export const deps: { sys: Sys | null; now: () => number; fetch: Fetcher | null; 
 /** How often the queues are read again, how long after an agent event (the events of one change come in bursts), and
  *  how often the terminals of the tasks' tests and of their steps after the merge are read. */
 export const REFRESH = { everyMs: 60_000, afterEventMs: 3_000, tickMs: 5_000 }
+/** How often a read of a queue fetches the base branch for the panel (task #132): a merge today fetches it at once. */
+export const BASE_FETCH_MS = 10 * 60_000
+/** The key of the last base branch a read of a project's queue saw (task #132): `{tests, empty, at}`. */
+export const baseKey = (projectId: string): string => `base:${projectId}`
 
 const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -295,8 +305,34 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   /** The open issues of each project's last read, the states of their other numbers and when the read began: what a
    *  round takes from. */
   /** «Готовность к работе ИИ»: the check the panel asks for, the tool of the MCP server (task #125). */
-  const readiness = new Readiness({ orca, sys, now: () => deps.now(), launches, projects: () => projects(orca) })
   const lastRead = new Map<string, ProjectRead>()
+  /** The open tasks agent:readiness of a project by its last read; null when it was not read. */
+  const openReadiness = (projectId: string): number[] | null => {
+    const read = lastRead.get(projectId)
+    return read ? read.issues.filter((i) => isReadinessTask(i.labels)).map((i) => i.number) : null
+  }
+  const readiness = new Readiness({
+    orca,
+    sys,
+    now: () => deps.now(),
+    launches,
+    projects: () => projects(orca),
+    openReadiness,
+    changed: () => refreshSoon()
+  })
+  // The verdict of 0.3.8–0.3.9, one for the computer, split by project: each its row, «Компьютер», «MCP-серверы» and the
+  // time of that check (the panel reads either).
+  try {
+    const kept = await orca.storage.get(READINESS_KEY)
+    if (isOldVerdict(kept)) {
+      await orca.storage.set(READINESS_KEY, storedVerdicts(verdictsOf(kept)) as never)
+      orca.log('the verdict of «Готовность к работе ИИ» of this computer was split by project')
+    }
+  } catch (error) {
+    orca.log(`the verdict of «Готовность к работе ИИ» was not split by project: ${reason(error)}`)
+  }
+  /** When a read of each project last fetched its base branch. */
+  const baseFetched = new Map<string, number>()
   const following = new Set<string>()
   /** The last answer of each connected project, and its last queue read. */
   const answers = new Map<string, QueueAnswer>()
@@ -366,9 +402,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const read = await readQueue(sys, { main: project.path, repo: connected.repo, login: who.login, now })
     if (!read.ok) return { ok: false, error: read.error, queue: last ? { ...last, enabled, unprepared } : null }
     lastRead.set(project.id, { issues: read.issues, states: read.states, login: who.login, at: now })
-    // A task agent:readiness merged today, here or on another computer, fixes the reasons ✗ of the project here.
+    // The base branch (task #132): fetched every BASE_FETCH_MS, and at once after a merge of today the last fetch did not
+    // see; the state before, to know the merge that brought the command into an empty project.
+    const lastMerge = Math.max(0, ...read.groups.merged.map((t) => t.mergedAt ?? 0))
+    const fetchedAt = baseFetched.get(project.id) ?? 0
+    const fetch = now - fetchedAt >= BASE_FETCH_MS || lastMerge > fetchedAt
+    if (fetch) baseFetched.set(project.id, now)
+    const base = await baseState(sys, project.path.replace(/[\\/]+$/, ''), fetch).catch(() => null)
+    const before = await orca.storage.get(baseKey(project.id)).catch(() => null)
+    if (base !== null) await orca.storage.set(baseKey(project.id), { tests: base.tests, empty: base.empty, at: now }).catch(() => undefined)
+    // A task agent:readiness merged today, here or on another computer, fixes the reasons «проект» of the project here;
+    // so does the first merge of today after an empty project without the command got it (task #132).
+    const wasEmpty = before !== null && typeof before === 'object' && (before as { empty?: unknown }).empty === true && (before as { tests?: unknown }).tests === false
+    const firstAfter = wasEmpty && base?.tests === true ? read.groups.merged.find((t) => (t.mergedAt ?? 0) >= ((before as { at?: number }).at ?? 0)) : undefined
     for (const task of read.groups.merged) {
-      if (task.readiness !== true || task.mergedAt === undefined) continue
+      if ((task.readiness !== true && task !== firstAfter) || task.mergedAt === undefined) continue
       await fixReadiness(orca.storage, project.id, task.number, task.mergedAt).catch((error: unknown) =>
         orca.log(`the readiness of ${project.name} was not fixed by #${task.number}: ${reason(error)}`)
       )
@@ -386,7 +434,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       enabled,
       readAt: now,
       ...read.groups,
-      unprepared
+      unprepared,
+      base
     }
     lastGood.set(project.id, queue)
     await notify(project, queue)
@@ -478,6 +527,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
             }
           }
           if (active) await recount(names)
+          // The mark of the wait for «Утверждаю» of a check whose tab is closed; the task of a check no longer open.
+          if (active) await readiness.sweep(openReadiness).catch((error: unknown) => orca.log(`the marks of the readiness checks were not looked at: ${reason(error)}`))
         } catch (error) {
           orca.log(`the queues were not read: ${reason(error)}`)
         }

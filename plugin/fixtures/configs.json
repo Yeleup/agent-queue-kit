@@ -330,6 +330,158 @@
     ]
   },
   {
+    "name": "the command of the full tests left empty (task #132): no problem",
+    "config": {
+      "version": 1,
+      "project": "my-shop",
+      "repo": "acme/my-shop",
+      "base_branch": "main",
+      "tests": {
+        "full": ""
+      },
+      "data_rule": "The issue never contains data from the local database or real conversations (names, phone numbers, addresses, ids of real customers, tokens or keys).",
+      "automation": {
+        "name": "my-shop: очередь агентов",
+        "trigger": "*/5 * * * *"
+      },
+      "after_merge": [
+        {
+          "run": [
+            "make migrate"
+          ]
+        }
+      ],
+      "plugin": {
+        "agent": "claude",
+        "max_in_progress": null,
+        "queue": "plugin"
+      }
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "no command of the full tests at all (task #132): no problem",
+    "config": {
+      "version": 1,
+      "project": "my-shop",
+      "repo": "acme/my-shop",
+      "base_branch": "main",
+      "data_rule": "The issue never contains data from the local database or real conversations (names, phone numbers, addresses, ids of real customers, tokens or keys).",
+      "automation": {
+        "name": "my-shop: очередь агентов",
+        "trigger": "*/5 * * * *"
+      },
+      "after_merge": [
+        {
+          "run": [
+            "make migrate"
+          ]
+        }
+      ],
+      "plugin": {
+        "agent": "claude",
+        "max_in_progress": null,
+        "queue": "plugin"
+      }
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "tests without full (task #132): no problem",
+    "config": {
+      "version": 1,
+      "project": "my-shop",
+      "repo": "acme/my-shop",
+      "base_branch": "main",
+      "tests": {},
+      "data_rule": "The issue never contains data from the local database or real conversations (names, phone numbers, addresses, ids of real customers, tokens or keys).",
+      "automation": {
+        "name": "my-shop: очередь агентов",
+        "trigger": "*/5 * * * *"
+      },
+      "after_merge": [
+        {
+          "run": [
+            "make migrate"
+          ]
+        }
+      ],
+      "plugin": {
+        "agent": "claude",
+        "max_in_progress": null,
+        "queue": "plugin"
+      }
+    },
+    "problems": [],
+    "warnings": []
+  },
+  {
+    "name": "the command of the full tests not a text",
+    "config": {
+      "version": 1,
+      "project": "my-shop",
+      "repo": "acme/my-shop",
+      "base_branch": "main",
+      "tests": {
+        "full": 3
+      },
+      "data_rule": "The issue never contains data from the local database or real conversations (names, phone numbers, addresses, ids of real customers, tokens or keys).",
+      "automation": {
+        "name": "my-shop: очередь агентов",
+        "trigger": "*/5 * * * *"
+      },
+      "after_merge": [
+        {
+          "run": [
+            "make migrate"
+          ]
+        }
+      ],
+      "plugin": {
+        "agent": "claude",
+        "max_in_progress": null,
+        "queue": "plugin"
+      }
+    },
+    "problems": [
+      "tests.full: the full test command (text) expected"
+    ],
+    "warnings": []
+  },
+  {
+    "name": "tests no object",
+    "config": {
+      "version": 1,
+      "project": "my-shop",
+      "repo": "acme/my-shop",
+      "base_branch": "main",
+      "tests": "make test",
+      "data_rule": "The issue never contains data from the local database or real conversations (names, phone numbers, addresses, ids of real customers, tokens or keys).",
+      "automation": {
+        "name": "my-shop: очередь агентов",
+        "trigger": "*/5 * * * *"
+      },
+      "after_merge": [
+        {
+          "run": [
+            "make migrate"
+          ]
+        }
+      ],
+      "plugin": {
+        "agent": "claude",
+        "max_in_progress": null,
+        "queue": "plugin"
+      }
+    },
+    "problems": [
+      "tests: an object {\"full\": <the full test command>} expected"
+    ],
+    "warnings": []
+  },
+  {
     "name": "nothing required",
     "config": {
       "base_branch": "-x",
@@ -340,7 +492,6 @@
       "project: a name of [a-z0-9-] expected",
       "repo: owner/name expected",
       "base_branch: a branch name expected",
-      "tests: an object with full expected",
       "data_rule: the rule on data that never goes to GitHub expected",
       "automation: an object with name and trigger expected",
       "after_merge: a list of steps expected"
@@ -409,7 +560,6 @@
       "base_branch: a branch name expected",
       "cache_dir: an absolute path or ~/… expected",
       "history_dirs: a list of absolute paths or ~/… expected",
-      "tests.full: the full test command expected",
       "tests.filtered: a command with <Name> expected",
       "tests.recorder: a path in the repository expected",
       "data_rule: the rule on data that never goes to GitHub expected",

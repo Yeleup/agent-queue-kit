@@ -5,8 +5,10 @@
 // new tasks of a project; a task a computer gave back to the queue and the card of that computer (task #108).
 import { assert, test } from 'orca/testing'
 import { configOf, fakeGit, fakeGitHub, issue } from './fixtures/github.ts'
+import { emptyProject, isCode } from './readiness.ts'
 import {
   baseConfig,
+  baseState,
   LABEL_ACTIVE,
   LABEL_BLOCKED,
   LABEL_QUEUED,
@@ -289,7 +291,7 @@ test('the plugin may take new tasks only of a project of the plugin, by the conf
   const project = { id: 'p1', name: 'my-shop', path: MAIN }
   const gh = fakeGitHub({ files: { [CONFIG]: configOf('plugin') } })
   gh.git = fakeGit({ [MAIN]: configOf('plugin', { plugin: { queue: 'plugin', agent: 'codex', max_in_progress: 2, github_language: 'ru' } }) })
-  const settings = { repo: 'acme/my-shop', base: 'master', agent: 'codex', agentLabel: 'Codex', model: null, effort: null, maxInProgress: 2, dataRule: 'Только придуманные данные.' }
+  const settings = { repo: 'acme/my-shop', base: 'master', agent: 'codex', agentLabel: 'Codex', model: null, effort: null, maxInProgress: 2, dataRule: 'Только придуманные данные.', noTests: null }
   assert.deepEqual(await mayTakeNew(gh.sys, storage, project), settings)
   // The base branch is fetched first, and its config read from origin; then whether its last change is a move from
   // the kit pushed a moment ago (plugin/move.ts, movedLately: a log git cannot give holds nothing).
@@ -337,4 +339,34 @@ test('the plugin may take new tasks only of a project of the plugin, by the conf
   assert.equal(gh.git.calls.length, calls)
   delete gh.files[CONFIG]
   assert.equal(await mayTakeNew(gh.sys, storage, project), null)
+})
+
+test('#132: the base branch without the command of the full tests — a project with code (`noTests: code`), an empty one (`empty`): only README, LICENSE, settings and docs; the panel gets it from baseState', async () => {
+  const storage = store()
+  const project = { id: 'p1', name: 'my-shop', path: MAIN }
+  const gh = fakeGitHub({ files: { [CONFIG]: configOf('plugin') } })
+  gh.git = fakeGit({ [MAIN]: configOf('plugin') })
+  assert.equal((await mayTakeNew(gh.sys, storage, project))?.noTests, null)
+  assert.deepEqual(await baseState(gh.sys, MAIN, false), { tests: true, empty: false, only: [] })
+  // No command, the code of a project: its ordinary tasks wait for it.
+  gh.git.baseConfig[MAIN] = configOf('plugin', { tests: { full: '' } })
+  assert.equal((await mayTakeNew(gh.sys, storage, project))?.noTests, 'code')
+  assert.deepEqual(await baseState(gh.sys, MAIN, false), { tests: false, empty: false, only: [] })
+  // No tests at all, and only what is no code: an empty project — its top-level files named, the hidden ones not.
+  gh.git.baseConfig[MAIN] = configOf('plugin', { tests: undefined })
+  gh.git.baseFiles[MAIN] = ['README.md', 'LICENSE', '.gitignore', '.gitattributes', '.github/workflows/ci.yml', 'docs/plan.md', '.agent-queue/config.json', 'orca.yaml', 'CLAUDE.md']
+  assert.equal((await mayTakeNew(gh.sys, storage, project))?.noTests, 'empty')
+  assert.deepEqual(await baseState(gh.sys, MAIN, true), { tests: false, empty: true, only: ['CLAUDE.md', 'docs', 'LICENSE', 'orca.yaml', 'README.md'] })
+  assert.deepEqual(gh.git.calls.slice(-3).map((c) => c.args.join(' ')), [
+    'fetch --quiet origin master',
+    'show origin/master:.agent-queue/config.json',
+    'ls-tree -r --name-only -z origin/master'
+  ])
+  // One file of code makes it a project with code.
+  gh.git.baseFiles[MAIN] = [...gh.git.baseFiles[MAIN], 'index.html']
+  assert.equal((await mayTakeNew(gh.sys, storage, project))?.noTests, 'code')
+  for (const file of ['src/app.ts', 'package.json', 'Makefile', 'app/Http/Kernel.php', '.env.example']) assert.ok(isCode(file), file)
+  for (const file of ['README.md', 'readme.txt', 'LICENSE', 'LICENSE.md', 'COPYING', '.gitignore', '.github/CODEOWNERS', 'docs/a.md', '.agent-queue/task-rules.md', 'orca.yaml', 'AGENTS.md'])
+    assert.ok(!isCode(file), file)
+  assert.equal(emptyProject([]), true)
 })

@@ -59,9 +59,9 @@ type Stand = {
 }
 
 /** A project of the plugin with task #44 in progress on this computer: its workspace made, its agent working there. */
-async function stand(over: { afterMerge?: unknown[] } = {}): Promise<Stand> {
-  const config = configOf('plugin', { tests: { full: 'make test' }, after_merge: over.afterMerge ?? AFTER })
-  open = await bench({ base: 'master', files: { '.agent-queue/config.json': config, 'app.txt': 'v1\n', 'mail.txt': 'привет\n' } })
+async function stand(over: { afterMerge?: unknown[]; tests?: unknown; files?: Record<string, string> } = {}): Promise<Stand> {
+  const config = configOf('plugin', { tests: 'tests' in over ? over.tests : { full: 'make test' }, after_merge: over.afterMerge ?? AFTER })
+  open = await bench({ base: 'master', files: { '.agent-queue/config.json': config, ...(over.files ?? { 'app.txt': 'v1\n', 'mail.txt': 'привет\n' }) } })
   const b = open
   const W = join(b.root, 'wt', 'agent-issue-44')
   await b.git(b.main, 'worktree', 'add', '--quiet', '-b', 'agent/issue-44', W, 'origin/master')
@@ -588,18 +588,18 @@ const VERDICT: Verdict = {
   at: NOW - 3600_000,
   computer: { mark: 'bad', reasons: ['Docker не отвечает'] },
   mcp: { mark: 'ok', reasons: ['все подключаются'] },
-  projects: [
-    {
-      projectId: 'p1',
-      name: 'my-shop',
-      path: '/work/my-shop',
-      reasons: [
-        { mark: 'bad', text: 'Docker не отвечает', source: 'computer' },
-        { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' }
-      ]
-    }
-  ]
+  project: {
+    projectId: 'p1',
+    name: 'my-shop',
+    path: '/work/my-shop',
+    reasons: [
+      { mark: 'bad', text: 'Docker не отвечает', source: 'computer' },
+      { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project' }
+    ]
+  }
 }
+const stored = (...verdicts: Verdict[]) => ({ version: 2, projects: Object.fromEntries(verdicts.map((v) => [v.project.projectId, v])) })
+const verdictOf = (s: Stand) => (s.storage.get(READINESS_KEY) as { projects: Record<string, Verdict> }).projects.p1
 
 /** The task's tests end green and the rounds go on to the merge. */
 async function green(s: Stand): Promise<void> {
@@ -614,14 +614,13 @@ test('#125: a branch of a task agent:readiness that changes .agent-queue/task-ru
   const s = await stand()
   s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
   s.gh.issues[0].labels.push({ name: LABEL_READINESS })
-  s.storage.set(READINESS_KEY, VERDICT)
+  s.storage.set(READINESS_KEY, stored(VERDICT))
   const sha = await work(s, '.agent-queue/task-rules.md', '# Рабочее место\n\nТесты: make test-worktree.\n')
   await green(s)
   assert.equal(s.pulls.prs[0]?.state, 'MERGED', bodies(s).join('\n'))
   assert.equal(await originHas(s, sha), true)
   assert.equal((await runOf(s)).readiness, true)
-  const after = s.storage.get(READINESS_KEY) as Verdict
-  assert.deepEqual(after.projects[0].reasons, [
+  assert.deepEqual(verdictOf(s).project.reasons, [
     { mark: 'bad', text: 'Docker не отвечает', source: 'computer' },
     { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project', fixedBy: 44, fixedAt: NOW }
   ])
@@ -636,7 +635,7 @@ test('#125: a branch that changes another file of .agent-queue/ — config.json,
     const s = await stand()
     s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
     if (label) s.gh.issues[0].labels.push({ name: LABEL_READINESS })
-    s.storage.set(READINESS_KEY, VERDICT)
+    s.storage.set(READINESS_KEY, stored(VERDICT))
     for (const file of files.slice(0, -1)) await s.b.write(join(s.W, file), '# Правила\n')
     await work(s, files.at(-1)!, '{"version": 2}\n')
     await green(s)
@@ -644,10 +643,112 @@ test('#125: a branch that changes another file of .agent-queue/ — config.json,
     assert.ok(bodies(s).at(-1)!.startsWith(`🤖 Ветка меняет настройки очереди (${[...files].sort().join(', ')}): их меняет только владелец.`), bodies(s).at(-1))
     assert.equal(s.pulls.prs.length, 0)
     // Nothing merged, nothing fixed.
-    assert.deepEqual(s.storage.get(READINESS_KEY), VERDICT)
+    assert.deepEqual(s.storage.get(READINESS_KEY), stored(VERDICT))
     await open?.done()
     open = undefined
   }
+})
+
+// --- no command of the full tests in the base branch (task #132) -----------------------------------------------------
+
+/** The bench of a stand done with, before the next one of the same test. */
+async function closeBench(): Promise<void> {
+  await open?.done()
+  open = undefined
+}
+
+/** The config of the branch: the base's with `tests.full` written, and `over` beside it. */
+const branchConfig = (full: string, over: Record<string, unknown> = {}) =>
+  configOf('plugin', { tests: { full }, after_merge: AFTER, ...over })
+
+/** The full tests of the commit end green, whatever their command; the rounds go on to the merge. */
+async function greenWith(s: Stand, command: string): Promise<void> {
+  await done(s)
+  const tests = s.o.terminal('Тесты #44 · плагин')
+  assert.ok(tests, bodies(s).join('\n'))
+  assert.ok(tests.sent.some((line) => line.includes(command)), JSON.stringify(tests.sent))
+  s.o.finish(tests.id, 'pass')
+  await ticks(s)
+}
+
+test('#132: the base branch without the command — a branch agent:readiness that writes tests.full and task-rules.md runs its full tests with its own command and is merged; its merge fixes the reasons «проект»', async () => {
+  for (const tests of [{ full: '' }, undefined]) {
+    const s = await stand({ tests })
+    s.o.outcome = (text) => (text.includes('make test-all') ? null : 'pass')
+    s.gh.issues[0].labels.push({ name: LABEL_READINESS })
+    s.storage.set(READINESS_KEY, stored(VERDICT))
+    await s.b.write(join(s.W, 'tests/all.sh'), '#!/bin/sh\nexit 0\n')
+    await s.b.write(join(s.W, '.agent-queue/task-rules.md'), '# Рабочее место\n')
+    const sha = await work(s, '.agent-queue/config.json', branchConfig('make test-all'))
+    await greenWith(s, 'make test-all')
+    assert.equal(s.pulls.prs[0]?.state, 'MERGED', bodies(s).join('\n'))
+    assert.equal(await originHas(s, sha), true)
+    assert.deepEqual(verdictOf(s).project.reasons, [
+      { mark: 'bad', text: 'Docker не отвечает', source: 'computer' },
+      { mark: 'bad', text: 'нет подготовки рабочего места', source: 'project', fixedBy: 44, fixedAt: NOW }
+    ])
+    await closeBench()
+  }
+})
+
+test('#132: the first task of an empty project — README only — adds code, tests, tests.full and task-rules.md: green with its own command, merged; its merge fixes the reasons «проект»', async () => {
+  const s = await stand({ tests: undefined, files: { 'README.md': '# my-shop\n' } })
+  s.o.outcome = (text) => (text.includes('npm test') ? null : 'pass')
+  const run = await runOf(s)
+  s.storage.set(runKey('p1', 44), { ...run, prepares: true })
+  s.storage.set(READINESS_KEY, stored({ ...VERDICT, computer: { mark: 'ok', reasons: ['на месте'] }, project: { ...VERDICT.project, reasons: [VERDICT.project.reasons[1]] } }))
+  await s.b.write(join(s.W, 'src/app.js'), 'export const app = 1\n')
+  await s.b.write(join(s.W, 'test/app.test.js'), 'test\n')
+  await s.b.write(join(s.W, 'CLAUDE.md'), '# my-shop\n')
+  await s.b.write(join(s.W, '.agent-queue/task-rules.md'), '# Рабочее место\n')
+  const sha = await work(s, '.agent-queue/config.json', configOf('plugin', { after_merge: AFTER, tests: { full: 'npm test' } }))
+  await greenWith(s, 'npm test')
+  assert.equal(s.pulls.prs[0]?.state, 'MERGED', bodies(s).join('\n'))
+  assert.equal(await originHas(s, sha), true)
+  assert.deepEqual(verdictOf(s).project.reasons, [{ mark: 'bad', text: 'нет подготовки рабочего места', source: 'project', fixedBy: 44, fixedAt: NOW }])
+})
+
+test('#132: the base branch without the command — a branch of the preparation that changes another key of the config is blocked; one that writes no command goes back to its agent with the reason; an ordinary task is blocked', async () => {
+  // Another key beside tests.full: the owner's.
+  let s = await stand({ tests: { full: '' } })
+  s.o.outcome = (text) => (text.includes('make test-all') ? null : 'pass')
+  s.gh.issues[0].labels.push({ name: LABEL_READINESS })
+  await work(s, '.agent-queue/config.json', branchConfig('make test-all', { plugin: { queue: 'plugin', agent: 'claude', max_in_progress: 5, github_language: 'ru' } }))
+  await greenWith(s, 'make test-all')
+  assert.deepEqual(labels(s), [Q, B, LABEL_READINESS].sort())
+  assert.ok(bodies(s).at(-1)!.startsWith('🤖 Ветка меняет настройки очереди (.agent-queue/config.json): их меняет только владелец.'), bodies(s).at(-1))
+  assert.equal(s.pulls.prs.length, 0)
+  await closeBench()
+
+  // The first task of an empty project too: only tests.full.
+  s = await stand({ tests: undefined, files: { 'README.md': '# my-shop\n' } })
+  s.o.outcome = (text) => (text.includes('npm test') ? null : 'pass')
+  s.storage.set(runKey('p1', 44), { ...(await runOf(s)), prepares: true })
+  await work(s, '.agent-queue/config.json', configOf('plugin', { after_merge: [], tests: { full: 'npm test' } }))
+  await greenWith(s, 'npm test')
+  assert.deepEqual(labels(s), [Q, B].sort())
+  assert.equal(s.pulls.prs.length, 0)
+  await closeBench()
+
+  // No command in the branch either: back to the agent, no tests run.
+  s = await stand({ tests: { full: '' } })
+  s.gh.issues[0].labels.push({ name: LABEL_READINESS })
+  await work(s, '.agent-queue/task-rules.md', '# Рабочее место\n')
+  await done(s)
+  await ticks(s)
+  assert.equal(s.o.terminal('Тесты #44 · плагин'), undefined)
+  assert.deepEqual(labels(s), [Q, A, LABEL_READINESS].sort())
+  assert.ok(bodies(s).at(-1)!.startsWith('🤖 Вернул задачу агенту (1 из 3): в конфиге базовой ветки нет команды полных тестов, и ветка её не вписывает'), bodies(s).at(-1))
+  await closeBench()
+
+  // An ordinary task: blocked until the owner writes the command.
+  s = await stand({ tests: { full: '' } })
+  await work(s)
+  await done(s)
+  await ticks(s)
+  assert.equal(s.o.terminal('Тесты #44 · плагин'), undefined)
+  assert.deepEqual(labels(s), [Q, B].sort())
+  assert.ok(bodies(s).at(-1)!.startsWith('🤖 В конфиге базовой ветки нет команды полных тестов (`tests.full`)'), bodies(s).at(-1))
 })
 
 // --- after the merge ---------------------------------------------------------------------------------------------------

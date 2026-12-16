@@ -58,7 +58,8 @@
 // the terminal stays, for the owner to read. A run of an older version has no `planned`: its terminal stays.
 import { CHECK_LIMITS, Shells, checkLine, newMarker, outcomeOf, quotePath, startLine, startedIn, type CheckHost, type Shell } from './check.ts'
 import { fill, texts, type Language } from './i18n.ts'
-import { LABEL_ACTIVE, LABEL_BLOCKED, baseConfig, type AfterMergeStep } from './queue.ts'
+import { CONFIG_PATH, configChange } from './config.ts'
+import { LABEL_ACTIVE, LABEL_BLOCKED, baseConfig, testsOf, type AfterMergeStep } from './queue.ts'
 import { TASK_RULES, isReadinessTask } from './readiness.ts'
 import { readThread } from './sections.ts'
 import { reportProblems, selfCheckSection } from './selfcheck.ts'
@@ -161,8 +162,9 @@ export type DeliverCtx = {
   /** Starts the task's agent anew in its workspace with a prompt, with the task's model and effort (plugin/take.ts);
    *  its terminal. Without it, a plain `agent.launch`. */
   launch?(run: Run, workspaceId: string, prompt: string): Promise<string>
-  /** The PR of a task labelled `agent:readiness` was merged at `at` (task #125): the reasons ✗ of its project on this
-   *  computer of the source «проект» are fixed (plugin/readiness.ts). */
+  /** The PR of a task labelled `agent:readiness` (task #125) — or of the first task of an empty project (task #132) —
+   *  was merged at `at`: the reasons ✗ and ⚠ of the source «проект» of its project on this computer are fixed, not a ⚠
+   *  «так задумано» (plugin/readiness.ts). */
   readinessMerged?(run: Run, at: number): Promise<void>
 }
 
@@ -407,13 +409,32 @@ export class Delivery {
     }
     const config = await this.config(run)
     if (!config.ok) throw new Error(`the config of the base branch: ${config.why}`)
-    if (config.tests.trim() === '') {
-      await this.ctx.block(run, '🤖 В конфиге базовой ветки нет команды полных тестов (`tests.full`): без полного прогона задачу не вливаю. Добавьте её и снимите метку `agent:blocked`.')
-      return true
+    let tests = config.tests.trim()
+    if (tests === '') {
+      // No command in the config of the base branch (task #132): a task «Рабочее место для ИИ» and the first task of an
+      // empty project write it — their full tests run with the command of their branch; any other task waits for it.
+      const preparing = run.prepares === true || (run.readiness ?? isReadinessTask((await this.ctx.thread(run)).labels))
+      if (!preparing) {
+        await this.ctx.block(run, '🤖 В конфиге базовой ветки нет команды полных тестов (`tests.full`): без полного прогона задачу не вливаю. Добавьте её и снимите метку `agent:blocked`.')
+        return true
+      }
+      tests = await this.branchTests(run, sha)
+      if (tests === '') {
+        return this.giveBack(run, sha, hash, {
+          ru: 'в конфиге базовой ветки нет команды полных тестов, и ветка её не вписывает: впишите в `tests.full` `.agent-queue/config.json` команду полных тестов, которые завела задача, — плагин прогонит ими коммит',
+          en: `the config of the base branch names no command of the full tests, and the branch does not write one: put the command of the full tests the task wrote into tests.full of ${CONFIG_PATH} — the plugin runs the commit's full tests with it`
+        })
+      }
     }
     run.handed = { sha, digest: hash, turn: run.turns }
-    await this.startTests(run, sha, config.tests)
+    await this.startTests(run, sha, tests)
     return true
+  }
+
+  /** The command of the full tests the config of the branch names at the commit (task #132); '' when none. */
+  private async branchTests(run: Run, sha: string): Promise<string> {
+    const shown = await this.git(run.path ?? run.main, ['show', `${sha}:${CONFIG_PATH}`], 30_000)
+    return shown.code === 0 ? testsOf(shown.stdout) : ''
   }
 
   /** A hand-in of a commit whose full tests run or ran: never a second run of them, nor a second terminal. Running —
@@ -743,11 +764,14 @@ export class Delivery {
     // Without renames: a file renamed into .agent-queue/task-rules.md is the change of the file it was, too.
     const touched = await this.git(run.main, ['diff', '--name-only', '--no-renames', `refs/remotes/origin/${run.base}...${sha}`, '--', ':(top,literal,icase).agent-queue'])
     if (touched.code !== 0) throw new Error(`git diff: ${tail(touched)}`)
-    // A task labelled agent:readiness («Рабочее место для ИИ», task #125) may change .agent-queue/task-rules.md, and
-    // only it: config.json and the rest of .agent-queue/ are the owner's.
+    // A task labelled agent:readiness («Рабочее место для ИИ», task #125) may change .agent-queue/task-rules.md; while
+    // the config of the base branch names no command of the full tests (task #132), it and the first task of an empty
+    // project may also write that command into tests.full of .agent-queue/config.json — and nothing else of it — and
+    // the first task may change task-rules.md too. The rest of .agent-queue/ is the owner's.
     run.readiness = isReadinessTask(thread.labels)
     const changed = touched.stdout.trim() === '' ? [] : touched.stdout.trim().split(/\r?\n/)
-    if (changed.length > 0 && !(run.readiness && changed.every((f) => f === TASK_RULES))) {
+    const allowed = changed.length === 0 ? true : await this.queueChangeAllowed(run, sha, changed)
+    if (!allowed) {
       const files = changed.join(', ')
       return this.ctx.block(run, `🤖 Ветка меняет настройки очереди (${files}): их меняет только владелец. Не вливаю — уберите эти изменения из ветки или решите сами, затем снимите метку \`agent:blocked\`.`)
     }
@@ -765,6 +789,24 @@ export class Delivery {
       await this.ctx.save(run)
       this.ctx.orca.log(`#${run.number}: gh pr merge refused: ${tail(mergedNow)}`)
     }
+  }
+
+  /** Whether the branch may change these files of .agent-queue/ (task #125, task #132). */
+  private async queueChangeAllowed(run: Run, sha: string, changed: string[]): Promise<boolean> {
+    const preparing = run.readiness === true || run.prepares === true
+    if (!preparing) return false
+    const base = await this.git(run.main, ['show', `refs/remotes/origin/${run.base}:${CONFIG_PATH}`], 30_000)
+    if (base.code !== 0) throw new Error(`git show origin/${run.base}:${CONFIG_PATH}: ${tail(base)}`)
+    const noCommand = testsOf(base.stdout) === ''
+    for (const file of changed) {
+      if (file === TASK_RULES && (run.readiness === true || noCommand)) continue
+      if (file === CONFIG_PATH && noCommand) {
+        const branch = await this.git(run.main, ['show', `${sha}:${CONFIG_PATH}`], 30_000)
+        if (branch.code === 0 && configChange(base.stdout, branch.stdout) === 'tests') continue
+      }
+      return false
+    }
+    return true
   }
 
   /** The reason to update the branch: the base moved on, with the files of a conflict when merging it conflicts. */
@@ -861,7 +903,7 @@ export class Delivery {
     run.merge = { ...(run.merge as MergeRun), pr: pr.number, prUrl: pr.url, at: run.merge?.at ?? this.ctx.now(), commit: pr.commit }
     run.state = 'merged'
     await this.ctx.save(run)
-    if (run.readiness === true) {
+    if (run.readiness === true || run.prepares === true) {
       await this.ctx.readinessMerged?.(run, (run.merge as MergeRun).at ?? this.ctx.now()).catch((error: unknown) => this.ctx.orca.log(`#${run.number}: the readiness was not fixed: ${reason(error)}`))
     }
     await this.close(run)
