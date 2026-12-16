@@ -1,7 +1,8 @@
 // What the plugin's tests run against instead of the real world: a project of the queue in a temporary directory (a git
 // repository with `.agent-queue/config.json`), a GitHub repository that gh answers from memory (system.run of
 // plugin/run.ts replaced: gh never reaches the network, git still runs for real), and an MCP client of the worker's
-// server. The names, numbers and texts are invented.
+// server, which fails a test on any answer of a tool that is not text alone (#134). The names, numbers and texts are
+// invented.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -152,11 +153,26 @@ export class McpClient {
     return this.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: client, version: '1' } })
   }
 
-  /** A tool's answer: its text, whether it is an error, its structured content. */
-  async call(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean; structured: any }> {
+  /** A tool's answer: its text and whether it is an error — all it holds (#134): an answer with structuredContent, with
+   *  any other field, or with content that is not text fails the call, whatever the tool. */
+  async call(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
     const result = await this.rpc('tools/call', { name, arguments: args })
-    return { text: result.content.map((c: { text: string }) => c.text).join('\n'), isError: result.isError === true, structured: result.structuredContent }
+    if ('structuredContent' in result) throw new Error(`${name}: the answer has structuredContent — a tool answers text only (#134)`)
+    const fields = Object.keys(result).sort().join(',')
+    if (fields !== 'content,isError') throw new Error(`${name}: the answer has the fields ${fields}, not content and isError only`)
+    const content = result.content as { type: string; text: string }[]
+    if (content.length === 0 || content.some((c) => c.type !== 'text' || typeof c.text !== 'string')) {
+      throw new Error(`${name}: the content of the answer is not text only: ${JSON.stringify(content)}`)
+    }
+    return { text: content.map((c) => c.text).join('\n'), isError: result.isError === true }
   }
+}
+
+/** The task an answer of queue.enqueue names in its first line, «issue #N <link>». */
+export function issueOf(text: string): { number: number; url: string } {
+  const first = /^issue #([0-9]+) (https:\/\/\S+)$/.exec(text.split('\n')[0])
+  if (!first) throw new Error(`the answer does not start with «issue #N <link>»: ${text}`)
+  return { number: Number(first[1]), url: first[2] }
 }
 
 /** Waits until a condition holds (a call reached the host, a file appeared), at most `ms`. */

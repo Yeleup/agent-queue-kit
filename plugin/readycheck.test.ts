@@ -10,12 +10,15 @@
 // «🤖 Подготовить с ИИ» of the panel (`queue.readinessCheck`) — the project's agent in a new tab of its main checkout with
 // the prompt naming the project, its model and effort through the hook agent.launch.before; the merge of a task
 // agent:readiness — and of the first task of an empty project — fixing the reasons «проект» when the worker reads the
-// queue. Orca, gh and the files of this computer are stand-ins (plugin/fixtures); the projects and reasons are invented.
+// queue. The answers of `queue.readiness` are text only (#134): without `verdict` the project, its main checkout and who
+// leads its queue in «Сведения плагина»; with `verdict` the main checkout, the time of the verdict kept, whether it holds
+// the project's tasks and whether the agent waits for «Утверждаю». Orca, gh and the files of this computer are stand-ins
+// (plugin/fixtures); the projects and reasons are invented.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as worker from './worker.ts'
 import { configOf, fakeGit, fakeGitHub, issue, quiet } from './fixtures/github.ts'
-import { FakeGitHub, McpClient, REPO, project } from './fixtures/world.ts'
-import { LABEL_READINESS, PREPARING_SETTLE_MS, READINESS_KEY, STANDARD, setupSeenKey, type Verdict } from './readiness.ts'
+import { FakeGitHub, McpClient, REPO, issueOf, project } from './fixtures/world.ts'
+import { LABEL_READINESS, PREPARING_SETTLE_MS, READINESS_KEY, STANDARD, setupSeenKey, whenText, type Verdict } from './readiness.ts'
 import { AWAIT_UNKNOWN_MS, CHECKS, ORDER, READINESS_LAUNCH, Readiness, readinessPrompt } from './readycheck.ts'
 import { Launches } from './launch.ts'
 import { RULE_MARK } from './rule.ts'
@@ -77,6 +80,12 @@ async function bench(storage: Record<string, unknown> = {}, launch: (p: Record<s
 const stored = (running: Awaited<ReturnType<typeof mountWorker>>) =>
   (running.host.data().storage[READINESS_KEY] as { version: number; projects: Record<string, Verdict> } | undefined)?.projects
 const storageOf = (...verdicts: Verdict[]) => ({ [READINESS_KEY]: { version: 2, projects: Object.fromEntries(verdicts.map((v) => [v.project.projectId, v])) } })
+
+/** The lines of an answer of queue.readiness with verdict (#134): the main checkout and the time of the verdict kept —
+ *  local and exact —, and whether the agent waits for «Утверждаю». */
+const savedLine = (path: string, at: number) => `Основная копия проекта: ${path}; итог сохранён ${whenText(at)} (${new Date(at).toISOString()}).`
+const AWAITING = 'Карточка показывает, что ты ждёшь «Утверждаю» по картине подготовки.'
+const NOT_AWAITING = 'Ожидание «Утверждаю» карточка не показывает: итог сохранён без awaiting: true.'
 
 const shopVerdict = (at: number, over: Partial<Verdict> = {}): Verdict => ({
   at,
@@ -151,7 +160,9 @@ test('#132 queue.readiness without verdict: the order, the checks, what the plug
     assert.ok(text.includes('Каждая причина — до 200 знаков (лимит на каждую), без значений .env и данных проектов'))
     assert.ok(text.includes('Строка другого проекта не принимается.'))
     assert.ok(text.endsWith('## Итог прошлой проверки my-shop на этом компьютере\n\nЕщё не проверялся.'), text.slice(-200))
-    assert.deepEqual(answer.structured, { project: { name: 'my-shop', path: SHOP, queue: 'plugin' } })
+    // #134: the name, the main checkout and who leads the queue are in the text (the line of «Сведения плагина» above).
+    assert.ok(text.startsWith('# Готовность к работе ИИ: этот компьютер и проект my-shop\n'))
+    assert.ok(text.includes(`\n- Проект my-shop — основная копия ${SHOP}; ведёт плагин, acme/my-shop\n`))
     // An empty project: no picture is needed.
     gh.git = fakeGit({ [SHOP]: configOf('plugin', { tests: undefined }) })
     gh.git.baseFiles[SHOP] = ['README.md', 'LICENSE', '.agent-queue/config.json']
@@ -160,6 +171,7 @@ test('#132 queue.readiness without verdict: the order, the checks, what the plug
     // crm — the other project of the queue — has its own brief.
     const crm = await client.call('queue.readiness', { project: CRM })
     assert.ok(crm.text.startsWith('# Готовность к работе ИИ: этот компьютер и проект crm\n'))
+    assert.ok(crm.text.includes(`\n- Проект crm — основная копия ${CRM}; ведёт bash-кит, acme/crm\n`), crm.text)
     assert.ok(!crm.text.includes('my-shop'))
     // A directory of no project of the queue: refused.
     const blog = await client.call('queue.readiness', { project: '/work/blog' })
@@ -189,24 +201,29 @@ test('#132 queue.readiness with verdict: kept for its project only — two proje
     const before = Date.now()
     const saved = await client.call('queue.readiness', { project: SHOP, verdict })
     assert.equal(saved.isError, false, saved.text)
+    const shop = stored(running)!.p1
+    assert.ok(shop.at >= before && shop.at <= Date.now())
+    assert.deepEqual([shop.project.projectId, shop.project.name, shop.project.path, shop.project.reasons.length], ['p1', 'my-shop', SHOP, 2])
+    // #134: the main checkout and the time of the verdict kept, it holds the tasks, no wait for «Утверждаю».
     assert.equal(
       saved.text,
       [
         'Итог my-shop сохранён на этом компьютере и показан в карточке панели Agent Queue: Компьютер ✗, MCP-серверы ✓, Проект ✗.',
-        `Задачи my-shop на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: ✗ Docker не отвечает · компьютер; ✗ нет подготовки рабочего места.`
+        savedLine(shop.project.path, shop.at),
+        `Задачи my-shop на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: ✗ Docker не отвечает · компьютер; ✗ нет подготовки рабочего места.`,
+        NOT_AWAITING
       ].join('\n')
     )
-    const shop = stored(running)!.p1
-    assert.ok(shop.at >= before && shop.at <= Date.now())
-    assert.deepEqual([shop.project.projectId, shop.project.name, shop.project.reasons.length], ['p1', 'my-shop', 2])
-    assert.deepEqual(saved.structured, { at: shop.at, project: SHOP, held: true, awaiting: false })
     // crm, checked after it: both kept.
     const crmSaved = await client.call('queue.readiness', {
       project: CRM,
       verdict: { computer: { mark: '✓', reasons: ['на месте'] }, mcp: { mark: '✓', reasons: ['на месте'] }, project: { mark: '⚠', reasons: [{ mark: '⚠', text: 'Boost смотрит в основную копию', source: 'проект', intended: true }] } }
     })
     assert.equal(crmSaved.isError, false, crmSaved.text)
-    assert.ok(crmSaved.text.endsWith('Задачи crm итог не держит.'))
+    // It holds no tasks, no wait.
+    const crmKept = stored(running)!.p2
+    assert.equal(crmKept.project.path, CRM)
+    assert.ok(crmSaved.text.endsWith([savedLine(CRM, crmKept.at), 'Задачи crm итог не держит.', NOT_AWAITING].join('\n')), crmSaved.text)
     assert.deepEqual(Object.keys(stored(running)!).sort(), ['p1', 'p2'])
     assert.deepEqual(stored(running)!.p1, shop)
     // Without verdict now: the last check of the project is named.
@@ -232,7 +249,7 @@ test('#132 queue.readiness with verdict: kept for its project only — two proje
       verdict: { computer: { mark: '✓', reasons: ['Docker отвечает'] }, mcp: verdict.mcp, project: { project: 'my-shop', mark: '✓', reasons: [] } }
     })
     assert.equal(again.isError, false, again.text)
-    assert.ok(again.text.endsWith('Задачи my-shop итог не держит.'))
+    assert.ok(again.text.endsWith([savedLine(SHOP, stored(running)!.p1.at), 'Задачи my-shop итог не держит.', NOT_AWAITING].join('\n')), again.text)
     assert.deepEqual(stored(running)!.p1.project.reasons, [])
     assert.deepEqual(stored(running)!.p2, kept!.p2)
   } finally {
@@ -260,12 +277,14 @@ test('#132 «🤖 Подготовить с ИИ»: the agent of the project in 
     const verdict = { computer: { mark: '✓', reasons: ['на месте'] }, mcp: { mark: '✓', reasons: ['на месте'] }, project: { mark: '✗', reasons: [{ mark: '✗', text: 'нет подготовки рабочего места', source: 'проект' }] } }
     const waiting = await client.call('queue.readiness', { project: SHOP, verdict: { ...verdict, awaiting: true } })
     assert.equal(waiting.isError, false, waiting.text)
-    assert.ok(waiting.text.endsWith('Карточка показывает, что ты ждёшь «Утверждаю» по картине подготовки.'))
-    assert.equal((waiting.structured as { awaiting: boolean }).awaiting, true)
     const p1 = stored(running)!.p1
     assert.deepEqual(p1.awaiting, { terminalId: 'term-ready', workspaceId: 'w-main', since: p1.at })
-    await client.call('queue.readiness', { project: SHOP, verdict })
+    // #134: the wait in the text, with the main checkout and the time of this verdict.
+    assert.ok(waiting.text.endsWith([savedLine(SHOP, p1.at), `Задачи my-shop на этом компьютере не берутся, кроме задач с меткой ${LABEL_READINESS}: ✗ нет подготовки рабочего места.`, AWAITING].join('\n')), waiting.text)
+    assert.ok(!waiting.text.includes(NOT_AWAITING))
+    const over = await client.call('queue.readiness', { project: SHOP, verdict })
     assert.equal(stored(running)!.p1.awaiting, undefined)
+    assert.ok(over.text.endsWith(NOT_AWAITING) && !over.text.includes(AWAITING), over.text)
     // A project whose main checkout is no workspace of Orca: the press fails with the reason.
     await assert.rejects(running.request('queue.readinessCheck', { projectId: 'p2' }), /нет рабочего места основной копии crm/)
     assert.deepEqual(running.refusals, [])
@@ -400,7 +419,9 @@ test('queue.enqueue with readiness: true — the issue labelled agent and agent:
     assert.ok(made.text.includes(`Метка ${LABEL_READINESS}: задачу берут и в проекте, который на компьютере не готов к работе ИИ`), made.text)
     assert.deepEqual(github.created.map((c) => c.labels), [['agent', LABEL_READINESS]])
     assert.ok(github.labels.includes(LABEL_READINESS))
-    const number = (made.structured as { number: number }).number
+    // #134: the number of the task from the text of the answer.
+    const number = issueOf(made.text).number
+    assert.equal(issueOf(made.text).url, `https://github.com/${REPO}/issues/${number}`)
     const after = stored(running)!.p1
     assert.equal(after.awaiting, undefined)
     assert.equal(after.preparing?.number, number)

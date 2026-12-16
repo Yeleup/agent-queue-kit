@@ -4,9 +4,9 @@
 // of an earlier version is left, which «Убрать правило» takes out, plugin/rulefile.ts):
 //   - INSTRUCTIONS: the server's `instructions`, which every agent Orca launches gets when it connects: short, for every
 //     project — it sends Claude to `queue.rule` in a project of the queue;
-//   - ruleText(project, readiness): the whole rule of one project, which `queue.rule` gives — with the section «Рабочее
-//     место для ИИ» (task #125): the standard and the last check of the project on this computer (one project per
-//     check since task #132).
+//   - ruleText(project, readiness): the whole rule of one project, which `queue.rule` gives — its main checkout and
+//     repository at the top (#134), with the section «Рабочее место для ИИ» (task #125): the standard and the last
+//     check of the project on this computer (one project per check since task #132).
 // The kit's own repository holds the code of the queue: a request to change the queue itself goes into its queue.
 import type { Project } from './projectdir.ts'
 import { LABEL_READINESS, STANDARD, TASK_RULES, verdictLines, whenText, type Verdict } from './readiness.ts'
@@ -50,6 +50,9 @@ export function ruleText(project: Project, readiness: Verdict | null = null): st
   const lines: string[] = [
     RULE_MARK,
     '# Agent Task Queue (the Orca plugin Agent Queue)',
+    '',
+    // The project the rule is for, as `queue.rule` names it (#134: the text is the whole answer).
+    `This project: the main checkout ${project.main}, the GitHub repository ${project.repo}; its queue is led by the plugin.`,
     ''
   ]
   lines.push(

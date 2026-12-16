@@ -2,7 +2,8 @@
 // does — initialize with the instructions and a session, tools/list, tools/call answered as JSON or as a stream with
 // progress —, and refuses what does not come from this computer's agents before any tool is called (#95): another Host,
 // any Origin header, a body that is not application/json, a request without a session or with one the server never
-// issued — and knows its sessions after a restart with the same secret. Another path or method is refused too.
+// issued — and knows its sessions after a restart with the same secret. Another path or method is refused too. A tool's
+// answer is its text alone, never structuredContent (#134).
 import { assert, test } from 'orca/testing'
 import { request } from 'node:http'
 import { PROTOCOL_VERSIONS, startMcpServer, type Tool } from './mcp.ts'
@@ -16,7 +17,9 @@ const echo: Tool = {
     context.progress('working')
     if (args.text === 'refuse') return { text: 'refused: a reason', isError: true }
     if (args.text === 'throw') throw new Error('a fault of the tool')
-    return { text: `echo ${String(args.text)}`, structured: { text: args.text as string } }
+    // More than the text, as the tools of 0.3.10 answered (`structured`): none of it reaches the agent (#134).
+    const answer = { text: `echo ${String(args.text)}`, structured: { text: args.text as string }, structuredContent: { text: args.text as string } }
+    return answer
   }
 }
 
@@ -181,7 +184,7 @@ test('tools/call as a stream: progress for a progress token, then the result as 
     assert.deepEqual(events[0], { jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 'tok', progress: 1, message: 'working' } })
     assert.deepEqual(events[events.length - 1], {
       jsonrpc: '2.0', id: 7,
-      result: { content: [{ type: 'text', text: 'echo hi' }], structuredContent: { text: 'hi' }, isError: false }
+      result: { content: [{ type: 'text', text: 'echo hi' }], isError: false }
     })
   } finally {
     await mcp.close()
@@ -200,13 +203,41 @@ test('tools/call as JSON for a client that takes no stream; a refusal and a faul
       })
     const plain = await call(1, { name: 'queue.echo', arguments: { text: 'x' } })
     assert.equal(plain.headers.get('content-type'), 'application/json')
-    assert.equal((await plain.json()).result.content[0].text, 'echo x')
+    assert.deepEqual((await plain.json()).result, { content: [{ type: 'text', text: 'echo x' }], isError: false })
     const refused = await (await call(2, { name: 'queue.echo', arguments: { text: 'refuse' } })).json()
     assert.deepEqual(refused.result, { content: [{ type: 'text', text: 'refused: a reason' }], isError: true })
     const fault = await (await call(3, { name: 'queue.echo', arguments: { text: 'throw' } })).json()
     assert.deepEqual(fault.result, { content: [{ type: 'text', text: 'a fault of the tool' }], isError: true })
     const unknown = await (await call(4, { name: 'queue.nothing', arguments: {} })).json()
     assert.equal(unknown.error.code, -32602)
+  } finally {
+    await mcp.close()
+  }
+})
+
+test('#134: every tool call is answered with its text only — content and isError, never structuredContent, whatever else the tool\'s answer holds —: an answer, a refusal and a fault, as a stream and as JSON', async () => {
+  const mcp = await server()
+  try {
+    const own = await session(mcp.url)
+    const cases: [string, { content: { type: string; text: string }[]; isError: boolean }][] = [
+      ['hi', { content: [{ type: 'text', text: 'echo hi' }], isError: false }],
+      ['refuse', { content: [{ type: 'text', text: 'refused: a reason' }], isError: true }],
+      ['throw', { content: [{ type: 'text', text: 'a fault of the tool' }], isError: true }]
+    ]
+    let id = 0
+    for (const accept of ['application/json, text/event-stream', 'application/json']) {
+      for (const [text, expected] of cases) {
+        const response = await fetch(mcp.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: accept, 'Mcp-Session-Id': own },
+          body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name: 'queue.echo', arguments: { text } } })
+        })
+        const reply = (await messages(response)).pop()!
+        assert.equal(reply.id, id)
+        assert.deepEqual(reply.result, expected, `${text}, Accept: ${accept}`)
+        assert.ok(!('structuredContent' in reply.result), `${text}, Accept: ${accept}`)
+      }
+    }
   } finally {
     await mcp.close()
   }
