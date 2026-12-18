@@ -133,6 +133,13 @@ export function orcaSetup(text: string): string | null {
   return null
 }
 
+/** orca.yaml asks Orca to start a new workspace's agent only after its setup: `setupAgentStartupPolicy: wait-for-setup`. */
+export const waitsInYaml = (text: string): boolean => /^setupAgentStartupPolicy:\s*["']?wait-for-setup["']?\s*(#.*)?$/m.test(text)
+
+/** orca.yaml has a setup Orca runs before a new workspace's agent: a non-empty `scripts.setup` and wait-for-setup (task
+ *  #138: only there may the plugin tell that Orca skipped the setup). */
+export const setupBeforeAgent = (text: string): boolean => (orcaSetup(text) ?? '').trim() !== '' && waitsInYaml(text)
+
 /** The base branch: origin/HEAD of the main checkout, else the default branch GitHub names (gh), as agent-queue init. */
 export async function detectBase(sys: Sys, main: string): Promise<{ branch: string; source: Source }> {
   const head = await sys.run('git', ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], { cwd: main })

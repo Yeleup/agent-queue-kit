@@ -326,6 +326,9 @@ export type Texts = {
   setupCodeTimeout: string
   /** The code step stopped: Claude Code waits on its first screen. */
   taskFirstScreen: string
+  /** Orca skipped the setup (task #138): the step of the setup stopped, and the agent's step. */
+  taskSetupSkipped: string
+  taskAgentHalted: string
   taskCodeDone: string
   taskCode: string
   taskTests: string
@@ -361,6 +364,9 @@ export type Texts = {
   taskHalted: string
   haltSetup: string
   haltFirstScreen: string
+  /** Orca skipped the setup orca.yaml asks for (task #138): the agent's terminal closed, or not. */
+  haltSkipped: string
+  haltSkippedOpen: string
   taskOther: string
   taskNotFound: string
 
@@ -657,6 +663,8 @@ const TEXTS: Record<Language, Texts> = {
     setupCode: 'код {code}',
     setupCodeTimeout: 'код {code}: Orca не дождалась её конца за 2 ч',
     taskFirstScreen: 'Claude Code ждёт ответа на своём первом экране.',
+    taskSetupSkipped: 'пропущено',
+    taskAgentHalted: 'агент остановлен',
     taskCodeDone: 'Агент сделал код и отчёт самопроверки',
     taskCode: 'Агент делает код и отчёт самопроверки',
     taskTests: 'Полные тесты',
@@ -687,6 +695,10 @@ const TEXTS: Record<Language, Texts> = {
       'Подготовка рабочего места «{workspace}» не прошла ({code}), агента не запускал. Посмотрите терминал Setup в этом рабочем месте. Когда причина устранена, удалите рабочее место и снимите метку agent:blocked: плагин создаст новое, и Orca подготовит его заново.',
     haltFirstScreen:
       'Claude Code на этом компьютере запущен впервые и ждёт ответа на своём первом экране. Откройте терминал агента в рабочем месте «{workspace}», пройдите первый запуск и снимите метку agent:blocked: агент получит задачу в том же терминале.',
+    haltSkipped:
+      'Orca не запустила подготовку рабочего места «{workspace}»: в orca.yaml проекта она есть (setup, wait-for-setup), а агент стартовал без неё — его терминал закрыт. Проверьте в настройках проекта {project} в Orca, что подготовка запускается для новых рабочих мест. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое, и Orca подготовит его.',
+    haltSkippedOpen:
+      'Orca не запустила подготовку рабочего места «{workspace}»: в orca.yaml проекта она есть (setup, wait-for-setup), а агент стартовал без неё — его терминал закрыть не удалось: агент мог продолжить работу без подготовки, закройте его терминал сами. Проверьте в настройках проекта {project} в Orca, что подготовка запускается для новых рабочих мест. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое, и Orca подготовит его.',
     taskOther: 'Задачу ведёт {owner}: шаги — по её комментариям в issue.',
     taskNotFound: 'Задачи #{number} нет среди открытых задач очереди.',
 
@@ -979,6 +991,8 @@ const TEXTS: Record<Language, Texts> = {
     setupCode: 'exit {code}',
     setupCodeTimeout: 'exit {code}: Orca stopped waiting for it after 2 h',
     taskFirstScreen: 'Claude Code waits for an answer on its first screen.',
+    taskSetupSkipped: 'skipped',
+    taskAgentHalted: 'agent stopped',
     taskCodeDone: 'The agent made the code and the self-check report',
     taskCode: 'The agent makes the code and the self-check report',
     taskTests: 'Full tests',
@@ -1009,6 +1023,10 @@ const TEXTS: Record<Language, Texts> = {
       'The setup of the workspace «{workspace}» failed ({code}); no agent was started. Look at the Setup terminal of this workspace. Once the cause is fixed, remove the workspace and take the label agent:blocked off: the plugin makes a new one, and Orca prepares it anew.',
     haltFirstScreen:
       'Claude Code runs on this computer for the first time and waits for an answer on its first screen. Open the agent\'s terminal in the workspace «{workspace}», go through the first run and take the label agent:blocked off: the agent gets the task in the same terminal.',
+    haltSkipped:
+      'Orca did not run the setup of the workspace «{workspace}»: the project\'s orca.yaml has one (setup, wait-for-setup), yet the agent started without it — its terminal is closed. Check in the settings of the project {project} in Orca that the setup runs for new workspaces. Then remove the workspace and take the label agent:blocked off: the plugin makes a new one, and Orca prepares it.',
+    haltSkippedOpen:
+      'Orca did not run the setup of the workspace «{workspace}»: the project\'s orca.yaml has one (setup, wait-for-setup), yet the agent started without it — its terminal could not be closed: the agent may have gone on working without the setup, close its terminal yourself. Check in the settings of the project {project} in Orca that the setup runs for new workspaces. Then remove the workspace and take the label agent:blocked off: the plugin makes a new one, and Orca prepares it.',
     taskOther: '{owner} leads the task: its steps from its comments in the issue.',
     taskNotFound: 'Task #{number} is not among the open tasks of the queue.',
 

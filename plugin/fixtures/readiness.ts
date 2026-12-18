@@ -3,14 +3,17 @@
 // keeps it — my-shop ✗ by its setup and by Docker of the computer; every row ✓ but a ⚠ «так задумано»; a loaded one —
 // a name of exactly 60 characters (or 60 lowercase letters without a hyphen), «Компьютер» with 2 reasons, «Проект» with
 // 5, one of exactly 200 characters —; the stored value of the verdicts by project, and the one verdict of the computer
-// of 0.3.8–0.3.9; the titles of the tasks of a loaded queue (120 characters, with spaces and without). The projects,
-// reasons and titles are invented. Orca never loads this file: no entry of orca-plugin.json imports it.
+// of 0.3.8–0.3.9; the titles of the tasks of a loaded queue (120 characters, with spaces and without); a project ✗ by
+// a setup Orca skipped (task #138) — named with 100 letters without a break, «Проект» with 1 reason or with 5 of up to
+// 200 characters. The projects, reasons and titles are invented. Orca never loads this file: no entry of orca-plugin.json imports it.
 import { READINESS_KEY, type Reason, type Verdict } from '../readiness.ts'
 
 /** The name of exactly 60 characters. */
 export const LONG_NAME = 'a-very-long-invented-project-name-to-check-the-panel-width-x'
 /** The name of exactly 60 lowercase latin letters, without a hyphen or a space: no place to break it. */
 export const SOLID_NAME = 'averylonginventedprojectnamewithoutanybreakstocheckthepanelx'
+/** The name of exactly 100 lowercase latin letters, without a hyphen or a space (task #138). */
+export const HUNDRED_NAME = 'averylonginventedprojectnamewithoutanybreakstocheckthepanelwidthandhundredlettersinallnowtheendxyzqx'
 /** A task title of exactly 120 characters, and one of 120 characters without a space. */
 export const LONG_TITLE = 'Придуманная задача: выгрузка отчёта о продажах за выбранный период с группировкой по складам, менеджерам и видам оплаты.'
 export const SOLID_TITLE = 'Придуманнаязадачаоченьдлинноеназваниебезпробеловчтобыпроверитьпереносстрокивпанелиочередиипроверитьчтоничегоневылезаетза'
@@ -68,6 +71,31 @@ export function loadedVerdict(at: number, name: string = LONG_NAME): Verdict {
         { mark: 'warn', text: 'нет .agent-queue/task-rules.md', source: 'project' }
       ]
     }
+  }
+}
+
+/** ✗ «Orca здесь не запускает подготовку» by a skip the plugin wrote down (task #138): task #12043, the source
+ *  «компьютер». */
+export const SKIP_REASON: Reason = {
+  mark: 'bad',
+  text: 'Orca здесь не запускает подготовку: пропустила её у задачи #12043 17.12.2026 09:41 (в orca.yaml она есть). Проверьте в настройках проекта в Orca, что подготовка запускается',
+  source: 'computer'
+}
+
+/** The project `name` (HUNDRED_NAME by default) ✗ by the setup Orca skipped (task #138): «Компьютер» and «MCP-серверы» ✓,
+ *  «Проект» with that reason alone, or with 5 — the four others of exactly 200 characters. */
+export function skippedVerdict(at: number, reasons: 1 | 5, name: string = HUNDRED_NAME): Verdict {
+  const more: Reason[] = [
+    { mark: 'bad', text: reason200('подготовка'), source: 'project' },
+    { mark: 'bad', text: reason200('база тестов'), source: 'project' },
+    { mark: 'warn', text: reason200('MCP-сервер рабочего места'), source: 'project' },
+    { mark: 'warn', text: reason200('правила агента задачи'), source: 'project' }
+  ]
+  return {
+    at,
+    computer: { mark: 'ok', reasons: ['git, gh, Claude Code, Docker — на месте'] },
+    mcp: { mark: 'ok', reasons: ['все подключаются'] },
+    project: { projectId: 'p1', name, path: `/work/${name}`, reasons: reasons === 1 ? [SKIP_REASON] : [SKIP_REASON, ...more] }
   }
 }
 

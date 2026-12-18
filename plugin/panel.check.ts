@@ -23,7 +23,10 @@
 // «Проект пустой», its tasks one at a time), and the loaded frame — the project named with 60 characters (and with 60
 // letters without a hyphen), «Компьютер» with 2 reasons, «Проект» with 5 (one of 200 characters), 12 tasks «ждёт
 // готовности проекта», one titled with 120 characters (and with 120 without a space) —, in both languages (the verdict as
-// the worker keeps it in the plugin's storage, plugin/fixtures/readiness.ts); the form without a test command found —
+// the worker keeps it in the plugin's storage, plugin/fixtures/readiness.ts); the project ✗ by a setup Orca skipped
+// (task #138) — named with 100 letters without a break, «Проект» with 1 reason and with 5 of up to 200 characters, a
+// task titled with 120 characters without a space —, in both languages (the screen of a task stopped by that skip opens
+// with «Шаги задачи», a press no check makes: plugin/panel.test.tsx); the form without a test command found —
 // the field may stay empty, «Подключить проект» available — in both languages; the version of the plugin right of the heading
 // «Agent Queue» (task #128) — in every scenario, and with other data in the header: one project with a name of 7
 // characters, and twelve with the picked one named with 60 characters (plugin/fixtures/projects.ts), in both languages.
@@ -35,7 +38,7 @@ import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
 import type { LaunchView, MovePlan, ProjectChoice, ProjectState, QueueAnswer, QueueView, RulePlan } from './protocol.ts'
 import type { Verdict } from './readiness.ts'
 import { oneProject, twelveProjects } from './fixtures/projects.ts'
-import { LONG_NAME, LONG_TITLE, SOLID_NAME, SOLID_TITLE, heldVerdict, loadedVerdict, readyVerdict, storageOf } from './fixtures/readiness.ts'
+import { HUNDRED_NAME, LONG_NAME, LONG_TITLE, SOLID_NAME, SOLID_TITLE, heldVerdict, loadedVerdict, readyVerdict, skippedVerdict, storageOf } from './fixtures/readiness.ts'
 
 const NONE = { 'queue.projects': { projects: [], current: null } }
 const PROJECT = { id: 'p1', name: 'my-shop', path: '/work/my-shop' }
@@ -259,6 +262,16 @@ const loaded = (name: string, title: string) => {
   const projects = { projects: [{ id: 'p1', name, path: `/work/${name}`, connected: true }, { id: 'p2', name: 'blog', path: '/work/blog', connected: false }], current: 'p1' }
   return { ...readiness(loadedVerdict(CHECKED, name)), requests: { ...project(state), 'queue.projects': projects, 'queue.list': loadedQueue(title) } }
 }
+/** The project named with 100 letters without a break, ✗ by the setup Orca skipped (task #138): «Проект» with 1 reason
+ *  or 5, its queue held, one task titled with 120 characters without a space, no task of the preparation yet. */
+const skipped = (reasons: 1 | 5) => {
+  const state: ProjectState = { ...plugged, project: { id: 'p1', name: HUNDRED_NAME, path: `/work/${HUNDRED_NAME}` } }
+  const projects = { projects: [{ id: 'p1', name: HUNDRED_NAME, path: `/work/${HUNDRED_NAME}`, connected: true }], current: 'p1' }
+  // No task of the preparation open: the card offers «🤖 Подготовить с ИИ».
+  const answer = loadedQueue(SOLID_TITLE)
+  const list: QueueAnswer = answer.ok ? { ok: true, queue: { ...answer.queue, working: [] } } : answer
+  return { ...readiness(skippedVerdict(CHECKED, reasons)), requests: { ...project(state), 'queue.projects': projects, 'queue.list': list } }
+}
 /** The form of a new project whose test command was not found: the field empty, «не нашёл». */
 const noTests: ProjectState = { ...found, values: { ...found.values, testsFull: '' }, sources: { ...found.sources, testsFull: 'none' } }
 /** The header of task #128 with other data: the projects of `list`, its first picked and connected by the plugin. */
@@ -315,6 +328,10 @@ export default defineCheck({
   'readiness loaded en': { settings: { language: 'en' }, ...loaded(LONG_NAME, LONG_TITLE) },
   'readiness loaded solid': loaded(SOLID_NAME, SOLID_TITLE),
   'readiness loaded solid en': { settings: { language: 'en' }, ...loaded(SOLID_NAME, SOLID_TITLE) },
+  'readiness skipped': skipped(1),
+  'readiness skipped en': { settings: { language: 'en' }, ...skipped(1) },
+  'readiness skipped five': skipped(5),
+  'readiness skipped five en': { settings: { language: 'en' }, ...skipped(5) },
   'connect no tests': { requests: project(noTests) },
   'connect no tests en': { settings: { language: 'en' }, requests: project(noTests) },
   'no gh': { requests: project({ ...found, gh: { ok: false, problem: 'missing', detail: '' } }) },

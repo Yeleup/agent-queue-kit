@@ -10,9 +10,11 @@
 //     once → one picture «Рабочее место для ИИ · <проект>» of what changes on this computer and in the project → one
 //     «Утверждаю» → the changes of the computer, the task, the verdict again), the list of the checks, what the plugin
 //     knows of that project only — its main checkout, the agents of its settings, whether orca.yaml of the main checkout
-//     has a setup, whether the plugin saw Orca's line «Setup finished» in the terminal of an agent of its task here,
-//     the command of the full tests in the config of its base branch, an open task agent:readiness — and the standard
-//     «Рабочее место для ИИ»; with `verdict`: the verdict of that project checked and kept in the plugin's storage with
+//     has a setup, the last event of the setup of its task here — Orca's line «Setup finished» the plugin read in the
+//     terminal of its agent, or the setup Orca skipped (task #138) —, the command of the full tests in the config of
+//     its base branch, an open task agent:readiness — and the standard «Рабочее место для ИИ»; the check of the setup
+//     says ✗ «Orca здесь не запускает подготовку» only by those facts or by the project's setting in Orca, never by a
+//     guess from Orca's code (SKIP_RULE); with `verdict`: the verdict of that project checked and kept in the plugin's storage with
 //     the time of the check (plugin/readiness.ts) — the other projects' verdicts stay —, which the panel shows at once;
 //     `awaiting: true` marks that the agent waits for «Утверждаю» on its picture;
 //   - the mark of the wait goes with the enqueue of the task (`enqueued`, from `queue.enqueue` with `readiness: true`),
@@ -21,7 +23,7 @@
 // The whole order reaches the agent of the check from this tool, not from the text of `queue.rule`.
 import { CONFIG_PATH, configProblems, formOf, type Json } from './config.ts'
 import type { Launches } from './launch.ts'
-import { AGENTS, orcaSetup } from './project.ts'
+import { AGENTS, orcaSetup, waitsInYaml } from './project.ts'
 import type { ProjectRef } from './protocol.ts'
 import { baseState, connection } from './queue.ts'
 import {
@@ -35,12 +37,14 @@ import {
   preparingBy,
   readVerdict,
   readVerdicts,
+  setupEventOf,
   setupSeenKey,
   updateVerdict,
   updateVerdicts,
   verdictLines,
   whenText,
   type QueueProject,
+  type SetupEvent,
   type Verdict
 } from './readiness.ts'
 import { QueueError } from './run.ts'
@@ -75,6 +79,15 @@ export const ORDER: readonly string[] = [
   'Картину не опубликовать — скажи владельцу почему; итог уже сохранён, на компьютере ничего не меняй и задач не ставь.'
 ]
 
+/**
+ * When the check may say ✗ «Orca здесь не запускает подготовку» (task #138): only by facts — the project's setting in
+ * Orca, or a skip of the setup the plugin itself saw in a task of the project («Сведения плагина»); never by what an
+ * agent makes of Orca's code, its logs or its list of approvals (a check of 18.12.2026 held a project's tasks by such a
+ * guess, and Orca had run that setup all along).
+ */
+export const SKIP_RULE =
+  '✗ «Orca здесь не запускает подготовку» — только в двух случаях: у проекта в Orca setupRunPolicy не run-by-default (в причине — что поменять в настройках проекта в Orca; явно заданную политику не run-by-default отсутствие истории задач не отменяет) или в «Сведениях плагина» записано, что Orca пропустила подготовку задачи этого проекта (тогда причина называет номер задачи и время из «Сведений плагина» и советует проверить в настройках проекта в Orca, что подготовка запускается, например: «Orca здесь не запускает подготовку: пропустила её у задачи #N <время> (в orca.yaml она есть). Проверьте в настройках проекта в Orca, что подготовка запускается»); обе причины — с источником «компьютер». Выводы о поведении Orca по её коду, журналам и списку одобрений — не причина ✗ и ⚠; нет сведений о подготовке на этом компьютере — не ✗'
+
 /** What the agent checks: where, what, and what follows when it does not hold (the table of the picture). */
 export const CHECKS: readonly { where: string; what: string; otherwise: string }[] = [
   {
@@ -96,8 +109,8 @@ export const CHECKS: readonly { where: string; what: string; otherwise: string }
   { where: 'Проект', what: 'В orca.yaml базовой ветки есть scripts.setup и setupAgentStartupPolicy: wait-for-setup', otherwise: '✗ «Нет подготовки рабочего места»' },
   {
     where: 'Проект',
-    what: `Orca на этом компьютере берёт подготовку из orca.yaml (настройки проекта в Orca: ${ORCA} repo show --repo <основная копия> --json, поле hookSettings)`,
-    otherwise: '✗ «Orca здесь не запускает подготовку»'
+    what: `Orca на этом компьютере берёт подготовку из orca.yaml (настройки проекта в Orca: ${ORCA} repo show --repo <основная копия> --json, поле hookSettings, его setupRunPolicy)`,
+    otherwise: SKIP_RULE
   },
   {
     where: 'Проект',
@@ -121,8 +134,17 @@ export type ProjectInfo = QueueProject & {
   reviewer: { id: string; label: string; command: string; model: string | null; effort: string | null }
   /** orca.yaml of the main checkout: its `scripts.setup`, its `setupAgentStartupPolicy: wait-for-setup`. */
   setup: { file: boolean; script: boolean; waits: boolean }
-  /** When the plugin saw Orca's line «Setup finished» in the terminal of an agent of a task of the project here. */
-  seen: { number: number; at: number } | null
+  /** The last event of the setup of a task of the project here (task #138): the plugin saw Orca's line «Setup finished»
+   *  in the terminal of its agent, or saw that Orca skipped the setup orca.yaml asks for; null — no such event. */
+  seen: SetupEvent | null
+}
+
+/** «подготовка на этом компьютере» of «Сведения плагина» (task #138): the last event of the setup of a task of the
+ *  project here — passed, skipped by Orca —, or none. */
+export function setupLine(event: SetupEvent | null): string {
+  if (event === null) return 'нет сведений — подготовку проверит первая задача; это не ✗'
+  if (event.state === 'passed') return `прошла (плагин видел строку Orca «Setup finished» у задачи #${event.number}, ${whenText(event.at)})`
+  return `Orca пропустила у задачи #${event.number} (${whenText(event.at)}): в orca.yaml есть setup и wait-for-setup, агент стартовал без подготовки`
 }
 
 /** The tab of a check the card started: the agent's terminal in the workspace of the main checkout. */
@@ -175,8 +197,7 @@ export class Readiness {
       // A config that is not JSON: the defaults, the project is «invalid».
     }
     const yaml = await this.deps.sys.readText(`${main}/orca.yaml`)
-    const seen = await this.deps.orca.storage.get(setupSeenKey(p.id)).catch(() => null)
-    const seenAt = isObject(seen) && typeof seen.at === 'number' && typeof seen.number === 'number' ? { number: seen.number, at: seen.at } : null
+    const seen = setupEventOf(await this.deps.orca.storage.get(setupSeenKey(p.id)).catch(() => null))
     return {
       id: p.id,
       name: p.name,
@@ -188,9 +209,9 @@ export class Readiness {
       setup: {
         file: yaml !== null,
         script: yaml !== null && (orcaSetup(yaml) ?? '').trim() !== '',
-        waits: yaml !== null && /^setupAgentStartupPolicy:\s*["']?wait-for-setup["']?\s*(#.*)?$/m.test(yaml)
+        waits: yaml !== null && waitsInYaml(yaml)
       },
-      seen: seenAt
+      seen
     }
   }
 
@@ -259,7 +280,7 @@ export class Readiness {
     const yaml = !p.setup.file
       ? 'нет orca.yaml'
       : `scripts.setup — ${p.setup.script ? 'есть' : 'нет'}, setupAgentStartupPolicy: wait-for-setup — ${p.setup.waits ? 'есть' : 'нет'}`
-    const seen = p.seen ? `прошла (плагин видел строку Orca «Setup finished» у задачи #${p.seen.number}, ${whenText(p.seen.at)})` : 'нет сведений'
+    const seen = setupLine(p.seen)
     lines.push(
       `- Проект ${p.name} — основная копия ${p.path}; ${queue}${p.repo ? `, ${p.repo}` : ''}`,
       `- «Делает задачи»: ${agent} (команда ${p.agent.command}); «Сверяет задачу с картиной»: ${reviewer} (команда ${p.reviewer.command})`,

@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "agent-queue",
   "name": "Agent Queue",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "license": "MIT",
   "description": "Очередь агентов в Orca: задачи — issues GitHub, каждую делает один агент. Agent queue in Orca: GitHub issues, each done by one agent.",
   "repository": "https://github.com/Yeleup/agent-queue-kit",

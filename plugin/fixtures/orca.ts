@@ -33,6 +33,11 @@
 // never run on this computer: it stands on its first screen (the choice of a theme) and reports nothing until the
 // owner passes it there (`passFirstScreen`). The lines are Orca's and Claude Code's own (Orca 1.4.x).
 //
+// For a setup Orca skipped (task #138) — orca.yaml asks for one, yet Orca starts the agent of a new workspace at once —
+// `skipsSetup` starts it without a word of a setup, its terminal showing first the shell's line of its launch (`$
+// <command>`), as Orca types the command into the shell; a silent agent (`silent`) is listed once its hooks report
+// (`appear`). A new workspace whose path is taken gets Orca's suffix: `agent-issue-12043-2`.
+//
 // For an agent started again without its report (task #117) it keeps the chat of each session (`chats`: the prompts it
 // got — the launch's, sent once the agent is ready — in order) and runs Claude Code's `--resume <session>` of a command
 // as Claude Code does: the same session goes on, its chat kept and the launch's prompt its next message; a session
@@ -131,6 +136,11 @@ export type FakeOrca = {
   firstRun: boolean
   /** The agent `workspace.create` starts beside the setup reports nothing: its hooks are silent. */
   silent: boolean
+  /** Orca skips the setup orca.yaml asks for (task #138): the agent of a new workspace starts at once, its terminal
+   *  showing the shell's line of its launch and no word of a setup. */
+  skipsSetup: boolean
+  /** The hooks of a silent agent report: Orca lists it. */
+  appear(terminalId: string): void
   /** The setup of a workspace ends with its exit code: Orca's wrapper starts the agent (0) or says why not. */
   endSetup(workspaceId: string, code: number): void
   /** Orca's wait for the setup of a workspace runs out (exit 124). */
@@ -222,6 +232,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     waitForSetup: false,
     firstRun: false,
     silent: false,
+    skipsSetup: false,
     closeOnlyFocused: false,
     focused: null,
     terminals: [],
@@ -256,6 +267,11 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     },
     setupTimesOut(workspaceId) {
       for (const a of world.agents.filter((x) => x.workspaceId === workspaceId && x.listed === false && !x.exited)) exit(a, ORCA_TIMEOUT)
+    },
+    appear(terminalId) {
+      const a = world.agents.find((x) => x.terminalId === terminalId)
+      if (!a || a.exited) throw new Error(`no agent in ${terminalId}`)
+      report(a)
     },
     passFirstScreen(terminalId) {
       const a = world.agents.find((x) => x.terminalId === terminalId)
@@ -413,12 +429,15 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       const error = world.createError
       world.createError = null
       if (error && !error.made) throw hostError(error.code, error.message, error.retryable)
+      // A path already taken gets Orca's suffix.
+      let path = `${root}/${name}`
+      for (let n = 2; world.workspaces.some((w) => w.path === path); n++) path = `${root}/${name}-${n}`
       const ws: FakeWorkspace = {
         id: `ws-${world.workspaces.length + 1}`,
         kind: 'worktree',
         name,
         projectId: String(p.projectId),
-        path: `${root}/${name}`,
+        path,
         branch: (await world.branch(String(p.projectId), name)) ?? `someone/${name}`,
         hostId: 'local'
       }
@@ -434,7 +453,9 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
         show(a, [`$ ${ORCA_SETUP_WRAPPER}`, ORCA_WAIT])
         return { workspaceId: ws.id, terminalId: a.terminalId }
       }
-      const a = await start(ws.id, String(p.agent), { afterSetup: world.setupScript, prompt })
+      const a = await start(ws.id, String(p.agent), { afterSetup: world.setupScript && !world.skipsSetup, prompt })
+      // Orca skipped the setup (task #138): the shell's line of the launch, then the agent — no word of a setup.
+      if (world.skipsSetup) show(a, [`$ ${a.command}`])
       if (world.silent) unlisted(a)
       if (world.firstRun && a.agent === 'claude') {
         unlisted(a)

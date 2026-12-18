@@ -1575,6 +1575,57 @@ test('#108: Claude Code on its first screen — the setup done, the agent\'s ste
   assert.deepEqual(calls.filter((c) => c.name === 'queue.openAgent').map((c) => c.input), [{ projectId: 'p1', number: 43 }])
 })
 
+test('#138: a task whose setup Orca skipped — «задача остановлена», the card «Задача остановлена» with the workspace and the project, the setup ✕ «пропущено», the agent ✕ «агент остановлен», «Открыть агента» and «Issue», no «Открыть терминал Setup»', async () => {
+  const halted = haltedOf(
+    { kind: 'skipped', workspace: 'agent-issue-43', closed: true },
+    { step: 'setup', state: 'stopped', at: clockAt(9, 16), skipped: true },
+    { step: 'code', state: 'stopped', at: null, skipped: true }
+  )
+  const { calls, requests } = waitingWorker(halted)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.deepEqual(textsOf(panel, 'Badge'), ['задача остановлена'])
+  assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => [e.props.tone, e.props.title]), [['danger', 'Задача остановлена']])
+  const card = panel.find({ type: 'Callout', label: 'Задача остановлена' })!
+  assert.ok(
+    card.text.includes(
+      `Orca не запустила подготовку рабочего места «agent-issue-43»: в orca.yaml проекта она есть (setup, wait-for-setup), а агент стартовал без неё — его терминал закрыт. Проверьте в настройках проекта ${PROJECT.name} в Orca, что подготовка запускается для новых рабочих мест. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое, и Orca подготовит его.`
+    ),
+    card.text
+  )
+  assert.equal(panel.find({ type: 'Textarea', label: 'Твой ответ' }), null)
+  // Both steps stopped: ✕ «пропущено» and ✕ «агент остановлен».
+  assert.deepEqual(stepLines(panel).slice(2, 4), ['Orca готовит рабочее место', 'Агент делает код и отчёт самопроверки'])
+  assert.equal(panel.findAll({ type: 'Text', text: '✕' }).length, 2)
+  assert.ok(panel.find({ type: 'Text', text: 'пропущено' }))
+  assert.ok(panel.find({ type: 'Text', text: 'агент остановлен' }))
+  for (const note of ['Подготовка не прошла', 'Claude Code ждёт ответа на своём первом экране.']) assert.equal(panel.find({ type: 'Text', text: new RegExp(note) }), null, note)
+  const buttons = textsOf(panel, 'Button')
+  assert.deepEqual(buttons.slice(0, 2), ['Открыть агента', 'Issue'])
+  for (const gone of ['Открыть терминал Setup', 'Остановить', 'Ответить агенту']) assert.ok(!buttons.includes(gone), gone)
+  await panel.press(button('Открыть агента'))
+  assert.deepEqual(calls.filter((c) => c.name === 'queue.openAgent').map((c) => c.input), [{ projectId: 'p1', number: 43 }])
+  assert.deepEqual(panel.errors, [])
+})
+
+test('#138: the terminal of the agent could not be closed — the card says that the agent may have gone on without the setup; in English too', async () => {
+  const halted = haltedOf(
+    { kind: 'skipped', workspace: 'agent-issue-43', closed: false },
+    { step: 'setup', state: 'stopped', at: clockAt(9, 16), skipped: true },
+    { step: 'code', state: 'stopped', at: null, skipped: true }
+  )
+  const { requests } = waitingWorker(halted)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(panel.find({ type: 'Callout', label: 'Задача остановлена', text: /агент стартовал без неё — его терминал закрыть не удалось: агент мог продолжить работу без подготовки, закройте его терминал сами\. Проверьте/ }))
+  const en = waitingWorker(halted)
+  panel = await mount(panelModule, { host: mockHost({ requests: en.requests, settings: { language: 'en' } }) })
+  await panel.press({ type: 'IconButton', label: 'Answer the task\'s question' })
+  assert.ok(panel.find({ type: 'Callout', label: 'The task stopped', text: /Orca did not run the setup of the workspace «agent-issue-43»: .* its terminal could not be closed/ }))
+  assert.ok(panel.find({ type: 'Text', text: 'skipped' }))
+  assert.ok(panel.find({ type: 'Text', text: 'agent stopped' }))
+})
+
 test('#108: «На этом компьютере проект не подготовить» over the queue — the switch off, the task back in the queue «вернулась с …»; «Включить очередь снова» switches it on and the card goes', async () => {
   const off = view({
     enabled: false,
