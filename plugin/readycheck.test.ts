@@ -12,14 +12,15 @@
 // agent:readiness — and of the first task of an empty project — fixing the reasons «проект» when the worker reads the
 // queue. The answers of `queue.readiness` are text only (#134): without `verdict` the project, its main checkout and who
 // leads its queue in «Сведения плагина»; with `verdict` the main checkout, the time of the verdict kept, whether it holds
-// the project's tasks and whether the agent waits for «Утверждаю». Orca, gh and the files of this computer are stand-ins
+// the project's tasks and whether the agent waits for «Утверждаю»; ✗ «Orca здесь не запускает подготовку» only by the facts
+// and the three kinds of «подготовка на этом компьютере» (#138). Orca, gh and the files of this computer are stand-ins
 // (plugin/fixtures); the projects and reasons are invented.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as worker from './worker.ts'
 import { configOf, fakeGit, fakeGitHub, issue, quiet } from './fixtures/github.ts'
 import { FakeGitHub, McpClient, REPO, issueOf, project } from './fixtures/world.ts'
-import { LABEL_READINESS, PREPARING_SETTLE_MS, READINESS_KEY, STANDARD, setupSeenKey, whenText, type Verdict } from './readiness.ts'
-import { AWAIT_UNKNOWN_MS, CHECKS, ORDER, READINESS_LAUNCH, Readiness, readinessPrompt } from './readycheck.ts'
+import { LABEL_READINESS, PREPARING_SETTLE_MS, READINESS_KEY, STANDARD, setupEventOf, setupSeenKey, whenText, type Verdict } from './readiness.ts'
+import { AWAIT_UNKNOWN_MS, CHECKS, ORDER, READINESS_LAUNCH, Readiness, SKIP_RULE, readinessPrompt, setupLine } from './readycheck.ts'
 import { Launches } from './launch.ts'
 import { RULE_MARK } from './rule.ts'
 import { readFile } from 'node:fs/promises'
@@ -180,6 +181,55 @@ test('#132 queue.readiness without verdict: the order, the checks, what the plug
     assert.equal(stored(running), undefined)
   } finally {
     await running.deactivate()
+  }
+})
+
+test('#138 queue.readiness without verdict: ✗ «Orca здесь не запускает подготовку» only by the facts — the project\'s setupRunPolicy not run-by-default, or a skip of Orca the plugin wrote down (the task, its time, the source «компьютер», check the project\'s settings in Orca); guesses from Orca\'s code, logs and approvals no reason for ✗ or ⚠; no facts — no ✗', async () => {
+  const { running, client } = await bench()
+  try {
+    const answer = await client.call('queue.readiness', { project: SHOP })
+    assert.equal(answer.isError, false, answer.text)
+    const check = CHECKS.find((c) => c.what.startsWith('Orca на этом компьютере берёт подготовку из orca.yaml'))!
+    assert.equal(check.where, 'Проект')
+    assert.equal(check.otherwise, SKIP_RULE)
+    const line = answer.text.split('\n').find((l) => l.startsWith('- Проект: Orca на этом компьютере берёт подготовку из orca.yaml'))!
+    assert.ok(line.includes('setupRunPolicy'), line)
+    for (const part of [
+      'Если нет — ✗ «Orca здесь не запускает подготовку» — только в двух случаях: у проекта в Orca setupRunPolicy не run-by-default',
+      'в причине — что поменять в настройках проекта в Orca',
+      'явно заданную политику не run-by-default отсутствие истории задач не отменяет',
+      'или в «Сведениях плагина» записано, что Orca пропустила подготовку задачи этого проекта',
+      'причина называет номер задачи и время из «Сведений плагина» и советует проверить в настройках проекта в Orca, что подготовка запускается',
+      'обе причины — с источником «компьютер»',
+      'Выводы о поведении Orca по её коду, журналам и списку одобрений — не причина ✗ и ⚠',
+      'нет сведений о подготовке на этом компьютере — не ✗.'
+    ])
+      assert.ok(line.includes(part), part)
+    // No facts of this computer yet: the line says so, and that it is no ✗.
+    assert.ok(answer.text.includes('подготовка на этом компьютере: нет сведений — подготовку проверит первая задача; это не ✗'), answer.text)
+  } finally {
+    await running.deactivate()
+  }
+})
+
+test('#138 «подготовка на этом компьютере» of «Сведения плагина»: three kinds — passed (the task and the time «Setup finished» was seen), skipped by Orca (the task and the time), no facts — by the one record of the project\'s last event here (plugin/take.ts writes the newer over the older: plugin/setup.test.ts)', async () => {
+  const at = new Date(2026, 11, 17, 9, 41).getTime()
+  const kinds: [unknown, string][] = [
+    [{ state: 'passed', number: 44, at }, 'прошла (плагин видел строку Orca «Setup finished» у задачи #44, 17.12.2026 09:41)'],
+    // A record of #125 without its state: a passed setup.
+    [{ number: 44, at }, 'прошла (плагин видел строку Orca «Setup finished» у задачи #44, 17.12.2026 09:41)'],
+    [{ state: 'skipped', number: 12043, at }, 'Orca пропустила у задачи #12043 (17.12.2026 09:41): в orca.yaml есть setup и wait-for-setup, агент стартовал без подготовки'],
+    [undefined, 'нет сведений — подготовку проверит первая задача; это не ✗']
+  ]
+  for (const [event, line] of kinds) {
+    assert.equal(setupLine(setupEventOf(event)), line)
+    const { running, client } = await bench(event === undefined ? {} : { [setupSeenKey('p1')]: event })
+    try {
+      const answer = await client.call('queue.readiness', { project: SHOP })
+      assert.ok(answer.text.includes(`setupAgentStartupPolicy: wait-for-setup — есть; подготовка на этом компьютере: ${line}\n`), answer.text)
+    } finally {
+      await running.deactivate()
+    }
   }
 })
 

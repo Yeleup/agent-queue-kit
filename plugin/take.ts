@@ -87,9 +87,14 @@
 // setup of a project on this computer goes on, no other task of it is taken. «🤖 Запустил агента задачи» is posted
 // once the agent really started (in `agents.list`, its event, the terminal's word that the setup passed, or the
 // plugin's own `agent.launch`). A terminal that says nothing of a setup: a project whose agent Orca starts beside the
-// setup, followed as before. The time the plugin read Orca's line «Setup finished» in the terminal of an agent of a task
-// is kept per project (setupSeenKey of plugin/readiness.ts): only that tells the check of «Готовность к работе ИИ» that
-// the setup passed on this computer — `prepared:<project>` is set by an agent's start too.
+// setup, followed as before — unless orca.yaml of the workspace asks for the setup before the agent (`scripts.setup`
+// and `setupAgentStartupPolicy: wait-for-setup`): then, once the agent of the task's first launch appeared at Orca (in
+// `agents.list` or its event, never by the terminal's silence) and its terminal, read from the start of the launch, has
+// no word of Orca on a setup, Orca skipped it (task #138) — the plugin closes that agent's terminal and blocks the task,
+// as by a setup that failed; a history whose start is not seen is no skip. The last event of the setup of a project on
+// this computer — Orca's line «Setup finished» read in the terminal of an agent of a task, or a skip — is kept per
+// project (setupSeenKey of plugin/readiness.ts): only that tells the check of «Готовность к работе ИИ» how the setup
+// went on this computer — `prepared:<project>` is set by an agent's start too.
 //
 // «Готовность к работе ИИ» (task #125): a project whose last check on this computer is ✗ (plugin/readiness.ts) takes
 // no new task here but those labelled `agent:readiness`; the tasks it runs go on.
@@ -132,11 +137,12 @@ import { ATTEMPTS_DIR, Delivery, REPORT_FILE, type AfterRun, type MergeRun, type
 import { DEFAULT_LANGUAGE, type Language } from './i18n.ts'
 import { STEPS, type AnswerOutcome, type AnswerRoute, type HaltView, type LaunchView, type ProjectRef, type RunState, type StepView, type TaskView, type WaitingView } from './protocol.ts'
 import { LAUNCH_TICKET_MS, Launches, type LaunchPlace } from './launch.ts'
-import { continuable, modelLabel, tuned, type Choice, type ModelOptions } from './models.ts'
+import { continuable, executableOf, modelLabel, tuned, type Choice, type ModelOptions } from './models.ts'
 import { readThread, type Picture } from './sections.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { answerSeen, noteOf, oneLine, questionOf } from './waiting.ts'
-import { STANDARD, TASK_RULES, fixReadiness, holding, isReadinessTask, readVerdict, setupSeenKey } from './readiness.ts'
+import { STANDARD, TASK_RULES, fixReadiness, holding, isReadinessTask, readVerdict, setupSeenKey, type SetupEvent } from './readiness.ts'
+import { setupBeforeAgent } from './project.ts'
 
 /** What of the worker's `orca` the runs use. */
 export type Host = Pick<OrcaWorkerApi, 'host' | 'storage' | 'log'>
@@ -179,6 +185,27 @@ const SETUP_COMPLETE = '__ORCA_SETUP_COMPLETE__:'
 
 /** The setup as the agent's terminal tells it: running, passed, or failed with its exit code. */
 export type SetupSeen = { state: 'running' } | { state: 'passed' } | { state: 'failed'; code: number }
+
+/** Whether a terminal says any of Orca's words on a setup before the agent: its wait, «Setup finished», a failure, the end
+ *  of its wait (task #138: a terminal of the first launch without any of them, read from its start, is a setup skipped). */
+export function saysSetup(lines: readonly string[]): boolean {
+  const text = glued(lines)
+  return text.includes(ORCA_SETUP.waiting) || text.includes(ORCA_SETUP.passed) || ORCA_SETUP.failed.test(text) || text.includes(ORCA_SETUP.timeout)
+}
+
+/**
+ * Whether a read of a terminal holds the start of the agent's launch (task #138): it is the terminal's whole history
+ * (`truncated` false) and shows the line where the shell ran the agent's program — after the prompt's end (`$`, `#`, `%`,
+ * `>`), maybe with its directory, `.exe` or `.cmd`. Orca types the command of the launch into the shell, so its line
+ * opens the launch; a terminal Claude Code drew its screen over (it clears what was there, Orca's lines of the setup and
+ * the line of the launch with them — seen on Orca 1.4.311) or one whose oldest lines are gone shows no such line: from
+ * it the plugin cannot tell whether Orca said a word of a setup.
+ */
+export function launchSeen(read: { lines: readonly string[]; truncated: boolean }, agent: string): boolean {
+  if (read.truncated) return false
+  const program = (executableOf(agent) ?? agent).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`[$#%>]\\s?(?:[^\\s'"]*[\\\\/])?${program}(?:\\.exe|\\.cmd)?(?![\\w.-])`).test(glued(read.lines))
+}
 
 /** The lines of a terminal as one text: a line the terminal wrapped is read whole (its parts glued). */
 const glued = (lines: readonly string[]): string => lines.map((l) => l.replace(/\s+$/, '')).join('')
@@ -334,18 +361,26 @@ export type Run = {
    *  (Orca's setup passed, or the agent is among the agents of its workspace) — task #108. Absent: posted (an earlier
    *  version posted it at once). */
   announced?: boolean
+  /** The terminal Orca answered `workspace.create` with — the agent of the task's first launch in its new workspace —
+   *  while the plugin has yet to tell whether Orca ran the setup orca.yaml asks for before it (task #138); null once it
+   *  told, or with nothing to tell (a workspace used again, a launch of the plugin's own). Absent in a run an earlier
+   *  version kept. */
+  origin?: string | null
 }
 
 /**
  * The setup Orca runs in a task's new workspace before its agent (`setupAgentStartupPolicy: wait-for-setup`): running
- * since the workspace was made, passed, or failed with its exit code (124: Orca's wait ran out). `workspaceId` — the
- * workspace it ran in: the plugin never starts an agent in a workspace whose setup failed.
+ * since the workspace was made, passed, or failed with its exit code (124: Orca's wait ran out) — or skipped: orca.yaml
+ * asks for it, and Orca started the agent without it (task #138; `closed` — the plugin closed that agent's terminal).
+ * `workspaceId` — the workspace it ran in: the plugin never starts an agent in a workspace whose setup failed or was
+ * skipped.
  */
-export type RunSetup = { workspaceId: string; state: 'running' | 'passed' | 'failed'; code: number | null; since: number; at: number | null }
+export type RunSetup = { workspaceId: string; state: 'running' | 'passed' | 'failed' | 'skipped'; code: number | null; since: number; at: number | null; closed?: boolean }
 
-/** Why the plugin stopped a task before its agent worked: its setup failed (its exit code), or Claude Code waits on its
- *  first screen. */
-export type RunHalt = { kind: 'setup'; code: number } | { kind: 'first-screen' }
+/** Why the plugin stopped a task before its agent worked: its setup failed (its exit code), Claude Code waits on its
+ *  first screen, or Orca skipped the setup (task #138: the workspace by the last part of its path, whether the agent's
+ *  terminal was closed). */
+export type RunHalt = { kind: 'setup'; code: number } | { kind: 'first-screen' } | { kind: 'skipped'; workspace: string; closed: boolean }
 
 /** A run as the storage keeps it, with the fields of steps 4–6 an older version did not keep filled in. A run of the
  *  tests or of the steps after the merge of a version before 0.2.1 typed its command into the terminal: it began. */
@@ -366,12 +401,16 @@ function filled(run: Run): Run {
     halt: kept.halt ?? null,
     firstTerminal: kept.firstTerminal ?? null,
     announced: kept.announced ?? true,
+    origin: kept.origin ?? null,
     after:
       after === null || !older
         ? after
         : { ...after, from: after.index, began: true, opens: 1, typed: after.endedAt === null && after.terminalId && after.marker ? after.marker : null }
   }
 }
+
+/** A task whose workspace Orca did not prepare: its setup failed (task #108) or was skipped (task #138). */
+const unprepared = (run: Pick<Run, 'setup'>): boolean => run.setup?.state === 'failed' || run.setup?.state === 'skipped'
 
 /** The agent, model and effort the plugin launches a task's agent with. */
 export const choiceOfRun = (run: Run): Choice => tuned({ agent: run.agent, model: run.model ?? null, effort: run.effort ?? null })
@@ -986,6 +1025,17 @@ export const setupFailedText = (run: Pick<Run, 'number' | 'title' | 'owner'>, co
 export const firstScreenText = (run: Pick<Run, 'number' | 'title' | 'owner'>): string =>
   `🤖 Claude Code на компьютере ${run.owner} запущен впервые и ждёт ответа на своём первом экране. Откройте терминал агента в рабочем месте «${workspaceName(run)}», пройдите первый запуск и снимите метку \`agent:blocked\`: агент получит задачу в том же терминале.`
 
+/** The name of a task's workspace by the last part of its path — Orca's own, with its suffix («agent-issue-12043-2»),
+ *  whatever the workspace was renamed to (task #138); `agent-issue-N` while its path is not known. */
+export const workspaceDir = (run: Pick<Run, 'number' | 'path'>): string =>
+  (run.path ?? '').replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || `agent-issue-${run.number}`
+
+/** Orca skipped the setup orca.yaml asks for before the agent of the task's new workspace (task #138): the task is
+ *  blocked, as by a setup that failed. `closed` — the plugin closed the agent's terminal; otherwise the agent may have
+ *  gone on without the setup. Never what a terminal showed. */
+export const setupSkippedText = (run: Pick<Run, 'owner'>, workspace: string, closed: boolean): string =>
+  `🤖 Orca не запустила подготовку рабочего места «${workspace}» на компьютере ${run.owner}: в orca.yaml проекта она есть (setup, wait-for-setup), а агент стартовал без неё — ${closed ? 'его терминал закрыт' : 'его терминал закрыть не удалось: агент мог продолжить работу без подготовки, закройте его терминал сами'}. Проверьте в настройках проекта в Orca на этом компьютере, что подготовка запускается для новых рабочих мест. Потом удалите рабочее место и снимите метку \`agent:blocked\`: плагин создаст новое, и Orca подготовит его.`
+
 /** The setup failed on a computer where the project was never prepared: the task goes back to the queue (plugin/queue.ts
  *  reads «вернулась с <computer>» from this comment, returnedFrom). */
 export const unpreparedText = (run: Pick<Run, 'number' | 'title' | 'owner'>, code: number): string =>
@@ -1421,6 +1471,8 @@ export class Runs {
       halt: null,
       firstTerminal: old?.firstTerminal ?? null,
       announced: false,
+      // The agent of the first launch there may still be to tell of (task #138).
+      origin: old?.workspaceId ? (old.origin ?? null) : null,
       ...(config.noTests === 'empty' ? { prepares: true } : {})
     }
     await this.save(run, claim.thread)
@@ -1515,11 +1567,19 @@ export class Runs {
     let held: string | null = null
     try {
       if (existing) {
+        // The agent of the first launch is told of only in the workspace it was launched in (task #138).
+        if (run.workspaceId !== existing.id) run.origin = null
         run.workspaceId = existing.id
         run.path = existing.path
         if (run.setup && run.setup.workspaceId !== existing.id) run.setup = null
         const failed = run.setup?.state === 'failed' ? (run.setup.code ?? 1) : null
-        if (failed !== null) {
+        if (run.setup?.state === 'skipped') {
+          // A workspace Orca did not prepare (task #138): never an agent there either — the same block again, until the
+          // owner removes the workspace and Orca makes and prepares a new one.
+          const halt: RunHalt = { kind: 'skipped', workspace: workspaceDir(run), closed: run.setup.closed !== false }
+          Object.assign(run, { createdAt: run.createdAt ?? now, halt })
+          held = setupSkippedText(run, halt.workspace, halt.closed)
+        } else if (failed !== null) {
           // A workspace whose setup failed: never an agent there (task #108) — `agent.launch` runs no setup. The task
           // is blocked again with the same reason, until the owner removes the workspace and Orca prepares a new one.
           Object.assign(run, { createdAt: run.createdAt ?? now, halt: { kind: 'setup', code: failed } })
@@ -1565,7 +1625,8 @@ export class Runs {
           // agent is seen once its hooks report (agents.list, its events); its terminal tells how the setup goes.
           run.workspaceId = made.workspaceId
           run.terminalId = made.terminalId ?? null
-          Object.assign(run, { seen: false, setup: null, firstTerminal: null })
+          // Task #138: whether Orca ran the setup before this agent is told once it appeared (skipped).
+          Object.assign(run, { seen: false, setup: null, firstTerminal: null, origin: run.terminalId })
           run.resumed = []
         } catch (error) {
           drop()
@@ -1620,6 +1681,7 @@ export class Runs {
    *  the workspace, or what its terminal says (unseen). */
   private async look(run: Run, issue: GhIssue | Thread | null): Promise<void> {
     const agents = run.workspaceId ? await this.orca.host.call('agents.list', { workspaceId: run.workspaceId }).catch(() => null) : null
+    if (agents && (await this.skipped(run, agents.agents.map((a) => a.terminalId)))) return
     const row = agents ? pick(agents.agents, run) : null
     if (row) {
       // Seen: the rounds take its session and state, as of an agent seen later.
@@ -1635,10 +1697,10 @@ export class Runs {
    *  computer, and the issue says the agent started. */
   private async started(run: Run): Promise<void> {
     if (run.setup?.state === 'running') Object.assign(run.setup, { state: 'passed', code: 0, at: this.options.now() })
-    if (run.setup?.state !== 'failed') await this.markPrepared(run.projectId)
+    if (!unprepared(run)) await this.markPrepared(run.projectId)
     if (run.terminalId) {
       const lines = await this.lines(run.terminalId)
-      if (lines !== null && setupOf(lines)?.state === 'passed') await this.setupSeen(run)
+      if (lines !== null && setupOf(lines)?.state === 'passed') await this.setupEvent(run, 'passed')
     }
     run.firstTerminal = null
     await this.announce(run)
@@ -1667,7 +1729,7 @@ export class Runs {
       // Claude Code runs: the setup before it passed.
       if (seen !== null || run.setup) run.setup = { workspaceId, state: 'passed', code: 0, since, at: run.setup?.at ?? now }
       if (run.setup?.state !== 'failed') await this.markPrepared(run.projectId)
-      if (seen?.state === 'passed') await this.setupSeen(run)
+      if (seen?.state === 'passed') await this.setupEvent(run, 'passed')
       Object.assign(run, { halt: { kind: 'first-screen' }, firstTerminal: terminal, missingSince: null })
       this.orca.log(`#${run.number}: Claude Code waits on its first screen in the agent's terminal — the task is blocked, no agent started`)
       await this.block(run, firstScreenText(run))
@@ -1696,17 +1758,85 @@ export class Runs {
     if (run.setup?.state !== 'passed') run.setup = { workspaceId, state: 'passed', code: 0, since, at: now }
     run.seen = true
     await this.markPrepared(run.projectId)
-    await this.setupSeen(run)
+    await this.setupEvent(run, 'passed')
     await this.announce(run)
     return false
   }
 
-  /** Orca's line «Setup finished» read in the terminal of the task's agent: the setup of the project passed on this
-   *  computer, as the check of «Готовность к работе ИИ» is told (task #125). */
-  private async setupSeen(run: Run): Promise<void> {
+  /** The last event of the setup of the project's tasks on this computer, as the check of «Готовность к работе ИИ» is
+   *  told (setupSeenKey): Orca's line «Setup finished» read in the terminal of the task's agent (task #125), or the setup
+   *  Orca skipped (task #138) — the newer one replaces the older. */
+  private async setupEvent(run: Run, state: SetupEvent['state']): Promise<void> {
+    const event: SetupEvent = { state, number: run.number, at: this.options.now() }
     await this.orca.storage
-      .set(setupSeenKey(run.projectId), { number: run.number, at: this.options.now() })
-      .catch((error: unknown) => this.orca.log(`the setup of #${run.number} seen was not kept: ${reason(error)}`))
+      .set(setupSeenKey(run.projectId), event as never)
+      .catch((error: unknown) => this.orca.log(`the setup of #${run.number} ${state} was not kept: ${reason(error)}`))
+  }
+
+  /**
+   * Task #138: the agent of the task's first launch in its new workspace (`origin`) appeared at Orca — its terminal is
+   * among `appeared`: the terminals of the agents Orca lists in the workspace, or of its event —, so whether Orca ran the
+   * setup before it can be told. Only that agent: one the plugin took for the task's by its kind (`pick`) or by an event
+   * of the same workspace (`status`) may be another, and is never closed for it. A skip is: orca.yaml of the workspace
+   * has `scripts.setup` and `setupAgentStartupPolicy: wait-for-setup`, the terminal of that launch — read whole, from the
+   * line where the shell ran the agent (launchSeen) — has no word of Orca on a setup (saysSetup): no wait, no «Setup
+   * finished», no failure. Then the agent's terminal is closed and the task blocked (setupSkipped). A terminal that told
+   * of a setup (the run knows it), «Setup finished» without the line of the wait, a history whose start is not seen — no
+   * skip: the task goes on as before. Told once; a terminal Orca did not give now is read at the next look. Answers true
+   * when the task was stopped.
+   */
+  private async skipped(run: Run, appeared: readonly (string | null | undefined)[]): Promise<boolean> {
+    const origin = run.origin ?? null
+    if (origin === null || !appeared.includes(origin)) return false
+    if (run.setup) {
+      run.origin = null
+      return false
+    }
+    const yaml = run.path ? await this.sys.readText(`${run.path.replace(/[\\/]+$/, '')}/orca.yaml`).catch(() => null) : null
+    if (yaml === null || !setupBeforeAgent(yaml)) {
+      run.origin = null
+      return false
+    }
+    const read = await this.history(origin)
+    if (read === null) return false
+    run.origin = null
+    if (!launchSeen(read, run.agent) || saysSetup(read.lines)) return false
+    await this.setupSkipped(run, origin)
+    return true
+  }
+
+  /**
+   * Orca skipped the setup orca.yaml asks for before the task's agent (task #138): its terminal closed — as «Остановить»
+   * closes it, the task's workspace shown when Orca closes only a terminal of the workspace its window shows —, the task
+   * blocked as by a setup that failed (never given back to the queue: the cause is a setting of this computer), the skip
+   * kept for the check of «Готовность к работе ИИ». A terminal that could not be closed: the task is blocked all the
+   * same, and the issue and the card say that its agent may have gone on without the setup.
+   */
+  private async setupSkipped(run: Run, terminalId: string): Promise<void> {
+    const now = this.options.now()
+    const workspace = workspaceDir(run)
+    const close = () => this.orca.host.call('terminal.close', { terminalId })
+    let closed = true
+    try {
+      await close()
+    } catch {
+      try {
+        if (run.workspaceId) await this.orca.host.call('workspace.open', { workspaceId: run.workspaceId })
+        await close()
+      } catch (error) {
+        closed = false
+        this.orca.log(`#${run.number}: the terminal of its agent was not closed: ${reason(error)}`)
+      }
+    }
+    Object.assign(run, {
+      terminalId,
+      setup: { workspaceId: run.workspaceId as string, state: 'skipped', code: null, since: run.createdAt ?? now, at: now, closed },
+      halt: { kind: 'skipped', workspace, closed },
+      missingSince: null
+    })
+    this.orca.log(`#${run.number}: Orca skipped the setup orca.yaml asks for before its agent — the task is blocked`)
+    await this.setupEvent(run, 'skipped')
+    await this.block(run, setupSkippedText(run, workspace, closed))
   }
 
   /**
@@ -1748,7 +1878,7 @@ export class Runs {
     if (this.prepared.has(projectId)) return true
     if ((await this.orca.storage.get(preparedKey(projectId))) === null) {
       const ran = (await this.all()).some(
-        (r) => r.projectId === projectId && r.setup?.state !== 'failed' && (r.agentState !== null || r.report !== null || r.state === 'testing' || r.state === 'merging' || r.state === 'merged')
+        (r) => r.projectId === projectId && !unprepared(r) && (r.agentState !== null || r.report !== null || r.state === 'testing' || r.state === 'merging' || r.state === 'merged')
       )
       if (!ran) return false
       await this.orca.storage.set(preparedKey(projectId), this.options.now())
@@ -1774,6 +1904,18 @@ export class Runs {
   private async lines(terminalId: string): Promise<string[] | null> {
     try {
       return (await this.orca.host.call('terminal.read', { terminalId, maxLines: 2000 })).lines
+    } catch (error) {
+      this.orca.log(`terminal.read ${terminalId}: ${reason(error)}`)
+      return null
+    }
+  }
+
+  /** A terminal's newest lines (2000 at most) and whether older ones are gone (`truncated`); null when Orca does not
+   *  give them. */
+  private async history(terminalId: string): Promise<{ lines: string[]; truncated: boolean } | null> {
+    try {
+      const { lines, truncated } = await this.orca.host.call('terminal.read', { terminalId, maxLines: 2000 })
+      return { lines, truncated }
     } catch (error) {
       this.orca.log(`terminal.read ${terminalId}: ${reason(error)}`)
       return null
@@ -1832,6 +1974,8 @@ export class Runs {
     }
     const row = pick(agents, run)
     await this.report(run)
+    // Task #138: the agent of the first launch among them — did Orca run the setup before it?
+    if (await this.skipped(run, agents.map((a) => a.terminalId))) return
     if (row) {
       const before = run.agentState
       const first = !run.seen
@@ -1847,7 +1991,7 @@ export class Runs {
         firstTerminal: null
       })
       if (first) await this.started(run)
-      else if (run.setup?.state !== 'failed') await this.markPrepared(run.projectId)
+      else if (!unprepared(run)) await this.markPrepared(run.projectId)
       if (await this.delivery.handIn(run)) return
       // An agent that waits for a person, whose event this worker missed (it was not running then).
       if (asks(row.state, before, run)) return this.ask(run, run.terminalId, row.state as 'blocked' | 'waiting')
@@ -1977,6 +2121,8 @@ export class Runs {
         return this.save(now)
       }
       if (now.state !== 'launched') return
+      // Task #138: the event of the agent of the first launch — did Orca run the setup before it?
+      if (await this.skipped(now, [event.terminalId])) return
       const first = !now.seen
       Object.assign(now, agent)
       if (first) await this.started(now)
@@ -2373,7 +2519,9 @@ export class Runs {
           ? [{ step: 'setup', state: run.state === 'launched' ? 'active' : 'pending', at: setup.since }]
           : setup.state === 'passed'
             ? [{ step: 'setup', state: 'done', at: setup.at }]
-            : [{ step: 'setup', state: 'stopped', at: setup.at, code: setup.code }]
+            : setup.state === 'skipped'
+              ? [{ step: 'setup', state: 'stopped', at: setup.at, skipped: true }]
+              : [{ step: 'setup', state: 'stopped', at: setup.at, code: setup.code }]
     const steps: StepView[] = [
       { step: 'picture', state: 'done', at: run.pictureAt, ...(run.picture === null ? { noPicture: true } : {}) },
       launched ? { step: 'taken', state: 'done', at: run.createdAt } : { step: 'taken', state: run.state === 'claimed' ? 'active' : 'pending', at: run.claimedAt },
@@ -2382,6 +2530,8 @@ export class Runs {
         ? { step: 'code', state: 'done', at: run.report?.at ?? null, commits: run.report?.commits ?? null }
         : halt?.kind === 'first-screen'
           ? { step: 'code', state: 'stopped', at: null }
+          : halt?.kind === 'skipped'
+            ? { step: 'code', state: 'stopped', at: null, skipped: true }
           : { step: 'code', state: launched && prepared && run.state === 'launched' ? 'active' : 'pending', at: launched && prepared ? (setup?.at ?? run.createdAt) : null },
       run.state === 'testing' && tests
         ? { step: 'tests', state: 'active', at: tests.startedAt, sha: tests.sha }
@@ -2423,6 +2573,8 @@ export class Runs {
 
 /** The card «Задача остановлена» of a task the plugin stopped before its agent worked (task #108). */
 function haltView(halt: RunHalt, run: Run): HaltView {
+  // Orca skipped the setup (task #138): the workspace by the last part of its path, as Orca made it.
+  if (halt.kind === 'skipped') return { kind: 'skipped', workspace: halt.workspace, closed: halt.closed }
   const workspace = workspaceName(run)
   return halt.kind === 'setup' ? { kind: 'setup', code: halt.code, workspace } : { kind: 'first-screen', workspace }
 }

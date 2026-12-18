@@ -6,7 +6,8 @@
 // asked; the model and effort of the project's settings in the command of each agent the plugin starts (the hook
 // agent.launch.before, task #104), and the mark of an agent resumed without them; Orca's setup before the agent as its
 // terminal tells it, Claude Code's first screen, the steps and the card of a task stopped by them, «Открыть терминал
-// Setup» (task #108 — its cases on a computer: plugin/setup.test.ts). GitHub, git and Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are
+// Setup» (task #108 — its cases on a computer: plugin/setup.test.ts), the workspace the card of a setup Orca skipped
+// names (task #138). GitHub, git and Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and links are
 // invented.
 import { assert, test } from 'orca/testing'
 import { readFile } from 'node:fs/promises'
@@ -678,6 +679,25 @@ test('#108: a setup that failed — its step stopped with the code, the card of 
   await round(c, gh)
   view = (await c.runs.view(PROJECT, gh.issues[1], 'Claude', 45))!
   assert.deepEqual([view.halt, view.steps[3].state], [null, 'active'])
+})
+
+test('#138: the card of a task whose setup Orca skipped names the workspace by the last part of its path, Orca\'s suffix in it, not by its name after the rename — number 12043, a title of 120 characters without spaces', async () => {
+  const title = 'Придуманнаязадачаоченьдлинноеназваниебезпробеловчтобыпроверитьпереносстрокивпанелиочередиипроверитьчтоничегоневылезаетза'
+  assert.equal([...title].length, 120)
+  const gh = github([issue(12043, title, [Q])])
+  const c = computer(gh)
+  await c.o.orca.storage.set(preparedKey('p1'), NOW)
+  // The path agent-issue-12043 is taken (a workspace of another project): Orca adds its suffix.
+  c.o.workspaces.push({ id: 'ws-old', kind: 'worktree', name: 'old', projectId: 'p9', path: '/work/wt/agent-issue-12043', branch: null, hostId: 'local' })
+  gh.files['/work/wt/agent-issue-12043-2/orca.yaml'] = 'scripts:\n  setup: make worktree-setup\nsetupAgentStartupPolicy: wait-for-setup\n'
+  c.o.skipsSetup = true
+  await round(c, gh)
+  const ws = c.o.workspaces.find((w) => w.path === '/work/wt/agent-issue-12043-2')!
+  assert.equal(ws.name, `#12043 ${title}`)
+  const view = (await c.runs.view(PROJECT, gh.issues[0], 'Claude', 12043))!
+  assert.deepEqual([view.status, view.halt], ['waiting', { kind: 'skipped', workspace: 'agent-issue-12043-2', closed: true }])
+  assert.ok(bodies(gh, 12043).at(-1)!.startsWith('🤖 Orca не запустила подготовку рабочего места «agent-issue-12043-2»'))
+  assert.deepEqual(labels(gh, 12043), [Q, B].sort())
 })
 
 test('#108: Orca\'s word on a setup its terminal says goes on never comes — past Orca\'s wait and a while more, the task is blocked as a wait that ran out', async () => {

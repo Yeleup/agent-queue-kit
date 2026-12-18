@@ -1361,7 +1361,8 @@ const TITLE_RUN = 24
 /**
  * A title as the link of a task shows it: a zero-width space after every TITLE_RUN characters of a run without a space
  * (task #132). Orca draws a link as a button as wide as its longest word: a title of 120 characters without a space
- * would stick out of the panel; with these it wraps, and reads the same.
+ * would stick out of the panel; with these it wraps, and reads the same. Also the link back to the queue and the
+ * heading of the screen of a task (task #138): Orca draws that heading without a break inside a word.
  */
 function breakable(title: string): string {
   return title.replace(new RegExp(`[^\\s\u200b]{${TITLE_RUN + 1},}`, 'g'), (run) => (run.match(new RegExp(`.{1,${TITLE_RUN}}`, 'gu')) ?? [run]).join('\u200b'))
@@ -1523,12 +1524,15 @@ function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now
     case 'setup':
       // Orca's setup before the agent (task #108): «Orca готовит рабочее место · идёт 4 мин», done, or stopped.
       if (step.state === 'done') return { label: t.taskPrepared, detail: time }
+      // Orca skipped it (task #138): «пропущено».
+      if (step.state === 'stopped' && step.skipped) return { label: t.taskPreparing, detail: t.taskSetupSkipped }
       if (step.state === 'stopped') return { label: t.taskPreparing, detail: '', note: fill(t.taskSetupFailed, { code: setupCodeText(t, step.code) }) }
       if (step.state === 'active') return { label: t.taskPreparing, detail: '', inline: going ? `· ${going}` : undefined, note: t.taskPreparingNote }
       return { label: t.taskPreparing, detail: '' }
     case 'code':
       if (step.state === 'done')
         return { label: t.taskCodeDone, detail: [step.commits != null ? commitsText(lang, step.commits) : '', time].filter(Boolean).join(' · ') }
+      if (step.state === 'stopped' && step.skipped) return { label: t.taskCode, detail: t.taskAgentHalted }
       if (step.state === 'stopped') return { label: t.taskCode, detail: '', note: t.taskFirstScreen }
       return { label: t.taskCode, detail: step.state === 'active' ? going : '' }
     case 'tests': {
@@ -1552,7 +1556,7 @@ function Back({ t, name }: { t: Texts; name: string }) {
   return (
     <Row gap="sm" align="center">
       <Text muted>←</Text>
-      <Link onPress={() => closeTask()}>{fill(t.taskBack, { project: name })}</Link>
+      <Link onPress={() => closeTask()}>{breakable(fill(t.taskBack, { project: name }))}</Link>
     </Row>
   )
 }
@@ -1606,7 +1610,7 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
     <Stack gap="md">
       {back}
       <Stack gap="xs">
-        <Heading level={3}>{`#${view.number} ${view.title}`}</Heading>
+        <Heading level={3}>{`#${view.number} ${breakable(view.title)}`}</Heading>
         <Row gap="sm" align="center" wrap>
           <Badge tone={tone}>{status}</Badge>
           <Text muted size="sm">
@@ -1619,7 +1623,7 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
           </Text>
         ) : null}
       </Stack>
-      {halt !== null ? <HaltCard t={t} view={view} halt={halt} /> : null}
+      {halt !== null ? <HaltCard t={t} view={view} halt={halt} name={state.project.name} /> : null}
       <Stack gap="xs">
         {view.steps.map((step, i) => {
           const { label, detail, inline, note } = stepTexts(t, lang, view, step, now)
@@ -1729,14 +1733,17 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
 
 /**
  * «Задача остановлена» over the steps of a task the plugin stopped before its agent worked (task #108): why, and what
- * to do — the setup failed: «Открыть терминал Setup» and «Issue»; Claude Code waits on its first screen: «Открыть
+ * to do — the setup failed: «Открыть терминал Setup» and «Issue»; Claude Code waits on its first screen, or Orca skipped
+ * the setup (task #138: no Setup terminal there; the workspace by its own name, the project by `name`): «Открыть
  * агента» and «Issue».
  */
-function HaltCard({ t, view, halt }: { t: Texts; view: TaskView; halt: NonNullable<TaskView['halt']> }) {
+function HaltCard({ t, view, halt, name }: { t: Texts; view: TaskView; halt: NonNullable<TaskView['halt']>; name: string }) {
   const text =
     halt.kind === 'setup'
       ? fill(t.haltSetup, { workspace: halt.workspace, code: setupCodeText(t, halt.code) })
-      : fill(t.haltFirstScreen, { workspace: halt.workspace })
+      : halt.kind === 'skipped'
+        ? fill(halt.closed ? t.haltSkipped : t.haltSkippedOpen, { workspace: halt.workspace, project: name })
+        : fill(t.haltFirstScreen, { workspace: halt.workspace })
   return (
     <Callout tone="danger" icon="stop" title={t.taskBlocked}>
       <Stack gap="sm">
@@ -1820,7 +1827,7 @@ function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: stri
     <Stack gap="md">
       <Back t={t} name={name} />
       <Stack gap="xs">
-        <Heading level={3}>{`#${view.number} ${view.title}`}</Heading>
+        <Heading level={3}>{`#${view.number} ${breakable(view.title)}`}</Heading>
         <Row gap="sm" align="center" wrap>
           <Badge tone="warning">{t.taskWaiting}</Badge>
           <Text muted size="sm">{`${launchLine(view.launch, view.agent)}${since}`}</Text>

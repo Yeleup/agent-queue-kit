@@ -38,9 +38,27 @@ export const LABEL_READINESS = 'agent:readiness'
 export const TASK_RULES = '.agent-queue/task-rules.md'
 /** How long one reason may be, in characters (the limit is per reason). */
 export const REASON_MAX = 200
-/** The key of the last time this plugin saw Orca's line «Setup finished» in the terminal of an agent of a task of a
- *  project on this computer: the only ground of «подготовка прошла» the check is told. */
+/** The key of the last event of the setup of a task of a project on this computer (SetupEvent): the only grounds of
+ *  «подготовка прошла» and «Orca пропустила подготовку» the check is told. */
 export const setupSeenKey = (projectId: string): string => `setup-seen:${projectId}`
+
+/**
+ * The last event of the setup of a project's task on this computer, kept under setupSeenKey — the newest one replaces
+ * the one before (a setup passed after a skip wipes the skip out, and the other way round): `passed` — the plugin read
+ * Orca's line «Setup finished» in the terminal of the task's agent; `skipped` — orca.yaml of the task's workspace asks
+ * for a setup before the agent (`scripts.setup`, `setupAgentStartupPolicy: wait-for-setup`), yet the agent of the
+ * task's first launch appeared and its terminal, read from the start of the launch, had no word of Orca on a setup
+ * (task #138). A record of 0.3.8–0.3.11 has no `state`: it is a setup passed.
+ */
+export type SetupEvent = { state: 'passed' | 'skipped'; number: number; at: number }
+
+/** The event a stored record of setupSeenKey holds; null when there is none (or not one). */
+export function setupEventOf(value: unknown): SetupEvent | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const v = value as { state?: unknown; number?: unknown; at?: unknown }
+  if (typeof v.number !== 'number' || typeof v.at !== 'number') return null
+  return { state: v.state === 'skipped' ? 'skipped' : 'passed', number: v.number, at: v.at }
+}
 
 export type Mark = 'ok' | 'warn' | 'bad'
 export type ReasonSource = 'project' | 'computer'

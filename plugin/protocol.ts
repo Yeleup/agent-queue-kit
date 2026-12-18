@@ -111,6 +111,9 @@ export type StepView = {
   commits?: number | null
   /** «Orca готовит рабочее место» stopped: the exit code of the setup. */
   code?: number | null
+  /** Orca skipped the setup (task #138): «Orca готовит рабочее место» stopped «пропущено», the agent's step stopped
+   *  «агент остановлен». */
+  skipped?: boolean
   /** «полные тесты»: the commit the plugin tests or tested (40 hex). */
   sha?: string | null
   /** «PR и слияние»: the number of the task's pull request, once there is one. */
@@ -130,9 +133,14 @@ export type RunState = 'claimed' | 'launched' | 'waiting' | 'testing' | 'merging
 /**
  * Why the plugin stopped a task before its agent worked (task #108): the setup of its workspace failed or Orca's wait for
  * it ran out (`setup`, its exit code — 124 for the wait), or Claude Code waits on its first screen in the agent's
- * terminal (`first-screen`); `workspace` — the workspace's name «#N <title>».
+ * terminal (`first-screen`) — `workspace` the workspace's name «#N <title>» —; or Orca skipped the setup orca.yaml asks
+ * for and started the agent without it (`skipped`, task #138) — `workspace` the last part of the workspace's path, as
+ * Orca made it («agent-issue-12043-2»), `closed` whether the plugin closed the agent's terminal.
  */
-export type HaltView = { kind: 'setup'; code: number; workspace: string } | { kind: 'first-screen'; workspace: string }
+export type HaltView =
+  | { kind: 'setup'; code: number; workspace: string }
+  | { kind: 'first-screen'; workspace: string }
+  | { kind: 'skipped'; workspace: string; closed: boolean }
 
 /**
  * How an answer from the panel reaches a waiting task (screen A4): `chat` — into its agent's chat (the agent of this
