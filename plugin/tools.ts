@@ -18,13 +18,16 @@
 // and its reviewer, the time of a saved readiness verdict — is in its text.
 import type { Tool, ToolResult } from './mcp.ts'
 import { enqueue, listQueue, taskLine } from './github.ts'
-import { resolveProject } from './projectdir.ts'
+import { NotConnected, resolveProject } from './projectdir.ts'
 import { REVIEW_MINUTES, reviewerName, type Reviews } from './review.ts'
 import { LABEL_READINESS, MARK_SYMBOL, REASON_MAX, projectMark, reasonText, whenText } from './readiness.ts'
 import type { Readiness } from './readycheck.ts'
 import { ledByKit } from './rulefile.ts'
 import { KIT_REPO, ruleText } from './rule.ts'
 import { QueueError } from './run.ts'
+
+/** What a session does when the rule of a project of the queue cannot be had. */
+export const NO_RULE = 'Правило очереди этого проекта сейчас не получить: скажи пользователю причину и не меняй код напрямую, пока она не устранена.'
 
 const PROJECT = {
   type: 'string',
@@ -124,7 +127,11 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
       inputSchema: { type: 'object', properties: { project: PROJECT }, required: ['project'], additionalProperties: false },
       call: (args) =>
         guarded(async () => {
-          const project = await resolveProject(args.project)
+          const project = await resolveProject(args.project).catch((error: unknown) => {
+            // A project of the queue whose rule cannot be had (#145): no direct edits instead of the queue.
+            if (error instanceof QueueError && !(error instanceof NotConnected)) throw new QueueError(`${error.message}\n${NO_RULE}`)
+            throw error
+          })
           if (await ledByKit(project)) {
             return {
               text: `Проект ${project.main} (репозиторий ${project.repo}) пока ведёт bash-кит agent-queue-kit (плагин его не подключал: в конфиге нет plugin.queue: plugin, или в CLAUDE.md и AGENTS.md — правило кита). Следуй правилу кита из CLAUDE.md и AGENTS.md («Agent Task Queue», команды agent-queue); нет его там — владелец пишет его командой agent-queue rules. Инструменты этого сервера для этого проекта не нужны.`

@@ -3,7 +3,10 @@
 // of a project, task #122 — there a session whose MCP server did not start knows nothing of the queue, unless a block
 // of an earlier version is left, which «Убрать правило» takes out, plugin/rulefile.ts):
 //   - INSTRUCTIONS: the server's `instructions`, which every agent Orca launches gets when it connects: short, for every
-//     project — it sends Claude to `queue.rule` in a project of the queue;
+//     project — it sends Claude and Codex to `queue.rule` in a project of the queue. Its first line, FIRST_LINE, is
+//     the rule in itself (#145): Codex defers the tools of MCP servers and, before the first search of tools, shows the
+//     model only the first line of a server's instructions, cut to 250 characters («Deferred tool namespaces»; seen on
+//     Codex 0.179.0); Claude Code shows them all;
 //   - ruleText(project, readiness): the whole rule of one project, which `queue.rule` gives — its main checkout and
 //     repository at the top (#134), with the section «Рабочее место для ИИ» (task #125): the standard and the last
 //     check of the project on this computer (one project per check since task #132).
@@ -21,12 +24,23 @@ export const KIT_REPO = 'Yeleup/agent-queue-kit'
 /** The name of the server, as orca-plugin.json `contributes.mcpServers` declares it. */
 export const SERVER = 'agent-queue'
 
+/** The most characters of the first line of a server's instructions that Codex shows whole (it cuts at 250, «...» included). */
+export const FIRST_LINE_MAX = 247
+
+/** The rule in one line, the only part of the instructions Codex sees before it searches its tools (#145). */
+export const FIRST_LINE =
+  'If the repo has .agent-queue/config.json: when the user asks to change code, even after a question, call queue.rule BEFORE any edit and follow it; if it is unavailable, say why, edit nothing. Exempt: «сделай сам», «без очереди», queue task agents.'
+
+/** The most characters of a server's instructions Claude Code shows. */
+export const INSTRUCTIONS_MAX = 2048
+
 export const INSTRUCTIONS = [
+  FIRST_LINE,
   'Agent Queue (an Orca plugin): the queue of agent tasks of the projects in this Orca — GitHub issues labelled `agent`, each done by one agent the plugin starts.',
-  'In a project whose main checkout has `.agent-queue/config.json`, a request of the user for a code change (feature, bug fix, refactoring, migration, UI change) goes into the queue: before you answer it, call `queue.rule` with `project` — the absolute path of your working directory — and follow the rule it returns, with the tools of this server and never with bash commands of agent-queue-kit.',
+  'A request for a code change (feature, bug fix, refactoring, migration, UI change) in a project whose main checkout has that file goes into the queue: call `queue.rule` with `project` — the absolute path of your working directory — and follow the rule it returns, with the tools of this server and never with bash commands of agent-queue-kit. Until the task is enqueued, change no code here. Questions are answered directly; in a project without that file nothing changes.',
   'In short: the picture of the task and the user\'s «Утверждаю», then `queue.review` (the reviewer of the project\'s settings, Codex by default, compares the text of the task with the approved picture), then `queue.enqueue`; every task has a section «## Готово, когда» with checkable points; «сразу» is an ordinary enqueue; «сделай сам» or «без очереди» — the change is made in this session, without the queue; no data of the project (customers, messages, tokens) ever goes into a task.',
   'A project the plugin has not connected yet is still led by the bash kit — `queue.rule` says so, and its CLAUDE.md or AGENTS.md holds the rule of agent-queue-kit («Agent Task Queue», commands `agent-queue …`): there, follow that rule instead.',
-  'The agent of a queue task — a session the queue started for one issue, in the task\'s worktree — follows its task, not this rule.'
+  'The agent of a queue task — a session the queue started for one issue, in the task\'s worktree — follows its task, not this rule; so does the reviewer `queue.review` starts: neither enqueues anything.'
 ].join('\n\n')
 
 /** The tools of the server as the rule names them. */
