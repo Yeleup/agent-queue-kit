@@ -375,6 +375,31 @@ test('#144, пункты 4 и 14: after the consent Orca\'s CLI makes the worksp
   assert.equal(await c.runs.preparedHere('p1'), true)
 })
 
+test('#144, пункт 5: the consent is the project\'s on this computer — after a restart of the plugin (a new Runs over the same storage) and a change of orca.yaml it still holds: the next task is made with --setup run; another computer without it waits', async () => {
+  const gh = github([issue(44, 'Письмо о доставке', [Q]), issue(45, 'Экспорт заказов', [Q])])
+  const c = await computer(gh, { approved: true })
+  // The plugin restarts: the runs of this computer are read again from its storage, nothing else is kept.
+  const again = new Runs(c.o.orca, gh.sys, {
+    now: () => c.clock.now,
+    fetch: async () => ({ status: 404, text: async () => '' }),
+    changed: () => undefined,
+    wait: async () => undefined,
+    models: async () => ({})
+  })
+  c.o.branch = (projectId, name) => again.branchFor(projectId, name)
+  c.o.launchHook = (event) => again.launches.apply(event)
+  // The setup of the base branch changed since the consent: no new question.
+  gh.git!.orcaYaml[MAIN] = 'scripts:\n  setup: |\n    make worktree-setup\n    npm ci\nsetupAgentStartupPolicy: wait-for-setup\n'
+  assert.equal(await again.round(PROJECT, readOf(gh, c.clock.now), () => mayTakeNew(gh.sys, c.o.orca.storage, PROJECT)), true)
+  assert.deepEqual([c.o.callsOf('workspace.create').length, c.o.cli.map((o) => o.setup)], [0, ['run']])
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  // Another computer, the same project and GitHub, no consent there: its tasks wait.
+  const other = github([issue(45, 'Экспорт заказов', [Q])])
+  const d = await computer(other)
+  assert.equal(await round(d, other), false)
+  assert.deepEqual([d.o.callsOf('workspace.create').length, d.o.cli.length, labels(other, 45)], [0, 0, [Q]])
+})
+
 test('#144, пункт 14 (решение владельца): orca.yaml with scripts.setup and no wait-for-setup — after the consent Orca runs the setup and starts the agent beside it, as Orca does for its own workspaces', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q])], { yaml: BESIDE })
   const c = await computer(gh, { approved: true })
