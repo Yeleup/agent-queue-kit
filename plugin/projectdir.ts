@@ -31,6 +31,9 @@ export type Project = {
   review: Choice
 }
 
+/** The directory is in no project of the queue: its rule does not apply there, and work goes on as without the plugin. */
+export class NotConnected extends QueueError {}
+
 const exists = (path: string): Promise<boolean> =>
   stat(path).then(
     (s) => s.isFile(),
@@ -105,10 +108,10 @@ export async function resolveProject(dir: unknown): Promise<Project> {
     throw new QueueError('project: нужен абсолютный путь рабочего каталога сессии (её основной копии проекта или worktree)')
   }
   const main = await mainCheckout(dir)
-  if (main === null) throw new QueueError(`${dir} — не каталог git-репозитория: очередь есть только у проекта с git`)
+  if (main === null) throw new NotConnected(`${dir} — не каталог git-репозитория: очередь есть только у проекта с git`)
   const project = await readProject(main)
   if (project === null) {
-    throw new QueueError(`проект ${main} не подключён к очереди: в нём нет ${CONFIG} — правило очереди здесь не действует`)
+    throw new NotConnected(`проект ${main} не подключён к очереди: в нём нет ${CONFIG} — правило очереди здесь не действует`)
   }
   return project
 }

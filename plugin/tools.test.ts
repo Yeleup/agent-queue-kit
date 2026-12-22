@@ -7,7 +7,9 @@
 import { assert, mountWorker, test } from 'orca/testing'
 import * as worker from './worker.ts'
 import { FakeGitHub, KIT_BLOCK, LOGIN, McpClient, REPO, issueOf, project } from './fixtures/world.ts'
-import { KIT_REPO, RULE_MARK } from './rule.ts'
+import { FIRST_LINE, FIRST_LINE_MAX, INSTRUCTIONS_MAX, KIT_REPO, RULE_MARK } from './rule.ts'
+import { NO_RULE } from './tools.ts'
+import { runProcess } from './run.ts'
 import { quiet } from './fixtures/github.ts'
 
 // The worker also reads the queues of the connected projects for its panel in the background (plugin/queue.ts): never
@@ -68,6 +70,64 @@ test('the server gives every agent the instructions: queue.rule in a project of 
     for (const tool of tools) assert.deepEqual(tool.inputSchema.required.slice(0, 1), ['project'])
   } finally {
     await running.deactivate()
+  }
+})
+
+test('#145: the first line of the instructions is the rule in itself — all Codex shows of a server before it searches its deferred tools, cut to 250 characters —, and Claude Code shows the whole text', async () => {
+  const running = await mountWorker(worker)
+  try {
+    const { instructions } = await new McpClient(worker.running.server!.url).initialize()
+    // As Codex 0.179.0 makes it: the first line that is not blank, over 250 characters cut to 247 and «...».
+    const line = (instructions as string).split('\n').find((l) => l.trim() !== '')!.trim()
+    const shown = line.length > 250 ? `${line.slice(0, 247)}...` : line
+    assert.equal(shown, FIRST_LINE)
+    assert.ok(FIRST_LINE.length <= FIRST_LINE_MAX, `the first line has ${FIRST_LINE.length} characters`)
+    for (const part of ['.agent-queue/config.json', 'asks to change code, even after a question', 'call queue.rule BEFORE any edit', 'if it is unavailable, say why, edit nothing', '«сделай сам»', '«без очереди»', 'queue task agents']) {
+      assert.ok(shown.includes(part), `the first line names ${part}`)
+    }
+    assert.ok(instructions.length <= INSTRUCTIONS_MAX, `the instructions have ${instructions.length} characters`)
+    assert.match(instructions, /Questions are answered directly; in a project without that file nothing changes/)
+    assert.match(instructions, /neither enqueues anything/)
+  } finally {
+    await running.deactivate()
+  }
+})
+
+test('#145: queue.rule in a path with spaces, from the main checkout and its subdirectory: the rule, and no file of the project written', async () => {
+  const s = await setup()
+  const p = await project({ folder: 'my shop — проект', files: { 'src dir/app.txt': 'app' } })
+  try {
+    const files = async () => (await runProcess('git', ['-C', p.dir, 'status', '--porcelain', '--untracked-files=all'])).stdout
+    const before = await files()
+    for (const dir of [p.dir, `${p.dir}/src dir`]) {
+      const rule = await s.client.call('queue.rule', { project: dir })
+      assert.equal(rule.isError, false, rule.text)
+      assert.ok(rule.text.includes(`the main checkout ${p.main}, the GitHub repository ${REPO}`))
+    }
+    assert.equal(await files(), before)
+  } finally {
+    await p.remove()
+    await s.done()
+  }
+})
+
+test('#145: a connected project whose rule cannot be had: the reason and no direct edits; outside the queue no such ban', async () => {
+  const s = await setup()
+  const broken = await project({ files: { '.agent-queue/config.json': '{oops' } })
+  const plain = await project({ config: null })
+  try {
+    const refused = await s.client.call('queue.rule', { project: broken.dir })
+    assert.equal(refused.isError, true)
+    assert.match(refused.text, /не JSON/)
+    assert.ok(refused.text.endsWith(NO_RULE))
+    const outside = await s.client.call('queue.rule', { project: plain.dir })
+    assert.equal(outside.isError, true)
+    assert.match(outside.text, /не подключён к очереди/)
+    assert.ok(!outside.text.includes(NO_RULE))
+  } finally {
+    await broken.remove()
+    await plain.remove()
+    await s.done()
   }
 })
 

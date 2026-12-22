@@ -23,9 +23,12 @@ export const KIT_BLOCK = [
 
 export type Project = { dir: string; main: string; remove: () => Promise<void> }
 
-/** A git repository connected to the queue by the plugin (`plugin.queue`); `files` are written into it (relative path → text). */
-export async function project(options: { config?: Record<string, unknown> | null; files?: Record<string, string> } = {}): Promise<Project> {
-  const dir = await mkdtemp(join(tmpdir(), 'agent-queue-project-'))
+/** A git repository connected to the queue by the plugin (`plugin.queue`); `files` are written into it (relative path → text);
+ *  `folder` — a directory of its own inside the temporary one, for a path with spaces (#145). */
+export async function project(options: { config?: Record<string, unknown> | null; files?: Record<string, string>; folder?: string } = {}): Promise<Project> {
+  const temporary = await mkdtemp(join(tmpdir(), 'agent-queue-project-'))
+  const dir = options.folder === undefined ? temporary : join(temporary, options.folder)
+  await mkdir(dir, { recursive: true })
   const init = await runProcess('git', ['init', '-q', dir])
   if (init.code !== 0) throw new Error(`git init failed: ${init.stderr}`)
   const config =
@@ -43,7 +46,7 @@ export async function project(options: { config?: Record<string, unknown> | null
   // The main checkout as git names it (on macOS the temporary directory is a link; on Windows git writes C:/…).
   const common = (await runProcess('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'])).stdout.trim()
   const main = common.replace(/[\\/]\.git$/, '')
-  return { dir, main, remove: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, main, remove: () => rm(temporary, { recursive: true, force: true }) }
 }
 
 export const read = (path: string): Promise<string | null> => readFile(path, 'utf8').catch(() => null)
