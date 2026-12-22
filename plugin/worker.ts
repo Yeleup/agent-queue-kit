@@ -34,7 +34,11 @@
 // «Ждёт тебя» (screen A4): a task that went to «Ждёт тебя» since the project's last read — its agent waits for a
 // person, or a 🤖 comment blocked it — gets a notification of Orca, once per block (plugin/waiting.ts); «Ответить
 // агенту» is `queue.answer` (plugin/take.ts: the comment in the issue, the agent's chat — its workspace opened first
-// when Orca's window shows another, as Orca types text only there —, the labels).
+// when Orca's window shows another, as Orca types text only there —, the labels). An agent that stands while its task is
+// in progress (task #142, plugin/take.ts): one that stopped with an error goes on in its chat by itself in the rounds
+// (only after a read of the queue from GitHub: no internet, no try spent), «В работе» telling when it stopped; one whose
+// background command goes on for over an hour after its turn, or whose turn ended without its report 15 minutes ago,
+// or that stopped with an error three times in a row — «Ждёт тебя» with its notification.
 //
 // It also serves the MCP server «agent-queue» that Orca offers to the agents it launches (`contributes.mcpServers`: the
 // address MCP_URL), with the rule of the queue and its tools (plugin/mcp.ts, plugin/tools.ts) — when its port is taken
@@ -421,10 +425,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         orca.log(`the readiness of ${project.name} was not fixed by #${task.number}: ${reason(error)}`)
       )
     }
-    // A task in progress this computer runs says what its agent was launched with («Claude · Opus 5.5 · high»).
+    // A task in progress this computer runs says what its agent was launched with («Claude · Opus 5.5 · high») — and
+    // when its agent stopped with an error the plugin goes on from (task #142).
     for (const task of read.groups.working) {
       const launch = await runs.launchOf(project.id, task.number).catch(() => undefined)
       if (launch) task.launch = launch
+      const failedAt = await runs.failedOf(project.id, task.number).catch(() => undefined)
+      if (failedAt !== undefined) task.failedAt = failedAt
     }
     const queue: QueueView = {
       projectId: project.id,

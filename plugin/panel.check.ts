@@ -29,7 +29,13 @@
 // with «Шаги задачи», a press no check makes: plugin/panel.test.tsx); the form without a test command found —
 // the field may stay empty, «Подключить проект» available — in both languages; the version of the plugin right of the heading
 // «Agent Queue» (task #128) — in every scenario, and with other data in the header: one project with a name of 7
-// characters, and twelve with the picked one named with 60 characters (plugin/fixtures/projects.ts), in both languages.
+// characters, and twelve with the picked one named with 60 characters (plugin/fixtures/projects.ts), in both languages;
+// the agent that stands while its task is in progress (task #142) — the queue with one task, in progress whose agent
+// stopped with an error («⚠ агент остановился с ошибкой в 14:07 — плагин продолжит сам») or waiting over its background
+// command, and the loaded frame: the project named with 60 characters (and 60 letters without a hyphen), 12 tasks — the
+// three reasons of «Ждёт тебя» and a question, four warnings of «В работе» of today and the day before, four queued —,
+// titles of 120 characters (and 120 without a space) —, in both languages (the step of A3 with an error of 200
+// characters and «Ждёт тебя» with a last message of 1500 open with a press no check makes: plugin/panel.test.tsx).
 // The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`, invented tasks): a
 // check never runs git or gh on this computer.
 import { defineCheck } from 'orca/testing'
@@ -272,6 +278,64 @@ const skipped = (reasons: 1 | 5) => {
   const list: QueueAnswer = answer.ok ? { ok: true, queue: { ...answer.queue, working: [] } } : answer
   return { ...readiness(skippedVerdict(CHECKED, reasons)), requests: { ...project(state), 'queue.projects': projects, 'queue.list': list } }
 }
+/** Task #142, the queue with one task: in progress, its agent stopped with an error at 14:07 today — or waiting for its
+ *  owner over its background command. */
+const oneStalled = (kind: 'working' | 'waiting'): QueueAnswer => {
+  const answer = queue(false)
+  if (!answer.ok) return answer
+  const task = { number: 231, title: 'Учёт возвратной тары', url: `${ISSUE}231`, createdAt: 1 }
+  return {
+    ok: true,
+    queue: {
+      ...answer.queue,
+      waiting: kind === 'waiting' ? [{ ...task, since: NOW - 4 * MIN, stall: 'command' }] : [],
+      working: kind === 'working' ? [{ ...task, step: 'code', since: NOW - 31 * MIN, launch: OPUS, failedAt: today(14, 7) }] : [],
+      queued: [],
+      merged: []
+    }
+  }
+}
+/** Task #142, the loaded frame: 12 tasks — waiting for the owner over a background command, after a turn without its
+ *  report, after three errors, and one that asks; four in progress whose agent stopped with an error (today, the day
+ *  before); four in the queue —, the titles of two of each group `title` (120 characters, with spaces or without). */
+const loadedStalls = (title: string): QueueAnswer => {
+  const answer = queue(false)
+  if (!answer.ok) return answer
+  const task = (n: number, t: string) => ({ number: n, title: t, url: `${ISSUE}${n}`, createdAt: n })
+  const yesterday = today(14, 7) - 24 * 3600_000
+  return {
+    ok: true,
+    queue: {
+      ...answer.queue,
+      waiting: [
+        { ...task(201, title), since: NOW - 17 * 60 * MIN - 42 * MIN, stall: 'command' },
+        { ...task(202, 'Бонусы за отзывы курьеру'), since: NOW - (24 + 5) * 60 * MIN, stall: 'idle' },
+        { ...task(203, title), since: NOW - 27 * MIN, stall: 'errors' },
+        { ...task(204, 'Отзывы о товаре'), since: NOW - 7 * MIN }
+      ],
+      working: [
+        { ...task(205, title), step: 'code', since: NOW - 31 * MIN, launch: OPUS, failedAt: yesterday },
+        { ...task(206, 'Напоминание о брошенной корзине'), step: 'code', since: NOW - 16 * MIN, launch: OPUS, failedAt: today(14, 7) },
+        { ...task(207, title), step: 'code', since: NOW - 3 * MIN, launch: OPUS, failedAt: today(9, 5) },
+        { ...task(208, 'Печать накладной'), step: 'tests', since: NOW - 9 * MIN, launch: OPUS }
+      ],
+      queued: [
+        { ...task(209, title), next: true, waits: [] },
+        { ...task(210, 'Пункты выдачи'), next: false, waits: ['#209'] },
+        { ...task(211, title), next: false, waits: [] },
+        { ...task(212, 'Сравнение товаров'), next: false, waits: ['#205', '#206'] }
+      ],
+      merged: []
+    }
+  }
+}
+/** The project named `name` (60 characters), picked and connected, with the loaded frame of task #142. */
+const stalls = (name: string, title: string) => {
+  const state: ProjectState = { ...plugged, project: { id: 'p1', name, path: `/work/${name}` } }
+  const projects = { projects: [{ id: 'p1', name, path: `/work/${name}`, connected: true }, { id: 'p2', name: 'blog', path: '/work/blog', connected: false }], current: 'p1' }
+  return { requests: { ...project(state), 'queue.projects': projects, 'queue.list': loadedStalls(title) } }
+}
+
 /** The form of a new project whose test command was not found: the field empty, «не нашёл». */
 const noTests: ProjectState = { ...found, values: { ...found.values, testsFull: '' }, sources: { ...found.sources, testsFull: 'none' } }
 /** The header of task #128 with other data: the projects of `list`, its first picked and connected by the plugin. */
@@ -338,5 +402,13 @@ export default defineCheck({
   'header one project': { requests: header(oneProject()) },
   'header one project en': { settings: { language: 'en' }, requests: header(oneProject()) },
   'header twelve projects': { requests: header(twelveProjects()) },
-  'header twelve projects en': { settings: { language: 'en' }, requests: header(twelveProjects()) }
+  'header twelve projects en': { settings: { language: 'en' }, requests: header(twelveProjects()) },
+  'stall one working': { requests: { ...project(plugged), 'queue.list': oneStalled('working') } },
+  'stall one working en': { settings: { language: 'en' }, requests: { ...project(plugged), 'queue.list': oneStalled('working') } },
+  'stall one waiting': { requests: { ...project(plugged), 'queue.list': oneStalled('waiting') } },
+  'stall one waiting en': { settings: { language: 'en' }, requests: { ...project(plugged), 'queue.list': oneStalled('waiting') } },
+  'stall loaded': stalls(LONG_NAME, LONG_TITLE),
+  'stall loaded en': { settings: { language: 'en' }, ...stalls(LONG_NAME, LONG_TITLE) },
+  'stall loaded solid': stalls(SOLID_NAME, SOLID_TITLE),
+  'stall loaded solid en': { settings: { language: 'en' }, ...stalls(SOLID_NAME, SOLID_TITLE) }
 })

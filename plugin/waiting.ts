@@ -6,12 +6,15 @@
 //   answerSeen(lines, answer, q)      the answer is in the terminal after the question (wrapping and frames aside)
 //   noteOf(comments, author)          the newest 🤖 comment of the issue author: the reason of a block, and its time
 //   toNotify(waiting, before)         the tasks of «Ждёт тебя» not notified yet for their present block
+//   errorOf(lines, failed)            the error a turn of the agent ended with (task #142): Claude Code's «API Error: …»
+//   networkError(text)                whether that error is the loss of the connection
+//   stallOf(body)                     why a 🤖 comment gave the task to its owner though its agent asks nothing (task #142)
 //
 // The terminal of an agent is a TUI: its output wraps at the terminal's width, frames its input with box-drawing
 // characters and marks the agent's messages (Claude: «⏺»). The reading here holds to what every agent shares — the
 // newest lines, the input area at the bottom, a message as a block of lines — and never guesses more: what it cannot
 // read is no question (null), and the panel sends the person to the agent's chat.
-import type { QueueTask } from './protocol.ts'
+import type { QueueTask, StallKind } from './protocol.ts'
 
 /** How much of a question the panel shows: the end of a longer one. */
 export const QUESTION_MAX = 1500
@@ -146,4 +149,66 @@ export function toNotify(waiting: readonly QueueTask[], before: Record<string, n
     if (typeof was !== 'number' || was < at) tasks.push(task)
   }
   return { tasks, record }
+}
+
+// --- the agent stopped (task #142) ------------------------------------------------------------------------------------
+
+/** How much of an error the step of the task shows: its first line, the end of a longer one cut. */
+export const ERROR_MAX = 200
+
+/** Claude Code's line of an error that ended a turn: «API Error: Connection error.», «⎿  API Error: 529 …» — not one of
+ *  its tries again while the turn goes on («API Error (…) · Retrying in 4 seconds…»). */
+const API_ERROR = /API Error\b.*$/u
+const RETRYING = /Retrying/iu
+
+const cutError = (text: string): string => (text.length > ERROR_MAX ? `${text.slice(0, ERROR_MAX - 1)}…` : text)
+
+/**
+ * The error a turn of the agent ended with, read from its terminal (task #142): Claude Code's line «API Error: …» that
+ * ends its last message (an Orca that says nothing of the outcome of a turn: only such a line tells an error). `failed`
+ * — Orca said the turn failed: the newest line of the last message that names an error. ERROR_MAX characters at most;
+ * null when there is none.
+ */
+export function errorOf(lines: readonly string[], failed = false): string | null {
+  const last = questionOf(lines, 20_000)
+  if (last === null) return null
+  const rows = last
+    .split('\n')
+    .map((l) => l.replace(/^[\s⎿]+/u, '').trim())
+    .filter((l) => l !== '')
+  const final = (row: string | undefined): string | null => {
+    const found = row === undefined ? null : (API_ERROR.exec(row)?.[0] ?? null)
+    return found === null || RETRYING.test(found) ? null : found
+  }
+  let found = final(rows.at(-1))
+  if (found === null && failed) {
+    for (const row of [...rows].reverse()) {
+      found = final(row) ?? (/error/iu.test(row) && !RETRYING.test(row) ? row : null)
+      if (found !== null) break
+    }
+  }
+  return found === null ? null : cutError(found.trim())
+}
+
+/** Whether an error of a turn is the loss of the connection to the agent's server (no internet, its name not resolved,
+ *  the connection cut or timed out): the step says «нет связи с сервером …» instead of the error's text. */
+export function networkError(text: string | null): boolean {
+  return (
+    text !== null &&
+    /connection error|connection (?:refused|reset|closed)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|getaddrinfo|fetch failed|socket hang up|network|timed out|timeout/i.test(text)
+  )
+}
+
+/** The opening words of the plugin's comments that give a task to its owner though its agent asks nothing (task #142),
+ *  as plugin/take.ts writes them: the queue reads the reason of «Ждёт тебя» from them, on every computer. */
+export const STALL_OPENINGS: Record<StallKind, string> = {
+  command: '🤖 Агент задачи закончил ход, а его фоновая команда идёт больше часа',
+  idle: '🤖 Агент задачи закончил ход без отчёта самопроверки',
+  errors: '🤖 Агент задачи три раза подряд остановился с ошибкой'
+}
+
+/** Why a 🤖 comment gave its task to its owner (task #142), or null for any other comment. */
+export function stallOf(body: string | null): StallKind | null {
+  const text = body ?? ''
+  return (Object.keys(STALL_OPENINGS) as StallKind[]).find((kind) => text.startsWith(STALL_OPENINGS[kind])) ?? null
 }

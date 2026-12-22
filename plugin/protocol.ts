@@ -48,7 +48,17 @@ export type QueueTask = {
   /** The issue is labelled `agent:readiness` — a task «Рабочее место для ИИ» (task #125): taken also while the project
    *  is not ready for the work of AI on this computer. */
   readiness?: boolean
+  /** «Ждёт тебя» (task #142): why the plugin gave the task to its owner, by its newest 🤖 comment — the agent's turn
+   *  is over and its background command goes on for over an hour (`command`), its turn ended without its report
+   *  (`idle`), it stopped with an error three times in a row (`errors`); absent — the agent asks, or another block. */
+  stall?: StallKind
+  /** «В работе» (task #142): when the agent of a task this computer runs stopped with an error (ms) — the plugin goes on
+   *  with it by itself; absent otherwise (and for a task another computer runs: the error stays on its computer). */
+  failedAt?: number
 }
+
+/** Why the plugin gave a task to its owner though its agent asks nothing (task #142): see QueueTask.stall. */
+export type StallKind = 'command' | 'idle' | 'errors'
 
 /**
  * What the plugin launched a task's agent with: the agent as the panel names it, the model's name from the agent's list
@@ -118,7 +128,14 @@ export type StepView = {
   sha?: string | null
   /** «PR и слияние»: the number of the task's pull request, once there is one. */
   pr?: number | null
+  /** «Агент делает код…» (task #142): its agent stopped with an error and the plugin goes on with it by itself — when
+   *  (ms), the first line of the error's text from the agent's terminal (200 characters at most; null — not read), whether
+   *  it is the loss of the connection, and the try to go on that comes next of how many. */
+  error?: StepError | null
 }
+
+/** The agent of a task stopped with an error (task #142), as its step shows it: see StepView.error. */
+export type StepError = { at: number; text: string | null; network: boolean; attempt: number; of: number }
 
 /**
  * Where a task this computer runs is: claimed, its agent launched (it writes the code and the report), its agent waiting
@@ -167,6 +184,10 @@ export type WaitingView = {
   canOpen: boolean
   /** An answer from the panel not through yet, or null. */
   answer: AnswerView | null
+  /** Why the plugin gave the task to its owner though its agent asks nothing (task #142): its background command goes
+   *  on for over an hour — the panel puts its ready answer into «Твой ответ» —, its turn ended without its report, or it
+   *  stopped with an error three times; `question` is then the agent's last message, or the error. Absent: it asks. */
+  why?: StallKind
 }
 
 /** What «Ответить агенту» did: `done` — the answer reached the task (or it waits no more), and the task's view now. */

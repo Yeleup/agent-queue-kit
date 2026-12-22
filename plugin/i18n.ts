@@ -390,6 +390,23 @@ export type Texts = {
   waitingNotice: string
   waitingNoticeBody: string
 
+  // The agent stands while its task is in progress (task #142): the rows of the queue, the step, «Ждёт тебя».
+  agentFailedRow: string
+  stallCommandRow: string
+  stallIdleRow: string
+  stallErrorsRow: string
+  stepErrorNote: string
+  stepErrorNetwork: string
+  stepErrorUnread: string
+  stallCommandTitle: string
+  stallIdleTitle: string
+  stallErrorsTitle: string
+  stallLastMessage: string
+  stallCommandHangs: string
+  stallErrorText: string
+  stallUnread: string
+  answerDraftCommand: string
+
   // The status bar item.
   statusWorking: string
   statusWaitingOne: string
@@ -721,6 +738,22 @@ const TEXTS: Record<Language, Texts> = {
     waitingNotice: '#{number} {title} ждёт твоего ответа',
     waitingNoticeBody: 'Проект {project}: ответ — в панели Agent Queue.',
 
+    agentFailedRow: 'агент остановился с ошибкой {when} — плагин продолжит сам',
+    stallCommandRow: 'агент ждёт фоновую команду больше часа',
+    stallIdleRow: 'агент закончил ход без отчёта',
+    stallErrorsRow: 'агент три раза остановился с ошибкой',
+    stepErrorNote: 'Остановился с ошибкой {when}: {why} Плагин продолжит тот же чат, когда появится интернет. Попытка {attempt} из {of}.',
+    stepErrorNetwork: 'нет связи с сервером {agent}',
+    stepErrorUnread: 'текст ошибки — в чате агента',
+    stallCommandTitle: 'Агент больше часа ждёт фоновую команду',
+    stallIdleTitle: 'Агент закончил ход без отчёта',
+    stallErrorsTitle: 'Агент три раза остановился с ошибкой',
+    stallLastMessage: 'Последнее сообщение агента: «{text}»',
+    stallCommandHangs: 'Возможно, команда зависла.',
+    stallErrorText: 'Текст ошибки: «{text}»',
+    stallUnread: 'Сообщение агента не прочитано: оно в чате агента — «Открыть агента».',
+    answerDraftCommand: 'Проверь фоновую команду: если зависла — останови её и продолжай задачу.',
+
     statusWorking: '{count} в работе',
     statusWaitingOne: '{count} ждёт тебя',
     statusWaitingMany: '{count} ждут тебя',
@@ -1048,6 +1081,22 @@ const TEXTS: Record<Language, Texts> = {
     answerFailed: 'Not sent: {detail}',
     waitingNotice: '#{number} {title} is waiting for your answer',
     waitingNoticeBody: 'Project {project}: answer in the Agent Queue panel.',
+
+    agentFailedRow: 'the agent stopped with an error {when} — the plugin goes on by itself',
+    stallCommandRow: 'the agent waits for a background command over an hour',
+    stallIdleRow: 'the agent ended its turn without a report',
+    stallErrorsRow: 'the agent stopped with an error three times',
+    stepErrorNote: 'Stopped with an error {when}: {why} The plugin goes on with the same chat once the internet is back. Try {attempt} of {of}.',
+    stepErrorNetwork: 'no connection to the {agent} server',
+    stepErrorUnread: "the error is in the agent's chat",
+    stallCommandTitle: 'The agent waits for a background command over an hour',
+    stallIdleTitle: 'The agent ended its turn without a report',
+    stallErrorsTitle: 'The agent stopped with an error three times',
+    stallLastMessage: "The agent's last message: «{text}»",
+    stallCommandHangs: 'The command may hang.',
+    stallErrorText: 'The error: «{text}»',
+    stallUnread: "The agent's message was not read: it is in the agent's chat — «Open the agent».",
+    answerDraftCommand: 'Check the background command: if it hangs, stop it and go on with the task.',
 
     statusWorking: '{count} working',
     statusWaitingOne: '{count} waiting for you',
