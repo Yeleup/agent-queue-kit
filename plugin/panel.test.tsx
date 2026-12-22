@@ -688,9 +688,18 @@ test('«новая»: a task that was not in the list the panel showed the time 
   const host = mockHost({ requests, storage: { 'seen:p1': [43, 41, 44, 45, 38, 39] } })
   panel = await mount(panelModule, { host })
   assert.deepEqual(textsOf(panel, 'Badge'), ['ответить', 'новая'])
-  // Its row stands out: the accent border of screen A2.
+  // Its row stands out: the accent border of screen A2. Read from the tree as Orca draws it (the selected tab only):
+  // findAll gives the innermost Boxes only, and the row holds its own (the mark and the controls that keep their size,
+  // task #142).
+  const textOf = (n: TreeSnapshot | string): string => (typeof n === 'string' ? n : (n.children ?? []).map((c) => textOf(c)).join(' '))
+  const shown = (n: TreeSnapshot): (TreeSnapshot | string)[] =>
+    n.type === 'Tabs' ? (n.children ?? []).filter((c) => typeof c !== 'string' && c.props?.value === n.props?.value) : (n.children ?? [])
+  const accented = (n: TreeSnapshot | string | null): string[] =>
+    n === null || typeof n === 'string'
+      ? []
+      : [...(n.type === 'Box' && n.props?.border === 'accent' ? [textOf(n)] : []), ...shown(n).flatMap((c) => accented(c))]
   assert.deepEqual(
-    panel.findAll({ type: 'Box' }).filter((b) => b.props.border === 'accent').map((b) => b.text.split(' ').slice(0, 2).join(' ')),
+    accented(panel.tree()).map((text) => text.split(' ').slice(0, 2).join(' ')),
     ['● #42']
   )
   // What it shows now is kept for the next opening.
@@ -1765,6 +1774,163 @@ test('screen A4 in English', async () => {
   assert.ok(panel.find({ type: 'Textarea', label: 'Your answer' }))
   assert.deepEqual(textsOf(panel, 'Button'), ['Answer the agent', 'Open the agent'])
   assert.ok(panel.find({ type: 'Text', text: "The answer goes to the agent's chat and as a comment in issue #43." }))
+})
+
+// --- the agent stands (task #142): the rows, the step, «Ждёт тебя» ----------------------------------------------------
+
+/** Today at 00:01 and yesterday at 01:00 on this computer's clock: «в 00:01», «<dd.mm> в 01:00». */
+const today = () => new Date(new Date().setHours(0, 1, 0, 0)).getTime()
+const yesterday = () => new Date(new Date().setHours(0, 0, 0, 0) - 23 * 3600_000).getTime()
+const dayOf = (at: number) => `${String(new Date(at).getDate()).padStart(2, '0')}.${String(new Date(at).getMonth() + 1).padStart(2, '0')}`
+/** A last message of 1500 characters: words, or one word without a space. */
+const WORDS = Array.from({ length: 300 }, (_, i) => `слово${i % 10}`).join(' ').slice(0, 1500)
+const SOLID = 'ы'.repeat(1500)
+const ERROR_200 = `API Error: 529 ${'перегрузка-'.repeat(30)}`.slice(0, 199) + '…'
+
+/** The queue of A2 with the stops of task #142: three waiting for the owner by each reason, one asking, one in progress
+ *  whose agent stopped with an error today and one yesterday. */
+const stalledView = (): QueueView => {
+  const now = Date.now()
+  return view({
+    waiting: [
+      { number: 51, title: 'Экспорт в таблицу', url: `${URL}51`, createdAt: 1, since: now - 6 * MIN - 10_000, stall: 'command' },
+      { number: 52, title: 'Купоны на день рождения', url: `${URL}52`, createdAt: 2, since: now - 2 * MIN - 10_000, stall: 'idle' },
+      { number: 53, title: 'Импорт цен', url: `${URL}53`, createdAt: 3, since: now - 27 * MIN - 10_000, stall: 'errors' },
+      { number: 43, title: 'Фильтр по дате', url: `${URL}43`, createdAt: 4, since: now - 7 * MIN - 10_000 }
+    ],
+    working: [
+      { number: 41, title: 'Тёмная тема в кабинете', url: `${URL}41`, createdAt: 1, step: 'code', since: now - 31 * MIN - 10_000, failedAt: today() },
+      { number: 42, title: 'Экспорт заказов в CSV', url: `${URL}42`, createdAt: 2, step: 'code', since: now - 16 * MIN - 10_000, failedAt: yesterday() }
+    ]
+  })
+}
+
+test('#142: the rows of the queue — «Ждёт тебя» says why (a background command over an hour, a turn without its report, three errors, a question); «В работе» warns of an agent that stopped with an error and when; in English too', async () => {
+  for (const [language, lines] of [
+    [
+      'ru',
+      [
+        'агент ждёт фоновую команду больше часа · 6 мин',
+        'агент закончил ход без отчёта · 2 мин',
+        'агент три раза остановился с ошибкой · 27 мин',
+        'агент спрашивает · 7 мин',
+        '⚠ агент остановился с ошибкой в 00:01 — плагин продолжит сам',
+        `⚠ агент остановился с ошибкой ${dayOf(yesterday())} в 01:00 — плагин продолжит сам`
+      ]
+    ],
+    [
+      'en',
+      [
+        'the agent waits for a background command over an hour · 6 min',
+        'the agent ended its turn without a report · 2 min',
+        'the agent stopped with an error three times · 27 min',
+        'the agent asks · 7 min',
+        '⚠ the agent stopped with an error at 00:01 — the plugin goes on by itself',
+        `⚠ the agent stopped with an error on ${dayOf(yesterday())} at 01:00 — the plugin goes on by itself`
+      ]
+    ]
+  ] as const) {
+    const { requests } = worker(plugged(), { queue: { ok: true, queue: stalledView() } })
+    panel = await mount(panelModule, { host: mockHost({ requests, settings: { language } }) })
+    for (const line of lines) assert.ok(panel.find({ type: 'Text', text: line }), `${language}: ${line}`)
+    for (const line of lines.filter((l) => l.startsWith('⚠'))) assert.equal(panel.find({ type: 'Text', text: line })?.props.tone, 'warning')
+    assert.deepEqual([panel.errors, panel.warnings], [[], []])
+    panel.unmount()
+  }
+  panel = undefined
+})
+
+/** Task #47 in progress whose agent stopped with an error (invented): its step «Агент делает код…» with it. */
+const failedOf = (error: NonNullable<TaskView['steps'][number]['error']>): TaskView =>
+  taskOf({
+    report: null,
+    steps: [
+      { step: 'picture', state: 'done', at: clockAt(9, 12) },
+      { step: 'taken', state: 'done', at: clockAt(9, 15) },
+      { step: 'code', state: 'active', at: Date.now() - 31 * MIN - 10_000, error },
+      { step: 'tests', state: 'pending', at: null },
+      { step: 'review', state: 'pending', at: null },
+      { step: 'merge', state: 'pending', at: null }
+    ]
+  })
+
+test('#142: the step «Агент делает код…» of an agent that stopped with an error — when, «нет связи с сервером Claude» or the first line of the error (200 characters), the try of how many; still going; in English too', async () => {
+  const cases: [string, TaskView, string, string][] = [
+    ['ru', failedOf({ at: today(), text: 'API Error: Connection error.', network: true, attempt: 1, of: 3 }), 'Шаги задачи', '⚠ Остановился с ошибкой в 00:01: нет связи с сервером Claude. Плагин продолжит тот же чат, когда появится интернет. Попытка 1 из 3.'],
+    ['ru', failedOf({ at: yesterday(), text: ERROR_200, network: false, attempt: 3, of: 3 }), 'Шаги задачи', `⚠ Остановился с ошибкой ${dayOf(yesterday())} в 01:00: ${ERROR_200} Плагин продолжит тот же чат, когда появится интернет. Попытка 3 из 3.`],
+    ['ru', failedOf({ at: today(), text: 'API Error: 500 Internal server error.', network: false, attempt: 1, of: 3 }), 'Шаги задачи', '⚠ Остановился с ошибкой в 00:01: API Error: 500 Internal server error. Плагин продолжит тот же чат, когда появится интернет. Попытка 1 из 3.'],
+    ['ru', failedOf({ at: today(), text: null, network: false, attempt: 2, of: 3 }), 'Шаги задачи', '⚠ Остановился с ошибкой в 00:01: текст ошибки — в чате агента. Плагин продолжит тот же чат, когда появится интернет. Попытка 2 из 3.'],
+    ['en', failedOf({ at: today(), text: 'API Error: Connection error.', network: true, attempt: 2, of: 3 }), 'Steps of the task', '⚠ Stopped with an error at 00:01: no connection to the Claude server. The plugin goes on with the same chat once the internet is back. Try 2 of 3.']
+  ]
+  for (const [language, task, open, note] of cases) {
+    const { requests } = taskWorker(task)
+    panel = await mount(panelModule, { host: mockHost({ requests, settings: { language } }) })
+    await panel.press({ type: 'IconButton', label: open })
+    assert.equal(panel.find({ type: 'Text', text: note })?.props.tone, 'warning', note)
+    assert.ok(panel.find({ type: 'Text', text: language === 'ru' ? 'Агент делает код и отчёт самопроверки' : 'The agent makes the code and the self-check report' }))
+    assert.ok(panel.find({ type: 'Text', text: language === 'ru' ? 'идёт 31 мин' : /31 min/ }))
+    assert.deepEqual([panel.errors, panel.warnings], [[], []])
+    panel.unmount()
+  }
+  panel = undefined
+})
+
+test('#142: «Ждёт тебя» over a background command — «Агент больше часа ждёт фоновую команду», the last message of 1500 characters with spaces and without, «Возможно, команда зависла.», the ready answer in «Твой ответ»: changed, it is what goes', async () => {
+  for (const message of [WORDS, SOLID]) {
+    const { calls, requests } = waitingWorker(waitingOf({ why: 'command', question: { text: message, from: 'agent' } }, { number: 43 }))
+    panel = await mount(panelModule, { host: mockHost({ requests }) })
+    await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+    assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => [e.props.tone, e.props.title]), [['warning', 'Агент больше часа ждёт фоновую команду']])
+    assert.ok(panel.find({ type: 'Text', text: `Последнее сообщение агента: «${message}»` }))
+    assert.ok(panel.find({ type: 'Text', text: 'Возможно, команда зависла.' }))
+    const field = { type: 'Textarea', label: 'Твой ответ' }
+    assert.equal(panel.find(field)?.props.value, 'Проверь фоновую команду: если зависла — останови её и продолжай задачу.')
+    assert.notEqual(panel.find(button('Ответить агенту'))?.props.disabled, true)
+    assert.ok(panel.find({ type: 'Text', text: 'Ответ уйдёт агенту в чат и комментарием в issue #43.' }))
+    // The owner adds to it; the worker posts the task again: the change stays.
+    const changed = 'Проверь фоновую команду: если зависла — останови её и продолжай задачу. Тесты письма запусти отдельно.'
+    await panel.type(field, ' Тесты письма запусти отдельно.')
+    assert.equal(panel.find(field)?.props.value, changed)
+    await panel.post('queue.task.changed', waitingOf({ why: 'command', question: { text: message, from: 'agent' } }))
+    assert.equal(panel.find(field)?.props.value, changed)
+    await panel.press(button('Ответить агенту'))
+    assert.deepEqual(calls.filter((c) => c.name === 'queue.answer').map((c) => (c.input as { text: string }).text), [changed])
+    assert.deepEqual([panel.errors, panel.warnings, panel.refusals], [[], [], []])
+    panel.unmount()
+  }
+  panel = undefined
+})
+
+test('#142: «Ждёт тебя» of a turn without its report — its last message, the field empty (the agent may have asked); three errors — the error, the field empty; in English too, the ready answer in English', async () => {
+  const cases: [string, Partial<NonNullable<TaskView['waiting']>>, string, string[], string][] = [
+    ['ru', { why: 'idle', question: { text: WORDS, from: 'agent' } }, 'Агент закончил ход без отчёта', [`Последнее сообщение агента: «${WORDS}»`], ''],
+    ['ru', { why: 'errors', question: { text: 'API Error: Connection error.', from: 'agent' } }, 'Агент три раза остановился с ошибкой', ['Текст ошибки: «API Error: Connection error.»'], ''],
+    ['ru', { why: 'idle', question: null }, 'Агент закончил ход без отчёта', ['Сообщение агента не прочитано: оно в чате агента — «Открыть агента».'], ''],
+    ['en', { why: 'idle', question: { text: SOLID, from: 'agent' } }, 'The agent ended its turn without a report', [`The agent's last message: «${SOLID}»`], ''],
+    ['en', { why: 'errors', question: { text: 'API Error: 529 overloaded', from: 'agent' } }, 'The agent stopped with an error three times', ['The error: «API Error: 529 overloaded»'], ''],
+    ['en', { why: 'command', question: { text: WORDS, from: 'agent' } }, 'The agent waits for a background command over an hour', [`The agent's last message: «${WORDS}»`, 'The command may hang.'], 'Check the background command: if it hangs, stop it and go on with the task.']
+  ]
+  for (const [language, over, title, lines, value] of cases) {
+    const { requests } = waitingWorker(waitingOf(over))
+    panel = await mount(panelModule, { host: mockHost({ requests, settings: { language } }) })
+    await panel.press({ type: 'IconButton', label: language === 'ru' ? 'Ответить на вопрос задачи' : "Answer the task's question" })
+    assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => e.props.title), [title])
+    for (const line of lines) assert.ok(panel.find({ type: 'Text', text: line }), line)
+    assert.equal(panel.find({ type: 'Textarea', label: language === 'ru' ? 'Твой ответ' : 'Your answer' })?.props.value, value)
+    assert.equal(panel.find(button(language === 'ru' ? 'Ответить агенту' : 'Answer the agent'))?.props.disabled, value === '')
+    assert.deepEqual([panel.errors, panel.warnings], [[], []])
+    panel.unmount()
+  }
+  panel = undefined
+})
+
+test('#142: «Ждёт тебя» of another computer\'s task stopped by the plugin — the plugin\'s comment in the issue under the reason, no ready answer in the field of the queue\'s answer', async () => {
+  const note = 'Агент задачи закончил ход, а его фоновая команда идёт больше часа после конца хода: рабочее место «#43 Фильтр по дате» (plugin:zzzz9999).'
+  const { requests } = waitingWorker(waitingOf({ why: 'command', route: 'queue', canOpen: false, question: { text: note, from: 'issue' } }, { mine: false, owner: 'plugin:zzzz9999', state: null }))
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => e.props.title), ['Агент больше часа ждёт фоновую команду'])
+  assert.ok(panel.find({ type: 'Text', text: note }))
 })
 
 // --- task #104: agent › model › effort -------------------------------------------------------------------------------

@@ -25,6 +25,14 @@
 // runs. A computer where the project's first setup failed has the card «На этом компьютере проект не подготовить» over
 // the queue, with «Открыть терминал Setup» and «Включить очередь снова»; the task it gave back is «вернулась с …».
 //
+// An agent that stands while its task is in progress (task #142): one that stopped with an error has, under its row of
+// «В работе», «⚠ агент остановился с ошибкой в 14:07 — плагин продолжит сам», and on its step «Агент делает код…» when,
+// why — «нет связи с сервером Claude», or the first line of the error — and the try of the plugin that comes next. A row
+// of «Ждёт тебя» says why the plugin gave the task to its owner — «агент ждёт фоновую команду больше часа», «агент
+// закончил ход без отчёта», «агент три раза остановился с ошибкой» —, and its screen A4 says so over the agent's last
+// message (or the error); for the background command «Твой ответ» holds a ready answer the owner may change, otherwise
+// it is empty — the agent may have asked.
+//
 // A project of the kit shows «Проект на ките» over its queue, with what «Перевести на плагин» will do (plugin/move.ts):
 // the line about the rule — «Правило кита уйдёт из CLAUDE.md и AGENTS.md, вместо него ничего не встанет: …» — names the
 // files that hold the kit's rule, and is not there when none does.
@@ -133,6 +141,7 @@ import type {
   RuleAnswer,
   RuleError,
   RulePlan,
+  StallKind,
   RuleRecord,
   SaveAnswer,
   SaveError,
@@ -211,6 +220,9 @@ const stopping = atom(false)
 /** Screen A4: the answer being written, and whether «Ответить агенту» is on its way. */
 const answerText = atom('')
 const answering = atom(false)
+/** Screen A4 of an agent whose background command goes on for over an hour (task #142): the task whose ready answer
+ *  was put into «Твой ответ» in this opening — once, so the owner's change of it stays. */
+const drafted = atom<number | null>(null)
 /** How the open task was opened: «Шаги задачи» (A3) or a row of «Ждёт тебя» (A4). */
 const openedAs = atom<'steps' | 'answer'>('steps')
 /** The card «На этом компьютере проект не подготовить» over the queue: why its «Открыть терминал Setup» failed. */
@@ -299,11 +311,13 @@ async function loadTask(number: number, as?: 'steps' | 'answer'): Promise<void> 
     set(taskFailure, null)
     set(taskMissing, false)
     set(answerText, '')
+    set(drafted, null)
   }
   try {
     const view = await plugin.request('queue.task', { projectId: id, number }, { timeoutMs: 60_000 })
     if (read(opened) !== number || read(picked) !== id) return
     set(taskView, view)
+    draft(view)
     set(taskMissing, view === null)
   } catch (error) {
     if (read(opened) === number) set(taskFailure, errorText(error))
@@ -316,6 +330,16 @@ function closeTask(): void {
   set(taskFailure, null)
   set(taskMissing, false)
   set(answerText, '')
+  set(drafted, null)
+}
+
+/** «Ждёт тебя» of an agent whose background command goes on for over an hour (task #142): its ready answer in «Твой
+ *  ответ», in the panel's language, once per opening of the task and only into an empty field — the owner may change
+ *  it. Nothing for an answer already on its way, or for any other wait (the agent may have asked: the field stays empty). */
+function draft(view: TaskView | null): void {
+  if (view === null || view.waiting?.why !== 'command' || view.waiting.answer !== null || read(drafted) === view.number) return
+  set(drafted, view.number)
+  if (read(answerText) === '') set(answerText, texts(read(language) ?? DEFAULT_LANGUAGE).answerDraftCommand)
 }
 
 /**
@@ -563,6 +587,7 @@ export function setup(ctx: PanelContext): void {
       if (view.projectId === read(picked) && view.number === read(opened)) {
         set(clock, Date.now())
         set(taskView, view)
+        draft(view)
       }
     })
   )
@@ -1385,8 +1410,13 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
   const waitsReady = ordinary && !waitsTests && hold.held
   const waitsOne = ordinary && !waitsTests && !waitsReady && hold.noTests === 'empty' && (hold.busy || task.next !== true)
   const waitLine = waitsTests ? t.readinessWaitsTests : waitsReady ? t.readinessWaits : waitsOne ? t.readinessWaitsOne : null
+  // Its agent stopped with an error and the plugin goes on with it by itself (task #142): a warning under the row.
+  let failed: string | null = null
   if (kind === 'waiting') {
-    line = `${t.agentAsks}${since}`
+    // Why it waits (task #142): its agent asks, or the plugin gave it to its owner — a background command over an
+    // hour, a turn without its report, three errors in a row.
+    const why = task.stall === 'command' ? t.stallCommandRow : task.stall === 'idle' ? t.stallIdleRow : task.stall === 'errors' ? t.stallErrorsRow : t.agentAsks
+    line = `${why}${since}`
     mark = <Text tone="warning">●</Text>
     badge = <Badge tone="warning">{t.answer}</Badge>
   } else if (kind === 'working') {
@@ -1394,6 +1424,7 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
     const index = STEPS.indexOf(step)
     line = `${launchLine(task.launch, agent)} · ${t[STEP_TEXT[step]]}${since}`
     resumed = resumedText(t, task.launch)
+    if (task.failedAt != null) failed = fill(t.agentFailedRow, { when: whenCheckedText(lang, task.failedAt, now) })
     mark = <Text tone="success">●</Text>
     // The share of the six steps of screen A3 passed: the steps before the one the task is at.
     progress = (
@@ -1426,14 +1457,16 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
       <Stack gap="xs">
         <Row gap="sm" align="center" justify="between">
           <Row gap="sm" align="center">
-            {mark}
+            <Box shrink={false}>{mark}</Box>
             <Link href={task.url}>{`#${task.number} ${breakable(task.title)}`}</Link>
           </Row>
-          <Row gap="xs" align="center">
+          {/* Its mark, its badges and its button keep their size: a long title wraps beside them, never squeezes them
+              (task #142, the loaded frame at 390). */}
+          <Box direction="row" gap="xs" align="center" shrink={false}>
             {task.readiness ? <Badge tone="success">{LABEL_READINESS}</Badge> : null}
             {badge}
             {steps}
-          </Row>
+          </Box>
         </Row>
         {waitLine !== null ? (
           <Text tone="warning" size="sm">
@@ -1447,6 +1480,11 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
         {resumed !== null ? (
           <Text tone="warning" size="sm">
             {`⚠ ${resumed}`}
+          </Text>
+        ) : null}
+        {failed !== null ? (
+          <Text tone="warning" size="sm">
+            {`⚠ ${failed}`}
           </Text>
         ) : null}
         {progress}
@@ -1512,7 +1550,7 @@ const setupCodeText = (t: Texts, code: number | null | undefined): string =>
 
 /** The texts of a step of screen A3: its label, what goes right after it (`inline`: how long Orca's setup goes), on its
  *  right (a time, the commits, how long it goes), and under it (`note`: what the plugin does, why it stopped). */
-function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now: number): { label: string; detail: string; inline?: string; note?: string } {
+function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now: number): { label: string; detail: string; inline?: string; note?: string; warn?: boolean } {
   const time = step.at !== null ? clockText(step.at) : ''
   const going = step.at !== null ? fill(t.taskGoing, { time: durationText(lang, step.at, now) }) : ''
   switch (step.step) {
@@ -1534,6 +1572,15 @@ function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now
         return { label: t.taskCodeDone, detail: [step.commits != null ? commitsText(lang, step.commits) : '', time].filter(Boolean).join(' · ') }
       if (step.state === 'stopped' && step.skipped) return { label: t.taskCode, detail: t.taskAgentHalted }
       if (step.state === 'stopped') return { label: t.taskCode, detail: '', note: t.taskFirstScreen }
+      // Its agent stopped with an error (task #142): when, why, and the try of the plugin that comes next.
+      if (step.state === 'active' && step.error) {
+        const e = step.error
+        const said = e.network ? fill(t.stepErrorNetwork, { agent: view.agent }) : (e.text ?? t.stepErrorUnread)
+        // The sentence ends once: «Connection error.», «…перегруз…» as they are, a period after the others.
+        const why = /[.!?…]$/u.test(said) ? said : `${said}.`
+        const note = `⚠ ${fill(t.stepErrorNote, { when: whenCheckedText(lang, e.at, now), why, attempt: e.attempt, of: e.of })}`
+        return { label: t.taskCode, detail: going, note, warn: true }
+      }
       return { label: t.taskCode, detail: step.state === 'active' ? going : '' }
     case 'tests': {
       const sha = step.sha ?? null
@@ -1626,7 +1673,7 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
       {halt !== null ? <HaltCard t={t} view={view} halt={halt} name={state.project.name} /> : null}
       <Stack gap="xs">
         {view.steps.map((step, i) => {
-          const { label, detail, inline, note } = stepTexts(t, lang, view, step, now)
+          const { label, detail, inline, note, warn } = stepTexts(t, lang, view, step, now)
           const mark =
             step.state === 'done' ? (
               <Text tone="success">✓</Text>
@@ -1651,11 +1698,19 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
                     </Text>
                   ) : null}
                 </Row>
-                <Text muted size="sm">
-                  {detail}
-                </Text>
+                {/* A time or a duration, short: it keeps its width and the label wraps beside it, «09:15» never broken
+                    in two at 390 (task #142). */}
+                <Box shrink={false}>
+                  <Text muted size="sm">
+                    {detail}
+                  </Text>
+                </Box>
               </Row>
-              {note ? (
+              {note && warn ? (
+                <Text tone="warning" size="sm">
+                  {note}
+                </Text>
+              ) : note ? (
                 <Text muted size="sm">
                   {note}
                 </Text>
@@ -1809,6 +1864,26 @@ function Lines({ text, muted }: { text: string; muted?: boolean }) {
   )
 }
 
+/**
+ * Why the plugin gave the task to its owner though its agent asks nothing (task #142), on screen A4: its background
+ * command over an hour — the agent's last message, and that the command may hang —, its turn without its report — its
+ * last message (it may have asked) —, or three errors in a row — the error. `question`: what its terminal showed, or —
+ * a task of another computer — the plugin's comment in the issue; null: not read (a terminal Orca did not give).
+ */
+function StallCallout({ t, why, question }: { t: Texts; why: StallKind; question: NonNullable<TaskView['waiting']>['question'] }) {
+  const title = why === 'command' ? t.stallCommandTitle : why === 'idle' ? t.stallIdleTitle : t.stallErrorsTitle
+  // The plugin's comment in the issue (another computer's task): as it is; the agent's terminal: its message, its error.
+  const said = question === null ? null : question.from === 'issue' ? question.text : fill(why === 'errors' ? t.stallErrorText : t.stallLastMessage, { text: question.text })
+  return (
+    <Callout tone="warning" icon="bot" title={title}>
+      <Stack gap="xs">
+        {said !== null ? <Lines text={said} /> : <Text muted>{t.stallUnread}</Text>}
+        {why === 'command' ? <Text>{t.stallCommandHangs}</Text> : null}
+      </Stack>
+    </Callout>
+  )
+}
+
 /** The screen of a task that waits for its owner (A4): what the agent asks, «Твой ответ», «Ответить агенту». */
 function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: string }) {
   const waiting = view.waiting as NonNullable<TaskView['waiting']>
@@ -1833,9 +1908,13 @@ function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: stri
           <Text muted size="sm">{`${launchLine(view.launch, view.agent)}${since}`}</Text>
         </Row>
       </Stack>
-      <Callout tone="warning" icon="bot" title={question?.from === 'issue' ? t.asksIssue : t.asksAgent}>
-        {question ? <Lines text={question.text} /> : <Text muted>{t.askUnread}</Text>}
-      </Callout>
+      {waiting.why ? (
+        <StallCallout t={t} why={waiting.why} question={question} />
+      ) : (
+        <Callout tone="warning" icon="bot" title={question?.from === 'issue' ? t.asksIssue : t.asksAgent}>
+          {question ? <Lines text={question.text} /> : <Text muted>{t.askUnread}</Text>}
+        </Callout>
+      )}
       {onWay ? (
         onWay.error ? (
           <Callout tone="danger" icon="error">

@@ -45,6 +45,9 @@
 // terminal. A launch the hook refuses (`{ deny }`) is refused with the hook's reason, no agent started. The hook may
 // answer later (`launchHook` returns a promise), as a worker's hook does.
 //
+// For an agent that stopped with an error (task #142) `workspace.open` can be refused a number of times
+// (`openRefusals`), as an Orca that did not answer: with `closeOnlyFocused` the agent's terminal then stays open.
+//
 // For «Перевести на плагин» (plugin/move.ts, plugin/move.test.ts) it keeps Orca's automations (`automations`):
 // `automation.list` lists them, `automation.update` switches one as the person allows it (`consent`: allowed, declined
 // — `cancelled` —, or Orca could not ask — `consent-unavailable`), or fails as Orca did not answer (`automationFails`).
@@ -151,6 +154,8 @@ export type FakeOrca = {
   closeOnlyFocused: boolean
   /** The workspace open in Orca's window. */
   focused: string | null
+  /** `workspace.open` is refused this many times more (task #142). */
+  openRefusals: number
   terminals: FakeTerminal[]
   /** How a command of a plugin's terminal ends: passed, failed, or null — running until `finish`. */
   outcome: (text: string, terminal: FakeTerminal) => 'pass' | 'fail' | null
@@ -235,6 +240,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     skipsSetup: false,
     closeOnlyFocused: false,
     focused: null,
+    openRefusals: 0,
     terminals: [],
     outcome: () => 'pass',
     starts: () => true,
@@ -470,6 +476,10 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       return { name: ws.name }
     },
     'workspace.open': (p) => {
+      if (world.openRefusals > 0) {
+        world.openRefusals--
+        throw hostError('timeout', 'Orca gave up waiting', true)
+      }
       world.focused = String(p.workspaceId)
       return { opened: true }
     },

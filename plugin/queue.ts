@@ -6,6 +6,7 @@
 //   readQueue(sys, input)             the queue of a repository now: the groups of screen A2, or why it was not read
 //   groupQueue(issues, ...)           the groups of the open issues (pure: the tests give it issues as gh answers them)
 //   stepOf(issue)                     the step of a task in progress, by the kit's 🤖 comments
+//   stallNoteOf(issue)                why a task waits for its owner though its agent asks nothing (task #142)
 //   depsOf(body)                      the dependency lines of an issue, read as the kit reads them
 //   queueEnabled, setQueueEnabled     the switch «Очередь включена» of a project, in the plugin's storage on this computer
 //   unpreparedOf, switchOffUnprepared the card «На этом компьютере проект не подготовить» (task #108) and its switch off
@@ -25,9 +26,10 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { CONFIG_PATH, configProblems, formOf, type Json } from './config.ts'
 import { moveHolds, movedLately } from './move.ts'
 import { AGENTS } from './project.ts'
-import type { BaseView, ProjectRef, QueueError, QueueTask, Step, UnpreparedView } from './protocol.ts'
+import type { BaseView, ProjectRef, QueueError, QueueTask, StallKind, Step, UnpreparedView } from './protocol.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { emptyProject, isReadinessTask } from './readiness.ts'
+import { stallOf } from './waiting.ts'
 
 export const LABEL_QUEUED = 'agent'
 export const LABEL_ACTIVE = 'agent:in-progress'
@@ -146,6 +148,11 @@ export function lastNoteAt(issue: GhIssue): number | null {
   return own.length > 0 ? own[own.length - 1].at : null
 }
 
+/** Why a task waits for its owner though its agent asks nothing (task #142), by its newest 🤖 comment; null otherwise. */
+export function stallNoteOf(issue: GhIssue): StallKind | null {
+  return stallOf(ownComments(issue).at(-1)?.body ?? null)
+}
+
 // --- the groups --------------------------------------------------------------------------------------------------------
 
 /**
@@ -167,7 +174,8 @@ export function groupQueue(issues: GhIssue[], states: Record<number, string>, me
   for (const issue of issues) {
     const labels = new Set(issue.labels.map((l) => l.name))
     if (labels.has(LABEL_BLOCKED)) {
-      groups.waiting.push({ ...task(issue), since: lastNoteAt(issue) })
+      const stall = stallNoteOf(issue)
+      groups.waiting.push({ ...task(issue), since: lastNoteAt(issue), ...(stall !== null ? { stall } : {}) })
     } else if (labels.has(LABEL_ACTIVE)) {
       groups.working.push({ ...task(issue), step: stepOf(issue), since: claimedAt(issue) })
     } else {
