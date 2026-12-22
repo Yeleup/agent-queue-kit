@@ -44,7 +44,8 @@ const MIN = 60_000
 /** orca.yaml whose setup Orca runs before the agent (`wait-for-setup`), and one whose agent starts beside it. */
 const WAITS = 'scripts:\n  setup: |\n    make worktree-setup\nsetupAgentStartupPolicy: wait-for-setup\n'
 const BESIDE = 'scripts:\n  setup: |\n    make worktree-setup\n'
-const FILE = (n: number) => `${MAIN}/.git/agent-queue/issue-${n}/task.md`
+/** The task file as the plugin names it: with the separators of this system (`\\` on Windows). */
+const FILE = (n: number) => join(`${MAIN}/.git`, 'agent-queue', `issue-${n}`, 'task.md')
 
 // --- the consents in the plugin's storage ----------------------------------------------------------------------------
 
