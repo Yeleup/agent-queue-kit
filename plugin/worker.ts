@@ -61,6 +61,12 @@
 // is no longer named once the queue has it no more open. The verdict of 0.3.8–0.3.9 — one for the computer — is split by
 // project at the start. Each read of a queue gives the panel the base branch: the command of the full tests in its
 // config, and whether it is an empty project (fetched again every BASE_FETCH_MS, and after a merge).
+//
+// The consent to the setup (task #144, plugin/consent.ts): each read of the queue of a project of the plugin gives the
+// panel the setup of orca.yaml of its base branch — the script and the commands of `defaultTabs` the consent covers, or
+// why it was not read — and whether the project was prepared on this computer. «Одобрить» of the panel's question is
+// `queue.approveSetup`, the only way the consent is given (no MCP tool, no agent, no task can): kept in the plugin's
+// storage by project, then the tasks of the project Orca did not prepare before it go on (plugin/take.ts, Runs.approved).
 import type { OrcaWorkerApi } from 'orca/worker'
 import { Shells, follow, startCheck, type CheckHost } from './check.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
@@ -69,9 +75,10 @@ import { Launches } from './launch.ts'
 import { choiceLine, readModels } from './models.ts'
 import { planMove, runMove } from './move.ts'
 import { AGENTS, describe, save } from './project.ts'
-import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAction, RuleAnswer, SavedNote } from './protocol.ts'
+import type { CheckState, MoveAnswer, ProjectChoice, ProjectRef, QueueAnswer, QueueError, QueueTotals, QueueView, RuleAction, RuleAnswer, SavedNote, SetupView } from './protocol.ts'
 import { notifiedKey, toNotify } from './waiting.ts'
-import { baseState, connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, unpreparedOf } from './queue.ts'
+import { baseSetupOf, baseState, connection, ghLogin, mayTakeNew, queueEnabled, readQueue, setQueueEnabled, unpreparedOf } from './queue.ts'
+import { approve } from './consent.ts'
 import { Reviews } from './review.ts'
 import { READINESS_KEY, fixReadiness, isOldVerdict, isReadinessTask, storedVerdicts, verdictsOf } from './readiness.ts'
 import { Readiness } from './readycheck.ts'
@@ -82,6 +89,9 @@ import { nodeSys, type Sys } from './sys.ts'
 import { Runs, type Fetcher, type ProjectRead } from './take.ts'
 import { queueTools } from './tools.ts'
 import { VERSION } from './version.ts'
+
+/** How long the panel's «Одобрить» waits for the tasks of the project to go on (task #144): under Orca's two minutes. */
+const APPROVE_ANSWER_MS = 100_000
 
 /** The id of the status bar item in orca-plugin.json. */
 export const STATUS_ITEM = 'queue'
@@ -433,6 +443,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const failedAt = await runs.failedOf(project.id, task.number).catch(() => undefined)
       if (failedAt !== undefined) task.failedAt = failedAt
     }
+    // The setup of orca.yaml of the base branch (task #144): the card asks for the consent to it, a project of the plugin
+    // never prepared here waits for it.
+    const setup = connected.status === 'plugin' ? await setupView(project).catch(() => null) : null
     const queue: QueueView = {
       projectId: project.id,
       repo: connected.repo,
@@ -442,11 +455,21 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       readAt: now,
       ...read.groups,
       unprepared,
-      base
+      base,
+      setup
     }
     lastGood.set(project.id, queue)
     await notify(project, queue)
     return { ok: true, queue }
+  }
+
+  /** The setup of orca.yaml of a project's base branch for the card (task #144): what the consent covers, or why it was
+   *  not read; null — none there. */
+  const setupView = async (project: ProjectRef): Promise<SetupView | null> => {
+    const found = await baseSetupOf(sys, project.path.replace(/[\\/]+$/, ''))
+    if (found === null || found.kind === 'none') return null
+    const prepared = await runs.preparedHere(project.id)
+    return found.kind === 'script' ? { kind: 'script', text: found.text, prepared } : { kind: 'unread', why: found.why, prepared }
   }
 
   /** A notification of Orca for each task of the project that went to «Ждёт тебя» since its last read — not one whose
@@ -697,6 +720,34 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const outcome = await runs.answer(project, { repo: connected.repo, number, text, login: 'login' in who ? who.login : 'owner' })
     refreshSoon()
     return outcome
+  })
+
+  // «Одобрить» of the consent to the setup (task #144): only this press of the panel gives it — no MCP tool and no agent
+  // can. Then the tasks of the project stopped by a setup Orca skipped go on (their empty workspaces removed).
+  // The consent is kept at once; the tasks go on behind it — the panel's request is answered within APPROVE_ANSWER_MS
+  // (Orca's limit of a panel's request is two minutes), with the tasks done by then, and the queue is read again when
+  // the rest is done.
+  orca.panels.handle('queue.approveSetup', async ({ projectId }) => {
+    await projectById(orca, projectId)
+    const approval = await approve(orca.storage, projectId, deps.now())
+    refreshSoon()
+    const going = runs.approved(projectId).then(
+      (done) => {
+        refreshSoon()
+        return done
+      },
+      (error: unknown) => {
+        orca.log(`the tasks of ${projectId} did not go on after the setup was approved: ${error instanceof Error ? error.message : String(error)}`)
+        return { continued: [], kept: [] }
+      }
+    )
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), APPROVE_ANSWER_MS)
+    })
+    const done = await Promise.race([going, late])
+    clearTimeout(timer)
+    return { at: approval.at, continued: done?.continued ?? [], kept: done?.kept ?? [] }
   })
 
   orca.panels.handle('queue.readinessCheck', async ({ projectId }) => {

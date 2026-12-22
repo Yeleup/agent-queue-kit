@@ -48,6 +48,13 @@
 // For an agent that stopped with an error (task #142) `workspace.open` can be refused a number of times
 // (`openRefusals`), as an Orca that did not answer: with `closeOnlyFocused` the agent's terminal then stays open.
 //
+// For the setup approved in the panel (task #144) a line of a plugin's terminal runs Orca's CLI `orca worktree create
+// --repo id:<project> --name <name> --base-branch <base> --setup run --agent <agent> … --prompt <prompt> --json` as Orca
+// does: the hook workspace.create.before names the branch, the setup runs whatever `skipsSetup` says — Orca's own
+// trust of the setup does not stop an explicit `--setup run` —, unless Orca skips it even so (`cliSkipsSetup`); with
+// `waitForSetup` the agent waits for it, otherwise it starts at once beside it; `--model` and `--effort` are kept on
+// the agent (`cliOptions`). The CLI can fail before making the workspace (`cliError`); its arguments are kept (`cli`).
+//
 // For «Перевести на плагин» (plugin/move.ts, plugin/move.test.ts) it keeps Orca's automations (`automations`):
 // `automation.list` lists them, `automation.update` switches one as the person allows it (`consent`: allowed, declined
 // — `cancelled` —, or Orca could not ask — `consent-unavailable`), or fails as Orca did not answer (`automationFails`).
@@ -89,6 +96,8 @@ export type FakeAgent = {
   env?: Record<string, string>
   /** Started after the setup: Orca's own command of the agent, which its wrapper runs from the environment. */
   startup?: string
+  /** Task #144: the model and effort Orca's CLI was given for it (`--model`, `--effort`). */
+  cliOptions?: { model?: string; effort?: string }
   /** Not among `agents.list`: its hooks never reported — it waits for the setup, stands on Claude Code's first screen,
    *  or its terminal only shows why Orca did not start it (`exited`). */
   listed?: boolean
@@ -142,6 +151,12 @@ export type FakeOrca = {
   /** Orca skips the setup orca.yaml asks for (task #138): the agent of a new workspace starts at once, its terminal
    *  showing the shell's line of its launch and no word of a setup. */
   skipsSetup: boolean
+  /** Task #144: Orca skips the setup even when its CLI is asked for it (`--setup run`): the settings of the project. */
+  cliSkipsSetup: boolean
+  /** Task #144: the next `orca worktree create` of a terminal fails with this, no workspace made. */
+  cliError: string | null
+  /** Task #144: the arguments of every `orca worktree create` a terminal ran, by option. */
+  cli: Record<string, string | true>[]
   /** The hooks of a silent agent report: Orca lists it. */
   appear(terminalId: string): void
   /** The setup of a workspace ends with its exit code: Orca's wrapper starts the agent (0) or says why not. */
@@ -238,6 +253,9 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     firstRun: false,
     silent: false,
     skipsSetup: false,
+    cliSkipsSetup: false,
+    cliError: null,
+    cli: [],
     closeOnlyFocused: false,
     focused: null,
     openRefusals: 0,
@@ -288,6 +306,8 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     finish(terminalId, outcome) {
       const t = world.terminals.find((x) => x.id === terminalId)
       if (!t || t.running === null || t.closed) throw new Error(`nothing runs in ${terminalId}`)
+      const command = t.queue[0]
+      if (outcome === 'pass' && /orca worktree create /.test(command.text)) return void created(t, command)
       end(t, t.queue.shift() as { mark: string; text: string }, outcome)
       t.running = null
       next(t)
@@ -307,7 +327,8 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     if (removed && outcome === 'pass') world.workspaces = world.workspaces.filter((w) => w.path !== removed)
     t.lines.push(`${command.mark}-${outcome}`)
   }
-  /** The commands of a terminal's line run in order until one runs on (`outcome` null); then the prompt. */
+  /** The commands of a terminal's line run in order until one runs on (`outcome` null); then the prompt. Orca's CLI
+   *  that makes a workspace (task #144) runs on until Orca answered it. */
   const next = (t: FakeTerminal) => {
     while (t.queue.length > 0) {
       const outcome = world.outcome(t.queue[0].text, t)
@@ -315,6 +336,8 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
         t.running = t.queue[0].mark
         return
       }
+      const command = t.queue[0]
+      if (outcome === 'pass' && /orca worktree create /.test(command.text)) return void created(t, command)
       end(t, t.queue.shift() as { mark: string; text: string }, outcome)
     }
     t.running = null
@@ -337,6 +360,49 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       from = to
     }
     next(t)
+  }
+  /** Orca's CLI makes the workspace of a line (task #144); the line goes on once Orca answered it. */
+  const created = (t: FakeTerminal, command: { mark: string; text: string }): Promise<void> => {
+    t.running = command.mark
+    return cliCreate(command.text, t).then((made) => {
+      if (t.running !== command.mark || t.closed) return
+      t.queue.shift()
+      end(t, command, made ? 'pass' : 'fail')
+      t.running = null
+      next(t)
+    })
+  }
+  /** The options of a line of Orca's CLI, unquoted as each shell of plugin/check.ts quotes them. */
+  const optionsOf = (text: string): Record<string, string | true> => {
+    const out: Record<string, string | true> = {}
+    for (const m of text.matchAll(/--([a-z][a-z-]*)(?:\s+('(?:[^']|'\\''|'')*'|"[^"]*"|[^\s'"()-][^\s()]*))?/g)) {
+      const raw = m[2]
+      out[m[1]] =
+        raw === undefined ? true : raw.startsWith("'") ? raw.slice(1, -1).replace(/'\\''/g, "'").replace(/''/g, "'") : raw.startsWith('"') ? raw.slice(1, -1) : raw
+    }
+    return out
+  }
+  /** `orca worktree create` of a terminal (task #144): the workspace as `workspace.create` makes it, its setup run. */
+  const cliCreate = async (text: string, t: FakeTerminal): Promise<boolean> => {
+    const o = optionsOf(text)
+    world.cli.push(o)
+    const error = world.cliError
+    world.cliError = null
+    if (error !== null) {
+      t.lines.push(`Error: ${error}`)
+      return false
+    }
+    try {
+      const made = await create(
+        { projectId: String(o.repo).replace(/^id:/, ''), name: String(o.name), agent: o.agent === undefined ? undefined : String(o.agent), prompt: typeof o.prompt === 'string' ? o.prompt : undefined },
+        { cli: true, model: typeof o.model === 'string' ? o.model : undefined, effort: typeof o.effort === 'string' ? o.effort : undefined }
+      )
+      t.lines.push(JSON.stringify({ result: { worktree: { id: made.workspaceId } } }))
+      return true
+    } catch (e) {
+      t.lines.push(`Error: ${(e as Error).message}`)
+      return false
+    }
   }
   /** The workspace of a terminal: the plugin's, or an agent's. */
   const workspaceOf = (terminalId: string): string | null =>
@@ -422,6 +488,60 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     world.chats.set(a.sessionId as string, prompt === undefined ? chat : [...chat, prompt])
     return a
   }
+  /** A new workspace and its agent: `workspace.create` of the plugin, or Orca's CLI (`cli`: its setup run explicitly —
+   *  task #144 —, its model and effort on the agent). */
+  /** The id of a new workspace: `ws-<n>` after the ones listed, never one listed now. */
+  const freeId = (): string => {
+    let n = world.workspaces.length + 1
+    while (world.workspaces.some((w) => w.id === `ws-${n}`)) n++
+    return `ws-${n}`
+  }
+  const create = async (p: Record<string, unknown>, how: { cli?: boolean; model?: string; effort?: string } = {}): Promise<{ workspaceId: string; terminalId?: string }> => {
+    const name = String(p.name)
+    const error = how.cli ? null : world.createError
+    if (!how.cli) world.createError = null
+    if (error && !error.made) throw hostError(error.code, error.message, error.retryable)
+    // A path already taken gets Orca's suffix.
+    let path = `${root}/${name}`
+    for (let n = 2; world.workspaces.some((w) => w.path === path); n++) path = `${root}/${name}-${n}`
+    const ws: FakeWorkspace = {
+      id: freeId(),
+      kind: 'worktree',
+      name,
+      projectId: String(p.projectId),
+      path,
+      branch: (await world.branch(String(p.projectId), name)) ?? `someone/${name}`,
+      hostId: 'local'
+    }
+    world.workspaces.push(ws)
+    if (error) throw hostError(error.code, `${error.message} (workspace ${ws.id})`, error.retryable)
+    if (!p.agent) return { workspaceId: ws.id }
+    const prompt = typeof p.prompt === 'string' ? p.prompt : undefined
+    const skips = how.cli ? world.cliSkipsSetup : world.skipsSetup
+    const options = (a: FakeAgent) => {
+      if (how.model !== undefined || how.effort !== undefined) a.cliOptions = { model: how.model, effort: how.effort }
+      return a
+    }
+    if (world.waitForSetup && !skips) {
+      // Orca opens the setup's terminal and the agent's, which waits for it; it answers with the agent's terminal.
+      world.terminals.push({ id: `setup-${ws.id}`, workspaceId: ws.id, title: 'Setup', lines: ['$ ./setup.sh'], sent: [], queue: [], running: null, closed: false })
+      const a = options(await start(ws.id, String(p.agent), { afterSetup: true, prompt }))
+      unlisted(a)
+      show(a, [`$ ${ORCA_SETUP_WRAPPER}`, ORCA_WAIT])
+      return { workspaceId: ws.id, terminalId: a.terminalId }
+    }
+    // Orca's CLI runs the setup it was asked for beside an agent that does not wait for it (task #144).
+    if (how.cli && !skips) world.terminals.push({ id: `setup-${ws.id}`, workspaceId: ws.id, title: 'Setup', lines: ['$ ./setup.sh'], sent: [], queue: [], running: null, closed: false })
+    const a = options(await start(ws.id, String(p.agent), { afterSetup: world.setupScript && !skips, prompt }))
+    // Orca skipped the setup (task #138): the shell's line of the launch, then the agent — no word of a setup.
+    if (skips) show(a, [`$ ${a.command}`])
+    if (world.silent) unlisted(a)
+    if (world.firstRun && a.agent === 'claude') {
+      unlisted(a)
+      show(a, FIRST_SCREEN_LINES)
+    }
+    return { workspaceId: ws.id, terminalId: a.terminalId }
+  }
   const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
     'workspace.list': () => ({ workspaces: world.workspaces, truncated: false }),
     'workspace.readContext': () => {
@@ -430,45 +550,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       const terminals = [...world.terminals.filter((t) => t.workspaceId === ws.id && !t.closed).map((t) => t.id), ...world.agents.filter((a) => a.workspaceId === ws.id).map((a) => a.terminalId)]
       return { workspaceId: ws.id, branch: ws.branch ?? '', displayName: ws.name, terminals: terminals.map((id) => ({ id })) }
     },
-    'workspace.create': async (p) => {
-      const name = String(p.name)
-      const error = world.createError
-      world.createError = null
-      if (error && !error.made) throw hostError(error.code, error.message, error.retryable)
-      // A path already taken gets Orca's suffix.
-      let path = `${root}/${name}`
-      for (let n = 2; world.workspaces.some((w) => w.path === path); n++) path = `${root}/${name}-${n}`
-      const ws: FakeWorkspace = {
-        id: `ws-${world.workspaces.length + 1}`,
-        kind: 'worktree',
-        name,
-        projectId: String(p.projectId),
-        path,
-        branch: (await world.branch(String(p.projectId), name)) ?? `someone/${name}`,
-        hostId: 'local'
-      }
-      world.workspaces.push(ws)
-      if (error) throw hostError(error.code, `${error.message} (workspace ${ws.id})`, error.retryable)
-      if (!p.agent) return { workspaceId: ws.id }
-      const prompt = typeof p.prompt === 'string' ? p.prompt : undefined
-      if (world.waitForSetup) {
-        // Orca opens the setup's terminal and the agent's, which waits for it; it answers with the agent's terminal.
-        world.terminals.push({ id: `setup-${ws.id}`, workspaceId: ws.id, title: 'Setup', lines: ['$ ./setup.sh'], sent: [], queue: [], running: null, closed: false })
-        const a = await start(ws.id, String(p.agent), { afterSetup: true, prompt })
-        unlisted(a)
-        show(a, [`$ ${ORCA_SETUP_WRAPPER}`, ORCA_WAIT])
-        return { workspaceId: ws.id, terminalId: a.terminalId }
-      }
-      const a = await start(ws.id, String(p.agent), { afterSetup: world.setupScript && !world.skipsSetup, prompt })
-      // Orca skipped the setup (task #138): the shell's line of the launch, then the agent — no word of a setup.
-      if (world.skipsSetup) show(a, [`$ ${a.command}`])
-      if (world.silent) unlisted(a)
-      if (world.firstRun && a.agent === 'claude') {
-        unlisted(a)
-        show(a, FIRST_SCREEN_LINES)
-      }
-      return { workspaceId: ws.id, terminalId: a.terminalId }
-    },
+    'workspace.create': (p) => create(p),
     'workspace.rename': (p) => {
       const ws = world.workspaces.find((w) => w.id === p.workspaceId)
       if (!ws) throw hostError('invalid_params', 'no such workspace')

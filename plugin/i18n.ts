@@ -288,6 +288,20 @@ export type Texts = {
   readinessWaitsTests: string
   readinessWaitsOne: string
   readinessFixedTask: string
+  /** The consent to the setup of the project on this computer (task #144): the row of the card, its button, the
+   *  question with the script, the folded card's time of the consent, the queue's wait for it. */
+  setupApprove: string
+  setupApproveWhy: string
+  setupApproveButton: string
+  setupUnread: string
+  setupQuestion: string
+  setupScriptLabel: string
+  setupQuestionNote: string
+  setupYes: string
+  setupNotNow: string
+  setupApprovedAt: string
+  setupApproveFailed: string
+  setupWaits: string
   mergedAt: string
   isNew: string
   minutes: string
@@ -367,6 +381,21 @@ export type Texts = {
   /** Orca skipped the setup orca.yaml asks for (task #138): the agent's terminal closed, or not. */
   haltSkipped: string
   haltSkippedOpen: string
+  /** Task #144: Orca skipped the setup, not approved here — «Одобрить и продолжить»; approved, and Orca still skipped
+   *  it; the workspace kept after the consent, and why. */
+  haltConsent: string
+  haltConsentOpen: string
+  haltApproveContinue: string
+  haltContinue: string
+  haltSkippedApproved: string
+  haltSkippedApprovedOpen: string
+  haltKept: string
+  haltKeptRetry: string
+  keptChanged: string
+  keptCommits: string
+  keptUnknown: string
+  keptLive: string
+  keptFailed: string
   taskOther: string
   taskNotFound: string
 
@@ -647,6 +676,18 @@ const TEXTS: Record<Language, Texts> = {
     readinessWaitsTests: 'ждёт команды тестов',
     readinessWaitsOne: 'ждёт: пока нет команды тестов, задачи берутся по одной',
     readinessFixedTask: '✗ {project} снят',
+    setupApprove: 'Одобрите подготовку рабочего места',
+    setupApproveWhy: 'Перед каждой задачей Orca выполняет на этом компьютере скрипт проекта. Нужно ваше согласие, один раз.',
+    setupApproveButton: 'Одобрить подготовку',
+    setupUnread: 'Скрипт подготовки из orca.yaml базовой ветки не прочитан ({why}): согласие спрошу, когда он прочитается.',
+    setupQuestion: 'Выполнять этот скрипт на этом компьютере?',
+    setupScriptLabel: 'Скрипт подготовки рабочего места',
+    setupQuestionNote: 'Согласие действует и после изменений скрипта, как «Всегда доверять» в Orca.',
+    setupYes: 'Одобрить',
+    setupNotNow: 'Не сейчас',
+    setupApprovedAt: 'подготовка одобрена {when}',
+    setupApproveFailed: 'Согласие не дано: {detail}',
+    setupWaits: 'ждёт одобрения подготовки',
     mergedAt: 'PR влит · {time}',
     isNew: 'новая',
     minutes: '{m} мин',
@@ -716,6 +757,25 @@ const TEXTS: Record<Language, Texts> = {
       'Orca не запустила подготовку рабочего места «{workspace}»: в orca.yaml проекта она есть (setup, wait-for-setup), а агент стартовал без неё — его терминал закрыт. Проверьте в настройках проекта {project} в Orca, что подготовка запускается для новых рабочих мест. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое, и Orca подготовит его.',
     haltSkippedOpen:
       'Orca не запустила подготовку рабочего места «{workspace}»: в orca.yaml проекта она есть (setup, wait-for-setup), а агент стартовал без неё — его терминал закрыть не удалось: агент мог продолжить работу без подготовки, закройте его терминал сами. Проверьте в настройках проекта {project} в Orca, что подготовка запускается для новых рабочих мест. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое, и Orca подготовит его.',
+    haltConsent:
+      'Orca не подготовила рабочее место «{workspace}»: подготовка не одобрена на этом компьютере. Агент остановлен. Одобрите — плагин сам создаст новое рабочее место и запустит агента.',
+    haltConsentOpen:
+      'Orca не подготовила рабочее место «{workspace}»: подготовка не одобрена на этом компьютере. Терминал агента закрыть не удалось: агент мог продолжить работу без подготовки — закройте его терминал сами. Одобрите — плагин сам создаст новое рабочее место и запустит агента.',
+    haltApproveContinue: 'Одобрить и продолжить',
+    haltContinue: 'Продолжить',
+    haltSkippedApproved:
+      'Orca не запустила подготовку рабочего места «{workspace}», хотя она одобрена на этом компьютере и плагин просил её явно: агент стартовал без неё — его терминал закрыт. Проверьте в настройках проекта {project} в Orca запуск подготовки и источник команд. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое и запустит подготовку.',
+    haltSkippedApprovedOpen:
+      'Orca не запустила подготовку рабочего места «{workspace}», хотя она одобрена на этом компьютере и плагин просил её явно: агент стартовал без неё — его терминал закрыть не удалось, закройте его сами. Проверьте в настройках проекта {project} в Orca запуск подготовки и источник команд. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое и запустит подготовку.',
+    haltKept:
+      'Подготовка одобрена, но рабочее место «{workspace}» плагин не удалил: {why}. Удалите его сами, если работа в нём не нужна, и снимите метку agent:blocked или нажмите «Продолжить»: плагин создаст новое рабочее место с подготовкой и запустит агента.',
+    haltKeptRetry:
+      'Подготовка одобрена, но рабочее место «{workspace}» плагин не удалил: {why}. Нажмите «Продолжить» ещё раз или удалите его сами и снимите метку agent:blocked.',
+    keptChanged: 'в нём есть изменения в файлах',
+    keptCommits: 'в нём есть коммиты, которых не было при его создании',
+    keptUnknown: 'не установить, с какого коммита оно создано',
+    keptLive: 'в нём работает агент — он мог продолжить без подготовки, закройте его терминал',
+    keptFailed: 'команда Orca его не удалила',
     taskOther: 'Задачу ведёт {owner}: шаги — по её комментариям в issue.',
     taskNotFound: 'Задачи #{number} нет среди открытых задач очереди.',
 
@@ -991,6 +1051,18 @@ const TEXTS: Record<Language, Texts> = {
     readinessWaitsTests: 'waits for a test command',
     readinessWaitsOne: 'waits: until there is a test command, tasks are taken one at a time',
     readinessFixedTask: '✗ of {project} removed',
+    setupApprove: 'Approve the setup of the workspaces',
+    setupApproveWhy: "Before every task Orca runs the project's script on this computer. It needs your consent, once.",
+    setupApproveButton: 'Approve the setup',
+    setupUnread: "The setup script of orca.yaml of the base branch was not read ({why}): the consent is asked once it is read.",
+    setupQuestion: 'Run this script on this computer?',
+    setupScriptLabel: 'The setup script of the workspaces',
+    setupQuestionNote: 'The consent holds after changes of the script too, like «Always trust» in Orca.',
+    setupYes: 'Approve',
+    setupNotNow: 'Not now',
+    setupApprovedAt: 'setup approved {when}',
+    setupApproveFailed: 'No consent given: {detail}',
+    setupWaits: 'waits for the setup to be approved',
     mergedAt: 'PR merged · {time}',
     isNew: 'new',
     minutes: '{m} min',
@@ -1060,6 +1132,25 @@ const TEXTS: Record<Language, Texts> = {
       'Orca did not run the setup of the workspace «{workspace}»: the project\'s orca.yaml has one (setup, wait-for-setup), yet the agent started without it — its terminal is closed. Check in the settings of the project {project} in Orca that the setup runs for new workspaces. Then remove the workspace and take the label agent:blocked off: the plugin makes a new one, and Orca prepares it.',
     haltSkippedOpen:
       'Orca did not run the setup of the workspace «{workspace}»: the project\'s orca.yaml has one (setup, wait-for-setup), yet the agent started without it — its terminal could not be closed: the agent may have gone on working without the setup, close its terminal yourself. Check in the settings of the project {project} in Orca that the setup runs for new workspaces. Then remove the workspace and take the label agent:blocked off: the plugin makes a new one, and Orca prepares it.',
+    haltConsent:
+      'Orca did not prepare the workspace «{workspace}»: the setup is not approved on this computer. The agent is stopped. Approve it — the plugin makes a new workspace and starts the agent itself.',
+    haltConsentOpen:
+      "Orca did not prepare the workspace «{workspace}»: the setup is not approved on this computer. The agent's terminal could not be closed: the agent may have gone on working without the setup — close its terminal yourself. Approve it — the plugin makes a new workspace and starts the agent itself.",
+    haltApproveContinue: 'Approve and continue',
+    haltContinue: 'Continue',
+    haltSkippedApproved:
+      'Orca did not run the setup of the workspace «{workspace}», though it is approved on this computer and the plugin asked for it explicitly: the agent started without it — its terminal is closed. Check the setup run and the command source in the settings of the project {project} in Orca. Then remove the workspace and take the label agent:blocked off: the plugin makes a new one and runs the setup.',
+    haltSkippedApprovedOpen:
+      'Orca did not run the setup of the workspace «{workspace}», though it is approved on this computer and the plugin asked for it explicitly: the agent started without it — its terminal could not be closed, close it yourself. Check the setup run and the command source in the settings of the project {project} in Orca. Then remove the workspace and take the label agent:blocked off: the plugin makes a new one and runs the setup.',
+    haltKept:
+      'The setup is approved, yet the plugin did not remove the workspace «{workspace}»: {why}. Remove it yourself if its work is not needed, and take the label agent:blocked off or press «Continue»: the plugin makes a new workspace with the setup and starts the agent.',
+    haltKeptRetry:
+      'The setup is approved, yet the plugin did not remove the workspace «{workspace}»: {why}. Press «Continue» again, or remove it yourself and take the label agent:blocked off.',
+    keptChanged: 'it has changes in its files',
+    keptCommits: 'it has commits it did not have when it was made',
+    keptUnknown: 'the commit it was made on is not known',
+    keptLive: 'an agent works in it — it may have gone on without the setup, close its terminal',
+    keptFailed: "Orca's command did not remove it",
     taskOther: '{owner} leads the task: its steps from its comments in the issue.',
     taskNotFound: 'Task #{number} is not among the open tasks of the queue.',
 

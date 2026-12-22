@@ -99,6 +99,31 @@ export function skippedVerdict(at: number, reasons: 1 | 5, name: string = HUNDRE
   }
 }
 
+/** Task #144: a project name of exactly 100 characters with spaces and hyphens. */
+export const HUNDRED_SPACED_NAME = 'an invented project name with spaces and hyphens - to check how the panel wraps it, one hundred chrs'
+/** Task #144: a line of a setup script of exactly 135 characters. */
+export const LINE_135 = `docker compose run --rm --no-deps app php artisan migrate:fresh --seed --database=worktree_testing --env=testing --force ${'x'.repeat(135)}`.slice(0, 135)
+/** Task #144: the setup script of the consent, 4 lines. */
+export const SCRIPT_4 = ['composer install --no-interaction', 'npm ci', 'cp .env.testing .env', 'php artisan key:generate'].join('\n')
+/** Task #144: the setup script of the consent, 14 lines — one of exactly 135 characters — with a command of defaultTabs, as
+ *  the worker composes it (plugin/consent.ts, approvalText). */
+export const SCRIPT_14 = [
+  'set -e',
+  'composer install --no-interaction --prefer-dist',
+  'npm ci',
+  'cp .env.testing .env',
+  'php artisan key:generate',
+  LINE_135,
+  'npm run build',
+  'php artisan storage:link',
+  'php artisan config:clear',
+  'php artisan route:cache',
+  'echo "ready"',
+  '',
+  '# defaultTabs[1] Сервер',
+  'php artisan serve --port=0'
+].join('\n')
+
 /** The value the worker keeps under READINESS_KEY: the verdicts by the id of their project. */
 export function storedOf(...verdicts: Verdict[]): { version: 2; projects: Record<string, Verdict> } {
   return { version: 2, projects: Object.fromEntries(verdicts.map((v) => [v.project.projectId, v])) }

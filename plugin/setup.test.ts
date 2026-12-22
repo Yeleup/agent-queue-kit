@@ -292,9 +292,9 @@ async function skipping(gh: FakeGitHub, numbers: number[], options: { yaml?: str
   if (options.yaml !== null) for (const n of numbers) gh.files[`${WT}/agent-issue-${n}/orca.yaml`] = options.yaml ?? ORCA_YAML
   return c
 }
-/** The comment of a task whose setup Orca skipped (task #138). */
+/** The comment of a task whose setup Orca skipped before the consent of this computer (task #138, task #144). */
 const skippedText = (owner: string, workspace: string) =>
-  `🤖 Orca не запустила подготовку рабочего места «${workspace}» на компьютере ${owner}: в orca.yaml проекта она есть (setup, wait-for-setup), а агент стартовал без неё — его терминал закрыт. Проверьте в настройках проекта в Orca на этом компьютере, что подготовка запускается для новых рабочих мест. Потом удалите рабочее место и снимите метку \`agent:blocked\`: плагин создаст новое, и Orca подготовит его.`
+  `🤖 Orca не подготовила рабочее место «${workspace}» на компьютере ${owner}: подготовка (setup в orca.yaml) не одобрена на этом компьютере. Агент остановлен — его терминал закрыт. Одобрите подготовку в панели Agent Queue («Одобрить и продолжить» на экране задачи или «Одобрить подготовку» в карточке «Готовность к работе ИИ»): плагин сам удалит пустое рабочее место, создаст новое с подготовкой и запустит агента.`
 const closedTerminals = (c: Computer) => c.o.callsOf('terminal.close').map((p) => p.terminalId)
 const event = async (c: Computer) => (await c.o.orca.storage.get(setupSeenKey('p1'))) as { state: string; number: number; at: number } | null
 
@@ -329,7 +329,7 @@ test('#138: orca.yaml asks for a setup before the agent, the agent of the first 
   await rounds(c, gh, 3)
   assert.deepEqual([started(c), c.o.callsOf('workspace.create').length, labels(gh, 44)], [[], 1, [Q, B].sort()])
   assert.equal(bodies(gh, 44).at(-1), skippedText(run.owner, 'agent-issue-44'))
-  assert.equal(bodies(gh, 44).filter((b) => b.startsWith('🤖 Orca не запустила подготовку')).length, 2)
+  assert.equal(bodies(gh, 44).filter((b) => b.startsWith('🤖 Orca не подготовила рабочее место')).length, 2)
 })
 
 test('#138: «Setup finished» in the terminal without Orca\'s line of the wait — no skip: the task goes on as before', async () => {
@@ -490,5 +490,5 @@ test('#138: a task agent:readiness whose setup Orca skipped stops the same way',
   const c = await skipping(gh, [44])
   await round(c, gh)
   assert.deepEqual(labels(gh, 44), [Q, B, 'agent:readiness'].sort())
-  assert.ok(bodies(gh, 44).at(-1)!.startsWith('🤖 Orca не запустила подготовку рабочего места «agent-issue-44»'))
+  assert.ok(bodies(gh, 44).at(-1)!.startsWith('🤖 Orca не подготовила рабочее место «agent-issue-44»'))
 })

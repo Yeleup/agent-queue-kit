@@ -30,7 +30,25 @@ import { DATA_RULE_TEMPLATE, type FormValues } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
 import type { AnswerOutcome, CheckState, LaunchView, MoveAnswer, MovePlan, ProjectState, QueueAnswer, QueueView, RuleAction, RuleAnswer, RulePlan, SaveAnswer, TaskView } from './protocol.ts'
 import { READINESS_KEY, fixedByMerge, type Verdict } from './readiness.ts'
-import { LONG_NAME, LONG_TITLE, SOLID_NAME, SOLID_TITLE, heldVerdict, loadedVerdict, oldVerdict, readyVerdict, storageOf, storedOf } from './fixtures/readiness.ts'
+import {
+  HUNDRED_NAME,
+  HUNDRED_SPACED_NAME,
+  LINE_135,
+  LONG_NAME,
+  LONG_TITLE,
+  SCRIPT_14,
+  SCRIPT_4,
+  SOLID_NAME,
+  SOLID_TITLE,
+  heldVerdict,
+  loadedVerdict,
+  oldVerdict,
+  readyVerdict,
+  skippedVerdict,
+  storageOf,
+  storedOf
+} from './fixtures/readiness.ts'
+import { APPROVALS_KEY } from './consent.ts'
 import { SHORT_NAME, oneProject, twelveProjects } from './fixtures/projects.ts'
 
 let panel: TestPanel | undefined
@@ -1584,9 +1602,9 @@ test('#108: Claude Code on its first screen — the setup done, the agent\'s ste
   assert.deepEqual(calls.filter((c) => c.name === 'queue.openAgent').map((c) => c.input), [{ projectId: 'p1', number: 43 }])
 })
 
-test('#138: a task whose setup Orca skipped — «задача остановлена», the card «Задача остановлена» with the workspace and the project, the setup ✕ «пропущено», the agent ✕ «агент остановлен», «Открыть агента» and «Issue», no «Открыть терминал Setup»', async () => {
+test('#138, #144: a task whose setup Orca skipped though it was approved here — «задача остановлена», the card «Задача остановлена» with the workspace, the project and the advice on the setup run and the command source, the setup ✕ «пропущено», the agent ✕ «агент остановлен», «Открыть агента» and «Issue», no «Открыть терминал Setup»', async () => {
   const halted = haltedOf(
-    { kind: 'skipped', workspace: 'agent-issue-43', closed: true },
+    { kind: 'skipped', workspace: 'agent-issue-43', closed: true, approved: true },
     { step: 'setup', state: 'stopped', at: clockAt(9, 16), skipped: true },
     { step: 'code', state: 'stopped', at: null, skipped: true }
   )
@@ -1598,7 +1616,7 @@ test('#138: a task whose setup Orca skipped — «задача остановл�
   const card = panel.find({ type: 'Callout', label: 'Задача остановлена' })!
   assert.ok(
     card.text.includes(
-      `Orca не запустила подготовку рабочего места «agent-issue-43»: в orca.yaml проекта она есть (setup, wait-for-setup), а агент стартовал без неё — его терминал закрыт. Проверьте в настройках проекта ${PROJECT.name} в Orca, что подготовка запускается для новых рабочих мест. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое, и Orca подготовит его.`
+      `Orca не запустила подготовку рабочего места «agent-issue-43», хотя она одобрена на этом компьютере и плагин просил её явно: агент стартовал без неё — его терминал закрыт. Проверьте в настройках проекта ${PROJECT.name} в Orca запуск подготовки и источник команд. Потом удалите рабочее место и снимите метку agent:blocked: плагин создаст новое и запустит подготовку.`
     ),
     card.text
   )
@@ -1611,26 +1629,26 @@ test('#138: a task whose setup Orca skipped — «задача остановл�
   for (const note of ['Подготовка не прошла', 'Claude Code ждёт ответа на своём первом экране.']) assert.equal(panel.find({ type: 'Text', text: new RegExp(note) }), null, note)
   const buttons = textsOf(panel, 'Button')
   assert.deepEqual(buttons.slice(0, 2), ['Открыть агента', 'Issue'])
-  for (const gone of ['Открыть терминал Setup', 'Остановить', 'Ответить агенту']) assert.ok(!buttons.includes(gone), gone)
+  for (const gone of ['Открыть терминал Setup', 'Остановить', 'Ответить агенту', 'Одобрить и продолжить', 'Продолжить']) assert.ok(!buttons.includes(gone), gone)
   await panel.press(button('Открыть агента'))
   assert.deepEqual(calls.filter((c) => c.name === 'queue.openAgent').map((c) => c.input), [{ projectId: 'p1', number: 43 }])
   assert.deepEqual(panel.errors, [])
 })
 
-test('#138: the terminal of the agent could not be closed — the card says that the agent may have gone on without the setup; in English too', async () => {
+test('#138, #144: the terminal of the agent could not be closed — the card says that the agent may have gone on without the setup; in English too', async () => {
   const halted = haltedOf(
-    { kind: 'skipped', workspace: 'agent-issue-43', closed: false },
+    { kind: 'skipped', workspace: 'agent-issue-43', closed: false, approved: true },
     { step: 'setup', state: 'stopped', at: clockAt(9, 16), skipped: true },
     { step: 'code', state: 'stopped', at: null, skipped: true }
   )
   const { requests } = waitingWorker(halted)
   panel = await mount(panelModule, { host: mockHost({ requests }) })
   await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
-  assert.ok(panel.find({ type: 'Callout', label: 'Задача остановлена', text: /агент стартовал без неё — его терминал закрыть не удалось: агент мог продолжить работу без подготовки, закройте его терминал сами\. Проверьте/ }))
+  assert.ok(panel.find({ type: 'Callout', label: 'Задача остановлена', text: /агент стартовал без неё — его терминал закрыть не удалось, закройте его сами\. Проверьте/ }))
   const en = waitingWorker(halted)
   panel = await mount(panelModule, { host: mockHost({ requests: en.requests, settings: { language: 'en' } }) })
   await panel.press({ type: 'IconButton', label: 'Answer the task\'s question' })
-  assert.ok(panel.find({ type: 'Callout', label: 'The task stopped', text: /Orca did not run the setup of the workspace «agent-issue-43»: .* its terminal could not be closed/ }))
+  assert.ok(panel.find({ type: 'Callout', label: 'The task stopped', text: /Orca did not run the setup of the workspace «agent-issue-43», though it is approved .* its terminal could not be closed/ }))
   assert.ok(panel.find({ type: 'Text', text: 'skipped' }))
   assert.ok(panel.find({ type: 'Text', text: 'agent stopped' }))
 })
@@ -2606,6 +2624,230 @@ test('#128: the header holds other data — one project of 7 characters, twelve 
       assert.deepEqual(panel.errors, [], where)
       assert.deepEqual(panel.warnings, [], where)
       await panel.unmount()
+      panel = undefined
+    }
+  }
+})
+
+// --- the consent to the setup (task #144) ---------------------------------------------------------------------------------
+
+/** The worker of my-shop whose base branch has a setup (`setup`), its queue with tasks #44 and #45 queued; «Одобрить»
+ *  keeps the consent as the worker does (the plugin's storage), unless `fails` says why not. */
+function consentWorker(setup: QueueView['setup'], options: { queued?: QueueView['queued']; fails?: string; at?: number; halted?: TaskView } = {}) {
+  const queued = options.queued ?? view().queued
+  // A task stopped waits for its owner (#43 of the queue): its screen opens from there.
+  const waiting = options.halted ? view().waiting : []
+  const { calls, requests } = worker(plugged(), { queue: () => ({ ok: true, queue: view({ waiting, working: [], merged: [], queued, setup }) }) })
+  requests['queue.approveSetup'] = async (input: { projectId: string }) => {
+    calls.push({ name: 'queue.approveSetup', input })
+    if (options.fails) throw hostError('internal_error', options.fails)
+    const at = options.at ?? Date.now()
+    await storage.set(APPROVALS_KEY, { [input.projectId]: { at } } as unknown as JsonValue)
+    return { at, continued: [], kept: [] }
+  }
+  if (options.halted) {
+    const halted = options.halted
+    requests['queue.task'] = (input: { projectId: string; number: number }) => {
+      calls.push({ name: 'queue.task', input })
+      return halted
+    }
+  }
+  return { calls, requests, approvals: () => calls.filter((c) => c.name === 'queue.approveSetup').map((c) => c.input) }
+}
+const SCRIPT = (lines: string[]) => ({ kind: 'script' as const, text: lines.join('\n'), prepared: false })
+const APPROVE = 'Одобрите подготовку рабочего места'
+const APPROVE_WHY = 'Перед каждой задачей Orca выполняет на этом компьютере скрипт проекта. Нужно ваше согласие, один раз.'
+
+test('#144, пункты 1, 2, 16: every check ✓ and no consent — the card stays open with ⚠ «Одобрите подготовку рабочего места», «Одобрить подготовку» and «Проверить снова»; the tasks «ждёт одобрения подготовки»; the question shows the script whole; «Не сейчас» changes nothing; «Одобрить» — the card folds with the time of the check and of the consent', async () => {
+  const { requests, approvals } = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: false }, { at: at(14, 34) })
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(READY) }) })
+  assert.equal(panel.find({ type: 'Collapsible', label: '✓ my-shop готов к работе ИИ' }), null)
+  const card = cardOf(panel)!
+  assert.equal(card.props?.border, true)
+  const shown = texts(panel)
+  for (const line of ['Проект', APPROVE, APPROVE_WHY]) assert.ok(shown.includes(line), line)
+  // The row comes after the rows of the verdict, with ⚠.
+  assert.ok(shown.indexOf('Проект') < shown.indexOf(APPROVE))
+  assert.equal(shown[shown.indexOf(APPROVE) - 1], '⚠')
+  const yes = panel.find(button('Одобрить подготовку'))
+  assert.deepEqual([yes?.props.variant, yes?.props.tone], ['solid', 'accent'])
+  assert.equal(panel.find(button('Проверить снова'))?.props.variant, 'outline')
+  assert.equal(panel.find(button('🤖 Подготовить с ИИ')), null)
+  // Both queued tasks wait for the consent, whatever else they wait for.
+  assert.equal(panel.findAll({ type: 'Text', text: /^ждёт одобрения подготовки/ }).length, 2)
+  await panel.press(button('Одобрить подготовку'))
+  assert.ok(panel.find({ type: 'Text', text: 'Выполнять этот скрипт на этом компьютере?' }))
+  const code = panel.find({ type: 'CodeView' })!
+  assert.deepEqual([code.props.code, code.props.wrap, code.props.maxHeight], [SCRIPT_4, true, 'sm'])
+  assert.ok(panel.find({ type: 'Text', text: 'Согласие действует и после изменений скрипта, как «Всегда доверять» в Orca.' }))
+  assert.equal(panel.find(button('Одобрить подготовку')), null)
+  await panel.press(button('Не сейчас'))
+  assert.equal(panel.find({ type: 'CodeView' }), null)
+  assert.deepEqual(approvals(), [])
+  assert.ok(panel.find({ type: 'Text', text: APPROVE }))
+  await panel.press(button('Одобрить подготовку'))
+  await panel.press(button('Одобрить'))
+  await panel.settled()
+  assert.deepEqual(approvals(), [{ projectId: 'p1' }])
+  const folded = panel.find({ type: 'Collapsible', label: '✓ my-shop готов к работе ИИ' })
+  assert.ok(folded)
+  assert.equal(folded.props.description, 'проверено в 14:32 · подготовка одобрена в 14:34')
+  assert.equal(panel.find({ type: 'Text', text: APPROVE }), null)
+  assert.equal(panel.findAll({ type: 'Text', text: /^ждёт одобрения подготовки/ }).length, 0)
+  assert.deepEqual(panel.errors, [])
+  assert.deepEqual(panel.warnings, [])
+})
+
+test('#144, пункты 1 и 3: no setup in the project — no row, no button; a project prepared here — the row and the button stay, its tasks do not wait; not checked yet — the row beside «Ещё не проверялся»; the script not read — why, no button', async () => {
+  const none = consentWorker(null)
+  panel = await mount(panelModule, { host: mockHost({ requests: none.requests, storage: storageOf(READY) }) })
+  assert.ok(panel.find({ type: 'Collapsible', label: '✓ my-shop готов к работе ИИ' }))
+  assert.equal(panel.find(button('Одобрить подготовку')), null)
+  panel.unmount()
+  const prepared = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: true })
+  panel = await mount(panelModule, { host: mockHost({ requests: prepared.requests, storage: storageOf(READY) }) })
+  assert.ok(panel.find({ type: 'Text', text: APPROVE }))
+  assert.ok(panel.find(button('Одобрить подготовку')))
+  assert.equal(panel.find({ type: 'Text', text: /^ждёт одобрения подготовки/ }), null)
+  assert.ok(panel.find({ type: 'Text', text: 'следующая' }))
+  panel.unmount()
+  // Never checked here: the consent is asked all the same, beside «🤖 Подготовить с ИИ».
+  const fresh = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: false })
+  panel = await mount(panelModule, { host: mockHost({ requests: fresh.requests }) })
+  assert.ok(panel.find({ type: 'Text', text: /^Ещё не проверялся/ }))
+  assert.ok(panel.find({ type: 'Text', text: APPROVE }))
+  assert.deepEqual(textsOf(panel, 'Button').filter((b) => b === 'Одобрить подготовку' || b === '🤖 Подготовить с ИИ'), ['Одобрить подготовку', '🤖 Подготовить с ИИ'])
+  panel.unmount()
+  const unread = consentWorker({ kind: 'unread', why: 'git show origin/master:orca.yaml: fatal: bad object', prepared: false })
+  panel = await mount(panelModule, { host: mockHost({ requests: unread.requests, storage: storageOf(READY) }) })
+  assert.ok(
+    panel.find({ type: 'Text', text: 'Скрипт подготовки из orca.yaml базовой ветки не прочитан (git show origin/master:orca.yaml: fatal: bad object): согласие спрошу, когда он прочитается.' })
+  )
+  assert.equal(panel.find(button('Одобрить подготовку')), null)
+  assert.equal(panel.findAll({ type: 'Text', text: /^ждёт одобрения подготовки/ }).length, 2)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('#144: «Одобрить» the worker could not keep — why, the question stays; in English the same card and question', async () => {
+  const { requests } = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: false }, { fails: 'storage is full' })
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: storageOf(READY) }) })
+  await panel.press(button('Одобрить подготовку'))
+  await panel.press(button('Одобрить'))
+  await panel.settled()
+  assert.ok(panel.find({ type: 'Text', text: /^Согласие не дано: .*storage is full/ }))
+  assert.ok(panel.find({ type: 'CodeView' }))
+  panel.unmount()
+  const en = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: false })
+  panel = await mount(panelModule, { host: mockHost({ requests: en.requests, storage: storageOf(READY), settings: { language: 'en' } }) })
+  assert.ok(panel.find({ type: 'Text', text: 'Approve the setup of the workspaces' }))
+  assert.equal(panel.findAll({ type: 'Text', text: /^waits for the setup to be approved/ }).length, 2)
+  await panel.press(button('Approve the setup'))
+  assert.ok(panel.find({ type: 'Text', text: 'Run this script on this computer?' }))
+  assert.ok(panel.find(button('Approve')) && panel.find(button('Not now')))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('#144, пункт 6: a task Orca did not prepare before the consent — the reason of the picture, «Одобрить и продолжить» and «Issue»; the press opens the question under them, «Одобрить» gives the consent; with the consent there — «Продолжить» at once', async () => {
+  const halted = haltedOf(
+    { kind: 'skipped', workspace: 'agent-issue-43', closed: true },
+    { step: 'setup', state: 'stopped', at: clockAt(9, 16), skipped: true },
+    { step: 'code', state: 'stopped', at: null, skipped: true }
+  )
+  const { requests, approvals } = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: true }, { halted })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(
+    panel.find({
+      type: 'Callout',
+      label: 'Задача остановлена',
+      text: /Orca не подготовила рабочее место «agent-issue-43»: подготовка не одобрена на этом компьютере\. Агент остановлен\. Одобрите — плагин сам создаст новое рабочее место и запустит агента\./
+    })
+  )
+  assert.deepEqual(textsOf(panel, 'Button').slice(0, 2), ['Одобрить и продолжить', 'Issue'])
+  assert.equal(panel.find(button('Одобрить и продолжить'))?.props.tone, 'accent')
+  assert.deepEqual(stepLines(panel).slice(2, 4), ['Orca готовит рабочее место', 'Агент делает код и отчёт самопроверки'])
+  await panel.press(button('Одобрить и продолжить'))
+  assert.equal(panel.find(button('Одобрить и продолжить')), null)
+  assert.ok(panel.find({ type: 'Text', text: 'Выполнять этот скрипт на этом компьютере?' }))
+  assert.equal(panel.find({ type: 'CodeView' })?.props.code, SCRIPT_4)
+  await panel.press(button('Одобрить'))
+  await panel.settled()
+  assert.deepEqual(approvals(), [{ projectId: 'p1' }])
+  panel.unmount()
+  // The consent given in the card meanwhile: «Продолжить» takes the task on without a question.
+  const again = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: true }, { halted })
+  panel = await mount(panelModule, { host: mockHost({ requests: again.requests, storage: { [APPROVALS_KEY]: { p1: { at: at(9, 30) } } as never } }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  await panel.press(button('Продолжить'))
+  assert.deepEqual(again.approvals(), [{ projectId: 'p1' }])
+  assert.equal(panel.find({ type: 'CodeView' }), null)
+  assert.deepEqual(panel.errors, [])
+})
+
+test('#144, пункт 7: the workspace kept after the consent — the card says why and asks the owner to remove it; the agent\'s terminal not closed — the agent may have gone on', async () => {
+  const kept = haltedOf(
+    { kind: 'skipped', workspace: 'agent-issue-43', closed: true, kept: 'commits' },
+    { step: 'setup', state: 'stopped', at: clockAt(9, 16), skipped: true },
+    { step: 'code', state: 'stopped', at: null, skipped: true }
+  )
+  const { requests } = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: true }, { halted: kept })
+  panel = await mount(panelModule, { host: mockHost({ requests, storage: { [APPROVALS_KEY]: { p1: { at: at(9, 30) } } as never } }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(
+    panel.find({
+      type: 'Callout',
+      label: 'Задача остановлена',
+      text: /Подготовка одобрена, но рабочее место «agent-issue-43» плагин не удалил: в нём есть коммиты, которых не было при его создании\. Удалите его сами/
+    })
+  )
+  assert.ok(panel.find(button('Продолжить')))
+  panel.unmount()
+  const open = haltedOf(
+    { kind: 'skipped', workspace: 'agent-issue-43', closed: false },
+    { step: 'setup', state: 'stopped', at: clockAt(9, 16), skipped: true },
+    { step: 'code', state: 'stopped', at: null, skipped: true }
+  )
+  const second = consentWorker({ kind: 'script', text: SCRIPT_4, prepared: true }, { halted: open })
+  panel = await mount(panelModule, { host: mockHost({ requests: second.requests }) })
+  await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
+  assert.ok(panel.find({ type: 'Callout', label: 'Задача остановлена', text: /Терминал агента закрыть не удалось: агент мог продолжить работу без подготовки — закройте его терминал сами/ }))
+  assert.deepEqual(panel.errors, [])
+})
+
+test('#144, пункты 10 и 15: the loaded frame — a project of 100 characters (with spaces, and without a break), 5 reasons of up to 200 characters, 12 tasks with titles of 120 characters, a script of 14 lines with one of 135 characters — in both languages: the full name in the tooltip, every reason and title whole, the script whole in its CodeView, «Одобрить» and «Не сейчас» there', async () => {
+  const titles = ['Страница контактов', LONG_TITLE, SOLID_TITLE, 'Экспорт в CSV', 'Поиск по коду', 'Промокоды', 'История заказов', 'Статусы заказа', 'Пункты выдачи', 'Отзывы', 'Сравнение', 'Подписка на цену']
+  const queued = titles.map((title, k) => ({ number: k + 1, title, url: `${URL}${k + 1}`, createdAt: k + 1, next: k === 0, waits: [] }))
+  for (const [language, ask, yes, no, waits] of [
+    // The project ✗ here: its tasks wait for its readiness first (the wait for the consent comes after it).
+    ['ru', 'Одобрить подготовку', 'Одобрить', 'Не сейчас', 'ждёт готовности проекта'],
+    ['en', 'Approve the setup', 'Approve', 'Not now', 'waits for the project to be ready']
+  ] as const) {
+    for (const name of [HUNDRED_NAME, HUNDRED_SPACED_NAME]) {
+      const where = `${language}, ${name.slice(0, 12)}…`
+      const { requests } = consentWorker({ kind: 'script', text: SCRIPT_14, prepared: false }, { queued })
+      requests['queue.project'] = () => plugged({ project: { ...PROJECT, name } })
+      requests['queue.projects'] = () => ({ projects: [{ ...PROJECT, name, connected: true }], current: 'p1' })
+      panel = await mount(panelModule, { host: mockHost({ requests, settings: { language }, storage: storageOf(skippedVerdict(CHECKED, 5, name)) }) })
+      // The full name of the project in the tooltip of «ⓘ».
+      assert.equal(panel.find({ type: 'IconButton', label: language === 'ru' ? `Полное название: ${name}` : `Full name: ${name}` })?.props.tooltip, name, where)
+      // Every reason and title whole: no Text of them cut.
+      for (const r of skippedVerdict(CHECKED, 5, name).project.reasons) {
+        const found = panel.find({ type: 'Text', text: new RegExp(`^${r.text.slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) })
+        assert.ok(found, `${where}: ${r.text.slice(0, 40)}`)
+        assert.notEqual(found.props.truncate, true, where)
+      }
+      // Titles whole: the zero-width spaces of a long run (breakable) are the only change.
+      const flat = JSON.stringify(panel.tree()).replace(/\u200b/g, '')
+      for (const title of [LONG_TITLE, SOLID_TITLE]) assert.ok(flat.includes(title), `${where}: ${title.slice(0, 30)}`)
+      assert.equal(panel.findAll({ type: 'Text', text: waits }).length, 12, where)
+      await panel.press(button(ask))
+      const code = panel.find({ type: 'CodeView' })!
+      assert.deepEqual([code.props.code, code.props.wrap, code.props.maxHeight], [SCRIPT_14, true, 'sm'], where)
+      assert.ok((code.props.code as string).split('\n').some((l) => l === LINE_135 && l.length === 135), where)
+      assert.ok(panel.find(button(yes)) && panel.find(button(no)), where)
+      assert.deepEqual(panel.errors, [], where)
+      assert.deepEqual(panel.warnings, [], where)
+      panel.unmount()
       panel = undefined
     }
   }
