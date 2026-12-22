@@ -70,6 +70,15 @@
 // has ✗ «Нет команды тестов — задачи не берутся» without a check, and its tasks «ждёт команды тестов»; an empty project
 // has ⚠ «Проект пустой» and no button, its tasks going one at a time. The tasks of a project with ✗ wait in the queue
 // («ждёт готовности проекта»), but those labelled `agent:readiness`.
+//
+// The consent to the setup (task #144): a project of the plugin whose base branch has a setup in orca.yaml, not approved
+// on this computer, has the row ⚠ «Одобрите подготовку рабочего места» in the card — also without a verdict, and the card
+// is never folded without it — with «Одобрить подготовку»: the question «Выполнять этот скрипт на этом компьютере?»
+// shows the script of the base branch whole (CodeView: long lines wrap, a long script scrolls), and only its «Одобрить»
+// gives the consent (`queue.approveSetup`); «Не сейчас» closes it. A project never prepared here has its tasks «ждёт
+// одобрения подготовки». Once approved, the folded card names the time of the check and the time of the consent. A task
+// Orca did not prepare shows on its screen why, with «Одобрить и продолжить» (the same question) — «Продолжить» once the
+// consent is there; the workspace the plugin kept, and why.
 import {
   Badge,
   Box,
@@ -78,6 +87,7 @@ import {
   Card,
   Checkbox,
   Code,
+  CodeView,
   Collapsible,
   Field,
   Heading,
@@ -148,9 +158,12 @@ import type {
   Source,
   Step,
   StepView,
+  SetupView,
+  KeptWhy,
   TaskView,
   UnpreparedView
 } from './protocol.ts'
+import { APPROVALS_KEY, approvalOf, withConsent, type SetupApproval } from './consent.ts'
 import { STATUS_KEY, type McpStatus } from './status.ts'
 import { VERSION } from './version.ts'
 import {
@@ -198,6 +211,12 @@ const readinessStored = atom<unknown>(READINESS_KEY, null, { persist: 'storage' 
 const readinessStarting = atom(false)
 const readinessOpened = atom<{ id: string; name: string } | null>(null)
 const readinessFailure = atom<{ id: string; text: string } | null>(null)
+/** The consents to the setup of the projects on this computer (task #144): the worker keeps them, the panel reads them. */
+const approvalsStored = atom<unknown>(APPROVALS_KEY, null, { persist: 'storage' })
+/** The question «Выполнять этот скрипт на этом компьютере?» open: of which project, in the card or on a task's screen. */
+const approvalAsked = atom<{ id: string; where: 'card' | 'task' } | null>(null)
+const approvalBusy = atom(false)
+const approvalFailure = atom<{ id: string; text: string } | null>(null)
 /** The queue of the picked project (screen A2): the worker's last answer, null until it comes. */
 const queue = atom<QueueAnswer | null>(null)
 const queueLoading = atom(false)
@@ -422,6 +441,23 @@ async function checkReadiness(projectId: string, name: string): Promise<void> {
     set(readinessFailure, { id: projectId, text: fill(t.readinessFailed, { detail: errorText(error) }) })
   } finally {
     set(readinessStarting, false)
+  }
+}
+
+/** «Одобрить» of the question, or «Продолжить» of a task once the consent is there (task #144): the worker keeps the
+ *  consent and takes the tasks Orca did not prepare on; the queue is read again. */
+async function approveSetup(projectId: string): Promise<void> {
+  const t = texts(read(language) ?? DEFAULT_LANGUAGE)
+  set(approvalFailure, null)
+  set(approvalBusy, true)
+  try {
+    await plugin.request('queue.approveSetup', { projectId }, { timeoutMs: 120_000 })
+    set(approvalAsked, null)
+    void loadQueue(projectId)
+  } catch (error) {
+    set(approvalFailure, { id: projectId, text: fill(t.setupApproveFailed, { detail: errorText(error) }) })
+  } finally {
+    set(approvalBusy, false)
   }
 }
 
@@ -1376,8 +1412,9 @@ function resumedText(t: Texts, launch: LaunchView | undefined): string | null {
  *  has ✗ on this computer, its tasks but those agent:readiness wait; `noTests` — the config of its base branch names no
  *  command of the full tests: `code` — its tasks but those agent:readiness wait for it, `empty` — an empty project, its
  *  tasks go one at a time (`busy`: one is in progress or waits for its owner); `name` and `verdict` — for «✗ <проект>
- *  снят» of a merged task that fixed a ✗. */
-type Hold = { held: boolean; name: string; verdict: Verdict | null; noTests: 'code' | 'empty' | null; busy: boolean }
+ *  снят» of a merged task that fixed a ✗; `consent` — its setup is not approved here and it was never prepared here
+ *  (task #144): its tasks, agent:readiness too, wait for the consent. */
+type Hold = { held: boolean; name: string; verdict: Verdict | null; noTests: 'code' | 'empty' | null; busy: boolean; consent?: boolean }
 const NO_HOLD: Hold = { held: false, name: '', verdict: null, noTests: null, busy: false }
 
 /** The longest run of characters without a space the title of a task keeps before a break opportunity. */
@@ -1408,8 +1445,10 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
   const ordinary = kind === 'queued' && task.readiness !== true
   const waitsTests = ordinary && hold.noTests === 'code'
   const waitsReady = ordinary && !waitsTests && hold.held
-  const waitsOne = ordinary && !waitsTests && !waitsReady && hold.noTests === 'empty' && (hold.busy || task.next !== true)
-  const waitLine = waitsTests ? t.readinessWaitsTests : waitsReady ? t.readinessWaits : waitsOne ? t.readinessWaitsOne : null
+  // Task #144: after those, the consent to the setup — a task agent:readiness waits for it too.
+  const waitsConsent = kind === 'queued' && !waitsTests && !waitsReady && hold.consent === true
+  const waitsOne = ordinary && !waitsTests && !waitsReady && !waitsConsent && hold.noTests === 'empty' && (hold.busy || task.next !== true)
+  const waitLine = waitsTests ? t.readinessWaitsTests : waitsReady ? t.readinessWaits : waitsConsent ? t.setupWaits : waitsOne ? t.readinessWaitsOne : null
   // Its agent stopped with an error and the plugin goes on with it by itself (task #142): a warning under the row.
   let failed: string | null = null
   if (kind === 'waiting') {
@@ -1793,11 +1832,13 @@ function TaskScreen({ t, state }: { t: Texts; state: ProjectState }) {
  * агента» and «Issue».
  */
 function HaltCard({ t, view, halt, name }: { t: Texts; view: TaskView; halt: NonNullable<TaskView['halt']>; name: string }) {
+  // Task #144: Orca skipped the setup before the consent, or the plugin kept the workspace after it.
+  if (halt.kind === 'skipped' && (halt.approved !== true || halt.kept !== undefined)) return <ConsentHalt t={t} view={view} halt={halt} />
   const text =
     halt.kind === 'setup'
       ? fill(t.haltSetup, { workspace: halt.workspace, code: setupCodeText(t, halt.code) })
       : halt.kind === 'skipped'
-        ? fill(halt.closed ? t.haltSkipped : t.haltSkippedOpen, { workspace: halt.workspace, project: name })
+        ? fill(halt.approved ? (halt.closed ? t.haltSkippedApproved : t.haltSkippedApprovedOpen) : halt.closed ? t.haltSkipped : t.haltSkippedOpen, { workspace: halt.workspace, project: name })
         : fill(t.haltFirstScreen, { workspace: halt.workspace })
   return (
     <Callout tone="danger" icon="stop" title={t.taskBlocked}>
@@ -1820,6 +1861,98 @@ function HaltCard({ t, view, halt, name }: { t: Texts; view: TaskView; halt: Non
       </Stack>
     </Callout>
   )
+}
+
+/** Why the plugin kept a task's workspace after the consent (task #144). */
+function keptText(t: Texts, why: KeptWhy): string {
+  return why === 'changed' ? t.keptChanged : why === 'commits' ? t.keptCommits : why === 'unknown' ? t.keptUnknown : why === 'live' ? t.keptLive : t.keptFailed
+}
+
+/**
+ * «Задача остановлена» of a task whose workspace Orca did not prepare (task #144, as the picture shows it): the setup not
+ * approved here — «Одобрить и продолжить», which opens the question with the script under the buttons; the consent there
+ * already — «Продолжить»; the workspace the plugin kept after the consent, and why.
+ */
+function ConsentHalt({ t, view, halt }: { t: Texts; view: TaskView; halt: Extract<NonNullable<TaskView['halt']>, { kind: 'skipped' }> }) {
+  const approval = approvalOf(read(approvalsStored), view.projectId)
+  const answer = read(queue)
+  const setup = answer?.queue?.projectId === view.projectId ? (answer.queue.setup ?? null) : null
+  const asked = read(approvalAsked)
+  const open = approval === null && asked !== null && asked.id === view.projectId && asked.where === 'task' && setup?.kind === 'script'
+  const busy = read(approvalBusy)
+  const failed = read(approvalFailure)
+  const text =
+    halt.kept !== undefined
+      ? fill(halt.kept === 'failed' || halt.kept === 'live' ? t.haltKeptRetry : t.haltKept, { workspace: halt.workspace, why: keptText(t, halt.kept) })
+      : fill(halt.closed ? t.haltConsent : t.haltConsentOpen, { workspace: halt.workspace })
+  return (
+    <Callout tone="danger" icon="stop" title={t.taskBlocked}>
+      <Stack gap="sm">
+        <Text>{text}</Text>
+        <Row gap="sm" wrap>
+          {approval !== null ? (
+            <Button variant="solid" tone="accent" icon="play" disabled={busy} onPress={() => approveSetup(view.projectId)}>
+              {t.haltContinue}
+            </Button>
+          ) : open ? null : (
+            <Button variant="solid" tone="accent" icon="check" disabled={busy || setup?.kind !== 'script'} onPress={() => set(approvalAsked, { id: view.projectId, where: 'task' })}>
+              {t.haltApproveContinue}
+            </Button>
+          )}
+          <Button variant="outline" icon="open-external" onPress={() => openLink(view.url)}>
+            {t.issue}
+          </Button>
+        </Row>
+        {approval === null && setup?.kind === 'unread' ? (
+          <Text tone="warning" size="sm">
+            {fill(t.setupUnread, { why: setup.why })}
+          </Text>
+        ) : null}
+        {open && setup?.kind === 'script' ? <SetupQuestion t={t} projectId={view.projectId} script={setup.text} /> : null}
+        {!open && failed !== null && failed.id === view.projectId ? (
+          <Text tone="danger" size="sm">
+            {failed.text}
+          </Text>
+        ) : null}
+      </Stack>
+    </Callout>
+  )
+}
+
+/** The question of the consent (task #144): the script of the base branch whole — long lines wrap, a long script
+ *  scrolls —, «Одобрить» (only this press gives the consent) and «Не сейчас» (nothing changes). */
+function SetupQuestion({ t, projectId, script }: { t: Texts; projectId: string; script: string }) {
+  const busy = read(approvalBusy)
+  const failed = read(approvalFailure)
+  return (
+    <Box border="warning" radius="md" padding="sm">
+      <Stack gap="sm">
+        <Text weight="semibold">{t.setupQuestion}</Text>
+        <CodeView code={script} label={t.setupScriptLabel} language="shell" wrap maxHeight="sm" />
+        <Text muted size="sm">
+          {t.setupQuestionNote}
+        </Text>
+        <Row gap="sm" wrap>
+          <Button variant="solid" tone="accent" icon="check" disabled={busy} onPress={() => approveSetup(projectId)}>
+            {t.setupYes}
+          </Button>
+          <Button variant="outline" disabled={busy} onPress={() => set(approvalAsked, null)}>
+            {t.setupNotNow}
+          </Button>
+        </Row>
+        {failed !== null && failed.id === projectId ? (
+          <Text tone="danger" size="sm">
+            {failed.text}
+          </Text>
+        ) : null}
+      </Stack>
+    </Box>
+  )
+}
+
+/** The row ⚠ «Одобрите подготовку рабочего места» of the card (task #144), or why the script was not read. */
+function ConsentRow({ t, setup }: { t: Texts; setup: SetupView }) {
+  return <CheckRow mark="warn" name={t.setupApprove} reasons={[setup.kind === 'script' ? t.setupApproveWhy : fill(t.setupUnread, { why: setup.why })]} />
 }
 
 /**
@@ -1980,11 +2113,14 @@ function reasonShown(t: Texts, r: Reason): string {
 
 /** A row of the card: its mark, its name, each reason on its own line under it, wrapped. */
 function CheckRow({ mark, name, reasons }: { mark: Mark; name: string; reasons: string[] }) {
+  // The mark keeps its width beside long reasons: Orca's Row lets every child shrink (task #144).
   return (
     <Row gap="sm" align="start">
-      <Text tone={MARK_TONE[mark]} weight="semibold">
-        {MARK_SYMBOL[mark]}
-      </Text>
+      <Box shrink={false}>
+        <Text tone={MARK_TONE[mark]} weight="semibold">
+          {MARK_SYMBOL[mark]}
+        </Text>
+      </Box>
       <Stack gap="none">
         <Text weight="medium">{name}</Text>
         {reasons.map((reason, i) => (
@@ -2089,18 +2225,42 @@ type BaseNote = { noTests: 'code' | 'empty' | null; only: string[] }
 /**
  * The card «Готовность к работе ИИ» of the picked project (task #125, task #132): its verdict on this computer, or «Ещё
  * не проверялся»; ✗ «Нет команды тестов» and ⚠ «Проект пустой» from its base branch; the line of a project with ✗; the
- * wait for «Утверждаю»; the task that prepares it; folded into «✓ <проект> готов к работе ИИ» when it is ready.
+ * wait for «Утверждаю»; the task that prepares it; folded into «✓ <проект> готов к работе ИИ» when it is ready. Task
+ * #144: ⚠ «Одобрите подготовку рабочего места» while the setup of the base branch (`setup`) is not approved here
+ * (`approval`) — never folded then —, its question with the script; the folded card names the time of the consent.
  */
-function ReadinessCard({ t, state, verdict, base = { noTests: null, only: [] }, preparing = null }: { t: Texts; state: ProjectState; verdict: Verdict | null; base?: BaseNote; preparing?: number | null }) {
+function ReadinessCard({
+  t,
+  state,
+  verdict,
+  base = { noTests: null, only: [] },
+  preparing = null,
+  setup = null,
+  approval = null
+}: {
+  t: Texts
+  state: ProjectState
+  verdict: Verdict | null
+  base?: BaseNote
+  preparing?: number | null
+  setup?: SetupView | null
+  approval?: SetupApproval | null
+}) {
   const lang = read(language) ?? DEFAULT_LANGUAGE
   const now = read(clock)
   const name = state.project.name
-  if (verdict !== null && base.noTests === null && preparing === null && !verdict.awaiting && verdictReady(verdict)) {
+  // Task #144: the consent asked while the setup of the base branch is not approved here.
+  const asks = setup !== null && approval === null
+  const asked = read(approvalAsked)
+  const questionOpen = asks && setup?.kind === 'script' && asked !== null && asked.id === state.project.id && asked.where === 'card'
+  if (!asks && verdict !== null && base.noTests === null && preparing === null && !verdict.awaiting && verdictReady(verdict)) {
     const fixed = lastFixedBad(verdict)
+    const checked = fill(t.readinessCheckedAt, { when: whenCheckedText(lang, verdict.at, now) })
+    const description = approval !== null ? `${checked} · ${fill(t.setupApprovedAt, { when: whenCheckedText(lang, approval.at, now) })}` : checked
     return (
       <Box border="success" radius="md" paddingX="sm" paddingY="xs">
         <Stack gap="xs">
-          <Collapsible title={fill(t.readinessReady, { project: name })} description={fill(t.readinessCheckedAt, { when: whenCheckedText(lang, verdict.at, now) })} defaultOpen={false}>
+          <Collapsible title={fill(t.readinessReady, { project: name })} description={description} defaultOpen={false}>
             <Stack gap="sm">
               <VerdictRows t={t} verdict={verdict} />
               <ReadinessButton t={t} state={state} again />
@@ -2139,11 +2299,13 @@ function ReadinessCard({ t, state, verdict, base = { noTests: null, only: [] }, 
           <CheckRow mark="warn" name={t.readinessEmpty} reasons={[base.only.length > 0 ? fill(t.readinessEmptyOnly, { files: base.only.join(', ') }) : t.readinessEmptyNoCode]} />
         ) : null}
         {verdict !== null ? <VerdictRows t={t} verdict={verdict} /> : null}
+        {asks && setup !== null ? <ConsentRow t={t} setup={setup} /> : null}
         {held.length > 0 ? (
           <Text tone="danger" weight="medium">
             {fill(t.readinessHeld, { project: name })}
           </Text>
         ) : null}
+        {questionOpen && setup?.kind === 'script' ? <SetupQuestion t={t} projectId={state.project.id} script={setup.text} /> : null}
         {empty ? (
           <Text muted size="sm">
             {t.readinessEmptyHint}
@@ -2153,12 +2315,25 @@ function ReadinessCard({ t, state, verdict, base = { noTests: null, only: [] }, 
             {base.noTests === 'code' ? t.readinessNoTestsHint : fill(t.readinessNone, { project: name })}
           </Text>
         ) : null}
-        {empty ? (
+        {asks && setup?.kind === 'script' && !questionOpen ? (
+          <Row gap="sm" wrap>
+            <Button variant="solid" tone="accent" icon="check" onPress={() => set(approvalAsked, { id: state.project.id, where: 'card' })}>
+              {t.setupApproveButton}
+            </Button>
+            {empty ? (
+              verdict !== null ? (
+                <ReadinessButton t={t} state={state} again />
+              ) : null
+            ) : (
+              <ReadinessAction t={t} state={state} verdict={verdict} preparing={preparing} again={verdict !== null && verdictReady(verdict)} />
+            )}
+          </Row>
+        ) : empty ? (
           verdict !== null ? (
             <ReadinessButton t={t} state={state} again />
           ) : null
         ) : (
-          <ReadinessAction t={t} state={state} verdict={verdict} preparing={preparing} again={false} />
+          <ReadinessAction t={t} state={state} verdict={verdict} preparing={preparing} again={asks && verdict !== null && verdictReady(verdict)} />
         )}
         <ReadinessNotes t={t} state={state} />
       </Stack>
@@ -2172,8 +2347,11 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
   const seen = read(baseline)[state.project.id] ?? null
   // «Готовность к работе ИИ» (task #125, task #132): the verdict of this project; the plugin takes the tasks of a project
   // of the plugin, so only there a ✗ and a missing command of the full tests hold them.
-  const verdict = verdictsOf(read(readinessStored))[state.project.id] ?? null
+  // Task #144: the consent to the setup of the project here; after it a skip before it and `setupRunPolicy` hold nothing.
+  const approval = approvalOf(read(approvalsStored), state.project.id)
+  const verdict = withConsent(verdictsOf(read(readinessStored))[state.project.id] ?? null, approval)
   const view = answer?.queue ?? null
+  const setup = state.status === 'plugin' && view?.projectId === state.project.id ? (view.setup ?? null) : null
   const baseView = view?.base ?? null
   const noTests: Hold['noTests'] = baseView === null || baseView.tests ? null : baseView.empty ? 'empty' : 'code'
   const held = state.status === 'plugin' ? holding(verdict).filter((r) => noTests !== 'empty' || r.source === 'computer') : []
@@ -2182,7 +2360,8 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
     name: state.project.name,
     verdict,
     noTests: state.status === 'plugin' ? noTests : null,
-    busy: view !== null && view.working.length + view.waiting.length > 0
+    busy: view !== null && view.working.length + view.waiting.length > 0,
+    consent: setup !== null && approval === null && !setup.prepared
   }
   const open = view === null ? null : [...view.working, ...view.waiting, ...view.queued].filter((task) => task.readiness === true).map((task) => task.number)
   const preparing = preparingTask(open, view?.readAt ?? null, verdict)
@@ -2216,7 +2395,7 @@ function Connected({ t, state }: { t: Texts; state: ProjectState }) {
     )
   return (
     <Stack gap="md">
-      <ReadinessCard t={t} state={state} verdict={verdict} base={{ noTests, only: baseView?.only ?? [] }} preparing={preparing} />
+      <ReadinessCard t={t} state={state} verdict={verdict} base={{ noTests, only: baseView?.only ?? [] }} preparing={preparing} setup={setup} approval={approval} />
       <MoveOutcome t={t} state={state} />
       {state.status === 'kit' ? (
         <Callout tone="neutral" title={t.kitTitle} icon="info">

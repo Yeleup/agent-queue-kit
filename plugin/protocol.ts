@@ -94,7 +94,28 @@ export type QueueView = {
   unprepared?: UnpreparedView | null
   /** The base branch of the project as the queue last read it (task #132); null (or absent) when it was not read. */
   base?: BaseView | null
+  /** The setup of orca.yaml of the base branch, for the consent of the card «Готовность к работе ИИ» (task #144); null
+   *  (or absent) — no setup there, or the base branch was not read. */
+  setup?: SetupView | null
 }
+
+/**
+ * The setup of orca.yaml of a project's base branch as the card «Готовность к работе ИИ» asks to approve it (task
+ * #144): `script` — the text the consent covers (the script of `scripts.setup` and the commands of `defaultTabs`, as
+ * Orca shows them for its own approval); `unread` — git did not give orca.yaml of the base branch: no consent is asked,
+ * the card says why. `prepared` — the setup of a task of the project ran on this computer before: its tasks go on as
+ * before without the consent; a project never prepared here waits for it.
+ */
+export type SetupView = { kind: 'script'; text: string; prepared: boolean } | { kind: 'unread'; why: string; prepared: boolean }
+
+/** Why the plugin kept the workspace of a task Orca did not prepare instead of removing it after the consent (task
+ *  #144): changes in its files, commits since it was made, its first state not known, an agent alive in it, or Orca's
+ *  removal that did not pass. */
+export type KeptWhy = 'changed' | 'commits' | 'unknown' | 'live' | 'failed'
+
+/** «Одобрить» of the consent (task #144): the consent kept (when, this computer's), the tasks stopped by a setup Orca
+ *  skipped that went back to the queue — their empty workspaces removed —, and those whose workspace stayed. */
+export type ApproveAnswer = { at: number; continued: number[]; kept: { number: number; why: KeptWhy }[] }
 
 /**
  * The base branch of a project, as the queue reads it (task #132): `tests` — its `.agent-queue/config.json` names the
@@ -152,12 +173,14 @@ export type RunState = 'claimed' | 'launched' | 'waiting' | 'testing' | 'merging
  * it ran out (`setup`, its exit code — 124 for the wait), or Claude Code waits on its first screen in the agent's
  * terminal (`first-screen`) — `workspace` the workspace's name «#N <title>» —; or Orca skipped the setup orca.yaml asks
  * for and started the agent without it (`skipped`, task #138) — `workspace` the last part of the workspace's path, as
- * Orca made it («agent-issue-12043-2»), `closed` whether the plugin closed the agent's terminal.
+ * Orca made it («agent-issue-12043-2»), `closed` whether the plugin closed the agent's terminal. Task #144: `approved` —
+ * the setup of the project was approved here before the skip (the plugin asked Orca to run it, and it did not); `kept`
+ * — after the consent the plugin did not remove that workspace, and why.
  */
 export type HaltView =
   | { kind: 'setup'; code: number; workspace: string }
   | { kind: 'first-screen'; workspace: string }
-  | { kind: 'skipped'; workspace: string; closed: boolean }
+  | { kind: 'skipped'; workspace: string; closed: boolean; approved?: boolean; kept?: KeptWhy }
 
 /**
  * How an answer from the panel reaches a waiting task (screen A4): `chat` — into its agent's chat (the agent of this
@@ -483,6 +506,10 @@ declare module 'orca' {
     /** «Проверить с агентом» of «Готовность к работе ИИ» (task #125): a new tab in the project's main checkout with its
      *  agent «Делает задачи» and the prompt to check through `queue.readiness`; Orca shows it. */
     'queue.readinessCheck': { input: { projectId: string }; output: { opened: boolean } }
+    /** «Одобрить» of «Одобрить подготовку» or «Одобрить и продолжить» (task #144): the consent to the setup of the
+     *  project on this computer — only this press of the panel gives it —, then the tasks of the project stopped by a
+     *  setup Orca skipped go on: an empty workspace removed, the task back in the queue. */
+    'queue.approveSetup': { input: { projectId: string }; output: ApproveAnswer }
   }
   interface PluginPanelEvents {
     /** A run of «Проверить запуском» started or ended. */

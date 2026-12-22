@@ -560,3 +560,46 @@ test('#132 an empty project without the command: the merge that brought the comm
     await running.deactivate()
   }
 })
+
+test('#144, пункт 13: the setup approved in the panel — «Сведения плагина» say so and SKIP_RULE takes no skip before it and no setupRunPolicy for a ✗; a new verdict with that ✗ holds no task after the consent, a skip after the consent holds them', async () => {
+  const at = new Date(2026, 11, 22, 15, 4).getTime()
+  const skip = { mark: '✗', text: 'Orca здесь не запускает подготовку: пропустила её у задачи #44 22.12.2026 09:16 (в orca.yaml она есть). Проверьте в настройках проекта в Orca, что подготовка запускается', source: 'компьютер' }
+  const verdict = { computer: { mark: '✓', reasons: ['на месте'] }, mcp: { mark: '✓', reasons: ['на месте'] }, project: { project: SHOP, mark: '✗', reasons: [skip] } }
+  const without = await bench()
+  try {
+    const brief = await without.client.call('queue.readiness', { project: SHOP })
+    assert.ok(brief.text.includes('- Подготовка одобрена в панели Agent Queue на этом компьютере: нет\n'), brief.text)
+    assert.ok(SKIP_RULE.includes('Подготовка одобрена в панели Agent Queue на этом компьютере («Сведения плагина») — плагин сам запускает подготовку каждого рабочего места командой Orca (--setup run): тогда ни setupRunPolicy, ни пропуск подготовки до одобрения — не ✗ и не ⚠; ✗ — только пропуск после одобрения.'))
+    // No consent: the ✗ holds the tasks.
+    const saved = await without.client.call('queue.readiness', { project: SHOP, verdict })
+    assert.ok(saved.text.includes('Задачи my-shop на этом компьютере не берутся'), saved.text)
+  } finally {
+    await without.running.deactivate()
+  }
+  const approved = await bench({ 'setup-approved': { p1: { at } } })
+  try {
+    const brief = await approved.client.call('queue.readiness', { project: SHOP })
+    assert.ok(
+      brief.text.includes(
+        `- Подготовка одобрена в панели Agent Queue на этом компьютере: да, ${whenText(at)} — плагин сам запускает подготовку каждого рабочего места командой Orca (--setup run): setupRunPolicy и пропуск до одобрения — не ✗\n`
+      ),
+      brief.text
+    )
+    // The verdict is kept as the agent wrote it; it holds no task after the consent.
+    const saved = await approved.client.call('queue.readiness', { project: SHOP, verdict })
+    assert.equal(saved.isError, false, saved.text)
+    assert.ok(saved.text.includes('Задачи my-shop итог не держит.'), saved.text)
+    assert.equal(stored(approved.running)!.p1.project.reasons.length, 1)
+  } finally {
+    await approved.running.deactivate()
+  }
+  const after = await bench({ 'setup-approved': { p1: { at, skipped: { number: 46, at: at + 60_000 } } } })
+  try {
+    const brief = await after.client.call('queue.readiness', { project: SHOP })
+    assert.ok(brief.text.includes(`; Orca всё равно пропустила подготовку у задачи #46 (${whenText(at + 60_000)}) — это ✗\n`), brief.text)
+    const saved = await after.client.call('queue.readiness', { project: SHOP, verdict })
+    assert.ok(saved.text.includes('Задачи my-shop на этом компьютере не берутся'), saved.text)
+  } finally {
+    await after.running.deactivate()
+  }
+})

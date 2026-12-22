@@ -20,7 +20,7 @@ import type { Tool, ToolResult } from './mcp.ts'
 import { enqueue, listQueue, taskLine } from './github.ts'
 import { resolveProject } from './projectdir.ts'
 import { REVIEW_MINUTES, reviewerName, type Reviews } from './review.ts'
-import { LABEL_READINESS, MARK_SYMBOL, REASON_MAX, holding, projectMark, reasonText, whenText } from './readiness.ts'
+import { LABEL_READINESS, MARK_SYMBOL, REASON_MAX, projectMark, reasonText, whenText } from './readiness.ts'
 import type { Readiness } from './readycheck.ts'
 import { ledByKit } from './rulefile.ts'
 import { KIT_REPO, ruleText } from './rule.ts'
@@ -261,7 +261,7 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
           const saved = await readiness.save(dir, args.verdict)
           if ('problems' in saved) throw new QueueError(`Итог не сохранён:\n${saved.problems.map((p) => `- ${p}`).join('\n')}`)
           const v = saved.verdict
-          const held = holding(v)
+          const held = saved.held
           const lines = [
             `Итог ${saved.project.name} сохранён на этом компьютере и показан в карточке панели Agent Queue: Компьютер ${MARK_SYMBOL[v.computer.mark]}, MCP-серверы ${MARK_SYMBOL[v.mcp.mark]}, Проект ${MARK_SYMBOL[projectMark(v.project)]}.`,
             `Основная копия проекта: ${saved.project.path}; итог сохранён ${whenText(v.at)} (${new Date(v.at).toISOString()}).`,

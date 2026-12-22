@@ -44,7 +44,22 @@ import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
 import type { LaunchView, MovePlan, ProjectChoice, ProjectState, QueueAnswer, QueueView, RulePlan } from './protocol.ts'
 import type { Verdict } from './readiness.ts'
 import { oneProject, twelveProjects } from './fixtures/projects.ts'
-import { HUNDRED_NAME, LONG_NAME, LONG_TITLE, SOLID_NAME, SOLID_TITLE, heldVerdict, loadedVerdict, readyVerdict, skippedVerdict, storageOf } from './fixtures/readiness.ts'
+import {
+  HUNDRED_NAME,
+  HUNDRED_SPACED_NAME,
+  LONG_NAME,
+  LONG_TITLE,
+  SCRIPT_14,
+  SCRIPT_4,
+  SOLID_NAME,
+  SOLID_TITLE,
+  heldVerdict,
+  loadedVerdict,
+  readyVerdict,
+  skippedVerdict,
+  storageOf
+} from './fixtures/readiness.ts'
+import { APPROVALS_KEY } from './consent.ts'
 
 const NONE = { 'queue.projects': { projects: [], current: null } }
 const PROJECT = { id: 'p1', name: 'my-shop', path: '/work/my-shop' }
@@ -339,6 +354,29 @@ const stalls = (name: string, title: string) => {
 /** The form of a new project whose test command was not found: the field empty, «не нашёл». */
 const noTests: ProjectState = { ...found, values: { ...found.values, testsFull: '' }, sources: { ...found.sources, testsFull: 'none' } }
 /** The header of task #128 with other data: the projects of `list`, its first picked and connected by the plugin. */
+/**
+ * Task #144, the consent to the setup: the project of `name` whose base branch has the setup `script`, never prepared
+ * here — the verdict `verdict` (or none), the consent kept or not (`approvedAt`), `tasks` queued (the first with a title
+ * `title`), or the script not read (`unread`).
+ */
+const consent = (options: { name?: string; verdict?: Verdict | null; script?: string; unread?: string; approvedAt?: number; tasks?: 1 | 2 | 12; title?: string }) => {
+  const name = options.name ?? 'my-shop'
+  const state: ProjectState = { ...plugged, project: { id: 'p1', name, path: `/work/${name}` } }
+  const projects = { projects: [{ id: 'p1', name, path: `/work/${name}`, connected: true }, { id: 'p2', name: 'blog', path: '/work/blog', connected: false }], current: 'p1' }
+  const answer = queue(false)
+  if (!answer.ok) throw new Error('no queue')
+  const titles = [options.title ?? 'Фильтр по цене в каталоге', SOLID_TITLE, 'Экспорт в CSV', 'Поиск по коду', 'Промокоды', 'История заказов', 'Статусы заказа', 'Пункты выдачи', 'Отзывы', 'Сравнение', 'Подписка на цену', 'Страница контактов']
+  const queued = titles.slice(0, options.tasks ?? 2).map((t, k) => ({ number: 14 + k, title: t, url: `${ISSUE}${14 + k}`, createdAt: k + 1, next: k === 0, waits: [] }))
+  const setup = options.unread !== undefined ? { kind: 'unread' as const, why: options.unread, prepared: false } : { kind: 'script' as const, text: options.script ?? SCRIPT_4, prepared: false }
+  const list: QueueAnswer = { ok: true, queue: { ...answer.queue, waiting: [], working: [], merged: [], queued, setup } }
+  const verdict = options.verdict === undefined ? readyVerdict(CHECKED, { projectId: 'p1', name, path: `/work/${name}` }) : options.verdict
+  const storage = {
+    ...(verdict === null ? {} : storageOf(verdict)),
+    ...(options.approvedAt !== undefined ? { [APPROVALS_KEY]: { p1: { at: options.approvedAt } } as never } : {})
+  }
+  return { storage, requests: { ...project(state), 'queue.projects': projects, 'queue.list': list } }
+}
+const en = <T extends object>(scenario: T) => ({ settings: { language: 'en' }, ...scenario })
 const header = (list: ProjectChoice[]) => {
   const [first] = list
   const state: ProjectState = { ...plugged, project: { id: first.id, name: first.name, path: first.path } }
@@ -410,5 +448,19 @@ export default defineCheck({
   'stall loaded': stalls(LONG_NAME, LONG_TITLE),
   'stall loaded en': { settings: { language: 'en' }, ...stalls(LONG_NAME, LONG_TITLE) },
   'stall loaded solid': stalls(SOLID_NAME, SOLID_TITLE),
-  'stall loaded solid en': { settings: { language: 'en' }, ...stalls(SOLID_NAME, SOLID_TITLE) }
+  'stall loaded solid en': { settings: { language: 'en' }, ...stalls(SOLID_NAME, SOLID_TITLE) },
+  'setup approve': consent({}),
+  'setup approve en': en(consent({})),
+  'setup approve unchecked': consent({ verdict: null }),
+  'setup approve unchecked en': en(consent({ verdict: null })),
+  'setup approved': consent({ approvedAt: CHECKED + 2 * MIN }),
+  'setup approved en': en(consent({ approvedAt: CHECKED + 2 * MIN })),
+  'setup unread': consent({ unread: 'git show origin/master:orca.yaml: fatal: bad object origin/master' }),
+  'setup unread en': en(consent({ unread: 'git show origin/master:orca.yaml: fatal: bad object origin/master' })),
+  'setup light': consent({ name: HUNDRED_NAME, verdict: skippedVerdict(CHECKED, 1), tasks: 1, title: LONG_TITLE }),
+  'setup light en': en(consent({ name: HUNDRED_NAME, verdict: skippedVerdict(CHECKED, 1), tasks: 1, title: LONG_TITLE })),
+  'setup loaded': consent({ name: HUNDRED_NAME, verdict: skippedVerdict(CHECKED, 5), tasks: 12, title: LONG_TITLE, script: SCRIPT_14 }),
+  'setup loaded en': en(consent({ name: HUNDRED_NAME, verdict: skippedVerdict(CHECKED, 5), tasks: 12, title: LONG_TITLE, script: SCRIPT_14 })),
+  'setup loaded spaced': consent({ name: HUNDRED_SPACED_NAME, verdict: skippedVerdict(CHECKED, 5, HUNDRED_SPACED_NAME), tasks: 12, title: SOLID_TITLE, script: SCRIPT_14 }),
+  'setup loaded spaced en': en(consent({ name: HUNDRED_SPACED_NAME, verdict: skippedVerdict(CHECKED, 5, HUNDRED_SPACED_NAME), tasks: 12, title: SOLID_TITLE, script: SCRIPT_14 }))
 })

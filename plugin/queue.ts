@@ -14,7 +14,9 @@
 //   baseState(sys, main, base)        whether the base branch names the command of the full tests, and whether it is an
 //                                     empty project (task #132): what the panel shows and how tasks are taken
 //   mayTakeNew(sys, storage, project) whether the plugin may take new tasks of a project, and the settings it takes them
-//                                     with: the only way plugin/take.ts takes one
+//                                     with: the only way plugin/take.ts takes one — with the setup of orca.yaml of the
+//                                     base branch (task #144), whose consent the tasks of a project never prepared here wait for
+//   baseSetupOf(sys, main)            that setup, by the base branch as the last fetch left it: the panel's question shows it
 //
 // The queue: the open issues of the author gh is logged in as (`gh api user`), with any of the labels agent,
 // agent:in-progress, agent:blocked; their author's comments that start with 🤖 tell the step and the times. «Ждёт тебя» —
@@ -29,6 +31,7 @@ import { AGENTS } from './project.ts'
 import type { BaseView, ProjectRef, QueueError, QueueTask, StallKind, Step, UnpreparedView } from './protocol.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { emptyProject, isReadinessTask } from './readiness.ts'
+import { baseSetup, type BaseSetup } from './consent.ts'
 import { stallOf } from './waiting.ts'
 
 export const LABEL_QUEUED = 'agent'
@@ -393,6 +396,9 @@ export type TakeConfig = {
    *  ordinary tasks are not taken (only those labelled agent:readiness); `empty` — an empty project, whose tasks go one
    *  at a time and prepare it; null — the command is there. */
   noTests: 'code' | 'empty' | null
+  /** The setup of orca.yaml of the base branch (task #144): `script` — there is one, and a project never prepared on this
+   *  computer waits for the owner's consent to it; `none`; `unread` — git did not give orca.yaml. Absent: not read. */
+  setup?: BaseSetup['kind']
 }
 
 /** What the plugin runs for a task of a project after its agent handed it in (plugin/deliver.ts), by the config of its
@@ -447,6 +453,7 @@ export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseCon
     if (files === null) return { ok: false, why: `the files of origin/${base} were not listed` }
     noTests = emptyProject(files) ? 'empty' : 'code'
   }
+  const setup = await baseSetup(sys, main, base)
   return {
     ok: true,
     plugin: config.plugin?.queue === 'plugin',
@@ -459,6 +466,7 @@ export async function baseConfig(sys: Sys, project: ProjectRef): Promise<BaseCon
     maxInProgress: form.maxInProgress,
     dataRule: typeof config.data_rule === 'string' ? config.data_rule : '',
     noTests,
+    setup: setup.kind,
     tests,
     afterMerge: Array.isArray(config.after_merge) ? (config.after_merge as AfterMergeStep[]) : []
   }
@@ -483,15 +491,8 @@ function shownEntries(files: readonly string[]): string[] {
  * no config there.
  */
 export async function baseState(sys: Sys, main: string, fetch: boolean): Promise<BaseView | null> {
-  const local = await sys.readText(`${main}/${CONFIG_PATH}`)
-  if (local === null) return null
-  let base: string
-  try {
-    base = String((JSON.parse(local) as { base_branch?: unknown }).base_branch ?? '')
-  } catch {
-    return null
-  }
-  if (!/^[A-Za-z0-9._/-]+$/.test(base) || base.startsWith('-')) return null
+  const base = await localBase(sys, main)
+  if (base === null) return null
   if (fetch) await sys.run('git', ['fetch', '--quiet', 'origin', base], { cwd: main, timeoutMs: 120_000 })
   const shown = await sys.run('git', ['show', `origin/${base}:${CONFIG_PATH}`], { cwd: main, timeoutMs: 30_000 })
   if (shown.code !== 0) return null
@@ -500,6 +501,26 @@ export async function baseState(sys: Sys, main: string, fetch: boolean): Promise
   if (files === null) return null
   const empty = emptyProject(files)
   return { tests: false, empty, only: empty ? shownEntries(files).slice(0, 5) : [] }
+}
+
+/** The base branch the config of the main checkout names; null when it names none (or none git takes). */
+async function localBase(sys: Sys, main: string): Promise<string | null> {
+  const local = await sys.readText(`${main}/${CONFIG_PATH}`)
+  if (local === null) return null
+  let base: string
+  try {
+    base = String((JSON.parse(local) as { base_branch?: unknown }).base_branch ?? '')
+  } catch {
+    return null
+  }
+  return /^[A-Za-z0-9._/-]+$/.test(base) && !base.startsWith('-') ? base : null
+}
+
+/** The setup of orca.yaml of the project's base branch as the last fetch left it (task #144: the consent of the card
+ *  «Готовность к работе ИИ»); null when the config of the main checkout names no base branch. */
+export async function baseSetupOf(sys: Sys, main: string): Promise<BaseSetup | null> {
+  const base = await localBase(sys, main)
+  return base === null ? null : baseSetup(sys, main, base)
 }
 
 /** The command of the full tests a config names (`tests.full`), trimmed; '' when it names none or is no JSON. */

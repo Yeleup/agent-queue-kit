@@ -696,7 +696,7 @@ test('#138: the card of a task whose setup Orca skipped names the workspace by t
   assert.equal(ws.name, `#12043 ${title}`)
   const view = (await c.runs.view(PROJECT, gh.issues[0], 'Claude', 12043))!
   assert.deepEqual([view.status, view.halt], ['waiting', { kind: 'skipped', workspace: 'agent-issue-12043-2', closed: true }])
-  assert.ok(bodies(gh, 12043).at(-1)!.startsWith('🤖 Orca не запустила подготовку рабочего места «agent-issue-12043-2»'))
+  assert.ok(bodies(gh, 12043).at(-1)!.startsWith('🤖 Orca не подготовила рабочее место «agent-issue-12043-2»'))
   assert.deepEqual(labels(gh, 12043), [Q, B].sort())
 })
 

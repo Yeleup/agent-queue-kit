@@ -29,6 +29,14 @@ export type FakeGit = {
   commits: Record<string, number>
   /** `git fetch` fails with this, when set. */
   fetchError: string | null
+  /** Task #144: orca.yaml of origin/<base> in a main checkout (`git ls-tree … -- orca.yaml`, `git show
+   *  origin/<base>:orca.yaml`); missing: none there. */
+  orcaYaml: Record<string, string>
+  /** Task #144: `git status --porcelain --untracked-files=all` of a workspace (missing: clean); its reflog of HEAD is
+   *  the file `<workspace>/.git/logs/HEAD` of the stand-in's files, when a test puts one there. */
+  dirty: Record<string, string>
+  /** Task #144: the local branches `git branch -d` deleted, by the main checkout. */
+  deleted: string[]
   /** Every git call: cwd and arguments. */
   calls: { cwd: string; args: string[] }[]
 }
@@ -67,7 +75,7 @@ export type FakeGitHub = {
 
 /** A git of this computer with the config of the base branch of a main checkout. */
 export function fakeGit(baseConfig: Record<string, string> = {}): FakeGit {
-  return { baseConfig, baseFiles: {}, remote: new Set(), pushed: {}, heads: {}, commits: {}, fetchError: null, calls: [] }
+  return { baseConfig, baseFiles: {}, remote: new Set(), pushed: {}, heads: {}, commits: {}, fetchError: null, orcaYaml: {}, dirty: {}, deleted: [], calls: [] }
 }
 
 const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' })
@@ -141,7 +149,15 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
     g.calls.push({ cwd, args: [...args] })
     const line = args.join(' ')
     if (args[0] === 'fetch') return g.fetchError ? { code: 128, stdout: '', stderr: g.fetchError } : ok('')
+    if (args[0] === 'ls-tree' && args.includes('--')) {
+      const path = args[args.indexOf('--') + 1]
+      return ok(path === 'orca.yaml' && g.orcaYaml[cwd] !== undefined ? 'orca.yaml\n' : '')
+    }
     if (args[0] === 'ls-tree') return ok(`${(g.baseFiles[cwd] ?? ['README.md', '.agent-queue/config.json', 'src/app.ts']).join('\0')}\0`)
+    if (args[0] === 'show' && args[1]?.endsWith(':orca.yaml')) {
+      const text = g.orcaYaml[cwd]
+      return text === undefined ? { code: 128, stdout: '', stderr: `fatal: path 'orca.yaml' does not exist in '${args[1].split(':')[0]}'` } : ok(text)
+    }
     if (args[0] === 'show') {
       const text = g.baseConfig[cwd]
       return text === undefined ? { code: 128, stdout: '', stderr: `fatal: path '.agent-queue/config.json' does not exist in '${args[1].split(':')[0]}'` } : ok(text)
@@ -155,7 +171,11 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
     if (line.startsWith('rev-parse --path-format=absolute --git-path ')) return ok(`${cwd}/.git/${args[args.length - 1]}\n`)
     if (line === 'rev-parse HEAD') return ok(`${g.heads[cwd] ?? '0'.repeat(40)}\n`)
     if (args[0] === 'rev-list') return ok(`${g.commits[cwd] ?? 0}\n`)
-    if (args[0] === 'status' && args[1] === '--porcelain') return ok('')
+    if (args[0] === 'status' && args[1] === '--porcelain') return ok(g.dirty[cwd] ?? '')
+    if (args[0] === 'branch' && args[1] === '-d') {
+      g.deleted.push(args[2])
+      return ok(`Deleted branch ${args[2]}.\n`)
+    }
     return { code: 1, stdout: '', stderr: `fake git: unexpected ${line}` }
   }
   const answer = (args: readonly string[]): RunResult => {
