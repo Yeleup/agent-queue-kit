@@ -14,9 +14,11 @@
 //     terminal of its agent, or the setup Orca skipped (task #138) —, the command of the full tests in the config of
 //     its base branch, an open task agent:readiness — and the standard «Рабочее место для ИИ»; the check of the setup
 //     says ✗ «Orca здесь не запускает подготовку» only by those facts or by the project's setting in Orca, never by a
-//     guess from Orca's code (SKIP_RULE); with `verdict`: the verdict of that project checked and kept in the plugin's storage with
-//     the time of the check (plugin/readiness.ts) — the other projects' verdicts stay —, which the panel shows at once;
-//     `awaiting: true` marks that the agent waits for «Утверждаю» on its picture;
+//     guess from Orca's code (SKIP_RULE); Orca's hooks of the project's agent «Делает задачи» off or not installed are a
+//     ⚠ of «Компьютер», turned on after «Утверждаю» (task #153, hooksCheck); with `verdict`: the verdict of that project
+//     checked and kept in the plugin's storage with the time of the check (plugin/readiness.ts) — the other projects'
+//     verdicts stay —, which the panel shows at once; `awaiting: true` marks that the agent waits for «Утверждаю» on its
+//     picture;
 //   - the setup approved in the panel on this computer (task #144, plugin/consent.ts): «Сведения плагина» say so, and
 //     SKIP_RULE takes neither the project's `setupRunPolicy` nor a skip before the consent for a ✗ — the plugin runs the
 //     setup of each workspace itself (`--setup run`); a skip after the consent is a ✗ as before;
@@ -26,6 +28,7 @@
 // The whole order reaches the agent of the check from this tool, not from the text of `queue.rule`.
 import { CONFIG_PATH, configProblems, formOf, type Json } from './config.ts'
 import type { Launches } from './launch.ts'
+import { continues } from './models.ts'
 import { AGENTS, orcaSetup, waitsInYaml } from './project.ts'
 import type { ProjectRef } from './protocol.ts'
 import { baseState, connection } from './queue.ts'
@@ -78,7 +81,7 @@ export const ORDER: readonly string[] = [
   'Проверь этот компьютер и этот проект по списку «Что проверить» — только этот проект, другие проекты очереди не проверяй. Сбой компьютера, который мешает проекту, — ✗ в строке «Проект» с источником «компьютер» («… · компьютер»). MCP-сервер, который смотрит в основную копию, когда .agent-queue/task-rules.md проекта называет это задуманным, — ⚠ «так задумано» (intended: true): исправлять его не надо.',
   'Сразу сохрани итог: queue.readiness с verdict (формат ниже) — панель Agent Queue покажет его в карточке проекта; новый итог заменяет прежний итог этого проекта. Покажи владельцу итог таблицей: «Компьютер», «MCP-серверы», «Проект» — ✓, ⚠ или ✗ и причина.',
   'Открыта задача проекта с меткой agent:readiness (сведения плагина ниже) — новой картины нет: скажи владельцу, что проект готовит задача #N, и закончи.',
-  'Есть что менять на компьютере или в проекте — сделай одну картину «Рабочее место для ИИ · <проект>» по правилу очереди (queue.rule с основной копией проекта) с блоками: «Нашёл» — строки итога со ✓, ⚠ и ✗; «На этом компьютере сделаю сам» — каждое изменение отдельной строкой (плагины и MCP-серверы Claude Code, настройки Orca), что затронет другие проекты — сказано; «Сделайте вы» — что требует пароля, sudo или входа (вход gh, запуск Docker); «Задача проекту» — по стандарту ниже только то, чего проекту не хватает: было → станет, для .agent-queue/task-rules.md — сам предлагаемый текст, и «Готово, когда».',
+  'Есть что менять на компьютере или в проекте — сделай одну картину «Рабочее место для ИИ · <проект>» по правилу очереди (queue.rule с основной копией проекта) с блоками: «Нашёл» — строки итога со ✓, ⚠ и ✗; «На этом компьютере сделаю сам» — каждое изменение отдельной строкой (плагины и MCP-серверы Claude Code, настройки Orca, крючки агентов Orca), что затронет другие проекты — сказано; «Сделайте вы» — что требует пароля, sudo или входа (вход gh, запуск Docker); «Задача проекту» — по стандарту ниже только то, чего проекту не хватает: было → станет, для .agent-queue/task-rules.md — сам предлагаемый текст, и «Готово, когда».',
   'Опубликовав картину, сохрани итог снова с awaiting: true — карточка покажет, что ты ждёшь «Утверждаю». До «Утверждаю» на компьютере ничего не меняй и задач не ставь. «Есть правки» — новая версия картины и снова «Утверждаю».',
   `Одно «Утверждаю» на всё: сделай ровно перечисленные изменения компьютера — и никаких других; затем, если на картине есть задача, сверка (queue.review) и queue.enqueue с readiness: true — у задачи будет метка ${LABEL_READINESS}: её берут и в проекте с ✗ и без команды тестов, ей можно менять ${TASK_RULES} и, пока в конфиге базовой ветки нет команды полных тестов, вписать её в tests.full. В конце проверь снова изменённое и сохрани итог (без awaiting).`,
   'Нечего менять или только «Сделайте вы» — картины нет: скажи словами в чате, что сделать владельцу, и проверь снова, когда он скажет.',
@@ -94,8 +97,11 @@ export const ORDER: readonly string[] = [
 export const SKIP_RULE =
   '✗ «Orca здесь не запускает подготовку» — только в двух случаях: у проекта в Orca setupRunPolicy не run-by-default (в причине — что поменять в настройках проекта в Orca; явно заданную политику не run-by-default отсутствие истории задач не отменяет) или в «Сведениях плагина» записано, что Orca пропустила подготовку задачи этого проекта (тогда причина называет номер задачи и время из «Сведений плагина» и советует проверить в настройках проекта в Orca, что подготовка запускается, например: «Orca здесь не запускает подготовку: пропустила её у задачи #N <время> (в orca.yaml она есть). Проверьте в настройках проекта в Orca, что подготовка запускается»); обе причины — с источником «компьютер». Подготовка одобрена в панели Agent Queue на этом компьютере («Сведения плагина») — плагин сам запускает подготовку каждого рабочего места командой Orca (--setup run): тогда ни setupRunPolicy, ни пропуск подготовки до одобрения — не ✗ и не ⚠; ✗ — только пропуск после одобрения. Выводы о поведении Orca по её коду, журналам и списку одобрений — не причина ✗ и ⚠; нет сведений о подготовке на этом компьютере — не ✗'
 
-/** What the agent checks: where, what, and what follows when it does not hold (the table of the picture). */
-export const CHECKS: readonly { where: string; what: string; otherwise: string }[] = [
+/** One check of the agent: where, what, and what follows when it does not hold. */
+export type Check = { where: string; what: string; otherwise: string }
+
+/** What the agent checks in any project (the table of the picture); the whole list of a project — `checksOf`. */
+export const CHECKS: readonly Check[] = [
   {
     where: 'Компьютер',
     what: 'git; gh найден и вошёл в GitHub; агент «Делает задачи» этого проекта найден; Claude Code уже прошёл первый запуск (тема, вход); Docker отвечает — когда в основной копии проекта есть файл Compose',
@@ -131,6 +137,46 @@ export const CHECKS: readonly { where: string; what: string; otherwise: string }
   { where: 'Проект', what: 'Есть CLAUDE.md и AGENTS.md: что это за проект, как его собрать и проверить', otherwise: '⚠ «Нет CLAUDE.md и AGENTS.md»' },
   { where: 'Проект', what: `Есть ${TASK_RULES} — правила рабочего места для агента задачи`, otherwise: '⚠ «Нет правил для агента задачи»' }
 ]
+
+/** The agent «Делает задачи» of a project as the checks name it: its id in Orca and its name in the form. */
+type Agent = { id: string; label: string }
+
+/**
+ * The reason of the ⚠ «Компьютер» when Orca's hooks of the agent are off or not installed (task #153). Without them Orca
+ * reads the agent's state from its terminal (OSC 7501), if at all, and does not know its session. Going on in the same
+ * chat is promised only for an agent whose session the plugin continues (plugin/models.ts, `continues`), and only when
+ * Orca knows it.
+ */
+export const hooksReason = (agent: Agent, state: 'off' | 'missing'): string =>
+  `Крючки Orca для ${agent.label} ${state === 'off' ? 'выключены' : 'не стоят'}: ${
+    continues(agent.id)
+      ? 'после обрыва связи агент начнёт разговор заново. С крючками продолжит тот же разговор, если Orca знает его номер'
+      : 'Orca хуже видит, работает агент, ждёт ответа или закончил'
+  }`
+
+/**
+ * The check of Orca's hooks of the project's agent (task #153): since Orca 1.4.320 a new profile gets them only after a
+ * choice in its setup. The row of the agent decides, not `enabled` alone, which stays true when the hooks are on for
+ * other agents only or their install failed for this one; an agent Orca lists no row for (OpenCode has a plugin) goes by
+ * `enabled`.
+ */
+export function hooksCheck(agent: Agent): Check {
+  return {
+    where: 'Компьютер',
+    what: `Крючки агентов Orca стоят у агента «Делает задачи» этого проекта (${agent.label}): ${ORCA} agent hooks status --json — в result поле enabled — true, а в statuses у строки с agent "${agent.id}" state — "installed" (такой строки нет — смотри только enabled). Стоят — замечания нет. Orca не знает этой команды («Unknown command») — проверку пропусти: это не ✗ и не ⚠`,
+    otherwise: [
+      `⚠ в строке «Компьютер», не ✗: «${hooksReason(agent, 'off')}» (enabled — true и skipReason не "hooks_disabled" — вместо «выключены» пиши «не стоят»)`,
+      ...(continues(agent.id) ? [] : [`Про разговор после обрыва связи ничего не обещай: плагин и с крючками запускает ${agent.label} заново с его заданием`]),
+      `На картине в блоке «На этом компьютере сделаю сам» — отдельная строка: включить крючки агентов Orca командой ${ORCA} agent hooks on — для всех агентов и проектов этого компьютера, Orca допишет их в настройки агентов. До «Утверждаю» не включай, после — включи и проверь состояние снова. skipReason "agent_disabled" — агент выключен в настройках Orca, и команда его крючки не поставит: включить его — строка в «Сделайте вы»`
+    ].join('. ')
+  }
+}
+
+/** The checks of a project: those of the computer — with the hooks of its agent —, then the others. */
+export const checksOf = (agent: Agent): Check[] => {
+  const computer = CHECKS.filter((c) => c.where === 'Компьютер')
+  return [...computer, hooksCheck(agent), ...CHECKS.filter((c) => !computer.includes(c))]
+}
 
 /** A project of the queue as the plugin knows it on this computer. */
 export type ProjectInfo = QueueProject & {
@@ -283,7 +329,7 @@ export class Readiness {
       '',
       '## Что проверить',
       '',
-      ...CHECKS.map((c) => `- ${c.where}: ${c.what}. Если нет — ${c.otherwise}.`),
+      ...checksOf(p.agent).map((c) => `- ${c.where}: ${c.what}. Если нет — ${c.otherwise}.`),
       '',
       `✗ держит задачи проекта на этом компьютере, кроме задач с меткой ${LABEL_READINESS}; ⚠ — нет. Причины проекта (источник «проект») — ✗ и ⚠, кроме «так задумано», — снимает слияние его задачи с меткой ${LABEL_READINESS}; ✗ и ⚠ «· компьютер» и строки «Компьютер» и «MCP-серверы» — только новая проверка. Значения .env не выводи и в итог не пиши, боевые серверы не проверяй.`,
       '',
