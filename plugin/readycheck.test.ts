@@ -13,14 +13,18 @@
 // queue. The answers of `queue.readiness` are text only (#134): without `verdict` the project, its main checkout and who
 // leads its queue in «Сведения плагина»; with `verdict` the main checkout, the time of the verdict kept, whether it holds
 // the project's tasks and whether the agent waits for «Утверждаю»; ✗ «Orca здесь не запускает подготовку» only by the facts
-// and the three kinds of «подготовка на этом компьютере» (#138). Orca, gh and the files of this computer are stand-ins
-// (plugin/fixtures); the projects and reasons are invented.
+// and the three kinds of «подготовка на этом компьютере» (#138); Orca's hooks of the project's agent «Делает задачи»
+// (#153) — ⚠ of «Компьютер» when off or not installed, turned on only after «Утверждаю», both commands through the CLI of
+// this Orca, «продолжит тот же разговор» only for an agent whose session the plugin continues. Orca, gh and the files of
+// this computer are stand-ins (plugin/fixtures); the projects and reasons are invented.
 import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as worker from './worker.ts'
 import { configOf, fakeGit, fakeGitHub, issue, quiet } from './fixtures/github.ts'
 import { FakeGitHub, McpClient, REPO, issueOf, project } from './fixtures/world.ts'
-import { LABEL_READINESS, PREPARING_SETTLE_MS, READINESS_KEY, STANDARD, setupEventOf, setupSeenKey, whenText, type Verdict } from './readiness.ts'
-import { AWAIT_UNKNOWN_MS, CHECKS, ORDER, READINESS_LAUNCH, Readiness, SKIP_RULE, readinessPrompt, setupLine } from './readycheck.ts'
+import { continuable } from './models.ts'
+import { AGENTS } from './project.ts'
+import { LABEL_READINESS, PREPARING_SETTLE_MS, READINESS_KEY, REASON_MAX, STANDARD, setupEventOf, setupSeenKey, whenText, type Verdict } from './readiness.ts'
+import { AWAIT_UNKNOWN_MS, CHECKS, ORDER, READINESS_LAUNCH, Readiness, SKIP_RULE, checksOf, hooksReason, readinessPrompt, setupLine } from './readycheck.ts'
 import { Launches } from './launch.ts'
 import { RULE_MARK } from './rule.ts'
 import { readFile } from 'node:fs/promises'
@@ -134,7 +138,7 @@ test('#132 queue.readiness without verdict: the order, the checks, what the plug
       assert.ok(text.includes(part), part)
     // The checks, in the scope of this project: its agent and reviewer, Docker only with a Compose file, its MCP servers.
     assert.equal(CHECKS.length, 10)
-    for (const c of CHECKS) assert.ok(text.includes(`- ${c.where}: ${c.what}. Если нет — ${c.otherwise}.`), c.what)
+    for (const c of checksOf({ id: 'claude', label: 'Claude' })) assert.ok(text.includes(`- ${c.where}: ${c.what}. Если нет — ${c.otherwise}.`), c.what)
     for (const part of [
       'агент «Делает задачи» этого проекта найден',
       'Docker отвечает — когда в основной копии проекта есть файл Compose',
@@ -207,6 +211,112 @@ test('#138 queue.readiness without verdict: ✗ «Orca здесь не запу�
       assert.ok(line.includes(part), part)
     // No facts of this computer yet: the line says so, and that it is no ✗.
     assert.ok(answer.text.includes('подготовка на этом компьютере: нет сведений — подготовку проверит первая задача; это не ✗'), answer.text)
+  } finally {
+    await running.deactivate()
+  }
+})
+
+/** The line of the check of Orca's hooks in an answer of queue.readiness. */
+const hooksLine = (text: string): string => text.split('\n').find((l) => l.startsWith('- Компьютер: Крючки агентов Orca')) ?? ''
+/** The CLI of Orca as the answer writes it, and its two commands of the hooks. */
+const CLI = '"${ORCA_CLI_COMMAND:-orca-ide}"'
+const HOOKS_STATUS = `${CLI} agent hooks status --json`
+const HOOKS_ON = `${CLI} agent hooks on`
+
+test('#153 queue.readiness without verdict: Orca\'s hooks of the project\'s agent «Делает задачи» — off or not installed a ⚠ of «Компьютер» with its reason, never a ✗; installed — no remark; an Orca without the command — the check is skipped; on only as a line of «На этом компьютере сделаю сам», after «Утверждаю»', async () => {
+  const { running, client } = await bench()
+  try {
+    const { text, isError } = await client.call('queue.readiness', { project: SHOP })
+    assert.equal(isError, false, text)
+    const line = hooksLine(text)
+    // The state of the hooks, by the row of this agent: `enabled` alone stays true when only other agents have them.
+    for (const part of [
+      'у агента «Делает задачи» этого проекта (Claude)',
+      HOOKS_STATUS,
+      'enabled — true',
+      'в statuses у строки с agent "claude" state — "installed"',
+      'Стоят — замечания нет',
+      'Orca не знает этой команды («Unknown command») — проверку пропусти: это не ✗ и не ⚠',
+      'Если нет — ⚠ в строке «Компьютер», не ✗',
+      hooksReason({ id: 'claude', label: 'Claude' }, 'off'),
+      '«не стоят»'
+    ])
+      assert.ok(line.includes(part), `${part}\n${line}`)
+    // Turning them on: a line of the picture, for the whole computer, only after «Утверждаю», then checked again.
+    for (const part of [
+      `в блоке «На этом компьютере сделаю сам» — отдельная строка: включить крючки агентов Orca командой ${HOOKS_ON}`,
+      'для всех агентов и проектов этого компьютера',
+      'До «Утверждаю» не включай',
+      'после — включи и проверь состояние снова'
+    ])
+      assert.ok(line.includes(part), `${part}\n${line}`)
+    // An agent switched off in Orca's settings: the command leaves it without hooks.
+    assert.ok(line.includes('skipReason "agent_disabled"') && line.includes('«Сделайте вы»'), line)
+    // The checks of the computer come first, the order names the hooks among the changes of the computer.
+    const checks = text.split('\n').filter((l) => /^- (Компьютер|MCP-серверы|Проект): .+ Если нет — /.test(l))
+    assert.equal(checks.length, CHECKS.length + 1)
+    assert.equal(checks.indexOf(line), 2)
+    assert.ok(text.includes('каждое изменение отдельной строкой (плагины и MCP-серверы Claude Code, настройки Orca, крючки агентов Orca)'))
+    assert.ok(text.includes('До «Утверждаю» на компьютере ничего не меняй и задач не ставь.'))
+  } finally {
+    await running.deactivate()
+  }
+})
+
+test('#153 both commands of the hooks in the answer go through "${ORCA_CLI_COMMAND:-orca-ide}", as the check of the setup does; a bare `orca` command is nowhere in it', async () => {
+  const { gh, running, client } = await bench()
+  try {
+    for (const agent of ['claude', 'codex', 'opencode']) {
+      gh.files[`${SHOP}/.agent-queue/config.json`] = configOf('plugin', { plugin: { queue: 'plugin', agent } })
+      const { text } = await client.call('queue.readiness', { project: SHOP })
+      for (const command of [HOOKS_STATUS, HOOKS_ON, `${CLI} repo show --repo`]) assert.ok(text.includes(command), `${agent}: ${command}`)
+      // Every command of the hooks is written with this CLI …
+      assert.equal(text.split('agent hooks ').length, text.split(`${CLI} agent hooks `).length, agent)
+      // … and no command starts with a bare `orca` (`orca.yaml` is a file, `orca-ide` the default of the CLI above).
+      assert.equal(/(?<![\w.-])orca(?![\w.-])/.exec(text), null, agent)
+      assert.equal(/(?<!:-)orca-ide/.exec(text), null, agent)
+    }
+  } finally {
+    await running.deactivate()
+  }
+})
+
+test('#153 the check is of the agent the project chose: its row of the status, its name in the reason; «продолжит тот же разговор» only for an agent whose session the plugin continues, and only when Orca knows its number', async () => {
+  const { gh, running, client } = await bench()
+  try {
+    for (const agent of AGENTS) {
+      gh.files[`${SHOP}/.agent-queue/config.json`] = configOf('plugin', { plugin: { queue: 'plugin', agent: agent.id } })
+      const { text } = await client.call('queue.readiness', { project: SHOP })
+      const line = hooksLine(text)
+      assert.ok(line.includes(`(${agent.label})`) && line.includes(`у строки с agent "${agent.id}"`), line)
+      for (const other of AGENTS) if (other.id !== agent.id) assert.ok(!line.includes(`agent "${other.id}"`), line)
+      const promised = continuable(agent.id, 'session-1')
+      assert.equal(promised, agent.id === 'claude')
+      assert.equal(text.includes('тот же разговор'), promised, agent.id)
+      for (const state of ['off', 'missing'] as const) {
+        const reason = hooksReason(agent, state)
+        assert.ok(reason.startsWith(`Крючки Orca для ${agent.label} ${state === 'off' ? 'выключены' : 'не стоят'}: `), reason)
+        assert.ok(reason.length <= REASON_MAX, `${reason.length}: ${reason}`)
+        assert.equal(reason.includes('продолжит тот же разговор, если Orca знает его номер'), promised, reason)
+      }
+      if (!promised) assert.ok(line.includes(`плагин и с крючками запускает ${agent.label} заново с его заданием`), line)
+    }
+  } finally {
+    await running.deactivate()
+  }
+})
+
+test('#153 with verdict: the ⚠ of the hooks is kept in «Компьютер» and holds no task of the project', async () => {
+  const { running, client } = await bench()
+  try {
+    const reason = hooksReason({ id: 'claude', label: 'Claude' }, 'off')
+    const saved = await client.call('queue.readiness', {
+      project: SHOP,
+      verdict: { computer: { mark: '⚠', reasons: [reason] }, mcp: { mark: '✓', reasons: ['на месте'] }, project: { project: SHOP, mark: '✓', reasons: [] } }
+    })
+    assert.equal(saved.isError, false, saved.text)
+    assert.ok(saved.text.includes('Задачи my-shop итог не держит.'), saved.text)
+    assert.deepEqual(stored(running)!.p1.computer, { mark: 'warn', reasons: [reason] })
   } finally {
     await running.deactivate()
   }

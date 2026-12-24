@@ -133,9 +133,12 @@ export const SESSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 /** The flag of an agent's CLI that continues its session in a new launch, the launch's prompt its next message. */
 const CONTINUE_FLAGS: Record<string, string> = { claude: '--resume' }
 
+/** Whether the plugin can continue a session of this agent at all, once its id is known (Claude only). */
+export const continues = (agent: string): boolean => CONTINUE_FLAGS[agent] !== undefined
+
 /** Whether a launch of the plugin's own can continue this session of the agent, with its prompt as the next message. */
 export const continuable = (agent: string, sessionId: string | null): boolean =>
-  sessionId !== null && CONTINUE_FLAGS[agent] !== undefined && SESSION_PATTERN.test(sessionId)
+  sessionId !== null && continues(agent) && SESSION_PATTERN.test(sessionId)
 
 /** The flags that continue a session (`--resume <session>`); none when the agent cannot, or for no session. */
 export function continueFlags(agent: string, sessionId: string | null): string[] {
