@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "project": "agent-queue-probe",
+  "repo": "Yeleup/agent-queue-probe",
+  "base_branch": "master",
+  "tests": {
+    "full": "sh ./tests.sh"
+  },
+  "data_rule": "The issue never contains data of any project: this repository holds trial tasks only.",
+  "entry_rule": "files",
+  "automation": { "name": "agent-queue-probe", "trigger": "*/5 * * * *" },
+  "after_merge": [],
+  "plugin": {
+    "queue": "plugin",
+    "agent": "claude",
+    "model": "claude-sonnet-5-5",
+    "effort": "low"
+  }
+}

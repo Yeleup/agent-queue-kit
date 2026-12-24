@@ -1,0 +1,7 @@
+# The setup of a workspace of a trial task: the file it leaves tells the trial that Orca ran it, before the agent.
+scripts:
+  setup: |
+    mkdir -p .trial && pwd > .trial/setup.txt
+  archive: |
+    exit 0
+setupAgentStartupPolicy: wait-for-setup
