@@ -318,6 +318,9 @@ export type CheckState = {
   state: 'running' | 'passed' | 'failed' | 'unknown'
   /** Why the outcome is unknown: the terminal closed, Orca refused it, the line did not begin («not started»). */
   detail?: string
+  /** The workspace of the main checkout, whose list of terminals tells a closed one; absent in a state an older version
+   *  kept. */
+  workspaceId?: string
   terminalId?: string
   /** The mark of the run: `<marker>-start` before the command, `<marker>-pass` or `<marker>-fail` at its end. */
   marker?: string

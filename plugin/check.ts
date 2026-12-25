@@ -13,7 +13,14 @@
 //
 // The terminal of a run that passed is closed once its outcome is kept (task #124: the terminals of the main checkout
 // no longer pile up there) — the form keeps «Прошла»; one that failed stays open, its output is what the owner reads,
-// and so does one whose outcome is unknown for another reason (too long, the terminal gone or not read).
+// and so does one whose outcome is unknown for another reason (too long, the terminal gone).
+//
+// A terminal closed (task #155). Orca 1.4.322 answers a read of a closed terminal with success and no line at all — as a
+// terminal with no output yet —, an earlier one and one restarted with an error. So a terminal is told closed (`look`)
+// when it is not read, or is read with nothing in it, and the whole list of its workspace's terminals (`terminal.list`)
+// has no such terminal. A list Orca did not give, or gave in part (`truncated`), tells nothing: the terminal is followed
+// on. And it counts as closed only when every look says so for CHECK_LIMITS.goneMs: Orca may end its terminals a
+// moment before it stops the plugin's worker, and may list a terminal a moment after it opened, or after Orca started.
 //
 // The shell. Orca types the line into the shell it starts in a new terminal: on Linux and macOS the login shell — a
 // POSIX shell (checked on a real Orca: bash got the line after its prompt), or fish —, on Windows the one of Orca's
@@ -23,23 +30,81 @@
 // tells the shell by its prompt (`PS C:\…>` PowerShell, `C:\…>` cmd, anything else POSIX: shellOf), closes it, and
 // keeps the answer until a line of that project does not begin (Shells). `<main>` in the command is the path of the
 // main checkout, quoted for that shell; the form and the config keep `<main>` as written.
+import type { OrcaWorkerApi } from 'orca/worker'
 import type { CheckState } from './protocol.ts'
 
 export type Shell = 'posix' | 'powershell' | 'cmd'
 
-/** The host calls the plugin's terminals need (the worker's `orca.host.call`). */
+/** The terminals of a workspace as Orca lists them; `complete` — all of them: Orca answered, and not with a part. */
+export type Listed = { terminals: { id: string; title?: string }[]; complete: boolean }
+
+/** The host calls the plugin's terminals need (the worker's `orca.host.call`: `terminalsOf`). */
 export type CheckHost = {
   /** Opens a terminal of a workspace — with `command`, the line Orca types into its shell —; its id. */
   create(workspaceId: string, title: string, command?: string): Promise<string>
-  /** The newest lines of a terminal; `truncated` when it holds more than a read gives. */
-  read(terminalId: string): Promise<{ lines: string[]; truncated: boolean }>
+  /** The newest lines of a terminal, 400 at most unless `maxLines` says otherwise; `truncated` when it holds more. */
+  read(terminalId: string, maxLines?: number): Promise<{ lines: string[]; truncated: boolean }>
+  /** The terminals of a workspace; null — Orca lists no such workspace. Never rejects: no answer is an incomplete list. */
+  list(workspaceId: string | null): Promise<Listed>
   /** Closes a terminal the plugin opened, stopping what runs in it. */
   close(terminalId: string): Promise<void>
 }
 
 /** How long a new terminal's prompt is waited for, how often a run's terminal is read, how long its line may take to
- *  begin, and how long a run is followed. */
-export const CHECK_LIMITS = { promptMs: 15_000, pollMs: 2_000, startMs: 60_000, runMs: 6 * 3600_000 }
+ *  begin, how long a terminal must be gone to count as closed, and how long a run is followed. */
+export const CHECK_LIMITS = { promptMs: 15_000, pollMs: 2_000, startMs: 60_000, goneMs: 15_000, runMs: 6 * 3600_000 }
+
+/** The most lines Orca gives of a terminal. */
+export const MAX_LINES = 2000
+
+/** The plugin's terminals through Orca's host calls. */
+export function terminalsOf(host: OrcaWorkerApi['host'], log: (message: string) => void = () => undefined): CheckHost {
+  return {
+    create: async (workspaceId, title, command) => (await host.call('terminal.create', command === undefined ? { workspaceId, title } : { workspaceId, title, command })).terminalId,
+    read: async (terminalId, maxLines = 400) => {
+      const { lines, truncated } = await host.call('terminal.read', { terminalId, maxLines })
+      return { lines, truncated }
+    },
+    list: async (workspaceId) => {
+      if (workspaceId !== null) {
+        try {
+          const { terminals, truncated } = await host.call('terminal.list', { workspaceId })
+          return { terminals, complete: !truncated }
+        } catch (error) {
+          log(`terminal.list of ${workspaceId}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      // A workspace Orca no longer has holds no terminal; any other silence tells nothing.
+      const all = await host.call('workspace.list', {}).catch(() => null)
+      return { terminals: [], complete: all !== null && !all.truncated && !all.workspaces.some((w) => w.id === workspaceId) }
+    },
+    close: async (terminalId) => {
+      await host.call('terminal.close', { terminalId })
+    }
+  }
+}
+
+/**
+ * What Orca says of a terminal now. `open` — its newest lines (none yet: Orca lists it, or its shell printed nothing);
+ * `closed` — it is not read (`code`: Orca's error) or has not a line, and the whole list has no such terminal; `unknown` —
+ * Orca did not tell: no whole list, or a terminal it lists that it did not read.
+ */
+export type Look = { state: 'open'; lines: string[]; truncated: boolean } | { state: 'closed'; code: string | null } | { state: 'unknown' }
+
+/** Looks at a terminal; `list` gives the terminals of its workspace, asked only when the read tells nothing. */
+export async function look(host: CheckHost, terminalId: string, list: () => Promise<Listed>): Promise<Look> {
+  let read: { lines: string[]; truncated: boolean } | null = null
+  let code: string | null = null
+  try {
+    read = await host.read(terminalId)
+  } catch (error) {
+    code = (error as { code?: string }).code ?? 'error'
+  }
+  if (read !== null && (read.truncated || read.lines.some((l) => l.trim() !== ''))) return { state: 'open', ...read }
+  const listed = await list().catch((): Listed => ({ terminals: [], complete: false }))
+  if (listed.terminals.some((t) => t.id === terminalId)) return read === null ? { state: 'unknown' } : { state: 'open', ...read }
+  return listed.complete ? { state: 'closed', code } : { state: 'unknown' }
+}
 
 /** The title of the terminal that tells the shell on Windows: open for a moment, without a command. */
 export const SHELL_PROBE_TITLE = 'Agent Queue'
@@ -149,12 +214,12 @@ export async function startCheck(
   const shell = await shells.of(run.projectId, run.workspaceId)
   const marker = newMarker()
   const terminalId = await host.create(run.workspaceId, run.title, startLine(checkLine(run.command, run.main, shell, marker), shell, marker))
-  return { projectId: run.projectId, command: run.command, state: 'running', terminalId, marker, startedAt: Date.now(), began: false }
+  return { projectId: run.projectId, command: run.command, state: 'running', workspaceId: run.workspaceId, terminalId, marker, startedAt: Date.now(), began: false }
 }
 
 /**
- * Reads the terminal of a running check until its mark appears, the terminal goes, the run is too long — or its line
- * does not begin in time: then its terminal is closed. `keep` stores the state once the line began, and the end of a
+ * Reads the terminal of a running check until its mark appears, the terminal is closed (`look`), the run is too long —
+ * or its line does not begin in time: then its terminal is closed. `keep` stores the state once the line began, and the end of a
  * run that passed before its terminal is closed (a close that fails goes to `log`).
  */
 export async function follow(
@@ -167,14 +232,18 @@ export async function follow(
   const terminalId = state.terminalId
   const marker = state.marker
   let now = state
+  let goneAt: number | null = null
   while (!stopped()) {
-    let read: { lines: string[]; truncated: boolean }
-    try {
-      read = await host.read(terminalId)
-    } catch (error) {
-      const code = (error as { code?: string }).code ?? 'error'
-      return { ...now, state: 'unknown', detail: `terminal: ${code}`, endedAt: Date.now() }
+    // A state an older version kept names no workspace: a terminal not read, or without a line, is gone then.
+    const read = await look(host, terminalId, () => host.list(state.workspaceId ?? null))
+    if (read.state !== 'open') {
+      goneAt = read.state === 'closed' ? (goneAt ?? Date.now()) : null
+      if (read.state === 'closed' && Date.now() - (goneAt as number) >= CHECK_LIMITS.goneMs) return { ...now, state: 'unknown', detail: `terminal: ${read.code ?? 'closed'}`, endedAt: Date.now() }
+      if (read.state === 'unknown' && Date.now() - now.startedAt > CHECK_LIMITS.runMs) return { ...now, state: 'unknown', detail: 'too long', endedAt: Date.now() }
+      await sleep(CHECK_LIMITS.pollMs)
+      continue
     }
+    goneAt = null
     const outcome = outcomeOf(read.lines, marker)
     if (outcome === 'passed') {
       // Kept first: a restart in between still shows «Прошла», never the outcome of a terminal gone.

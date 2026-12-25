@@ -130,6 +130,13 @@
 // «Остановить» closes the agent's terminal, takes agent:in-progress off, puts agent:blocked on and says in the issue who
 // stopped it and when; the task stays stopped after a restart, until its owner takes the label off.
 //
+// A task whose full tests were closed again on the same commit (task #155, plugin/deliver.ts) waits for its owner with its
+// record and its report kept. Once the label is off, the round takes it as any free task — the same claim —, but the
+// work is handed in already: the plugin goes on with the record and runs the tests of that commit (retest) without a new
+// turn of the agent, and starts none. Not when the owner wrote in the issue after the block (their words are for the
+// agent), the agent works again, or the workspace, the report or the branch is no longer that of the hand-in: then the
+// task is taken as any other.
+//
 // «Ждёт тебя» (task 6 of the set, screen A4). The agent of a task this computer runs waits for a person — Orca's status
 // `blocked` of its session, or `waiting` right after it worked, by its event or by `agents.list` of a round; also once
 // the report of its self-check is about the head of its branch (#107): only a turn that ended «done» with that report
@@ -161,8 +168,8 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { isAbsolute, join, resolve } from 'node:path'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, depsOf, stepOf, switchOffUnprepared, type GhIssue, type TakeConfig } from './queue.ts'
-import { ATTEMPTS_DIR, Delivery, REPORT_FILE, markedLine, type AfterRun, type MergeRun, type TestsRun } from './deliver.ts'
-import { Shells, newMarker, outcomeOf, startLine, startedIn, type CheckHost, type Shell } from './check.ts'
+import { ATTEMPTS_DIR, Delivery, REPORT_FILE, markedLine, type AfterRun, type Closings, type MergeRun, type TestsRun } from './deliver.ts'
+import { CHECK_LIMITS, Shells, look, newMarker, outcomeOf, startLine, startedIn, terminalsOf, type CheckHost, type Look, type Shell } from './check.ts'
 import { createCommand, placeState, readApproval, removeCommand, skippedAfter, withConsent } from './consent.ts'
 import { DEFAULT_LANGUAGE, type Language } from './i18n.ts'
 import { STEPS, type AnswerOutcome, type AnswerRoute, type ApproveAnswer, type HaltView, type KeptWhy, type LaunchView, type ProjectRef, type RunState, type StallKind, type StepError, type StepView, type TaskView, type WaitingView } from './protocol.ts'
@@ -207,6 +214,9 @@ const ANY_ORIGIN = '*'
 
 /** How a line of Orca's CLI in a terminal of the main checkout ended (task #144). */
 type CliOutcome = 'passed' | 'failed' | 'not-started' | 'too-long' | 'gone'
+
+/** A line of Orca's CLI in its terminal of the main checkout (`workspaceId`; absent in a run an earlier version kept). */
+type CliLine = { terminalId: string; marker: string; at: number; workspaceId?: string }
 
 export const STALLS = { tries: 3, delaysMs: [60_000, 5 * 60_000, 15 * 60_000], commandMs: 3600_000, idleMs: 15 * 60_000 }
 
@@ -374,6 +384,9 @@ export type Run = {
   returns: number
   updates: number
   tests: TestsRun | null
+  /** The full tests of a commit whose terminal was closed before their end (task #155). Absent in a run an earlier
+   *  version kept: none. */
+  closings?: Closings | null
   /** The review of the report against «Готово, когда» that passed, for the commit. */
   reviewed: { sha: string; at: number } | null
   merge: MergeRun | null
@@ -438,7 +451,7 @@ export type Run = {
   initial?: { workspaceId: string; sha: string } | null
   /** Task #144: the line of Orca's CLI that makes the task's workspace (`orca worktree create … --setup run`), in a
    *  terminal of the main checkout, while it runs. */
-  creating?: { terminalId: string; marker: string; at: number } | null
+  creating?: CliLine | null
   /** Task #144: Orca's CLI made the workspace with the model and effort of the task in its own options (Windows, where
    *  the hook cannot put them into Orca's wrapper of the setup): no ticket of the hook for its agent. */
   byCli?: boolean
@@ -1213,17 +1226,7 @@ export class Runs {
     private readonly options: RunsOptions
   ) {
     this.launches = options.launches ?? new Launches(() => options.now(), (m) => orca.log(m))
-    this.terminals = {
-      create: async (workspaceId, title, command) =>
-        (await orca.host.call('terminal.create', command === undefined ? { workspaceId, title } : { workspaceId, title, command })).terminalId,
-      read: async (terminalId) => {
-        const { lines, truncated } = await orca.host.call('terminal.read', { terminalId, maxLines: 400 })
-        return { lines, truncated }
-      },
-      close: async (terminalId) => {
-        await orca.host.call('terminal.close', { terminalId })
-      }
-    }
+    this.terminals = terminalsOf(orca.host, (message) => orca.log(message))
     this.shells = new Shells(this.terminals, sys.platform, { now: () => options.now(), wait: (ms) => this.wait(ms) })
     this.delivery = new Delivery({
       orca,
@@ -1637,7 +1640,10 @@ export class Runs {
       this.orca.log(`#${run.number} of ${project.name} was blocked here while in progress on GitHub: back to work`)
     }
     if (run.state === 'claimed') await this.launch(run, null)
-    else if (run.state === 'launched') await this.alive(run, issue)
+    else if (run.state === 'launched') {
+      if (await this.retest(run)) return
+      await this.alive(run, issue)
+    }
     else if (run.state === 'testing') await this.delivery.tick(run)
   }
 
@@ -1659,6 +1665,26 @@ export class Runs {
     }
   }
 
+  /**
+   * The full tests of the hand-in already taken, once more on its commit (task #155, Closings.again; plugin/deliver.ts):
+   * in the task's own workspace, while its agent does not work or ask there — no turn of it is needed, none is started.
+   * False when they do not run so: the task goes on as any other, and the tests are no longer asked for — unless Orca
+   * does not list the workspace now (the next round asks again).
+   */
+  private async retest(run: Run): Promise<boolean> {
+    if (run.closings?.again !== true) return false
+    const place = await this.workspaceOf(run)
+    if (place === null) return false
+    if (place.id === run.workspaceId) {
+      const row = await this.agentRow(run)
+      const busy = row !== null && (row.state === 'working' || asks(row.state, run.agentState, run))
+      if (!busy && (await this.delivery.retest(run))) return true
+    }
+    run.closings = { ...run.closings, again: false }
+    await this.save(run)
+    return false
+  }
+
   /** Claims one task (`takeover`: one the kit abandoned) and starts its agent; false when another computer claimed it
    *  first, or the task is no longer free. */
   private async takeOne(project: ProjectRef, issue: GhIssue, config: TakeConfig, login: string, takeover = false): Promise<boolean> {
@@ -1675,6 +1701,31 @@ export class Runs {
       return false
     }
     const old = await this.get(project.id, issue.number)
+    // Task #155: its tests were closed again on the same commit, and the owner only took the label off — the record goes
+    // on with the new claim, and the tests of its hand-in run again.
+    if (old?.state === 'blocked' && old.closings?.again === true && !spokeAfter(claim.thread, old.reason ?? '')) {
+      const kept: Run = {
+        ...old,
+        repo: config.repo,
+        main: project.path,
+        base: config.base,
+        title: claim.thread.title,
+        url: claim.thread.url,
+        owner,
+        attempt,
+        dataRule: config.dataRule,
+        claimedAt: now,
+        changedAt: now,
+        state: 'launched',
+        reason: null,
+        missingSince: null,
+        restarts: 0,
+        tries: 0,
+        stall: null
+      }
+      await this.save(kept, claim.thread)
+      if (await this.retest(kept)) return true
+    }
     const run: Run = {
       projectId: project.id,
       repo: config.repo,
@@ -1718,6 +1769,7 @@ export class Runs {
       returns: 0,
       updates: 0,
       tests: null,
+      closings: old?.closings ? { ...old.closings, again: false } : null,
       reviewed: null,
       merge: null,
       after: null,
@@ -1776,39 +1828,43 @@ export class Runs {
    * exit code (plugin/check.ts) — in the shell of that project's terminals. `kept` gets the terminal and its mark before
    * anything waits for it. Never a person's text in the line: only the plugin's own words, paths and ids.
    */
-  private async startInMain(run: Run, command: (shell: Shell) => string, kept?: (line: { terminalId: string; marker: string; at: number }) => Promise<void>): Promise<{ terminalId: string; marker: string; at: number }> {
+  private async startInMain(run: Run, command: (shell: Shell) => string, kept?: (line: CliLine) => Promise<void>): Promise<CliLine> {
     const main = await this.mainWorkspace(run)
     if (!main) throw new TakeError('основная копия проекта не открыта в Orca')
     const shell = await this.shells.of(run.projectId, main.id)
     const marker = newMarker()
     const terminalId = await this.terminals.create(main.id, `#${run.number} · Agent Queue`, startLine(markedLine(command(shell), null, run.main, shell, marker), shell, marker))
-    const line = { terminalId, marker, at: this.options.now() }
+    const line = { terminalId, marker, at: this.options.now(), workspaceId: main.id }
     await kept?.(line)
     return line
+  }
+
+  /** What Orca says of the terminal of a line of its CLI now (`look` of plugin/check.ts). */
+  private lookAtLine(run: Run, line: CliLine): Promise<Look> {
+    return look(this.terminals, line.terminalId, async () => this.terminals.list(line.workspaceId ?? (await this.mainWorkspace(run))?.id ?? null))
   }
 
   /**
    * Reads the terminal of a line of Orca's CLI until the mark of its exit code — or `done` says it need not wait more (the
    * workspace it makes is there). A line that passed has its terminal closed (task #124: the terminals of the main
    * checkout do not pile up); one that failed keeps it open — its output is the owner's to read —; one that did not begin
-   * in time is closed, and the shell of the project is told anew next time.
+   * in time is closed, and the shell of the project is told anew next time. `gone` — the terminal was closed (task #155):
+   * told by looks that go on for CHECK_LIMITS.goneMs.
    */
-  private async follow(run: Run, line: { terminalId: string; marker: string; at: number }, done?: () => Promise<boolean>): Promise<CliOutcome | 'done'> {
+  private async follow(run: Run, line: CliLine, done?: () => Promise<boolean>): Promise<CliOutcome | 'done'> {
     let began = false
+    let gone = 0
     for (let i = 0; i < CLI_LIMITS.polls; i++) {
-      let read: { lines: string[]; truncated: boolean }
-      try {
-        read = await this.terminals.read(line.terminalId)
-      } catch {
-        return 'gone'
-      }
-      const outcome = outcomeOf(read.lines, line.marker)
+      const read = await this.lookAtLine(run, line)
+      if (read.state === 'closed' && gone++ * CLI_LIMITS.pollMs >= CHECK_LIMITS.goneMs) return 'gone'
+      if (read.state === 'open') gone = 0
+      const outcome = read.state === 'open' ? outcomeOf(read.lines, line.marker) : null
       if (outcome === 'passed') {
         await this.terminals.close(line.terminalId).catch((error: unknown) => this.orca.log(`#${run.number}: the terminal of Orca's CLI was not closed: ${reason(error)}`))
         return 'passed'
       }
       if (outcome === 'failed') return 'failed'
-      if (!began) {
+      if (!began && read.state === 'open') {
         if (startedIn(read.lines, line.marker) || read.truncated) began = true
         else if (this.options.now() - line.at > CLI_LIMITS.startMs) {
           await this.terminals.close(line.terminalId).catch(() => undefined)
@@ -1838,8 +1894,8 @@ export class Runs {
     let line = run.creating ?? null
     if (line !== null) {
       // A line of an earlier round (a restart in between): followed while its terminal is there and it has not ended.
-      const read = await this.terminals.read(line.terminalId).catch(() => null)
-      if (read === null || outcomeOf(read.lines, line.marker) !== null) line = null
+      const read = await this.lookAtLine(run, line)
+      if (read.state === 'closed' || (read.state === 'open' && outcomeOf(read.lines, line.marker) !== null)) line = null
     }
     if (line === null) {
       line = await this.startInMain(run, (shell) => createCommand(input, shell), async (started) => {
@@ -1869,8 +1925,8 @@ export class Runs {
   private async createdLine(run: Run): Promise<void> {
     const line = run.creating ?? null
     if (line === null) return
-    const read = await this.terminals.read(line.terminalId).catch(() => null)
-    const outcome = read === null ? 'gone' : outcomeOf(read.lines, line.marker)
+    const read = await this.lookAtLine(run, line)
+    const outcome = read.state === 'closed' ? 'gone' : read.state === 'open' ? outcomeOf(read.lines, line.marker) : null
     if (outcome === null) return
     if (outcome === 'passed') await this.terminals.close(line.terminalId).catch((error: unknown) => this.orca.log(`#${run.number}: the terminal of Orca's CLI was not closed: ${reason(error)}`))
     else if (outcome === 'failed') this.orca.log(`#${run.number}: the line of Orca's CLI that made its workspace failed — its terminal stays open in the main checkout`)
@@ -2945,6 +3001,8 @@ export class Runs {
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_ACTIVE])
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--remove-label', LABEL_BLOCKED])
     Object.assign(run, { state: 'launched' as const, question: null, answer: null, stopped: null, reason: null, halt: null, missingSince: null, restarts: 0, changedAt: this.options.now(), stall: null, errorTries: 0 })
+    // The agent has the owner's answer: its next hand-in runs the tests, not the one taken before (task #155).
+    if (run.closings) run.closings = { ...run.closings, again: false }
     await this.save(run)
   }
 
@@ -3381,6 +3439,13 @@ function waitingOf(run: Run, issue: GhIssue | Thread | null): WaitingView {
     answer: a === null ? null : { text: a.text, stage: a.commentId === null ? 'comment' : a.delivered ? 'labels' : 'agent', error: a.error },
     ...(why ? { why } : {})
   }
+}
+
+/** Whether the author of the issue wrote in it — no 🤖 comment — after the plugin's comment `text`. */
+function spokeAfter(thread: Thread, text: string): boolean {
+  const own = thread.comments.filter((c) => thread.author !== null && c.author === thread.author).map((c) => c.body.trim())
+  const at = own.lastIndexOf(text.trim())
+  return at >= 0 && own.slice(at + 1).some((body) => !body.startsWith('🤖'))
 }
 
 /** An issue as the queue lists it, read as a thread for its ownership. */
