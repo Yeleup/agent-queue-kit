@@ -68,7 +68,7 @@
 // `queue.approveSetup`, the only way the consent is given (no MCP tool, no agent, no task can): kept in the plugin's
 // storage by project, then the tasks of the project Orca did not prepare before it go on (plugin/take.ts, Runs.approved).
 import type { OrcaWorkerApi } from 'orca/worker'
-import { Shells, follow, startCheck, type CheckHost } from './check.ts'
+import { Shells, follow, startCheck, terminalsOf } from './check.ts'
 import { DEFAULT_LANGUAGE, LANGUAGE_SETTING, fill, languageOf, statusCounts, texts, type Language } from './i18n.ts'
 import { PROTOCOL_VERSIONS, newSecret, startMcpServer, type McpServer } from './mcp.ts'
 import { Launches } from './launch.ts'
@@ -368,18 +368,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   // «Проверить запуском» opens its terminal with the command: Orca runs it in any workspace (plugin/check.ts).
-  const host: CheckHost = {
-    async create(workspaceId, title, command) {
-      return (await orca.host.call('terminal.create', command === undefined ? { workspaceId, title } : { workspaceId, title, command })).terminalId
-    },
-    async read(terminalId) {
-      const { lines, truncated } = await orca.host.call('terminal.read', { terminalId, maxLines: 400 })
-      return { lines, truncated }
-    },
-    async close(terminalId) {
-      await orca.host.call('terminal.close', { terminalId })
-    }
-  }
+  const host = terminalsOf(orca.host, (message) => orca.log(message))
   const shells = new Shells(host, sys.platform)
 
   const publish = async (state: CheckState) => {

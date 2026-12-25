@@ -16,7 +16,7 @@ import { withPulls, type Pulls } from './fixtures/pulls.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
 import { readdir } from 'node:fs/promises'
 import { ATTEMPTS_DIR, DELIVER_LIMITS, afterLine, afterMergePlan, bannerLine, markedLine, prBody, testsLine } from './deliver.ts'
-import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED } from './queue.ts'
+import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew } from './queue.ts'
 import type { RunResult, Sys } from './sys.ts'
 import { REPORT_PATH, Runs, promptOf, runKey, type Run } from './take.ts'
 import type { TaskView } from './protocol.ts'
@@ -907,21 +907,458 @@ test('the line of the tests does not begin: its terminal is closed, no comment, 
   assert.equal(s.pulls.prs[0].state, 'MERGED')
 })
 
-test('the terminal of the tests closed before their end: red with that reason; a hand-in of the commit again gets it again, no new run', async () => {
+// --- the terminal of the tests closed before their end (#155) -------------------------------------------------------------
+
+/** The worker's ticker for `ms`: a reading every 5 seconds, the clock moving with it. */
+async function pass(s: Stand, ms: number): Promise<void> {
+  for (let t = 0; t < ms; t += 5_000) {
+    s.clock.now += 5_000
+    await s.runs.tick()
+  }
+}
+/** The plugin started anew (its worker, or the computer): the same storage, nothing remembered. */
+function restart(s: Stand): void {
+  s.runs = new Runs(s.o.orca, s.pulls.sys, { now: () => s.clock.now, fetch: async () => ({ status: 404, text: async () => '' }), changed: (v) => s.views.push(v), wait: async () => undefined })
+  s.o.launchHook = (event) => s.runs.launches.apply(event)
+}
+/** A round that may take new tasks, as the worker asks before each: the free ones of the queue. */
+const fullRound = (s: Stand) => s.runs.round(s.project, readOf(s.gh, s.clock.now), () => mayTakeNew(s.pulls.sys, s.o.orca.storage as never, s.project, s.clock.now))
+/** The owner takes agent:blocked off in GitHub, and only that. */
+const free = (s: Stand) => {
+  s.gh.issues[0].labels = s.gh.issues[0].labels.filter((l) => l.name !== B)
+}
+const AGAIN = (sha: string) => `🤖 Терминал тестов закрыли до их конца, запускаю ещё раз на том же коммите \`${short(sha)}\`.`
+const SECOND = '🤖 Тесты закрыли второй раз. Снимите метку `agent:blocked`, и я запущу их снова.'
+const open155 = (s: Stand) => testsTerminals(s).filter((t) => !t.closed)
+/** What the plugin did to the agent: it started none, typed nothing into its chat, returned nothing. */
+const untouched = async (s: Stand) => [s.o.callsOf('agent.launch').length, s.o.callsOf('agent.resume').length, s.o.callsOf('terminal.sendText').length, s.o.agents.filter((a) => a.workspaceId === 'ws-1').length, (await runOf(s)).returns, bodies(s).filter((b) => b.startsWith('🤖 Вернул задачу')).length]
+const UNTOUCHED = [0, 0, 0, 1, 0, 0]
+
+/** The agent handed in, the full tests run in their terminal and were seen to begin; the agent is idle. */
+async function testing(s: Stand): Promise<string> {
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  const sha = await work(s)
+  await done(s)
+  idle(s)
+  await pass(s, 5_000)
+  assert.equal(bodies(s).at(-1), started(s, sha))
+  return sha
+}
+
+/** The tests closed twice on the commit: the task waits for its owner. */
+async function closedTwice(s: Stand): Promise<string> {
+  const sha = await testing(s)
+  s.o.close(open155(s)[0].id)
+  await pass(s, 30_000)
+  s.o.close(open155(s)[0].id)
+  await pass(s, 30_000)
+  assert.deepEqual([(await runOf(s)).state, labels(s), bodies(s).at(-1)], ['blocked', [Q, B].sort(), SECOND])
+  return sha
+}
+
+for (const closedReads of ['empty', 'error'] as const) {
+  test(`#155: the terminal of the full tests closed before their end (Orca reads it ${closedReads === 'empty' ? 'as empty, 1.4.322' : 'with an error'}): noticed within a minute, the same commit tested again in a new terminal, the issue says so, the agent left alone; green — merged`, async () => {
+    const s = await stand()
+    s.o.closedReads = closedReads
+    const sha = await testing(s)
+    const [first] = testsTerminals(s)
+    s.o.close(first.id)
+    await pass(s, 55_000)
+    // One more terminal, on the same commit, with the same command; the comment, then the start of the new run.
+    assert.deepEqual(testsTerminals(s).map((t) => [t.closed, t.workspaceId]), [[true, 'ws-1'], [false, 'ws-1']])
+    assert.ok(testsTerminals(s)[1].sent[0].includes(`agent-queue: полные тесты на ${short(sha)}'; (make test)`))
+    assert.deepEqual(bodies(s).slice(-3), [started(s, sha), AGAIN(sha), started(s, sha)])
+    const run = await runOf(s)
+    assert.deepEqual([run.state, run.tests?.sha, run.handed?.sha, labels(s)], ['testing', sha, sha, [Q, A].sort()])
+    assert.deepEqual(await untouched(s), UNTOUCHED)
+    assert.deepEqual(await attempts(s), { archived: [], report: true })
+    // The panel goes on showing the tests.
+    assert.deepEqual([s.views.at(-1)?.state, s.views.at(-1)?.tests?.state], ['testing', 'running'])
+    s.o.finish(open155(s)[0].id, 'pass')
+    await pass(s, 10_000)
+    assert.equal(merged(s), true)
+    assert.deepEqual(await untouched(s).then((x) => x.slice(0, 3)), [0, 0, 0])
+    assert.equal(testsTerminals(s).length, 2)
+  })
+}
+
+test('#155: closed a second time on the same commit — «Ждёт тебя» with the reason, no third run; the round after the owner took agent:blocked off runs the tests of that commit once more by the report already taken: no turn of the agent, none started; a third closing waits again', async () => {
+  const s = await stand()
+  const sha = await closedTwice(s)
+  assert.deepEqual([testsTerminals(s).length, open155(s).length], [2, 0])
+  assert.deepEqual(await untouched(s), UNTOUCHED)
+  assert.deepEqual(await attempts(s), { archived: [], report: true })
+  const view = s.views.at(-1)!
+  assert.equal(view.status, 'waiting')
+  assert.ok(JSON.stringify(view).includes('Тесты закрыли второй раз.'), JSON.stringify(view))
+  // While the label is on, rounds start nothing.
+  for (let i = 0; i < 3; i++) {
+    s.clock.now += 60_000
+    await fullRound(s)
+    await pass(s, 10_000)
+  }
+  assert.deepEqual([testsTerminals(s).length, (await runOf(s)).state], [2, 'blocked'])
+  // Only the label goes: the next round claims the task and runs the tests — once, whatever the rounds after it.
+  free(s)
+  const before = bodies(s).length
+  s.clock.now += 60_000
+  await fullRound(s)
+  let run = await runOf(s)
+  assert.deepEqual([run.state, run.tests?.sha, run.handed?.sha, run.returns, run.workspaceId, run.terminalId, labels(s)], ['testing', sha, sha, 0, 'ws-1', 'term-1', [Q, A].sort()])
+  await pass(s, 10_000)
+  s.clock.now += 60_000
+  await fullRound(s)
+  await pass(s, 10_000)
+  assert.deepEqual([testsTerminals(s).length, open155(s).length], [3, 1])
+  assert.deepEqual(await untouched(s), UNTOUCHED)
+  // In the issue: the claim and the start of the tests, nothing of an agent.
+  const said = bodies(s).slice(before)
+  assert.equal(said.length, 2, said.join('\n'))
+  assert.ok(said[0].startsWith('🤖 Взял в работу (plugin:aaaa1111)'), said[0])
+  assert.equal(said[1], started(s, sha))
+  assert.equal(await s.b.git(s.W, 'rev-parse', 'HEAD').then((x) => x.trim()), sha)
+  // Closed once more: the same wait, the closings of the commit still counted.
+  s.o.close(open155(s)[0].id)
+  await pass(s, 30_000)
+  assert.deepEqual([(await runOf(s)).state, bodies(s).at(-1)], ['blocked', '🤖 Тесты закрыли ещё раз. Снимите метку `agent:blocked`, и я запущу их снова.'])
+  free(s)
+  s.clock.now += 60_000
+  await fullRound(s)
+  await pass(s, 5_000)
+  s.o.finish(open155(s)[0].id, 'pass')
+  await pass(s, 10_000)
+  run = await runOf(s)
+  assert.deepEqual([merged(s), run.state, s.pulls.prs[0].mergedHead, run.returns], [true, 'merged', sha, 0])
+  assert.deepEqual([testsTerminals(s).length, s.o.callsOf('agent.launch').length], [4, 0])
+})
+
+test('#155: the agent\'s chat is closed too, or the plugin restarted between the claim and the start of the tests — after the label is off the tests run all the same, no agent started', async () => {
+  const s = await stand()
+  const sha = await closedTwice(s)
+  s.o.agents.splice(0)
+  free(s)
+  // origin does not answer the reading of the branch's commit: the round took the task, its tests are not started.
+  rewired(s, (file, args) => (file === 'git' && args[0] === 'ls-remote' && args[1] === 'origin' ? failed('fatal: unable to access') : null))
+  s.clock.now += 60_000
+  await fullRound(s).catch(() => undefined)
+  assert.deepEqual([(await runOf(s)).state, testsTerminals(s).length, labels(s)], ['launched', 2, [Q, A].sort()])
+  restart(s)
+  s.clock.now += 60_000
+  await fullRound(s)
+  await pass(s, 5_000)
+  assert.deepEqual([(await runOf(s)).state, (await runOf(s)).tests?.sha, testsTerminals(s).length], ['testing', sha, 3])
+  assert.deepEqual([s.o.callsOf('agent.launch').length, s.o.callsOf('agent.resume').length], [0, 0])
+})
+
+test('#155: after the second closing the owner wrote in the issue, or the branch moved on — the task is taken as any other: its agent, gone since, is started, no tests of the old hand-in', async () => {
+  {
+    const s = await stand()
+    await closedTwice(s)
+    s.o.agents.splice(0)
+    s.gh.issues[0].comments.push({ author: { login: 'owner' }, body: 'Сначала поменяйте тему письма.', createdAt: s.gh.clock() } as never)
+    free(s)
+    s.clock.now += 60_000
+    await fullRound(s)
+    assert.deepEqual([(await runOf(s)).state, testsTerminals(s).length, s.o.callsOf('agent.launch').length], ['launched', 2, 1])
+    await closeBench()
+  }
+  const s = await stand()
+  await closedTwice(s)
+  await s.b.write(join(s.W, 'app.txt'), 'v3\n')
+  await s.b.git(s.W, 'commit', '--quiet', '-am', 'письмо: ещё правка')
+  await s.b.git(s.W, 'push', '--quiet', 'origin', 'HEAD:agent/issue-44')
+  s.o.agents.splice(0)
+  free(s)
+  s.clock.now += 60_000
+  await fullRound(s)
+  assert.deepEqual([(await runOf(s)).state, testsTerminals(s).length, s.o.callsOf('agent.launch').length], ['launched', 2, 1])
+})
+
+test('#155: a new commit is counted anew — its first closing runs its tests again', async () => {
+  const s = await stand()
+  await testing(s)
+  s.o.close(open155(s)[0].id)
+  await pass(s, 30_000)
+  // The run again is red: back to the agent, as red tests always are; a new commit.
+  s.o.finish(open155(s)[0].id, 'fail')
+  await pass(s, 5_000)
+  assert.equal((await runOf(s)).returns, 1)
+  const next = await work(s, 'app.txt', 'v3\n')
+  s.o.agents.forEach((a) => (a.state = 'done'))
+  await s.runs.status({ workspaceId: 'ws-1', terminalId: String((await runOf(s)).terminalId), sessionId: 'session-1', state: 'done' })
+  await round(s)
+  await pass(s, 5_000)
+  assert.equal((await runOf(s)).tests?.sha, next)
+  // (The terminal of the red tests stays open.)
+  s.o.close(open155(s).at(-1)!.id)
+  await pass(s, 30_000)
+  assert.deepEqual([(await runOf(s)).state, bodies(s).filter((b) => b === AGAIN(next)).length, open155(s).length], ['testing', 1, 2])
+})
+
+test('#155: the computer switched off amid the tests, on again after a night — the terminal is gone: the tests run again by themselves, not «не закончились за 6 ч»', async () => {
+  for (const closedReads of ['empty', 'error'] as const) {
+    const s = await stand()
+    s.o.closedReads = closedReads
+    const sha = await testing(s)
+    s.o.close(open155(s)[0].id)
+    s.clock.now += 9 * 3600_000
+    restart(s)
+    // Orca does not answer at first.
+    s.o.lists = 'fails'
+    await pass(s, 10_000)
+    assert.deepEqual([(await runOf(s)).state, testsTerminals(s).length], ['testing', 1])
+    s.o.lists = 'whole'
+    await pass(s, 30_000)
+    assert.deepEqual([(await runOf(s)).state, testsTerminals(s).length, bodies(s).at(-1)], ['testing', 2, started(s, sha)])
+    assert.equal(bodies(s).filter((b) => b === AGAIN(sha)).length, 1)
+    assert.deepEqual(await untouched(s), UNTOUCHED)
+    await closeBench()
+  }
+})
+
+test('#155: the comment of the restart does not go out at once, or the plugin restarts right after it — the closing is counted once, one comment, one new terminal', async () => {
+  const s = await stand()
+  const sha = await testing(s)
+  s.o.close(open155(s)[0].id)
+  s.gh.failNext('issue comment', 1)
+  await pass(s, 30_000)
+  assert.deepEqual([(await runOf(s)).closings?.times, bodies(s).filter((b) => b === AGAIN(sha)).length, open155(s).length], [1, 1, 1])
+  // The next closing: the label is refused once — the block is tried again, still the second closing.
+  s.o.close(open155(s)[0].id)
+  s.gh.failNext('issue edit', 1)
+  await pass(s, 15_000)
+  restart(s)
+  await pass(s, 30_000)
+  assert.deepEqual([(await runOf(s)).state, (await runOf(s)).closings?.times, testsTerminals(s).length, bodies(s).at(-1)], ['blocked', 2, 2, SECOND])
+})
+
+test('#155: a live terminal is never taken for a closed one: nothing in it yet but Orca lists it; Orca gives no list, or a part of it — followed on, no second run', async () => {
+  const s = await stand()
+  await testing(s)
+  const [terminal] = testsTerminals(s)
+  const lines = terminal.lines
+  const same = async (what: string) => assert.deepEqual([testsTerminals(s).length, terminal.closed, (await runOf(s)).state, (await runOf(s)).closings ?? null, bodies(s).some((b) => b.includes('закрыли'))], [1, false, 'testing', null, false], what)
+  // Cleared by the tests: the read is empty, the list has it.
+  terminal.lines = []
+  await pass(s, 120_000)
+  await same('empty, listed')
+  // A part of the list without it, then no list at all.
+  s.o.lists = 'part'
+  await pass(s, 120_000)
+  await same('empty, the list in part')
+  s.o.lists = 'fails'
+  await pass(s, 120_000)
+  await same('empty, no list')
+  // Gone for a look only: Orca lists it again before it counts as closed.
+  s.o.lists = 'whole'
+  terminal.closed = true
+  await pass(s, 10_000)
+  terminal.closed = false
+  await pass(s, 60_000)
+  await same('gone for two looks')
+  terminal.lines = lines
+  s.o.finish(terminal.id, 'pass')
+  await pass(s, 10_000)
+  assert.equal(merged(s), true)
+  assert.equal(testsTerminals(s).length, 1)
+})
+
+test('#155: closed while Orca gives no whole list — the plugin waits; the list whole again — noticed', async () => {
+  for (const closedReads of ['empty', 'error'] as const) {
+    const s = await stand()
+    s.o.closedReads = closedReads
+    const sha = await testing(s)
+    s.o.close(open155(s)[0].id)
+    s.o.lists = closedReads === 'empty' ? 'part' : 'fails'
+    await pass(s, 180_000)
+    assert.deepEqual([testsTerminals(s).length, (await runOf(s)).state, bodies(s).at(-1)], [1, 'testing', started(s, sha)])
+    s.o.lists = 'whole'
+    await pass(s, 30_000)
+    assert.deepEqual([testsTerminals(s).length, bodies(s).filter((b) => b === AGAIN(sha)).length], [2, 1])
+    await closeBench()
+  }
+})
+
+test('#155: Orca\'s answer to the opening of the tests is lost, or their terminal reads empty, and the list is in part or not given — past a minute the run is kept, no second terminal; the list whole again — the same run is followed; «unknown» is no id of a terminal', async () => {
+  for (const lists of ['part', 'fails'] as const) {
+    const s = await stand()
+    s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+    s.o.createFails = { made: true }
+    s.o.lists = lists
+    const sha = await work(s)
+    await done(s)
+    idle(s)
+    const marker = (await runOf(s)).tests?.marker
+    for (let k = 0; k < 3; k++) {
+      await pass(s, 60_000)
+      await round(s)
+      const run = await runOf(s)
+      assert.deepEqual([testsTerminals(s).length, run.state, run.tests?.terminalId, run.tests?.marker, run.tests?.began], [1, 'testing', null, marker, false], lists)
+    }
+    // No terminal was ever read, or closed, by a word that is no id.
+    const ids = [...s.o.callsOf('terminal.read'), ...s.o.callsOf('terminal.close')].map((p) => String(p.terminalId))
+    assert.deepEqual(ids.filter((id) => id !== 'term-1' && !s.o.terminals.some((t) => t.id === id)), [])
+    s.o.lists = 'whole'
+    await pass(s, 5_000)
+    assert.deepEqual([(await runOf(s)).tests?.terminalId, bodies(s).at(-1)], [testsTerminals(s)[0].id, started(s, sha)])
+    s.o.finish(testsTerminals(s)[0].id, 'pass')
+    await pass(s, 10_000)
+    assert.deepEqual([merged(s), testsTerminals(s).length], [true, 1])
+    await closeBench()
+  }
+  // Opened, its id known, nothing in it and no list: past a minute too.
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  await work(s)
+  await done(s)
+  idle(s)
+  const [terminal] = testsTerminals(s)
+  const lines = terminal.lines
+  terminal.lines = []
+  s.o.lists = 'part'
+  await pass(s, 180_000)
+  assert.deepEqual([testsTerminals(s).length, terminal.closed, (await runOf(s)).tests?.terminalId], [1, false, terminal.id])
+  terminal.lines = lines
+  s.o.lists = 'whole'
+  s.o.finish(terminal.id, 'pass')
+  await pass(s, 10_000)
+  assert.deepEqual([merged(s), testsTerminals(s).length], [true, 1])
+})
+
+test('#155: the terminal of the tests gone before their line was seen to begin — as before: the run dropped, the next hand-in opens a new one, nothing counted', async () => {
   const s = await stand()
   s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
   const sha = await work(s)
   await done(s)
-  await ticks(s, 1)
-  testsTerminals(s)[0].closed = true
-  await ticks(s, 1)
-  const why = `полные тесты на \`${short(sha)}\` красные (\`make test\`, меньше минуты; терминал тестов закрыт до их конца) — их вывод в терминале «Тесты #44 · плагин» рабочего места задачи`
-  assert.equal(bodies(s).at(-1), `🤖 Вернул задачу агенту (1 из 3): ${why}.`)
-  await report(s, sha)
+  idle(s)
+  s.o.close(testsTerminals(s)[0].id)
+  await pass(s, 30_000)
+  assert.deepEqual([(await runOf(s)).state, (await runOf(s)).tests, (await runOf(s)).closings ?? null], ['launched', null, null])
+  await round(s)
+  await pass(s, 5_000)
+  assert.deepEqual([testsTerminals(s).length, bodies(s).at(-1), (await runOf(s)).returns], [2, started(s, sha), 0])
+  // The run again after a closing did not begin, and the agent's chat is gone: the tests are asked for again all the same.
+  s.o.close(open155(s)[0].id)
+  s.o.createFails = { made: false }
+  await pass(s, 90_000)
+  assert.deepEqual([(await runOf(s)).state, (await runOf(s)).tests], ['launched', null])
+  s.o.agents.splice(0)
+  await round(s)
+  await pass(s, 5_000)
+  assert.deepEqual([(await runOf(s)).state, testsTerminals(s).length, (await runOf(s)).closings?.times, s.o.callsOf('agent.launch').length], ['testing', 3, 1, 0])
+})
+
+test('#155: closed while the workspace is already on another commit — no run of the old one again: the report of the new one is waited for', async () => {
+  const s = await stand()
+  const sha = await testing(s)
+  const next = await work(s, 'app.txt', 'v3\n')
+  s.o.close(testsTerminals(s)[0].id)
+  await pass(s, 30_000)
+  assert.equal(testsTerminals(s).length, 1)
+  assert.equal(bodies(s).at(-1), `🤖 Терминал тестов на \`${short(sha)}\` закрыли до их конца, а рабочее место уже на \`${short(next)}\`: жду новый отчёт агента — затем снова полные тесты и сверка.`)
+  await round(s)
+  await pass(s, 5_000)
+  assert.deepEqual([(await runOf(s)).tests?.sha, bodies(s).at(-1)], [next, started(s, next)])
+})
+
+// --- the terminal of the steps after the merge closed (#155) ----------------------------------------------------------------
+
+/** The task merged, the terminal of the steps after the merge open, its command going on as `after` says. */
+async function mergedWith(s: Stand, after: 'going' | 'not begun' | 'not seen'): Promise<void> {
+  s.o.outcome = (text) => (text.includes('make restart-mail') ? null : 'pass')
+  s.o.starts = (_line, t) => after !== 'not begun' || t.title !== 'После слияния #44 · плагин'
+  await work(s)
   await done(s)
-  await ticks(s, 2)
-  assert.equal(bodies(s).at(-1), `🤖 Вернул задачу агенту (2 из 3): ${why}.`)
-  assert.deepEqual([testsTerminals(s).length, (await runOf(s)).returns], [1, 2])
+  idle(s)
+  for (let k = 0; k < 6 && afterTerminals(s).length === 0; k++) await pass(s, 5_000)
+  assert.deepEqual([afterTerminals(s).length, (await runOf(s)).state, (await runOf(s)).after?.began], [1, 'merged', false])
+  if (after === 'going') await pass(s, 5_000)
+}
+const FAILED_STEPS = '- После слияния: ⚠ `make restart-mail` — упала; ⚠ `make cache-clear` — упала; ⚠ `make warm` — упала.'
+
+for (const closedReads of ['empty', 'error'] as const) {
+  test(`#155: «После слияния» closed amid its steps, or before its start was seen (Orca reads it ${closedReads === 'empty' ? 'as empty' : 'with an error'}) — within a minute the steps without an outcome are written as failed, no new terminal; the task stays merged`, async () => {
+    for (const after of ['going', 'not seen'] as const) {
+      const s = await stand()
+      s.o.closedReads = closedReads
+      await mergedWith(s, after)
+      s.o.close(afterTerminals(s)[0].id)
+      await pass(s, 55_000)
+      const final = bodies(s).at(-1)!
+      assert.ok(final.startsWith('🤖 Влито: PR #101'), final)
+      assert.ok(final.includes(FAILED_STEPS), final)
+      assert.ok(final.includes(`- ⚠ Рабочее место задачи «#44 ${TITLE}» не убрано: терминал основной копии закрыт — уберите его в Orca.`), final)
+      const run = await runOf(s)
+      assert.deepEqual([afterTerminals(s).length, run.state, run.after?.failed.length, run.after?.tab, s.o.notifications.map((n) => n.title)], [1, 'merged', 3, 'keep', ['#44 влито']])
+      await pass(s, 120_000)
+      await round(s)
+      assert.equal(afterTerminals(s).length, 1)
+      await closeBench()
+    }
+  })
+}
+
+test('#155: a step seen to pass before the terminal was closed stays passed; an open terminal whose command does not begin still gets up to three tries', async () => {
+  {
+    const s = await stand()
+    await mergedWith(s, 'going')
+    const [t] = afterTerminals(s)
+    t.lines.push(`${(await runOf(s)).after?.marker}-0-pass`)
+    await pass(s, 5_000)
+    s.o.close(t.id)
+    await pass(s, 55_000)
+    assert.ok(bodies(s).at(-1)!.includes('- После слияния: `make restart-mail` — выполнена; ⚠ `make cache-clear` — упала; ⚠ `make warm` — упала.'), bodies(s).at(-1))
+    assert.equal(afterTerminals(s).length, 1)
+    await closeBench()
+  }
+  const s = await stand()
+  await mergedWith(s, 'not begun')
+  await pass(s, 55_000)
+  assert.equal(afterTerminals(s).length, 1)
+  await pass(s, 15_000)
+  assert.deepEqual(afterTerminals(s).map((t) => t.closed), [true, false])
+  // The second tab is closed by a person before its start: no third one.
+  s.o.close(afterTerminals(s)[1].id)
+  await pass(s, 55_000)
+  assert.equal(afterTerminals(s).length, 2)
+  assert.ok(bodies(s).at(-1)!.includes(FAILED_STEPS), bodies(s).at(-1))
+})
+
+test('#155: «После слияния» whose terminal reads empty, or whose opening Orca did not answer, while the list is in part or not given — waited for, no second terminal; the list whole again — the same steps followed; not there a minute later — written as failed', async () => {
+  for (const lists of ['part', 'fails'] as const) {
+    const s = await stand()
+    // The answer to the opening of the steps alone is lost.
+    s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+    await work(s)
+    await done(s)
+    idle(s)
+    await pass(s, 5_000)
+    s.o.finish(testsTerminals(s)[0].id, 'pass')
+    s.o.createFails = { made: true }
+    s.o.lists = 'whole'
+    s.pulls.beforeMerge = async () => {
+      s.o.lists = lists
+    }
+    await pass(s, 180_000)
+    assert.deepEqual([afterTerminals(s).length, (await runOf(s)).after?.terminalId, (await runOf(s)).after?.endedAt], [1, null, null], lists)
+    s.o.lists = 'whole'
+    await pass(s, 10_000)
+    assert.ok(bodies(s).at(-1)!.includes('`make restart-mail` — выполнена; `make cache-clear` — выполнена; `make warm` — выполнена.'), bodies(s).at(-1))
+    assert.equal(afterTerminals(s).length, 1)
+    await closeBench()
+  }
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  await work(s)
+  await done(s)
+  idle(s)
+  await pass(s, 5_000)
+  s.o.finish(testsTerminals(s)[0].id, 'pass')
+  s.o.createFails = { made: false }
+  await pass(s, 90_000)
+  assert.equal(afterTerminals(s).length, 0)
+  assert.ok(bodies(s).at(-1)!.includes(FAILED_STEPS), bodies(s).at(-1))
+  assert.ok(bodies(s).at(-1)!.includes('- ⚠ терминал основной копии не открылся или закрыт ('), bodies(s).at(-1))
 })
 
 test('tests that never end in time count as red', async () => {

@@ -17,6 +17,11 @@
 // Windows — opens as usual). Text typed into an agent's terminal is a message to the agent (`messages`);
 // notifications are kept in `notifications`.
 //
+// A closed terminal (`close` — a person closes its tab —, or `terminal.close`; task #155) answers `terminal.read` as the
+// real Orca 1.4.322 does: with success, no line, `truncated` false — and `terminal.list` of its workspace no longer has it.
+// With `closedReads` «error» it answers as an earlier Orca, and as any Orca after a restart: no such terminal. The list
+// comes whole, in part — `truncated`, the plugin's terminals not in it — or not at all (`lists`).
+//
 // Like the real Orca, it types a plugin's text (`terminal.sendText`) only into a terminal of the workspace open in its
 // window (`focused`): any other is refused with Orca's own error, `terminal is outside the active worktree`.
 // `workspace.open` and `terminal.focus` show a workspace there; `workspace.readContext` names it.
@@ -176,6 +181,12 @@ export type FakeOrca = {
   outcome: (text: string, terminal: FakeTerminal) => 'pass' | 'fail' | null
   /** Whether the line a terminal opens with begins (its shell runs it); otherwise the terminal shows only its prompt. */
   starts: (line: string, terminal: FakeTerminal) => boolean
+  /** A person closes a terminal the plugin opened: what runs in it stops. */
+  close(terminalId: string): void
+  /** How `terminal.read` answers of a closed terminal: with success and nothing in it (Orca 1.4.322), or with an error. */
+  closedReads: 'empty' | 'error'
+  /** How `terminal.list` answers: the whole list, a part without the plugin's terminals, or not at all. */
+  lists: 'whole' | 'part' | 'fails'
   /** The next `terminal.create` with a line fails as Orca did not answer: after making the terminal (`made`), or before. */
   createFails: { made: boolean } | null
   /** Text typed into an agent's terminal. */
@@ -263,6 +274,8 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     outcome: () => 'pass',
     starts: () => true,
     createFails: null,
+    closedReads: 'empty',
+    lists: 'whole',
     messages: [],
     notifications: [],
     screens: new Map(),
@@ -303,6 +316,11 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       world.screens.set(terminalId, [...(world.screens.get(terminalId) ?? []).filter((l) => !FIRST_SCREEN_LINES.includes(l)), ' ✻ Welcome to Claude Code!'])
       report(a)
     },
+    close(terminalId) {
+      const t = world.terminals.find((x) => x.id === terminalId)
+      if (!t || t.closed) throw new Error(`no open terminal ${terminalId}`)
+      t.closed = true
+    },
     finish(terminalId, outcome) {
       const t = world.terminals.find((x) => x.id === terminalId)
       if (!t || t.running === null || t.closed) throw new Error(`nothing runs in ${terminalId}`)
@@ -321,6 +339,8 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     }
   }
   let opened = 0
+  /** The terminals of agents closed in Orca. */
+  const closedAgents = new Set<string>()
   /** A command's end: Orca removes the workspace `orca worktree rm` names when it passes; its mark is printed. */
   const end = (t: FakeTerminal, command: { mark: string; text: string }, outcome: 'pass' | 'fail') => {
     const removed = /orca worktree rm --worktree 'path:([^']+)'/.exec(command.text)?.[1]
@@ -594,6 +614,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       }
       const a = world.agents.find((x) => x.terminalId === p.terminalId)
       if (world.closeOnlyFocused && a && a.workspaceId !== world.focused) throw hostError('action_failed', 'not a terminal of the focused workspace')
+      if (a) closedAgents.add(a.terminalId)
       world.stopAgent(String(p.terminalId))
       return { closed: true }
     },
@@ -615,18 +636,23 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     },
     'terminal.list': (p) => {
       if (!world.workspaces.some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
+      if (world.lists === 'fails') throw hostError('timeout', 'Orca gave up waiting', true)
       const own = world.terminals.filter((t) => t.workspaceId === p.workspaceId && !t.closed).map((t) => ({ id: t.id, title: t.title }))
       const agents = world.agents.filter((a) => a.workspaceId === p.workspaceId).map((a) => ({ id: a.terminalId }))
-      return { terminals: [...agents, ...own], truncated: false }
+      return world.lists === 'part' ? { terminals: agents, truncated: true } : { terminals: [...agents, ...own], truncated: false }
     },
     'terminal.read': (p) => {
       const t = world.terminals.find((x) => x.id === p.terminalId)
       if (t) {
-        if (t.closed) throw hostError('invalid_params', 'no terminal has that id')
+        if (t.closed) {
+          if (world.closedReads === 'error') throw hostError('invalid_params', 'no terminal has that id')
+          return { lines: [], truncated: false }
+        }
         const max = Number(p.maxLines ?? 400)
         return { lines: t.lines.slice(-max), truncated: t.lines.length > max }
       }
       // An agent's terminal: what it shows.
+      if (closedAgents.has(String(p.terminalId)) && world.closedReads === 'empty') return { lines: [], truncated: false }
       if (world.readFails) throw hostError('timeout', 'Orca gave up waiting', true)
       const lines = world.screens.get(String(p.terminalId))
       if (!lines && !world.agents.some((a) => a.terminalId === p.terminalId)) throw hostError('invalid_params', 'no terminal has that id')

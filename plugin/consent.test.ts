@@ -31,7 +31,7 @@ import { ORCA_PASSED, ORCA_WAIT, fakeOrca, type FakeOrca } from './fixtures/orca
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, type GhIssue } from './queue.ts'
 import { LABEL_READINESS, READINESS_KEY, holding, setupSeenKey, type Verdict } from './readiness.ts'
 import { nodeSys } from './sys.ts'
-import { Runs, keptPlaceText, promptOf, removedPlaceText, runKey, setupSkippedText, type Run } from './take.ts'
+import { CLI_LIMITS, Runs, keptPlaceText, promptOf, removedPlaceText, runKey, setupSkippedText, type Run } from './take.ts'
 
 const Q = LABEL_QUEUED
 const A = LABEL_ACTIVE
@@ -271,8 +271,9 @@ function github(issues: GhIssue[], options: { yaml?: string | null; config?: str
 type Computer = { o: FakeOrca; runs: Runs; clock: { now: number } }
 
 /** One computer with Orca and the plugin, its main checkout open in Orca. `prepared`: a setup of the project passed here
- *  before; `approved`: its setup approved in the panel; `win`: the computer is Windows. */
-async function computer(gh: FakeGitHub, options: { prepared?: boolean; approved?: boolean; win?: boolean; clock?: { now: number } } = {}): Promise<Computer> {
+ *  before; `approved`: its setup approved in the panel; `win`: the computer is Windows; `wait`: what happens at each
+ *  wait between two looks at a terminal. */
+async function computer(gh: FakeGitHub, options: { prepared?: boolean; approved?: boolean; win?: boolean; clock?: { now: number }; wait?: (o: FakeOrca) => void } = {}): Promise<Computer> {
   const o = fakeOrca()
   o.waitForSetup = true
   o.workspaces.push({ id: 'ws-main', kind: 'worktree', name: 'my-shop', projectId: 'p1', path: MAIN, branch: 'master', hostId: 'local' })
@@ -281,7 +282,7 @@ async function computer(gh: FakeGitHub, options: { prepared?: boolean; approved?
     now: () => clock.now,
     fetch: async () => ({ status: 404, text: async () => '' }),
     changed: () => undefined,
-    wait: async () => undefined,
+    wait: async () => options.wait?.(o),
     models: async () => ({})
   })
   o.branch = (projectId, name) => runs.branchFor(projectId, name)
@@ -453,6 +454,59 @@ test('#144: a line of Orca\'s CLI still running is followed, never run twice: Or
   assert.ok(bodies(failing, 45).at(-1)!.startsWith('🤖 Рабочее место задачи не создано или агент Claude в нём не запустился'))
   assert.ok(bodies(failing, 45).at(-1)!.includes('«worktree create» не прошла'))
   assert.equal(cliTerminals(f)[0].closed, false)
+})
+
+for (const closedReads of ['empty', 'error'] as const) {
+  test(`#155: the terminal of the line of Orca's CLI closed before its end (Orca reads it ${closedReads === 'empty' ? 'as empty, 1.4.322' : 'with an error'}) — noticed within a minute, «no terminal» as before: the task stopped, and freed it gets a new line`, async () => {
+    const gh = github([issue(44, 'Письмо о доставке', [Q])])
+    let waits = 0
+    const c = await computer(gh, {
+      approved: true,
+      wait: (o) => {
+        const line = o.terminals.find((t) => t.title.endsWith('· Agent Queue'))
+        // A person closes it at the third look.
+        if (line && ++waits === 3) o.close(line.id)
+      }
+    })
+    c.o.closedReads = closedReads
+    c.o.outcome = (text) => (/orca worktree create /.test(text) ? null : 'pass')
+    await round(c, gh)
+    // A wait is CLI_LIMITS.pollMs: closed at the third, told so within a minute more — not after ten.
+    assert.ok((waits - 3) * CLI_LIMITS.pollMs <= 60_000, String(waits))
+    assert.deepEqual([labels(gh, 44), (await runOf(c, 44)).creating ?? null, cliTerminals(c).length], [[Q, B].sort(), null, 1])
+    c.o.outcome = () => 'pass'
+    free(gh, 44)
+    await rounds(c, gh, 1)
+    assert.deepEqual([cliTerminals(c).length, c.o.workspaces.filter((w) => w.path.startsWith(`${WT}/agent-issue-44`)).length], [2, 1])
+  })
+}
+
+test('#155: the line of Orca\'s CLI in a live terminal that reads empty, or while Orca gives no whole list of terminals — followed on, never a second line beside it', async () => {
+  for (const lists of ['whole', 'part', 'fails'] as const) {
+    const gh = github([issue(44, 'Письмо о доставке', [Q])])
+    const c = await computer(gh, { approved: true })
+    c.o.outcome = (text) => (/orca worktree create /.test(text) ? null : 'pass')
+    await round(c, gh)
+    const [line] = cliTerminals(c)
+    // The task as a restart of the plugin leaves it while the line runs: claimed, its line kept.
+    const amid = async () => {
+      gh.issues[0].labels = [Q, A].map((name) => ({ name }))
+      await c.o.orca.storage.set(runKey('p1', 44), { ...(await runOf(c, 44)), state: 'claimed', reason: null } as never)
+    }
+    const lines = line.lines
+    line.lines = []
+    c.o.lists = lists
+    await amid()
+    await rounds(c, gh, 1)
+    assert.deepEqual([cliTerminals(c).length, line.closed, (await runOf(c, 44)).creating?.terminalId], [1, false, line.id], lists)
+    // Orca makes the workspace at last: the same line went on.
+    line.lines = lines
+    c.o.lists = 'whole'
+    await amid()
+    c.o.finish(line.id, 'pass')
+    await rounds(c, gh, 1)
+    assert.deepEqual([cliTerminals(c).length, c.o.cli.length], [1, 1], lists)
+  }
 })
 
 // --- a task Orca did not prepare ---------------------------------------------------------------------------------------

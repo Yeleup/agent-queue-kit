@@ -220,12 +220,15 @@ test('the old full copy of the rule: «Убрать правило» takes it ou
 /** Orca's terminals as «Проверить запуском» meets them: one opened with a line runs it in the shell (the mark of its
  *  start unless `starts` is off); text is refused, as Orca refuses it outside the workspace open in its window. */
 function checkTerminals(options: { starts?: boolean } = {}) {
+  const orca = { reads: true, lists: true, listed: true, truncated: false }
   const created: { workspaceId: string; title: string; command?: string }[] = []
   const closed: string[] = []
   let screen: string[] = []
   return {
     created,
     closed,
+    /** Whether Orca reads the terminal, gives the list of terminals, has it there, and says there are more (#155). */
+    orca,
     screen: () => screen,
     handlers: {
       'terminal.create': (params: { workspaceId: string; title: string; command?: string }) => {
@@ -237,7 +240,14 @@ function checkTerminals(options: { starts?: boolean } = {}) {
       'terminal.sendText': () => {
         throw hostError('action_failed', 'terminal is outside the active worktree')
       },
-      'terminal.read': () => ({ lines: [...screen], truncated: false }),
+      'terminal.read': () => {
+        if (!orca.reads) throw hostError('invalid_params', 'no terminal has that id')
+        return { lines: [...screen], truncated: false }
+      },
+      'terminal.list': () => {
+        if (!orca.lists) throw hostError('timeout', 'Orca gave up waiting')
+        return { terminals: orca.listed ? [{ id: 't1', title: 'Agent Queue' }] : [], truncated: orca.truncated }
+      },
       'terminal.close': (params: { terminalId: string }) => {
         closed.push(params.terminalId)
         return { closed: true }
@@ -304,7 +314,7 @@ test('«Проверить запуском» with the fake Orca of the other te
   )
   o.focused = 'w-blog'
   const via = (m: string) => [m, (params: Record<string, unknown>) => o.orca.host.call(m as never, params as never)]
-  const host = orcaOf('/work/my-shop', Object.fromEntries(['terminal.create', 'terminal.read', 'terminal.close', 'terminal.sendText'].map(via)))
+  const host = orcaOf('/work/my-shop', Object.fromEntries(['terminal.create', 'terminal.read', 'terminal.list', 'terminal.close', 'terminal.sendText'].map(via)))
   const running = await mountWorker(worker, { host })
   try {
     const first = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
@@ -363,7 +373,7 @@ test('«Проверить запуском» that passes (#124): «Прошла
   await again.deactivate()
 })
 
-test('«Проверить запуском» whose outcome is unknown for another reason — the run too long, its terminal gone: nothing closed (#124)', async () => {
+test('«Проверить запуском» whose outcome is unknown for another reason — the run too long: nothing closed (#124)', async () => {
   CHECK_LIMITS.pollMs = 5
   const runMs = CHECK_LIMITS.runMs
   CHECK_LIMITS.runMs = 40
@@ -380,18 +390,75 @@ test('«Проверить запуском» whose outcome is unknown for anoth
   } finally {
     CHECK_LIMITS.runMs = runMs
   }
-  CHECK_LIMITS.pollMs = 5
-  const gone = checkTerminals()
-  gone.handlers['terminal.read'] = () => {
-    throw hostError('invalid_params', 'no terminal has that id')
+})
+
+/** `fn` with the limits of a check run changed for it. */
+async function limited(over: Partial<typeof CHECK_LIMITS>, fn: () => Promise<void>): Promise<void> {
+  const before = { ...CHECK_LIMITS }
+  Object.assign(CHECK_LIMITS, over)
+  try {
+    await fn()
+  } finally {
+    Object.assign(CHECK_LIMITS, before)
   }
-  const host = orcaOf('/work/my-shop', gone.handlers)
-  const running = await mountWorker(worker, { host })
-  await running.request('queue.check', { projectId: 'p1', command: 'make test' })
-  const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
-  assert.deepEqual([(end.payload as CheckState).state, (end.payload as CheckState).detail], ['unknown', 'terminal: invalid_params'])
-  assert.deepEqual(gone.closed, [])
-  await running.deactivate()
+}
+
+test('#155: «Проверить запуском» whose terminal is closed — read as empty (Orca 1.4.322) or with an error, and not in the list — ends without an outcome; nothing is closed', async () => {
+  // Told within a minute: a look every pollMs for goneMs.
+  assert.ok(CHECK_LIMITS.goneMs <= 30_000)
+  worker.deps.sys = quiet
+  for (const [read, detail] of [['empty', 'terminal: closed'], ['error', 'terminal: invalid_params']] as const) {
+    await limited({ pollMs: 5, goneMs: 60 }, async () => {
+      const gone = checkTerminals()
+      const host = orcaOf('/work/my-shop', gone.handlers)
+      const running = await mountWorker(worker, { host })
+      const state = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+      assert.equal(state.workspaceId, 'w-main')
+      await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).began === true))
+      gone.orca.listed = false
+      if (read === 'empty') gone.screen().length = 0
+      else gone.orca.reads = false
+      const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
+      assert.deepEqual([(end.payload as CheckState).state, (end.payload as CheckState).detail], ['unknown', detail])
+      assert.deepEqual(gone.closed, [])
+      await running.deactivate()
+    })
+  }
+})
+
+test('#155: «Проверить запуском» in a live terminal — nothing in it yet but listed, or no whole list — is followed on to its outcome; without an answer of Orca it ends at the limit of the run', async () => {
+  worker.deps.sys = quiet
+  await limited({ pollMs: 5, goneMs: 30 }, async () => {
+    const terminals = checkTerminals()
+    const host = orcaOf('/work/my-shop', terminals.handlers)
+    const running = await mountWorker(worker, { host })
+    const ended = () => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running')
+    const state = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+    await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).began === true))
+    terminals.screen().length = 0
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    assert.equal(ended(), undefined, 'empty, listed')
+    Object.assign(terminals.orca, { listed: false, truncated: true })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    assert.equal(ended(), undefined, 'empty, the list in part')
+    terminals.orca.lists = false
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    assert.equal(ended(), undefined, 'empty, no list')
+    terminals.screen().push(`${state.marker}-pass`)
+    assert.equal(((await until(ended)).payload as CheckState).state, 'passed')
+    await running.deactivate()
+  })
+  await limited({ pollMs: 5, goneMs: 30, runMs: 200 }, async () => {
+    const terminals = checkTerminals()
+    Object.assign(terminals.orca, { listed: false, truncated: true })
+    const host = orcaOf('/work/my-shop', terminals.handlers)
+    const running = await mountWorker(worker, { host })
+    await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+    terminals.screen().length = 0
+    const end = await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running'))
+    assert.deepEqual([(end.payload as CheckState).state, (end.payload as CheckState).detail, terminals.closed], ['unknown', 'too long', []])
+    await running.deactivate()
+  })
 })
 
 test('«Проверить запуском» without a terminal: the outcome is unknown, with the reason', async () => {
