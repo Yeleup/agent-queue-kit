@@ -986,6 +986,24 @@ test('#142: «В работе» says when the agent stopped with an error; its b
   worker.deps.now = () => Date.now()
 })
 
+/** The panel on the worker `running`: the warning of #159 and the share of the row of #44, then — its row pressed — the
+ *  warning of its step. */
+async function shownOf(running: Awaited<ReturnType<typeof mountWorker>>): Promise<{ warning: string[]; share: unknown[]; step: string[] }> {
+  const requests = Object.fromEntries(
+    ['queue.projects', 'queue.project', 'queue.checkState', 'queue.list', 'queue.task', 'queue.rulePlan', 'queue.movePlan'].map((name) => [name, (input: unknown) => running.request(name as never, input as never)])
+  )
+  const { projects } = await running.request('queue.projects', {})
+  const panel = await mount(panelModule, { host: mockHost({ requests: { ...requests, 'queue.projects': { projects, current: 'p1' } } as never }) })
+  try {
+    const warning = panel.findAll({ type: 'Text', text: /^⚠ фонов/ }).map((e) => e.text)
+    const share = panel.findAll({ type: 'Progress' }).map((e) => e.props.value)
+    await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+    return { warning, share, step: panel.findAll({ type: 'Text', text: /^⚠ Фонов/ }).map((e) => e.text) }
+  } finally {
+    panel.unmount()
+  }
+}
+
 test('#159: from the comments of the issue to the panel — after each of the two times the plugin went on by itself the row of the task shows the work on the code (33 %) and a warning with the cause and the time of its step; before them the issue had the comments of the claim and the launch only', async () => {
   const bench = takeBench()
   bench.gh.byRepo['acme/my-shop'] = bench.gh.byRepo['acme/my-shop'].filter((i) => i.number === 44)
@@ -997,22 +1015,7 @@ test('#159: from the comments of the issue to the panel — after each of the tw
   const first = await until(() => bench.o.agents[0])
   await until(() => (bench.o.callsOf('agents.list').length >= 2 ? true : undefined))
   throughHook(bench.o, running)
-  /** The panel on this worker: the warning and the share of the row of #44, then — its row pressed — of its step. */
-  const shown = async () => {
-    const requests = Object.fromEntries(
-      ['queue.projects', 'queue.project', 'queue.checkState', 'queue.list', 'queue.task', 'queue.rulePlan', 'queue.movePlan'].map((name) => [name, (input: unknown) => running.request(name as never, input as never)])
-    )
-    const { projects } = await running.request('queue.projects', {})
-    const panel = await mount(panelModule, { host: mockHost({ requests: { ...requests, 'queue.projects': { projects, current: 'p1' } } as never }) })
-    try {
-      const warning = panel.findAll({ type: 'Text', text: /^⚠ фонов/ }).map((e) => e.text)
-      const share = panel.findAll({ type: 'Progress' }).map((e) => e.props.value)
-      await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
-      return { warning, share, step: panel.findAll({ type: 'Text', text: /^⚠ Фонов/ }).map((e) => e.text) }
-    } finally {
-      panel.unmount()
-    }
-  }
+  const shown = () => shownOf(running)
   const opened = (body: string) => /^🤖 \S+ \S+ \S+/u.exec(body)?.[0]
   assert.deepEqual(bench.gh.thread(44).map((c) => opened(c.body)), ['🤖 Взял в работу', '🤖 Запустил агента задачи'])
   // It hung: an hour after the turn.
@@ -1050,6 +1053,36 @@ test('#159: from the comments of the issue to the panel — after each of the tw
     step: [`⚠ Фоновой команды больше нет: Orca или компьютер перезапускали. ${sentenceStart(whenCheckedText('ru', lost, Date.now()))} плагин сам продолжил агента.`]
   })
   assert.deepEqual([bench.o.callsOf('agent.launch').map((p) => p.prompt), running.refusals], [[COMMAND_MESSAGES.hung, COMMAND_MESSAGES.lost], []])
+  await running.deactivate()
+  worker.deps.now = () => Date.now()
+})
+
+test('#159: from the comments of the issue to the panel, a command that is gone alone — before it the issue had the comments of the claim, the launch and «Ждёт тебя» only (Orca did not name the terminal, so the plugin had not gone on yet)', async () => {
+  const bench = takeBench()
+  bench.gh.byRepo['acme/my-shop'] = bench.gh.byRepo['acme/my-shop'].filter((i) => i.number === 44)
+  const now = { t: Date.now() }
+  worker.deps.now = () => now.t
+  worker.REFRESH.everyMs = 40
+  worker.REFRESH.afterEventMs = 10
+  const running = await bench.mount()
+  const agent = await until(() => bench.o.agents[0])
+  await until(() => (bench.o.callsOf('agents.list').length >= 2 ? true : undefined))
+  throughHook(bench.o, running)
+  agent.unnamed = true
+  await running.emit('agent.status.changed', mainEvent(agent, 'working', { state: 'done', outcome: 'success', stateStartedAt: now.t }))
+  now.t += 60 * 60_000
+  await until(() => (labelsOf(bench.gh, 'acme/my-shop', 44).includes('agent:blocked') ? true : undefined))
+  bench.o.stopAgent(agent.terminalId)
+  const looks = bench.o.callsOf('agents.list').length
+  await until(() => (bench.o.callsOf('agents.list').length >= looks + 3 ? true : undefined))
+  const lost = (now.t += 31_000)
+  await until(() => (bench.o.callsOf('agent.launch').length === 1 && bench.o.agents.length === 1 && bench.gh.thread(44).length === 4 ? true : undefined))
+  assert.deepEqual(bench.gh.thread(44).map((c) => c.body.split(' ').slice(0, 4).join(' ')), ['🤖 Взял в работу', '🤖 Запустил агента задачи', '🤖 Агент задачи закончил', '🤖 Фоновой команды агента'])
+  assert.deepEqual(await shownOf(running), {
+    warning: [`⚠ фоновой команды больше нет — плагин сам продолжил агента ${whenCheckedText('ru', lost, Date.now())}`],
+    share: [33],
+    step: [`⚠ Фоновой команды больше нет: Orca или компьютер перезапускали. ${sentenceStart(whenCheckedText('ru', lost, Date.now()))} плагин сам продолжил агента.`]
+  })
   await running.deactivate()
   worker.deps.now = () => Date.now()
 })
