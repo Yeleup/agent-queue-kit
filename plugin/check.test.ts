@@ -1,7 +1,8 @@
 // `orca plugin test`: the line «Проверить запуском» types into a terminal for each shell, the
-// shell told by its prompt, and the outcome read from the mark the shell prints — never from the echo of the typed line.
+// shell told by its prompt, and the outcome read from the mark the shell prints — never from the echo of the typed line;
+// and what is told of a terminal by its text and the list of its workspace's terminals (`look`, #155, #157).
 import { assert, test } from 'orca/testing'
-import { checkLine, outcomeOf, quotePath, shellOf } from './check.ts'
+import { checkLine, look, outcomeOf, quotePath, shellOf, type CheckHost, type Listed } from './check.ts'
 
 test('the line for a POSIX shell: <main> quoted, the mark by the exit code, joined from two pieces', () => {
   assert.equal(
@@ -43,4 +44,36 @@ test('the outcome is the mark on a line of its own; the typed line is not it', (
   assert.equal(outcomeOf([cmd, 'aq-check-x1-pass '], 'aq-check-x1'), 'passed')
   // Another run's mark is not this one's.
   assert.equal(outcomeOf(['aq-check-zz-pass'], 'aq-check-x1'), null)
+})
+
+test('#157: `look` — a terminal the whole list does not have is closed whatever Orca keeps of its text, its last lines given; the outcome in them comes first; listed, or without a whole list, one with text is live', async () => {
+  const seen = async (lines: string[] | null, listed: Listed) => {
+    let asked = 0
+    const host = {
+      read: async () => {
+        if (lines === null) throw Object.assign(new Error('no terminal has that id'), { code: 'invalid_params' })
+        return { lines, truncated: false }
+      }
+    } as unknown as CheckHost
+    const read = await look(host, 't1', async () => (asked++, listed), (l) => outcomeOf(l, 'aq-check-x1') !== null)
+    return [read, asked]
+  }
+  const there: Listed = { terminals: [{ id: 't0' }, { id: 't1' }], complete: true }
+  const gone: Listed = { terminals: [{ id: 't0' }], complete: true }
+  const part: Listed = { terminals: [{ id: 't0' }], complete: false }
+  const text = ['aq-check-x1-start', 'running the tests']
+  const open = (lines: string[]) => ({ state: 'open', lines, truncated: false })
+  const closed = (lines: string[], code: string | null = null) => ({ state: 'closed', code, lines, truncated: false })
+  // Text: Orca 1.4.324 keeps it of a terminal that ended by itself.
+  assert.deepEqual(await seen(text, there), [open(text), 1])
+  assert.deepEqual(await seen(text, gone), [closed(text), 1])
+  assert.deepEqual(await seen(text, part), [open(text), 1])
+  // The outcome there: counted, the list not asked.
+  for (const mark of ['pass', 'fail']) assert.deepEqual(await seen([...text, `aq-check-x1-${mark}`], gone), [open([...text, `aq-check-x1-${mark}`]), 0])
+  // Nothing in it, or not read (#155).
+  assert.deepEqual(await seen([], there), [open([]), 1])
+  assert.deepEqual(await seen(['', ' '], gone), [closed(['', ' ']), 1])
+  assert.deepEqual(await seen([], part), [{ state: 'unknown' }, 1])
+  assert.deepEqual(await seen(null, gone), [closed([], 'invalid_params'), 1])
+  assert.deepEqual(await seen(null, there), [{ state: 'unknown' }, 1])
 })
