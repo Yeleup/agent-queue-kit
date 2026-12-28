@@ -15,12 +15,15 @@
 // no longer pile up there) — the form keeps «Прошла»; one that failed stays open, its output is what the owner reads,
 // and so does one whose outcome is unknown for another reason (too long, the terminal gone).
 //
-// A terminal closed (task #155). Orca 1.4.322 answers a read of a closed terminal with success and no line at all — as a
-// terminal with no output yet —, an earlier one and one restarted with an error. So a terminal is told closed (`look`)
-// when it is not read, or is read with nothing in it, and the whole list of its workspace's terminals (`terminal.list`)
-// has no such terminal. A list Orca did not give, or gave in part (`truncated`), tells nothing: the terminal is followed
-// on. And it counts as closed only when every look says so for CHECK_LIMITS.goneMs: Orca may end its terminals a
-// moment before it stops the plugin's worker, and may list a terminal a moment after it opened, or after Orca started.
+// A terminal closed (task #155), or ended by itself — its shell exited or was killed (task #157). What a read of one gives
+// tells nothing: Orca 1.4.322 answers with success and no line at all — as of a terminal with no output yet —, an earlier
+// one and one restarted with an error, and Orca 1.4.324 keeps up to 120 last lines of a terminal that ended by itself. So
+// a terminal is told closed (`look`) when the whole list of its workspace's terminals (`terminal.list`) has no such
+// terminal, whatever was read: Orca lists every terminal whose process runs. Only the outcome of the run in what was read
+// comes first: it is counted, the terminal there or not. A list Orca did not give, or gave in part (`truncated`), tells
+// nothing: the terminal is followed on. And it counts as closed only when every look says so for CHECK_LIMITS.goneMs: Orca
+// may end its terminals a moment before it stops the plugin's worker, and may list a terminal a moment after it opened, or
+// after Orca started.
 //
 // The shell. Orca types the line into the shell it starts in a new terminal: on Linux and macOS the login shell — a
 // POSIX shell (checked on a real Orca: bash got the line after its prompt), or fish —, on Windows the one of Orca's
@@ -85,14 +88,19 @@ export function terminalsOf(host: OrcaWorkerApi['host'], log: (message: string) 
 }
 
 /**
- * What Orca says of a terminal now. `open` — its newest lines (none yet: Orca lists it, or its shell printed nothing);
- * `closed` — it is not read (`code`: Orca's error) or has not a line, and the whole list has no such terminal; `unknown` —
- * Orca did not tell: no whole list, or a terminal it lists that it did not read.
+ * What Orca says of a terminal now. `open` — its newest lines: Orca lists it (none yet: its shell printed nothing), or
+ * gave no whole list and there is text in it, or the text shows the outcome waited for; `closed` — the whole list has no
+ * such terminal: `lines` — what Orca still keeps of one that ended by itself, none of one closed or not read (`code`:
+ * Orca's error); `unknown` — Orca did not tell: no text and no whole list, or a terminal it lists that it did not read.
  */
-export type Look = { state: 'open'; lines: string[]; truncated: boolean } | { state: 'closed'; code: string | null } | { state: 'unknown' }
+export type Look =
+  | { state: 'open'; lines: string[]; truncated: boolean }
+  | { state: 'closed'; code: string | null; lines: string[]; truncated: boolean }
+  | { state: 'unknown' }
 
-/** Looks at a terminal; `list` gives the terminals of its workspace, asked only when the read tells nothing. */
-export async function look(host: CheckHost, terminalId: string, list: () => Promise<Listed>): Promise<Look> {
+/** Looks at a terminal; `list` gives the terminals of its workspace, asked unless the lines show the outcome waited for
+ *  (`ended`): then it is counted, whatever became of the terminal. */
+export async function look(host: CheckHost, terminalId: string, list: () => Promise<Listed>, ended: (lines: readonly string[]) => boolean): Promise<Look> {
   let read: { lines: string[]; truncated: boolean } | null = null
   let code: string | null = null
   try {
@@ -100,10 +108,12 @@ export async function look(host: CheckHost, terminalId: string, list: () => Prom
   } catch (error) {
     code = (error as { code?: string }).code ?? 'error'
   }
-  if (read !== null && (read.truncated || read.lines.some((l) => l.trim() !== ''))) return { state: 'open', ...read }
+  if (read !== null && ended(read.lines)) return { state: 'open', ...read }
   const listed = await list().catch((): Listed => ({ terminals: [], complete: false }))
   if (listed.terminals.some((t) => t.id === terminalId)) return read === null ? { state: 'unknown' } : { state: 'open', ...read }
-  return listed.complete ? { state: 'closed', code } : { state: 'unknown' }
+  if (listed.complete) return { state: 'closed', code, lines: read?.lines ?? [], truncated: read?.truncated ?? false }
+  const text = read !== null && (read.truncated || read.lines.some((l) => l.trim() !== ''))
+  return read !== null && text ? { state: 'open', ...read } : { state: 'unknown' }
 }
 
 /** The title of the terminal that tells the shell on Windows: open for a moment, without a command. */
@@ -234,8 +244,10 @@ export async function follow(
   let now = state
   let goneAt: number | null = null
   while (!stopped()) {
-    // A state an older version kept names no workspace: a terminal not read, or without a line, is gone then.
-    const read = await look(host, terminalId, () => host.list(state.workspaceId ?? null))
+    // A state an older version kept names no workspace, so no list tells of its terminal: one with text is followed on,
+    // one not read, or without a line, is gone.
+    const untold = state.workspaceId === undefined
+    const read = await look(host, terminalId, () => host.list(state.workspaceId ?? null), (lines) => outcomeOf(lines, marker) !== null || (untold && lines.some((l) => l.trim() !== '')))
     if (read.state !== 'open') {
       goneAt = read.state === 'closed' ? (goneAt ?? Date.now()) : null
       if (read.state === 'closed' && Date.now() - (goneAt as number) >= CHECK_LIMITS.goneMs) return { ...now, state: 'unknown', detail: `terminal: ${read.code ?? 'closed'}`, endedAt: Date.now() }

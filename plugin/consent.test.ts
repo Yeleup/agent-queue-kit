@@ -481,6 +481,66 @@ for (const closedReads of ['empty', 'error'] as const) {
   })
 }
 
+test('#157: the shell of the line of Orca\'s CLI ends by itself, its last lines without an outcome (Orca 1.4.324) — noticed within a minute as a closed one; the outcome there — counted', async () => {
+  for (const endedReads of ['lines', 'empty'] as const) {
+    const gh = github([issue(44, 'Письмо о доставке', [Q])])
+    let waits = 0
+    const c = await computer(gh, {
+      approved: true,
+      wait: (o) => {
+        const line = o.terminals.find((t) => t.title.endsWith('· Agent Queue'))
+        if (line && ++waits === 3) o.exits(line.id)
+      }
+    })
+    c.o.endedReads = endedReads
+    c.o.outcome = (text) => (/orca worktree create /.test(text) ? null : 'pass')
+    await round(c, gh)
+    assert.ok((waits - 3) * CLI_LIMITS.pollMs <= 60_000, String(waits))
+    assert.deepEqual([labels(gh, 44), (await runOf(c, 44)).creating ?? null, cliTerminals(c).length], [[Q, B].sort(), null, 1])
+  }
+  // Orca refused the line and its shell ended: what it said is the outcome, not the end of the terminal.
+  const gh = github([issue(45, 'Отчёт за неделю', [Q])])
+  const c = await computer(gh, {
+    approved: true,
+    wait: (o) => {
+      const line = o.terminals.find((t) => t.title.endsWith('· Agent Queue'))
+      if (!line || line.closed) return
+      o.finish(line.id, 'fail')
+      o.exits(line.id)
+    }
+  })
+  c.o.outcome = (text) => (/orca worktree create /.test(text) ? null : 'pass')
+  await round(c, gh)
+  assert.ok(bodies(gh, 45).at(-1)!.includes('«worktree create» не прошла'), bodies(gh, 45).at(-1))
+})
+
+test('#157: the line of an earlier round, its terminal live but not listed yet by an Orca just started — looked at again, never a second line beside it; ended meanwhile — a new line', async () => {
+  for (const ended of [false, true]) {
+    const gh = github([issue(44, 'Письмо о доставке', [Q])])
+    let waits = 0
+    const c = await computer(gh, {
+      approved: true,
+      wait: (o) => {
+        const [line] = o.terminals.filter((t) => t.title.endsWith('· Agent Queue'))
+        // Listed at the third look after the restart.
+        if (amid && !ended && ++waits === 3) Object.assign(line, { closed: false, exited: false })
+      }
+    })
+    let amid = false
+    c.o.outcome = (text) => (/orca worktree create /.test(text) ? null : 'pass')
+    await round(c, gh)
+    const [line] = cliTerminals(c)
+    // The plugin restarts while the line runs: the task claimed, its line kept.
+    gh.issues[0].labels = [Q, A].map((name) => ({ name }))
+    await c.o.orca.storage.set(runKey('p1', 44), { ...(await runOf(c, 44)), state: 'claimed', reason: null } as never)
+    c.o.exits(line.id)
+    amid = true
+    if (ended) c.o.outcome = () => 'pass'
+    await rounds(c, gh, 1)
+    assert.deepEqual([cliTerminals(c).length, line.closed], ended ? [2, true] : [1, false], String(ended))
+  }
+})
+
 test('#155: the line of Orca\'s CLI in a live terminal that reads empty, or while Orca gives no whole list of terminals — followed on, never a second line beside it', async () => {
   for (const lists of ['whole', 'part', 'fails'] as const) {
     const gh = github([issue(44, 'Письмо о доставке', [Q])])

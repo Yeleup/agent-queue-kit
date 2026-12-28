@@ -101,8 +101,9 @@ test('settings Orca does not answer: the tooltip of the default language, the wo
 
 // --- the requests of the panel --------------------------------------------------------------------------------------
 
-function orcaOf(main: string, terminal: Record<string, unknown> = {}): MockHost {
+function orcaOf(main: string, terminal: Record<string, unknown> = {}, storage: Record<string, unknown> = {}): MockHost {
   return mockHost({
+    storage: storage as Record<string, never>,
     results: {
       'project.list': {
         projects: [
@@ -424,6 +425,42 @@ test('#155: «Проверить запуском» whose terminal is closed —
       await running.deactivate()
     })
   }
+})
+
+test('#157: «Проверить запуском» whose shell ended by itself, its last lines still read (Orca 1.4.324) and it is not in the list — ends without an outcome; the outcome in those lines is counted; without a whole list, and of a run an older version began, a terminal with text is followed on', async () => {
+  worker.deps.sys = quiet
+  await limited({ pollMs: 5, goneMs: 60 }, async () => {
+    for (const mark of [null, 'pass', 'fail'] as const) {
+      const terminals = checkTerminals()
+      const host = orcaOf('/work/my-shop', terminals.handlers)
+      const running = await mountWorker(worker, { host })
+      const ended = () => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running')
+      const state = await running.request('queue.check', { projectId: 'p1', command: 'make test' })
+      await until(() => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).began === true))
+      Object.assign(terminals.orca, { listed: false, truncated: true })
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      assert.equal(ended(), undefined, 'text, the list in part')
+      if (mark !== null) terminals.screen().push(`${state.marker}-${mark}`)
+      const at = Date.now()
+      terminals.orca.truncated = false
+      const end = (await until(ended)).payload as CheckState
+      assert.deepEqual([end.state, end.detail], mark === null ? ['unknown', 'terminal: closed'] : [mark === 'pass' ? 'passed' : 'failed', undefined])
+      if (mark === null) assert.ok(Date.now() - at >= 50, 'told at once')
+      await running.deactivate()
+    }
+    // A run an older version began names no workspace: no list tells of its terminal, its text does.
+    const terminals = checkTerminals()
+    terminals.handlers['terminal.create']({ workspaceId: 'w-main', title: 'Agent Queue', command: 'echo "aq-check-old1-"start; make test' })
+    const old = { projectId: 'p1', command: 'make test', state: 'running', terminalId: 't1', marker: 'aq-check-old1', began: true, startedAt: Date.now() }
+    const host = orcaOf('/work/my-shop', terminals.handlers, { 'check:p1': old })
+    const running = await mountWorker(worker, { host })
+    const ended = () => running.posts.find((p) => p.event === 'queue.check.changed' && (p.payload as CheckState).state !== 'running')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.equal(ended(), undefined, 'text, no workspace named')
+    terminals.screen().push('aq-check-old1-fail')
+    assert.equal(((await until(ended)).payload as CheckState).state, 'failed')
+    await running.deactivate()
+  })
 })
 
 test('#155: «Проверить запуском» in a live terminal — nothing in it yet but listed, or no whole list — is followed on to its outcome; without an answer of Orca it ends at the limit of the run', async () => {

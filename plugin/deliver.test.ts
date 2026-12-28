@@ -11,7 +11,7 @@
 import { afterEach, assert, test } from 'orca/testing'
 import { join } from 'node:path'
 import { configOf, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
-import { fakeOrca, type FakeOrca } from './fixtures/orca.ts'
+import { ENDED_LINES, fakeOrca, type FakeOrca } from './fixtures/orca.ts'
 import { withPulls, type Pulls } from './fixtures/pulls.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
 import { readdir } from 'node:fs/promises'
@@ -1261,6 +1261,96 @@ test('#155: closed while the workspace is already on another commit — no run o
   assert.deepEqual([(await runOf(s)).tests?.sha, bodies(s).at(-1)], [next, started(s, next)])
 })
 
+// --- the terminal of the tests ended by itself (#157) ----------------------------------------------------------------------
+
+for (const endedReads of ['lines', 'empty'] as const) {
+  test(`#157: the shell of the full tests ends by itself, no outcome in what Orca keeps (${endedReads === 'lines' ? 'its last lines, 1.4.324' : 'nothing, as before'}) — closed after 15 seconds: the same commit tested again in a new terminal, the agent left alone; a second time — «Ждёт тебя»`, async () => {
+    const s = await stand()
+    s.o.endedReads = endedReads
+    const sha = await testing(s)
+    const [first] = testsTerminals(s)
+    // More than Orca keeps: the mark of the start is no longer in the last lines.
+    first.lines.push(...Array.from({ length: 300 }, (_, i) => `ok ${i + 1}`))
+    await pass(s, 60_000)
+    s.o.exits(first.id)
+    const read = (await s.o.orca.host.call('terminal.read', { terminalId: first.id, maxLines: 400 })) as { lines: string[]; truncated: boolean }
+    assert.deepEqual([read.lines.length, read.lines.at(-1), read.truncated], endedReads === 'lines' ? [ENDED_LINES, 'ok 300', true] : [0, undefined, false])
+    // Not a moment before: 15 seconds of looks.
+    await pass(s, 15_000)
+    assert.deepEqual([testsTerminals(s).length, (await runOf(s)).state, bodies(s).at(-1)], [1, 'testing', started(s, sha)])
+    await pass(s, 10_000)
+    assert.deepEqual([testsTerminals(s).length, open155(s).length], [2, 1])
+    assert.deepEqual(bodies(s).slice(-3), [started(s, sha), AGAIN(sha), started(s, sha)])
+    const run = await runOf(s)
+    assert.deepEqual([run.state, run.tests?.sha, run.handed?.sha, run.closings?.times], ['testing', sha, sha, 1])
+    assert.deepEqual(await untouched(s), UNTOUCHED)
+    s.o.exits(open155(s)[0].id)
+    await pass(s, 30_000)
+    assert.deepEqual([(await runOf(s)).state, labels(s), bodies(s).at(-1), testsTerminals(s).length], ['blocked', [Q, B].sort(), SECOND, 2])
+    assert.deepEqual(await untouched(s), UNTOUCHED)
+  })
+}
+
+test('#157: the outcome is in the last lines of the terminal that ended by itself — it is counted at once, not the end of the terminal: passed — merged; failed — back to the agent', async () => {
+  for (const outcome of ['pass', 'fail'] as const) {
+    const s = await stand()
+    const sha = await testing(s)
+    const [first] = testsTerminals(s)
+    s.o.finish(first.id, outcome)
+    s.o.exits(first.id)
+    await pass(s, 5_000)
+    if (outcome === 'pass') await pass(s, 5_000)
+    assert.equal(testsTerminals(s).length, 1)
+    assert.ok(!bodies(s).includes(AGAIN(sha)), outcome)
+    assert.deepEqual([merged(s), (await runOf(s)).returns, (await runOf(s)).closings ?? null], outcome === 'pass' ? [true, 0, null] : [false, 1, null])
+    await closeBench()
+  }
+})
+
+test('#157: a terminal with text is live while Orca lists it, and while Orca gives no whole list — nothing is run again; the list whole again — an ended one is noticed', async () => {
+  const s = await stand()
+  const sha = await testing(s)
+  const [terminal] = testsTerminals(s)
+  const same = async (what: string) => assert.deepEqual([testsTerminals(s).length, (await runOf(s)).state, (await runOf(s)).closings ?? null, bodies(s).at(-1)], [1, 'testing', null, started(s, sha)], what)
+  await pass(s, 300_000)
+  await same('listed')
+  for (const lists of ['part', 'fails'] as const) {
+    s.o.lists = lists
+    await pass(s, 120_000)
+    await same(`live, the list: ${lists}`)
+  }
+  // Not listed for two looks only.
+  s.o.lists = 'whole'
+  Object.assign(terminal, { closed: true, exited: true })
+  await pass(s, 10_000)
+  Object.assign(terminal, { closed: false, exited: false })
+  await pass(s, 60_000)
+  await same('not listed for two looks')
+  s.o.exits(terminal.id)
+  for (const lists of ['part', 'fails'] as const) {
+    s.o.lists = lists
+    await pass(s, 120_000)
+    await same(`ended, the list: ${lists}`)
+  }
+  s.o.lists = 'whole'
+  await pass(s, 30_000)
+  assert.deepEqual([testsTerminals(s).length, bodies(s).filter((b) => b === AGAIN(sha)).length], [2, 1])
+})
+
+test('#157: the shell of the tests ends before the plugin looked at them — the mark of their start in its last lines counts: tested again once, then «Ждёт тебя», never a new terminal without end', async () => {
+  const s = await stand()
+  s.o.outcome = (text) => (text.includes('make test') ? null : 'pass')
+  const sha = await work(s)
+  await done(s)
+  idle(s)
+  s.o.exits(testsTerminals(s)[0].id)
+  await pass(s, 30_000)
+  assert.deepEqual([testsTerminals(s).length, (await runOf(s)).closings?.times, bodies(s).filter((b) => b === AGAIN(sha)).length], [2, 1, 1])
+  s.o.exits(open155(s)[0].id)
+  await pass(s, 30_000)
+  assert.deepEqual([testsTerminals(s).length, (await runOf(s)).state, bodies(s).at(-1)], [2, 'blocked', SECOND])
+})
+
 // --- the terminal of the steps after the merge closed (#155) ----------------------------------------------------------------
 
 /** The task merged, the terminal of the steps after the merge open, its command going on as `after` says. */
@@ -1322,6 +1412,35 @@ test('#155: a step seen to pass before the terminal was closed stays passed; an 
   await pass(s, 55_000)
   assert.equal(afterTerminals(s).length, 2)
   assert.ok(bodies(s).at(-1)!.includes(FAILED_STEPS), bodies(s).at(-1))
+})
+
+test('#157: the shell of «После слияния» ends by itself amid its steps — the outcomes in its last lines count, the steps without one are written as failed, no new terminal; every outcome there — all green', async () => {
+  for (const endedReads of ['lines', 'empty'] as const) {
+    const s = await stand()
+    s.o.endedReads = endedReads
+    await mergedWith(s, 'going')
+    const [t] = afterTerminals(s)
+    // The first step passed and the shell ended between two looks of the plugin.
+    t.lines.push(`${(await runOf(s)).after?.marker}-0-pass`)
+    s.o.exits(t.id)
+    await pass(s, 15_000)
+    assert.equal((await runOf(s)).after?.endedAt, null)
+    await pass(s, 15_000)
+    const final = bodies(s).at(-1)!
+    assert.ok(final.includes(endedReads === 'lines' ? '- После слияния: `make restart-mail` — выполнена; ⚠ `make cache-clear` — упала; ⚠ `make warm` — упала.' : FAILED_STEPS), final)
+    assert.ok(final.includes(`- ⚠ Рабочее место задачи «#44 ${TITLE}» не убрано: терминал основной копии закрыт — уберите его в Orca.`), final)
+    await pass(s, 60_000)
+    assert.deepEqual([afterTerminals(s).length, (await runOf(s)).state], [1, 'merged'])
+    await closeBench()
+  }
+  const s = await stand()
+  await mergedWith(s, 'going')
+  s.o.outcome = () => 'pass'
+  s.o.finish(afterTerminals(s)[0].id, 'pass')
+  s.o.exits(afterTerminals(s)[0].id)
+  await pass(s, 5_000)
+  assert.ok(bodies(s).at(-1)!.includes('`make restart-mail` — выполнена; `make cache-clear` — выполнена; `make warm` — выполнена.'), bodies(s).at(-1))
+  assert.deepEqual([(await runOf(s)).after?.removal, afterTerminals(s).length], ['done', 1])
 })
 
 test('#155: «После слияния» whose terminal reads empty, or whose opening Orca did not answer, while the list is in part or not given — waited for, no second terminal; the list whole again — the same steps followed; not there a minute later — written as failed', async () => {

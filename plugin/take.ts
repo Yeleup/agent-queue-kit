@@ -1841,15 +1841,26 @@ export class Runs {
 
   /** What Orca says of the terminal of a line of its CLI now (`look` of plugin/check.ts). */
   private lookAtLine(run: Run, line: CliLine): Promise<Look> {
-    return look(this.terminals, line.terminalId, async () => this.terminals.list(line.workspaceId ?? (await this.mainWorkspace(run))?.id ?? null))
+    const list = async () => this.terminals.list(line.workspaceId ?? (await this.mainWorkspace(run))?.id ?? null)
+    return look(this.terminals, line.terminalId, list, (lines) => outcomeOf(lines, line.marker) !== null)
+  }
+
+  /** The same for a line of an earlier round: `closed` only when looks say so for CHECK_LIMITS.goneMs — Orca just started
+   *  may not list every terminal yet, and a line still running must not get a second one beside it (task #157). */
+  private async lineNow(run: Run, line: CliLine): Promise<Look> {
+    for (let gone = 0; ; gone++) {
+      const read = await this.lookAtLine(run, line)
+      if (read.state !== 'closed' || gone * CLI_LIMITS.pollMs >= CHECK_LIMITS.goneMs) return read
+      await this.wait(CLI_LIMITS.pollMs)
+    }
   }
 
   /**
    * Reads the terminal of a line of Orca's CLI until the mark of its exit code — or `done` says it need not wait more (the
    * workspace it makes is there). A line that passed has its terminal closed (task #124: the terminals of the main
    * checkout do not pile up); one that failed keeps it open — its output is the owner's to read —; one that did not begin
-   * in time is closed, and the shell of the project is told anew next time. `gone` — the terminal was closed (task #155):
-   * told by looks that go on for CHECK_LIMITS.goneMs.
+   * in time is closed, and the shell of the project is told anew next time. `gone` — the terminal was closed (task #155) or
+   * ended by itself (task #157): told by looks that go on for CHECK_LIMITS.goneMs.
    */
   private async follow(run: Run, line: CliLine, done?: () => Promise<boolean>): Promise<CliOutcome | 'done'> {
     let began = false
@@ -1894,7 +1905,7 @@ export class Runs {
     let line = run.creating ?? null
     if (line !== null) {
       // A line of an earlier round (a restart in between): followed while its terminal is there and it has not ended.
-      const read = await this.lookAtLine(run, line)
+      const read = await this.lineNow(run, line)
       if (read.state === 'closed' || (read.state === 'open' && outcomeOf(read.lines, line.marker) !== null)) line = null
     }
     if (line === null) {
@@ -1925,7 +1936,7 @@ export class Runs {
   private async createdLine(run: Run): Promise<void> {
     const line = run.creating ?? null
     if (line === null) return
-    const read = await this.lookAtLine(run, line)
+    const read = await this.lineNow(run, line)
     const outcome = read.state === 'closed' ? 'gone' : read.state === 'open' ? outcomeOf(read.lines, line.marker) : null
     if (outcome === null) return
     if (outcome === 'passed') await this.terminals.close(line.terminalId).catch((error: unknown) => this.orca.log(`#${run.number}: the terminal of Orca's CLI was not closed: ${reason(error)}`))

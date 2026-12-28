@@ -22,6 +22,11 @@
 // With `closedReads` «error» it answers as an earlier Orca, and as any Orca after a restart: no such terminal. The list
 // comes whole, in part — `truncated`, the plugin's terminals not in it — or not at all (`lists`).
 //
+// A terminal ends by itself (`exits` — its shell exited, or was killed —; task #157): the list no longer has it at once,
+// and `terminal.read` answers as the real Orca 1.4.324 does — with its last lines, 120 at most (`endedReads` «lines») —,
+// or as an earlier Orca, which kept nothing of it («empty»: as of a closed one). An Orca restarted since knows no such
+// terminal (`closedReads` «error»).
+//
 // Like the real Orca, it types a plugin's text (`terminal.sendText`) only into a terminal of the workspace open in its
 // window (`focused`): any other is refused with Orca's own error, `terminal is outside the active worktree`.
 // `workspace.open` and `terminal.focus` show a workspace there; `workspace.readContext` names it.
@@ -109,8 +114,10 @@ export type FakeAgent = {
   /** No agent runs in its terminal: Orca's wrapper ended there (the setup failed, or Orca's wait ran out). */
   exited?: boolean
 }
+/** The most lines the real Orca 1.4.324 keeps of a terminal that ended by itself. */
+export const ENDED_LINES = 120
 /** A terminal the plugin opened: its output lines, the lines it ran (the one it opened with, or typed), the commands of
- *  them still to end (the first one running, its mark `running`), and whether it is closed. */
+ *  them still to end (the first one running, its mark `running`), whether it is closed, and whether it ended by itself. */
 export type FakeTerminal = {
   id: string
   workspaceId: string
@@ -120,6 +127,7 @@ export type FakeTerminal = {
   queue: { mark: string; text: string }[]
   running: string | null
   closed: boolean
+  exited?: boolean
 }
 export type FakeAutomation = { id: string; name: string; projectId: string | null; enabled: boolean }
 
@@ -185,6 +193,10 @@ export type FakeOrca = {
   close(terminalId: string): void
   /** How `terminal.read` answers of a closed terminal: with success and nothing in it (Orca 1.4.322), or with an error. */
   closedReads: 'empty' | 'error'
+  /** The shell of a terminal the plugin opened ends by itself: what runs in it stops, Orca lists it no more. */
+  exits(terminalId: string): void
+  /** How `terminal.read` answers of a terminal that ended by itself: with its last lines (Orca 1.4.324), or with nothing. */
+  endedReads: 'lines' | 'empty'
   /** How `terminal.list` answers: the whole list, a part without the plugin's terminals, or not at all. */
   lists: 'whole' | 'part' | 'fails'
   /** The next `terminal.create` with a line fails as Orca did not answer: after making the terminal (`made`), or before. */
@@ -275,6 +287,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     starts: () => true,
     createFails: null,
     closedReads: 'empty',
+    endedReads: 'lines',
     lists: 'whole',
     messages: [],
     notifications: [],
@@ -320,6 +333,11 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       const t = world.terminals.find((x) => x.id === terminalId)
       if (!t || t.closed) throw new Error(`no open terminal ${terminalId}`)
       t.closed = true
+    },
+    exits(terminalId) {
+      world.close(terminalId)
+      const t = world.terminals.find((x) => x.id === terminalId) as FakeTerminal
+      t.exited = true
     },
     finish(terminalId, outcome) {
       const t = world.terminals.find((x) => x.id === terminalId)
@@ -609,7 +627,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     'terminal.close': (p) => {
       const own = world.terminals.find((x) => x.id === p.terminalId)
       if (own) {
-        own.closed = true
+        Object.assign(own, { closed: true, exited: false })
         return { closed: true }
       }
       const a = world.agents.find((x) => x.terminalId === p.terminalId)
@@ -646,9 +664,9 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       if (t) {
         if (t.closed) {
           if (world.closedReads === 'error') throw hostError('invalid_params', 'no terminal has that id')
-          return { lines: [], truncated: false }
+          if (!t.exited || world.endedReads === 'empty') return { lines: [], truncated: false }
         }
-        const max = Number(p.maxLines ?? 400)
+        const max = Math.min(Number(p.maxLines ?? 400), t.closed ? ENDED_LINES : Infinity)
         return { lines: t.lines.slice(-max), truncated: t.lines.length > max }
       }
       // An agent's terminal: what it shows.

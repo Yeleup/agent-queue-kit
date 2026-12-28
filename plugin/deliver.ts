@@ -565,12 +565,13 @@ export class Delivery {
   }
 
   /**
-   * What Orca says of the terminal of a run now (`look` of plugin/check.ts), or null: nothing to act on yet. One gone is
-   * `closed` once it has been so for CHECK_LIMITS.goneMs; `unknown` comes only of a run that is `late` — longer than its
-   * limit —, Orca silent for DELIVER_LIMITS.silentMs: a computer switched on again after a night gets its time to answer.
+   * What Orca says of the terminal of a run now (`look` of plugin/check.ts; `ended` — its lines show the last outcome
+   * waited for), or null: nothing to act on yet. One gone is `closed` once it has been so for CHECK_LIMITS.goneMs;
+   * `unknown` comes only of a run that is `late` — longer than its limit —, Orca silent for DELIVER_LIMITS.silentMs: a
+   * computer switched on again after a night gets its time to answer.
    */
-  private async look(terminalId: string, marker: string, list: () => Promise<Listed>, late: boolean): Promise<Look | null> {
-    const seen = await look(this.terminals, terminalId, list)
+  private async look(terminalId: string, marker: string, list: () => Promise<Listed>, ended: (lines: readonly string[]) => boolean, late: boolean): Promise<Look | null> {
+    const seen = await look(this.terminals, terminalId, list, ended)
     const lasted = this.lasting(marker, seen.state)
     if (seen.state === 'closed') return lasted >= CHECK_LIMITS.goneMs ? seen : null
     if (seen.state === 'unknown') return late && lasted >= DELIVER_LIMITS.silentMs ? seen : null
@@ -612,11 +613,13 @@ export class Delivery {
       await this.ctx.save(run)
     }
     const late = now - tests.startedAt > DELIVER_LIMITS.runMs
-    const seen = await this.look(tests.terminalId, tests.marker, list, late)
+    const seen = await this.look(tests.terminalId, tests.marker, list, (lines) => outcomeOf(lines, tests.marker) !== null, late)
     if (seen === null) return
     if (!tests.began) {
-      if (seen.state !== 'open') return this.notStarted(run, seen.state === 'closed' ? 'its terminal is gone' : 'Orca did not tell of its terminal')
+      if (seen.state === 'unknown') return this.notStarted(run, 'Orca did not tell of its terminal')
+      // Gone already: what Orca keeps of a terminal that ended by itself (task #157) may show that the tests began.
       if (!Delivery.began(seen, [tests.marker])) {
+        if (seen.state === 'closed') return this.notStarted(run, 'its terminal is gone')
         if (now - tests.startedAt <= DELIVER_LIMITS.startMs) return
         return this.notStarted(run, `no mark of its start in ${minutes(DELIVER_LIMITS.startMs)}`)
       }
@@ -654,11 +657,12 @@ export class Delivery {
   }
 
   /**
-   * The terminal of the tests was closed before their end (task #155): no outcome, no return to the agent. The first time
-   * on the commit they run again at once, in a new terminal, and the issue says so; from the second time on the task waits
-   * for its owner, and runs them once the label is off (retest). The closing is kept before anything else is done, by the
-   * mark of its run: a step that fails here is tried again on the next tick, the closing counted once. A workspace that
-   * left the commit meanwhile has nothing to run again: the report of the new one is waited for.
+   * The terminal of the tests was closed before their end (task #155), or ended by itself (task #157): no outcome, no
+   * return to the agent. The first time on the commit they run again at once, in a new terminal, and the issue says so;
+   * from the second time on the task waits for its owner, and runs them once the label is off (retest). The closing is kept
+   * before anything else is done, by the mark of its run: a step that fails here is tried again on the next tick, the
+   * closing counted once. A workspace that left the commit meanwhile has nothing to run again: the report of the new one
+   * is waited for.
    */
   private async testsClosed(run: Run): Promise<void> {
     const { sha, marker, command } = run.tests as TestsRun
@@ -1202,12 +1206,16 @@ export class Delivery {
       Object.assign(after, { terminalId: found.id, openError: null })
       await this.ctx.save(run)
     }
-    const read = await this.look(after.terminalId as string, after.marker, list, now - since > DELIVER_LIMITS.runMs)
+    const last = Delivery.markOf(after, after.removal === 'running' ? after.steps.length : after.steps.length - 1)
+    const read = await this.look(after.terminalId as string, after.marker, list, (lines) => outcomeOf(lines, last) !== null, now - since > DELIVER_LIMITS.runMs)
     if (read === null) return
-    if (read.state !== 'open') return this.afterClosed(run, read.state === 'closed' ? 'закрыт' : 'не читается')
+    if (read.state === 'unknown') return this.afterClosed(run, 'не читается')
+    // Gone: the outcomes in what Orca keeps of a terminal that ended by itself (task #157) count, the rest have none.
+    const closed = read.state === 'closed'
     if (!after.began) {
       const marks = [after.marker, ...Array.from({ length: after.steps.length + 1 - after.index }, (_, k) => Delivery.markOf(after, after.index + k))]
       if (!Delivery.began(read, marks)) {
+        if (closed) return this.afterClosed(run, 'закрыт')
         if (now - since <= DELIVER_LIMITS.startMs) return
         return this.afterNotStarted(run)
       }
@@ -1224,6 +1232,7 @@ export class Delivery {
         for (let j = i + 1; j <= after.steps.length && outcome === null; j++) if (outcomeOf(read.lines, Delivery.markOf(after, j)) !== null) outcome = 'failed'
       }
       if (outcome === null) {
+        if (closed) return this.afterClosed(run, 'закрыт')
         if (now - (after.sentAt ?? after.startedAt) <= DELIVER_LIMITS.runMs) return moved ? this.ctx.save(run) : undefined
         outcome = 'failed'
       }
