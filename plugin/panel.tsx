@@ -129,6 +129,7 @@ import {
   languageOf,
   stampText,
   texts,
+  sentenceStart,
   whenCheckedText,
   type Language,
   type Texts
@@ -1464,6 +1465,8 @@ function TaskRow({ t, task, kind, agent, fresh, hold = NO_HOLD }: { t: Texts; ta
     line = `${launchLine(task.launch, agent)} · ${t[STEP_TEXT[step]]}${since}`
     resumed = resumedText(t, task.launch)
     if (task.failedAt != null) failed = fill(t.agentFailedRow, { when: whenCheckedText(lang, task.failedAt, now) })
+    // The plugin went on with it by itself over its background command (task #159); an error is what happens now.
+    else if (task.wentOn) failed = fill(task.wentOn.why === 'hung' ? t.wentOnHungRow : t.wentOnLostRow, { when: whenCheckedText(lang, task.wentOn.at, now) })
     mark = <Text tone="success">●</Text>
     // The share of the six steps of screen A3 passed: the steps before the one the task is at.
     progress = (
@@ -1606,9 +1609,16 @@ function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now
       if (step.state === 'stopped') return { label: t.taskPreparing, detail: '', note: fill(t.taskSetupFailed, { code: setupCodeText(t, step.code) }) }
       if (step.state === 'active') return { label: t.taskPreparing, detail: '', inline: going ? `· ${going}` : undefined, note: t.taskPreparingNote }
       return { label: t.taskPreparing, detail: '' }
-    case 'code':
+    case 'code': {
+      // The plugin went on with it by itself over its background command (task #159): why and when, until its report is
+      // handed in — under the step that is done too.
+      let went: { note?: string; warn?: true } = {}
+      if (step.wentOn) {
+        const text = step.wentOn.why === 'hung' ? t.wentOnHungStep : t.wentOnLostStep
+        went = { note: `⚠ ${fill(text, { when: sentenceStart(whenCheckedText(lang, step.wentOn.at, now)) })}`, warn: true }
+      }
       if (step.state === 'done')
-        return { label: t.taskCodeDone, detail: [step.commits != null ? commitsText(lang, step.commits) : '', time].filter(Boolean).join(' · ') }
+        return { label: t.taskCodeDone, detail: [step.commits != null ? commitsText(lang, step.commits) : '', time].filter(Boolean).join(' · '), ...went }
       if (step.state === 'stopped' && step.skipped) return { label: t.taskCode, detail: t.taskAgentHalted }
       if (step.state === 'stopped') return { label: t.taskCode, detail: '', note: t.taskFirstScreen }
       // Its agent stopped with an error (task #142): when, why, and the try of the plugin that comes next.
@@ -1620,7 +1630,8 @@ function stepTexts(t: Texts, lang: Language, view: TaskView, step: StepView, now
         const note = `⚠ ${fill(t.stepErrorNote, { when: whenCheckedText(lang, e.at, now), why, attempt: e.attempt, of: e.of })}`
         return { label: t.taskCode, detail: going, note, warn: true }
       }
-      return { label: t.taskCode, detail: step.state === 'active' ? going : '' }
+      return { label: t.taskCode, detail: step.state === 'active' ? going : '', ...(step.state === 'active' ? went : {}) }
+    }
     case 'tests': {
       const sha = step.sha ?? null
       const label = sha ? fill(t.taskTestsOn, { sha: sha.slice(0, 7) }) : t.taskTests
@@ -2002,8 +2013,9 @@ function Lines({ text, muted }: { text: string; muted?: boolean }) {
  * command over an hour — the agent's last message, and that the command may hang —, its turn without its report — its
  * last message (it may have asked) —, or three errors in a row — the error. `question`: what its terminal showed, or —
  * a task of another computer — the plugin's comment in the issue; null: not read (a terminal Orca did not give).
+ * `before`: when the plugin already went on with the agent by itself over its command (task #159), as the panel says it.
  */
-function StallCallout({ t, why, question }: { t: Texts; why: StallKind; question: NonNullable<TaskView['waiting']>['question'] }) {
+function StallCallout({ t, why, question, before }: { t: Texts; why: StallKind; question: NonNullable<TaskView['waiting']>['question']; before: string | null }) {
   const title = why === 'command' ? t.stallCommandTitle : why === 'idle' ? t.stallIdleTitle : t.stallErrorsTitle
   // The plugin's comment in the issue (another computer's task): as it is; the agent's terminal: its message, its error.
   const said = question === null ? null : question.from === 'issue' ? question.text : fill(why === 'errors' ? t.stallErrorText : t.stallLastMessage, { text: question.text })
@@ -2011,7 +2023,7 @@ function StallCallout({ t, why, question }: { t: Texts; why: StallKind; question
     <Callout tone="warning" icon="bot" title={title}>
       <Stack gap="xs">
         {said !== null ? <Lines text={said} /> : <Text muted>{t.stallUnread}</Text>}
-        {why === 'command' ? <Text>{t.stallCommandHangs}</Text> : null}
+        {why === 'command' ? <Text>{before === null ? t.stallCommandHangs : `${t.stallCommandHangs} ${fill(t.stallCommandBefore, { when: before })}`}</Text> : null}
       </Stack>
     </Callout>
   )
@@ -2042,7 +2054,7 @@ function WaitingScreen({ t, view, name }: { t: Texts; view: TaskView; name: stri
         </Row>
       </Stack>
       {waiting.why ? (
-        <StallCallout t={t} why={waiting.why} question={question} />
+        <StallCallout t={t} why={waiting.why} question={question} before={waiting.wentOnAt != null ? whenCheckedText(lang, waiting.wentOnAt, now) : null} />
       ) : (
         <Callout tone="warning" icon="bot" title={question?.from === 'issue' ? t.asksIssue : t.asksAgent}>
           {question ? <Lines text={question.text} /> : <Text muted>{t.askUnread}</Text>}

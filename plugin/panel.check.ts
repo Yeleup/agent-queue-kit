@@ -35,7 +35,13 @@
 // command, and the loaded frame: the project named with 60 characters (and 60 letters without a hyphen), 12 tasks — the
 // three reasons of «Ждёт тебя» and a question, four warnings of «В работе» of today and the day before, four queued —,
 // titles of 120 characters (and 120 without a space) —, in both languages (the step of A3 with an error of 200
-// characters and «Ждёт тебя» with a last message of 1500 open with a press no check makes: plugin/panel.test.tsx).
+// characters and «Ждёт тебя» with a last message of 1500 open with a press no check makes: plugin/panel.test.tsx);
+// the background command of an agent hung or is gone and the plugin went on by itself (task #159,
+// plugin/fixtures/commands.ts) — the queue with one task («⚠ фоновая команда шла больше часа — плагин сам продолжил
+// агента в 00:01», «⚠ фоновой команды больше нет — …») and the loaded frame: the project named with 60 and with 100
+// characters (with and without a break), 12 tasks, both causes of today and the day before beside an agent with an error,
+// titles of 120 characters (and 120 without a space) —, in both languages (the step and «Ждёт тебя» with the time of the
+// attempt before open with a press no check makes: plugin/panel.test.tsx).
 // The worker's answers about a project, its queue, its move and its rule are stand-ins (`requests`, invented tasks): a
 // check never runs git or gh on this computer.
 import { defineCheck } from 'orca/testing'
@@ -43,6 +49,7 @@ import { DATA_RULE_TEMPLATE } from './config.ts'
 import { CLAUDE_EFFORTS, CLAUDE_MODELS } from './models.ts'
 import type { LaunchView, MovePlan, ProjectChoice, ProjectState, QueueAnswer, QueueView, RulePlan } from './protocol.ts'
 import type { Verdict } from './readiness.ts'
+import { dayBefore, loadedWentOn, oneWentOn, todayAt } from './fixtures/commands.ts'
 import { oneProject, twelveProjects } from './fixtures/projects.ts'
 import {
   HUNDRED_NAME,
@@ -351,6 +358,14 @@ const stalls = (name: string, title: string) => {
   return { requests: { ...project(state), 'queue.projects': projects, 'queue.list': loadedStalls(title) } }
 }
 
+/** Task #159: the project named `name`, picked and connected, with the queue `list` — the plugin went on with an agent by
+ *  itself over its background command. */
+const wentOn = (name: string, list: QueueAnswer) => {
+  const state: ProjectState = { ...plugged, project: { id: 'p1', name, path: `/work/${name}` } }
+  const projects = { projects: [{ id: 'p1', name, path: `/work/${name}`, connected: true }, { id: 'p2', name: 'blog', path: '/work/blog', connected: false }], current: 'p1' }
+  return { requests: { ...project(state), 'queue.projects': projects, 'queue.list': list } }
+}
+
 /** The form of a new project whose test command was not found: the field empty, «не нашёл». */
 const noTests: ProjectState = { ...found, values: { ...found.values, testsFull: '' }, sources: { ...found.sources, testsFull: 'none' } }
 /** The header of task #128 with other data: the projects of `list`, its first picked and connected by the plugin. */
@@ -449,6 +464,18 @@ export default defineCheck({
   'stall loaded en': { settings: { language: 'en' }, ...stalls(LONG_NAME, LONG_TITLE) },
   'stall loaded solid': stalls(SOLID_NAME, SOLID_TITLE),
   'stall loaded solid en': { settings: { language: 'en' }, ...stalls(SOLID_NAME, SOLID_TITLE) },
+  'command hung one': wentOn('my-shop', oneWentOn({ why: 'hung', at: todayAt(0, 1) })),
+  'command hung one en': en(wentOn('my-shop', oneWentOn({ why: 'hung', at: todayAt(0, 1) }))),
+  'command lost one': wentOn(HUNDRED_NAME, oneWentOn({ why: 'lost', at: dayBefore(todayAt(22, 6)) }, LONG_TITLE)),
+  'command lost one en': en(wentOn(HUNDRED_NAME, oneWentOn({ why: 'lost', at: dayBefore(todayAt(22, 6)) }, LONG_TITLE))),
+  'command loaded': wentOn(LONG_NAME, loadedWentOn(LONG_TITLE)),
+  'command loaded en': en(wentOn(LONG_NAME, loadedWentOn(LONG_TITLE))),
+  'command loaded solid': wentOn(SOLID_NAME, loadedWentOn(SOLID_TITLE)),
+  'command loaded solid en': en(wentOn(SOLID_NAME, loadedWentOn(SOLID_TITLE))),
+  'command loaded hundred': wentOn(HUNDRED_NAME, loadedWentOn(SOLID_TITLE)),
+  'command loaded hundred en': en(wentOn(HUNDRED_NAME, loadedWentOn(SOLID_TITLE))),
+  'command loaded spaced': wentOn(HUNDRED_SPACED_NAME, loadedWentOn(LONG_TITLE)),
+  'command loaded spaced en': en(wentOn(HUNDRED_SPACED_NAME, loadedWentOn(LONG_TITLE))),
   'setup approve': consent({}),
   'setup approve en': en(consent({})),
   'setup approve unchecked': consent({ verdict: null }),

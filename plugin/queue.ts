@@ -112,10 +112,11 @@ function ownComments(issue: GhIssue): { body: string; at: number }[] {
     .sort((a, b) => a.at - b.at)
 }
 
-/** The kit's 🤖 comments that move a task to a step of screen A3 (the comments of the skill agent-queue). */
+/** The kit's 🤖 comments that move a task to a step of screen A3 (the comments of the skill agent-queue), and the
+ *  plugin's own (plugin/take.ts, plugin/deliver.ts). */
 const STEP_MARKS: readonly [RegExp, Step][] = [
   [/^🤖 (Взял в работу|Запускаю агента задачи|Запустил агента задачи|Перехват подтверждён)/, 'taken'],
-  [/^🤖 (Агент задачи \S+ (принял|взял) задачу|План[\s:(]|Вернул задачу агенту|Попросил агента обновить ветку)/, 'code'],
+  [/^🤖 (Агент задачи \S+ (принял|взял) задачу|План[\s:(]|Вернул задачу агенту|Попросил агента обновить ветку|Фоновая команда агента задачи шла|Фоновой команды агента задачи больше нет)/, 'code'],
   [/^🤖 (Реализовано|Полные тесты на )/, 'tests'],
   [/^🤖 Самопроверка/, 'merge']
 ]

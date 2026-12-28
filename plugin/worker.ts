@@ -425,12 +425,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       )
     }
     // A task in progress this computer runs says what its agent was launched with («Claude · Opus 5.5 · high») — and
-    // when its agent stopped with an error the plugin goes on from (task #142).
+    // when its agent stopped with an error the plugin goes on from (task #142), or when and why the plugin went on with it
+    // by itself over its background command (task #159).
     for (const task of read.groups.working) {
       const launch = await runs.launchOf(project.id, task.number).catch(() => undefined)
       if (launch) task.launch = launch
       const failedAt = await runs.failedOf(project.id, task.number).catch(() => undefined)
       if (failedAt !== undefined) task.failedAt = failedAt
+      const wentOn = await runs.wentOnOf(project.id, task.number).catch(() => undefined)
+      if (wentOn !== undefined) task.wentOn = wentOn
     }
     // The setup of orca.yaml of the base branch (task #144): the card asks for the consent to it, a project of the plugin
     // never prepared here waits for it.

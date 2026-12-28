@@ -50,6 +50,7 @@ import {
 } from './fixtures/readiness.ts'
 import { APPROVALS_KEY } from './consent.ts'
 import { SHORT_NAME, oneProject, twelveProjects } from './fixtures/projects.ts'
+import { SOLID_1500, WORDS_1500, oneWentOn, stepsWentOn, waitsAgain } from './fixtures/commands.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -1949,6 +1950,92 @@ test('#142: «Ждёт тебя» of another computer\'s task stopped by the plu
   await panel.press({ type: 'IconButton', label: 'Ответить на вопрос задачи' })
   assert.deepEqual(panel.findAll({ type: 'Callout' }).map((e) => e.props.title), ['Агент больше часа ждёт фоновую команду'])
   assert.ok(panel.find({ type: 'Text', text: note }))
+})
+
+// --- the plugin went on over a background command by itself (task #159) ---------------------------------------------
+
+test('#159: the rows of «В работе» — the plugin went on with the agent by itself: why (the command ran over an hour, or is gone) and when, with the date of another day; of an agent that stopped with an error since, only the error; in English too', async () => {
+  const lines = {
+    ru: [
+      [{ why: 'hung', at: today() }, '⚠ фоновая команда шла больше часа — плагин сам продолжил агента в 00:01'],
+      [{ why: 'lost', at: today() }, '⚠ фоновой команды больше нет — плагин сам продолжил агента в 00:01'],
+      [{ why: 'hung', at: yesterday() }, `⚠ фоновая команда шла больше часа — плагин сам продолжил агента ${dayOf(yesterday())} в 01:00`],
+      [{ why: 'lost', at: yesterday() }, `⚠ фоновой команды больше нет — плагин сам продолжил агента ${dayOf(yesterday())} в 01:00`]
+    ],
+    en: [
+      [{ why: 'hung', at: today() }, '⚠ the background command ran over an hour — the plugin went on with the agent by itself at 00:01'],
+      [{ why: 'lost', at: yesterday() }, `⚠ the background command is gone — the plugin went on with the agent by itself on ${dayOf(yesterday())} at 01:00`]
+    ]
+  } as const
+  for (const language of ['ru', 'en'] as const) {
+    for (const [wentOn, line] of lines[language]) {
+      const { requests } = worker(plugged(), { queue: oneWentOn(wentOn) })
+      panel = await mount(panelModule, { host: mockHost({ requests, settings: { language } }) })
+      assert.equal(panel.find({ type: 'Text', text: line })?.props.tone, 'warning', line)
+      assert.equal(panel.findAll({ type: 'Text', text: /⚠/ }).length, 1)
+      assert.deepEqual([panel.errors, panel.warnings], [[], []])
+      panel.unmount()
+    }
+  }
+  const answer = oneWentOn({ why: 'hung', at: today() })
+  assert.ok(answer.ok)
+  answer.queue.working[0].failedAt = today()
+  const { requests } = worker(plugged(), { queue: answer })
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.deepEqual(panel.findAll({ type: 'Text', text: /⚠/ }).map((e) => e.text), ['⚠ агент остановился с ошибкой в 00:01 — плагин продолжит сам'])
+})
+
+test('#159: the step «Агент делает код…» says that the plugin went on with the agent, why and when; an error since — the error alone; in English too', async () => {
+  const cases: [string, TaskView, string][] = [
+    ['ru', stepsWentOn({ why: 'hung', at: today() }, LONG_TITLE), '⚠ Фоновая команда шла больше часа после конца хода. В 00:01 плагин сам продолжил агента. Зависнет снова — позовёт тебя.'],
+    ['ru', stepsWentOn({ why: 'lost', at: today() }, SOLID_TITLE), '⚠ Фоновой команды больше нет: Orca или компьютер перезапускали. В 00:01 плагин сам продолжил агента.'],
+    ['ru', stepsWentOn({ why: 'hung', at: yesterday() }, LONG_TITLE), `⚠ Фоновая команда шла больше часа после конца хода. ${dayOf(yesterday())} в 01:00 плагин сам продолжил агента. Зависнет снова — позовёт тебя.`],
+    ['en', stepsWentOn({ why: 'hung', at: today() }, LONG_TITLE), '⚠ The background command ran for over an hour after the end of the turn. At 00:01 the plugin went on with the agent by itself. If it hangs again, the plugin calls you.'],
+    ['en', stepsWentOn({ why: 'lost', at: yesterday() }, LONG_TITLE), `⚠ The background command is gone: Orca or the computer was restarted. On ${dayOf(yesterday())} at 01:00 the plugin went on with the agent by itself.`],
+    ['ru', stepsWentOn({ why: 'hung', at: today() }, LONG_TITLE, { at: today(), text: null, network: true, attempt: 1, of: 3 }), '⚠ Остановился с ошибкой в 00:01: нет связи с сервером Claude. Плагин продолжит тот же чат, когда появится интернет. Попытка 1 из 3.']
+  ]
+  for (const [language, task, note] of cases) {
+    const { requests } = taskWorker(task)
+    panel = await mount(panelModule, { host: mockHost({ requests, settings: { language } }) })
+    await panel.press({ type: 'IconButton', label: language === 'ru' ? 'Шаги задачи' : 'Steps of the task' })
+    assert.deepEqual(panel.findAll({ type: 'Text', text: /⚠/ }).map((e) => [e.text, e.props.tone]), [[note, 'warning']])
+    assert.deepEqual([panel.errors, panel.warnings], [[], []])
+    panel.unmount()
+  }
+  // Its report is ready and not handed in yet: the step is done, and says so still.
+  const task = stepsWentOn({ why: 'hung', at: today() }, LONG_TITLE)
+  Object.assign(task.steps.find((s) => s.step === 'code')!, { state: 'done', at: today(), commits: 2 })
+  const { requests } = taskWorker(task)
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  await panel.press({ type: 'IconButton', label: 'Шаги задачи' })
+  assert.ok(panel.find({ type: 'Text', text: 'Агент сделал код и отчёт самопроверки' }))
+  assert.deepEqual(panel.findAll({ type: 'Text', text: /⚠/ }).map((e) => [e.text, e.props.tone]), [[cases[0][2], 'warning']])
+  panel.unmount()
+  panel = undefined
+})
+
+test('#159: «Ждёт тебя» over a command that hung again — after «Возможно, команда зависла.» when the plugin already went on by itself; the ready answer as before; no such line when it did not', async () => {
+  const cases: [string, number | undefined, string][] = [
+    ['ru', today(), 'Возможно, команда зависла. Плагин уже продолжал агента сам в 00:01.'],
+    ['ru', yesterday(), `Возможно, команда зависла. Плагин уже продолжал агента сам ${dayOf(yesterday())} в 01:00.`],
+    ['ru', undefined, 'Возможно, команда зависла.'],
+    ['en', today(), 'The command may hang. The plugin already went on with the agent by itself at 00:01.']
+  ]
+  for (const [language, at, line] of cases) {
+    for (const message of [WORDS_1500, SOLID_1500]) {
+      const { requests } = waitingWorker(waitsAgain(at, LONG_TITLE, message))
+      panel = await mount(panelModule, { host: mockHost({ requests, settings: { language } }) })
+      await panel.press({ type: 'IconButton', label: language === 'ru' ? 'Ответить на вопрос задачи' : "Answer the task's question" })
+      assert.ok(panel.find({ type: 'Text', text: line }), line)
+      assert.equal(
+        panel.find({ type: 'Textarea', label: language === 'ru' ? 'Твой ответ' : 'Your answer' })?.props.value,
+        language === 'ru' ? 'Проверь фоновую команду: если зависла — останови её и продолжай задачу.' : 'Check the background command: if it hangs, stop it and go on with the task.'
+      )
+      assert.deepEqual([panel.errors, panel.warnings], [[], []])
+      panel.unmount()
+    }
+  }
+  panel = undefined
 })
 
 // --- task #104: agent › model › effort -------------------------------------------------------------------------------
