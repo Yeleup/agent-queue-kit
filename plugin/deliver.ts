@@ -400,6 +400,8 @@ export class Delivery {
     const hash = digest(report.text)
     // Once per turn of the agent that ends «done», and again for a report it writes anew.
     if (run.handed && run.handed.sha === sha && run.handed.digest === hash && run.handed.turn === run.turns) return false
+    // Task #159: a report handed in — the attempts to go on over the agent's background command start anew.
+    Object.assign(run, { commandTries: null, goingOn: null })
     const status = await this.git(run.path, ['status', '--porcelain', '--untracked-files=all'])
     if (status.code !== 0) throw new Error(`git status: ${tail(status)}`)
     const dirty = status.stdout

@@ -65,8 +65,21 @@
 // goes on with the same chat by itself — ERROR_MESSAGE, the terminal of the stopped agent closed first, as #117 goes on
 // — 1, 5 and 15 minutes after each error (STALLS), only in a round, which comes after a read of the queue from GitHub
 // (no internet: no try spent); the third try that fails gives the task to its owner. Its turn over while its background
-// command goes on: an hour after the end of that turn, «Ждёт тебя» (the command is never stopped); its turn over without
-// its report: 15 minutes after, «Ждёт тебя» with its last message. An interrupted turn (Esc) goes on with nothing.
+// command goes on for over an hour after the end of that turn: see below (task #159); its turn over without its report:
+// 15 minutes after, «Ждёт тебя» with its last message. An interrupted turn (Esc) goes on with nothing, whatever its
+// background command does.
+//
+// The background command hung, or is gone (task #159): the plugin goes on with the agent by itself, once for each of the
+// two causes, and only then calls the owner. `hung` — the command goes on an hour after the turn (hungCommand): the
+// agent's terminal is closed, the command stops with it, and the same chat goes on with COMMAND_MESSAGES by the plugin's
+// own launch, as after an error; the labels stay. A terminal that stays open, or one Orca does not name: nothing is
+// started, «Ждёт тебя» at once, the attempt not spent. `lost` — the task waits for its owner over its command and its
+// agent is gone from Orca in two checks LIMITS.missingMs apart (lostCommand): the task goes back to work and the same
+// chat goes on. Each says so in the issue (commandText), its row and its step. The attempts (`commandTries`) are kept in
+// the run and start anew once the owner answers or a report is handed in — never by the plugin's own going on. What is
+// under way (`goingOn`) is kept before each step: a step that fails, or a restart in the middle, goes on with the same
+// attempt — an agent already there is never started twice, a comment already in the issue never posted again.
+//
 // The steps of screen A3 follow the agent's events (`agent.status.changed` of its session or
 // terminal) and the report of its self-check: the file `agent-queue/report.json` of the workspace's git directory (`git
 // rev-parse --git-path`), in the format of the kit's self-check file; a report whose `sha` is not the head of the
@@ -172,7 +185,7 @@ import { ATTEMPTS_DIR, Delivery, REPORT_FILE, markedLine, type AfterRun, type Cl
 import { CHECK_LIMITS, Shells, look, newMarker, outcomeOf, startLine, startedIn, terminalsOf, type CheckHost, type Look, type Shell } from './check.ts'
 import { createCommand, placeState, readApproval, removeCommand, skippedAfter, withConsent } from './consent.ts'
 import { DEFAULT_LANGUAGE, type Language } from './i18n.ts'
-import { STEPS, type AnswerOutcome, type AnswerRoute, type ApproveAnswer, type HaltView, type KeptWhy, type LaunchView, type ProjectRef, type RunState, type StallKind, type StepError, type StepView, type TaskView, type WaitingView } from './protocol.ts'
+import { STEPS, type AnswerOutcome, type AnswerRoute, type ApproveAnswer, type CommandWentOn, type HaltView, type KeptWhy, type LaunchView, type ProjectRef, type RunState, type StallKind, type StepError, type StepView, type TaskView, type WaitingView } from './protocol.ts'
 import { LAUNCH_TICKET_MS, Launches, type LaunchPlace } from './launch.ts'
 import { continuable, executableOf, modelLabel, tuned, type Choice, type ModelOptions } from './models.ts'
 import { readThread, type Picture } from './sections.ts'
@@ -198,11 +211,6 @@ export const REPORT_PATH = REPORT_FILE
  *  the answer while Orca shows the workspace the owner's press opened (half a second apart). */
 export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, setupGraceMs: 5 * 60_000, missingMs: 30_000, answerTries: 3, seenChecks: 5, startChecks: 10, openChecks: 6 }
 
-/** Task #142, the agent that stands while its task is in progress (as the approved picture sets them; no setting of
- *  the panel changes them): the tries to go on with it after its turn failed with an error — the first one minute after
- *  the error, the next ones 5 and 15 minutes after the error of the try before; after the third one fails, the task goes
- *  to its owner —; how long its background command may go on after its turn ended (a full run of the tests takes
- *  almost an hour), and how long its turn may stand ended without its report, before the task goes to its owner. */
 /** Task #144: how long the line of Orca's CLI in a terminal of the main checkout may take to begin and to make the
  *  task's workspace (`orca worktree create`) or remove one (`orca worktree rm`), how often its terminal is read, and at
  *  most how many reads. */
@@ -218,6 +226,12 @@ type CliOutcome = 'passed' | 'failed' | 'not-started' | 'too-long' | 'gone'
 /** A line of Orca's CLI in its terminal of the main checkout (`workspaceId`; absent in a run an earlier version kept). */
 type CliLine = { terminalId: string; marker: string; at: number; workspaceId?: string }
 
+/** Task #142, the agent that stands while its task is in progress (as the approved picture sets them; no setting of
+ *  the panel changes them): the tries to go on with it after its turn failed with an error — the first one minute after
+ *  the error, the next ones 5 and 15 minutes after the error of the try before; after the third one fails, the task goes
+ *  to its owner —; how long its background command may go on after its turn ended (a full run of the tests takes
+ *  almost an hour) before the plugin goes on with the agent by itself, once, and the next time the task goes to its
+ *  owner (task #159); and how long its turn may stand ended without its report, before the task goes to its owner. */
 export const STALLS = { tries: 3, delaysMs: [60_000, 5 * 60_000, 15 * 60_000], commandMs: 3600_000, idleMs: 15 * 60_000 }
 
 // --- Orca's setup before the agent, and Claude Code's first screen (task #108) ----------------------------------------
@@ -367,8 +381,9 @@ export type Run = {
   restarts: number
   /** The plugin's launch that continues the session of the agent gone without its report, with the message to go on
    *  (task #117), until its agent is seen: one still here when the agent is missing again — the session did not go
-   *  on. `error` — the launch went on after an error of its turn (task #142). Absent in a run an earlier version kept. */
-  continued?: { sessionId: string; terminalId: string; at: number; error?: boolean } | null
+   *  on. `error` — the launch went on after an error of its turn (task #142); `command` — over its background command
+   *  (task #159). Absent in a run an earlier version kept. */
+  continued?: { sessionId: string; terminalId: string; at: number; error?: boolean; command?: CommandCause } | null
   /** Tries of a launch Orca could not answer (it was unavailable). */
   tries: number
   report: { sha: string; fresh: boolean; commits: number | null; at: number; points: { text: string; met: boolean | null }[] } | null
@@ -438,7 +453,8 @@ export type Run = {
   /** Task #142: the terminals of the task's agent the plugin closed to go on with its session elsewhere: never its agent
    *  again (an event of one may come late). Absent: none. */
   gone?: string[]
-  /** Task #142: when the plugin last went on after an error — a failed turn that ended before it is an old one. */
+  /** When the plugin last went on by itself — after an error (task #142) or over the background command (task #159): a
+   *  turn that ended before it is an old one. */
   triedAt?: number | null
   /** Task #142: the last error a turn of the agent ended with (its first line, null when not read), for «Ждёт тебя»
    *  after the third try. */
@@ -446,6 +462,14 @@ export type Run = {
   /** Task #142: the end of the turn whose background command gave the task to its owner: that turn's command never
    *  gives it to them again. */
   heldAt?: number | null
+  /** Task #159: when the plugin went on by itself over the agent's background command, by its cause — one attempt of
+   *  each until the owner answers or a report is handed in. Absent in a run an earlier version kept: none. */
+  commandTries?: { hung?: number | null; lost?: number | null } | null
+  /** Task #159: going on over the background command, under way: kept before each step, so a step that fails or a restart
+   *  in the middle goes on with the same attempt. */
+  goingOn?: GoingOn | null
+  /** Task #159: the person interrupted or cancelled the agent's last turn: nothing goes on by itself after it. */
+  interrupted?: boolean
   /** Task #144: the commit HEAD was on when the plugin made the task's workspace — only a workspace still on it, with no
    *  change in its files, is removed after the consent. Absent in a run an earlier version kept (its reflog tells). */
   initial?: { workspaceId: string; sha: string } | null
@@ -467,6 +491,18 @@ export type RunStall =
   | { kind: 'error'; at: number; error: string | null; network: boolean; dueAt: number }
   | { kind: 'command'; at: number }
   | { kind: 'idle'; at: number }
+
+/**
+ * Going on with the agent over its background command (task #159), under way: `after` — the newest comment of the issue
+ * when it began (the plugin's own comment is looked for after it); `spent` — the agent's terminal is closed (`hung`), or
+ * the labels are those of a task in progress again (`lost`): the attempt is made; `told` — the comment is in the issue;
+ * `asked` — Orca is asked to start the agent; `started` — the agent is there.
+ */
+export type GoingOn = { why: CommandCause; after: number; spent?: boolean; told?: boolean; asked?: boolean; started?: boolean }
+
+/** Why the plugin went on with an agent by itself over its background command (task #159): it went on for over an hour
+ *  after the turn (`hung`), or it is gone — Orca or the computer restarted — while the task waited for its owner (`lost`). */
+export type CommandCause = CommandWentOn['why']
 
 /** An event `agent.status.changed` as the runs take it: `mainAgent` (an Orca that gives it) — the agent's own state,
  *  apart from the background commands it left running, how its last turn ended and since when. */
@@ -600,6 +636,14 @@ export function asks(state: Run['agentState'], before: Run['agentState'], run: P
   if (before === 'working') return true
   return before === 'done' && run.report?.fresh !== true
 }
+
+/** The attempts to go on over the agent's background command (task #159) start anew: the owner answered, or a report is
+ *  handed in. */
+export const COUNT_ANEW = { commandTries: null, goingOn: null } as const
+
+/** Whether the task is in progress and this computer leads it, by its issue now. */
+const inProgressHere = (run: Pick<Run, 'owner'>, thread: Thread): boolean =>
+  thread.state === 'OPEN' && ownership(thread).owner === run.owner && thread.labels.includes(LABEL_ACTIVE) && !thread.labels.includes(LABEL_BLOCKED)
 
 /** The agent of a run among the agents of its workspace: its session, its terminal, or — before its session is known —
  *  the first agent of its kind. */
@@ -952,6 +996,9 @@ export function answerComment(thread: Pick<Thread, 'author' | 'comments'>, text:
   return found ? found.id : null
 }
 
+/** The id of the newest comment of an issue; 0 without one. */
+const newestComment = (thread: Pick<Thread, 'comments'>): number => Math.max(0, ...thread.comments.map((c) => c.id))
+
 /** Posts a comment and answers its id. */
 async function postComment(sys: Sys, main: string, repo: string, number: number, body: string): Promise<number> {
   const posted = await ghOk(sys, main, ['api', `repos/${repo}/issues/${number}/comments`, '-f', `body=${body}`])
@@ -974,16 +1021,25 @@ const answerPrompt = (answer: string): string => ` Ответ владельца
 
 /** The issue's word that the plugin gave the task to its owner though its agent asks nothing (task #142) — never the
  *  agent's message, its error or its command: what its terminal shows stays out of GitHub (the rule of the project's
- *  data). Each opens with its STALL_OPENINGS, by which the queue tells «Ждёт тебя» why on every computer. */
-export function stallText(run: Pick<Run, 'number' | 'title' | 'owner'>, why: StallKind): string {
+ *  data). Each opens with its STALL_OPENINGS, by which the queue tells «Ждёт тебя» why on every computer. `tried`: the
+ *  plugin already went on by itself over the agent's background command (task #159). */
+export function stallText(run: Pick<Run, 'number' | 'title' | 'owner'>, why: StallKind, tried = false): string {
   const place = `рабочее место «#${run.number} ${run.title}» (${run.owner})`
   const answer = 'Ответьте в панели Agent Queue («Ждёт тебя» → «Ответить агенту») или прямо в чате агента — задача вернётся в работу.'
   if (why === 'command')
-    return `${STALL_OPENINGS.command} после конца хода: ${place}. Плагин команду не останавливает: возможно, она зависла — посмотрите её в чате агента. ${answer}`
+    return `${STALL_OPENINGS.command} после конца хода: ${place}. Возможно, она зависла — посмотрите её в чате агента. ${tried ? 'Плагин уже продолжал агента сам.' : 'Сам плагин агента не продолжил: закрыть его терминал не удалось.'} ${answer}`
   if (why === 'idle')
     return `${STALL_OPENINGS.idle} и молчит ${STALLS.idleMs / 60_000} мин: его последнее сообщение — в чате агента, ${place}. ${answer}`
   return `${STALL_OPENINGS.errors}, плагин продолжал его сам ${STALLS.tries} раза: ${place}. Текст ошибки — в панели Agent Queue и в чате агента. ${answer}`
 }
+
+/** The issue's word that the plugin went on with the agent by itself over its background command (task #159) — never the
+ *  command or the agent's words (the rule of the project's data), and never opening as a reason of «Ждёт тебя»
+ *  (STALL_OPENINGS). The queue reads the step «Агент делает код…» from it (plugin/queue.ts, stepOf). */
+export const commandText = (run: Pick<Run, 'number' | 'title'>, why: CommandCause): string =>
+  why === 'hung'
+    ? `🤖 Фоновая команда агента задачи шла больше часа после конца хода. Плагин один раз продолжил агента сам: рабочее место «#${run.number} ${run.title}».`
+    : `🤖 Фоновой команды агента задачи больше нет: Orca или компьютер перезапускали. Плагин сам вернул задачу в работу: рабочее место «#${run.number} ${run.title}».`
 
 // --- the assignment --------------------------------------------------------------------------------------------------
 
@@ -1105,6 +1161,15 @@ export const CONTINUE_MESSAGE =
  *  session — no restart of Orca, so not CONTINUE_MESSAGE. In English, as the plugin's other messages to an agent. */
 export const ERROR_MESSAGE =
   "Agent Queue plugin: an error cut off your previous turn. Go on with the task from where you stopped. If you were waiting for a person's answer, ask again and wait. When the work is ready, write the self-check report about the head of the branch and end your turn."
+
+/** The messages to a task's agent whose background command hung or is gone (task #159): the plugin goes on with it by
+ *  itself. In English, as the plugin's other messages to an agent. */
+const COMMAND_CHECK =
+  "Check what is left of it (processes, containers, browsers) and stop only what this task started. Find out where it got stuck. Go on with the task; if you run the command again, limit its time and keep its log in the git directory of this workspace, not in a temporary folder. If you were waiting for a person's answer, ask again and wait. When the work is ready, write the self-check report about the head of the branch and end your turn; if such a report is there already, just end your turn."
+export const COMMAND_MESSAGES: Record<CommandCause, string> = {
+  hung: `Agent Queue plugin: your background command was still running over an hour after your turn ended, so the plugin closed your terminal. ${COMMAND_CHECK}`,
+  lost: `Agent Queue plugin: Orca or the computer was restarted while the task waited for your background command, and the command is gone. ${COMMAND_CHECK}`
+}
 
 // --- the runs of this computer ---------------------------------------------------------------------------------------
 
@@ -1261,6 +1326,8 @@ export class Runs {
     try {
       const { terminalId } = await this.orca.host.call('agent.launch', { workspaceId, agent: run.agent, prompt })
       run.resumed = []
+      // The turn that begins is no one's interrupted one (task #159).
+      run.interrupted = false
       return terminalId
     } catch (error) {
       drop()
@@ -1289,6 +1356,8 @@ export class Runs {
    */
   private async goOn(run: Run, workspaceId: string): Promise<string> {
     const failed = run.continued ?? null
+    // A launch over its background command whose session did not go on (task #159): its message, not that of a restart.
+    const message = failed?.command ? COMMAND_MESSAGES[failed.command] : CONTINUE_MESSAGE
     run.continued = null
     if (failed !== null) {
       // Its launch never came: never a second agent beside a late one.
@@ -1306,7 +1375,7 @@ export class Runs {
         this.orca.log(`#${run.number}: the launch that continues its session ${sessionId} failed: ${reason(error)}`)
       }
     }
-    run.terminalId = await this.launchAgent(run, workspaceId, `${CONTINUE_MESSAGE} ${promptOf(run.number, run.task ?? '')}`)
+    run.terminalId = await this.launchAgent(run, workspaceId, `${message} ${promptOf(run.number, run.task ?? '')}`)
     run.sessionId = null
     return 'anew with its assignment and the message'
   }
@@ -1408,6 +1477,13 @@ export class Runs {
     return run && run.state === 'launched' && run.stall?.kind === 'error' ? run.stall.at : undefined
   }
 
+  /** When and why the plugin went on by itself with the agent of a task this computer runs over its background command
+   *  (task #159: the queue's «В работе» says so); undefined when it did not, or for another computer's task. */
+  async wentOnOf(projectId: string, number: number): Promise<CommandWentOn | undefined> {
+    const run = await this.get(projectId, number)
+    return (run ? wentOnOf(run) : null) ?? undefined
+  }
+
   private wait(ms: number): Promise<void> {
     return (this.options.wait ?? ((t: number) => new Promise<void>((r) => setTimeout(r, t))))(ms)
   }
@@ -1501,7 +1577,11 @@ export class Runs {
       this.orca.log(`${project.name}: not ready for the work of AI on this computer (✗ ${holding(verdict).map((r) => r.text).join('; ')}) — only tasks agent:readiness are taken`)
       return false
     }
-    const working = read.issues.filter((i) => i.labels.some((l) => l.name === LABEL_ACTIVE) && !i.labels.some((l) => l.name === LABEL_BLOCKED)).length
+    // A task blocked in the list and back at work since — the plugin took it back in this very round (task #159) — holds
+    // its place too.
+    const blocked = (n: number) => byNumber.get(n)?.labels.some((l) => l.name === LABEL_BLOCKED) === true
+    const back = (await this.all()).filter((r) => r.projectId === project.id && blocked(r.number) && (r.state === 'launched' || (r.goingOn ?? null) !== null)).length
+    const working = back + read.issues.filter((i) => i.labels.some((l) => l.name === LABEL_ACTIVE) && !i.labels.some((l) => l.name === LABEL_BLOCKED)).length
     const config = await take()
     if (config === null) return false
     const held = holding(verdict).filter((r) => config.noTests !== 'empty' || r.source === 'computer')
@@ -1611,9 +1691,9 @@ export class Runs {
       if (run.answer && run.answer.tries < LIMITS.answerTries) return this.continueAnswer(run)
       // A task waiting for its owner whose agent works again — answered in its chat — goes back to work. Not one that
       // waits for its agent's background command (task #142): Orca's «working» of its agent is that command, its own
-      // work again only comes in an event (status).
+      // work again only comes in an event (status) — but its agent may be gone, and the command with it (task #159).
       if (run.state === 'waiting' && !run.answer) {
-        if (run.question?.why === 'command') return
+        if (run.question?.why === 'command') return this.lostCommand(run, issue)
         const row = await this.agentRow(run).catch(() => null)
         if (row?.state === 'working') return this.backToWork(run)
         return
@@ -1631,7 +1711,11 @@ export class Runs {
     }
     if (!labels.has(LABEL_ACTIVE)) return // back in the queue: its workspace is used again when it is taken
     if (ownership(issueThread(issue)).owner !== run.owner) return // another claim leads it now
-    if (run.state === 'waiting') Object.assign(run, { state: 'launched', question: null, stall: null })
+    if (run.state === 'waiting') {
+      // The plugin was taking it back to work itself (task #159) and stopped after the labels: it goes on with that.
+      if (run.goingOn?.why === 'lost') await this.spend(run)
+      else Object.assign(run, { state: 'launched', question: null, stall: null, ...COUNT_ANEW })
+    }
     // Blocked here, yet in progress by this computer's claim and not blocked on GitHub: a round of 0.2.0–0.2.1 blocked
     // it by a list read before its agent went back to work (answered in its chat). It goes on as a launched task: its
     // agent followed, none started while it lives, no comment, no label.
@@ -1721,7 +1805,8 @@ export class Runs {
         missingSince: null,
         restarts: 0,
         tries: 0,
-        stall: null
+        stall: null,
+        ...COUNT_ANEW
       }
       await this.save(kept, claim.thread)
       if (await this.retest(kept)) return true
@@ -1800,6 +1885,7 @@ export class Runs {
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_BLOCKED, '--remove-label', LABEL_ACTIVE])
     run.state = 'blocked'
     run.reason = text
+    run.goingOn = null
     run.changedAt = this.options.now()
     await this.save(run)
   }
@@ -2614,6 +2700,8 @@ export class Runs {
     await this.report(run)
     // Task #138: the agent of the first launch among them — did Orca run the setup before it?
     if (await this.skipped(run, agents.map((a) => a.terminalId))) return
+    // Task #159: the plugin was going on over its background command, and a step of it is left.
+    if (run.goingOn && (await this.goesOn(run, row))) return
     if (row) {
       const before = run.agentState
       const first = !run.seen
@@ -2673,8 +2761,9 @@ export class Runs {
       )
     }
     let how: string
-    if (run.report?.fresh !== true) {
-      // No fresh report: its work is not handed in — it goes on by itself, with the message (task #117).
+    if (run.report?.fresh !== true || run.continued?.command) {
+      // No fresh report: its work is not handed in — it goes on by itself, with the message (task #117). A session that
+      // did not go on over its background command (task #159) is not there to be resumed, whatever its report.
       how = await this.goOn(run, run.workspaceId)
     } else if (run.sessionId !== null) {
       // Its work is in, its report fresh: resumed as before, no message — the hand-in goes by the report.
@@ -2696,9 +2785,10 @@ export class Runs {
   /**
    * The round of a task whose agent is among the agents of its workspace (task #142), by what made it stand: stopped
    * with an error — its try is due: the plugin goes on with it (goOnAfterError) —, its turn over while its background
-   * command goes on — an hour after the end of that turn the task goes to its owner (`command`) —, its turn over
-   * without its report — 15 minutes after, to its owner with its last message (`idle`). Orca's state of the agent in its
-   * list is the background command's too: «working» clears only a stall of no command. An agent seen «done» whose end
+   * command goes on — an hour after the end of that turn the plugin goes on with it once, then the task goes to its owner
+   * (hungCommand, task #159) —, its turn over without its report — 15 minutes after, to its owner with its last message
+   * (`idle`). Orca's state of the agent in its list is the background command's too: «working» clears only a stall of no
+   * command. An agent seen «done» whose end
    * of turn no event told (`before`: its state the plugin knew; the worker was not running) gets a stall now by its
    * terminal — never one whose event said the person interrupted it. Answers true when the task was saved here.
    */
@@ -2707,7 +2797,7 @@ export class Runs {
     const stall = run.stall ?? null
     if (row.state === 'working') {
       if (stall?.kind === 'command' && run.heldAt !== stall.at && now - stall.at >= STALLS.commandMs) {
-        await this.giveToOwner(run, 'command', await this.lastMessage(run))
+        await this.hungCommand(run, row)
         return true
       }
       if (stall !== null && stall.kind !== 'command') run.stall = null
@@ -2716,7 +2806,7 @@ export class Runs {
     if (row.state !== 'done') return false
     if (stall === null || stall.kind === 'command') {
       // A turn whose end this worker did not see, or a background command that ended unseen: what its terminal says.
-      if (before === 'done') return false
+      if (before === 'done' || run.interrupted === true) return false
       if (run.report?.fresh === true) {
         run.stall = null
         return false
@@ -2807,26 +2897,213 @@ export class Runs {
    */
   private async giveToOwner(run: Run, why: StallKind, text: string | null): Promise<void> {
     const thread = await readIssue(this.sys, run.main, run.repo, run.number)
-    if (thread.state !== 'OPEN' || ownership(thread).owner !== run.owner || !thread.labels.includes(LABEL_ACTIVE) || thread.labels.includes(LABEL_BLOCKED)) {
-      return this.save(run, thread)
-    }
-    await ghOk(this.sys, run.main, ['issue', 'comment', String(run.number), '--repo', run.repo, '--body', stallText(run, why)])
+    if (!inProgressHere(run, thread)) return this.save(run, thread)
+    await ghOk(this.sys, run.main, ['issue', 'comment', String(run.number), '--repo', run.repo, '--body', stallText(run, why, (run.commandTries?.hung ?? null) !== null)])
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_BLOCKED, '--remove-label', LABEL_ACTIVE])
     const now = this.options.now()
     const held = why === 'command' && run.stall?.kind === 'command' ? run.stall.at : (run.heldAt ?? null)
-    Object.assign(run, { state: 'waiting' as const, question: { text, at: now, why }, answer: null, changedAt: now, stall: null, heldAt: held })
+    Object.assign(run, { state: 'waiting' as const, question: { text, at: now, why }, answer: null, changedAt: now, stall: null, heldAt: held, goingOn: null, missingSince: null })
     this.orca.log(`#${run.number}: given to its owner — ${why === 'command' ? 'its background command goes on for over an hour after its turn' : why === 'idle' ? 'its turn ended without its report' : 'it stopped with an error three times in a row'}`)
     await this.save(run)
     this.options.asked?.()
   }
 
+  // --- the background command hung, or is gone (task #159) -----------------------------------------------------------
+
+  /**
+   * The agent's background command goes on for over an hour after its turn (`row`: the agent, still there). The attempt
+   * not spent: its terminal is closed — the command stops with it — and the same chat goes on (goFurther), the task in
+   * progress as it is. Spent, or its terminal not named by Orca, or still open: nothing is started, the task goes to its
+   * owner — with the attempt kept in the last two cases. Only while this computer leads the task.
+   */
+  private async hungCommand(run: Run, row: AgentRow): Promise<void> {
+    if ((run.commandTries?.hung ?? null) === null) {
+      if (row.terminalId === null) this.orca.log(`#${run.number}: Orca does not name the terminal of its agent — nothing is started beside it`)
+      else {
+        const thread = await readIssue(this.sys, run.main, run.repo, run.number)
+        if (!inProgressHere(run, thread)) return this.save(run, thread)
+        run.goingOn = { why: 'hung', after: newestComment(thread) }
+        await this.save(run, thread)
+        if (await this.closeAgent(run, row.terminalId)) {
+          run.gone = [...(run.gone ?? []).filter((t) => t !== row.terminalId), row.terminalId].slice(-20)
+          await this.spend(run)
+          return this.goFurther(run)
+        }
+        run.goingOn = null
+      }
+    }
+    await this.giveToOwner(run, 'command', await this.lastMessage(run))
+  }
+
+  /**
+   * The round of a task that waits for its owner over its agent's background command. Its agent is there, or Orca does not
+   * list the agents of its workspace, or the attempt is spent: it waits on. Gone in two checks LIMITS.missingMs apart —
+   * Orca or the computer restarted, the command is gone too —: the task goes back to work, agent:in-progress on before
+   * agent:blocked off, and the same chat goes on (goFurther).
+   */
+  private async lostCommand(run: Run, issue: GhIssue): Promise<void> {
+    if (!run.workspaceId || (run.commandTries?.lost ?? null) !== null || ownership(issueThread(issue)).owner !== run.owner) return
+    let row: AgentRow | null
+    try {
+      row = await this.agentRow(run)
+    } catch (error) {
+      this.orca.log(`#${run.number}: the agents of its workspace were not read: ${reason(error)}`)
+      return
+    }
+    if (row !== null) {
+      if (run.missingSince === null && !run.goingOn) return
+      Object.assign(run, { missingSince: null, goingOn: null })
+      return this.save(run, issue)
+    }
+    const now = this.options.now()
+    if (run.missingSince === null || now - run.missingSince < LIMITS.missingMs) {
+      run.missingSince = run.missingSince ?? now
+      return this.save(run, issue)
+    }
+    const thread = await readIssue(this.sys, run.main, run.repo, run.number)
+    if (thread.state !== 'OPEN' || ownership(thread).owner !== run.owner || !thread.labels.includes(LABEL_BLOCKED)) return this.save(run, thread)
+    run.goingOn = run.goingOn ?? { why: 'lost', after: newestComment(thread) }
+    await this.save(run, thread)
+    await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_ACTIVE])
+    await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--remove-label', LABEL_BLOCKED])
+    await this.spend(run)
+    await this.goFurther(run)
+  }
+
+  /** The attempt of going on is made — its terminal closed, or its labels back —: counted from now, the task launched, the
+   *  tries of an error (task #142) and the starts of an agent gone (task #117) from none. */
+  private async spend(run: Run): Promise<void> {
+    const now = this.options.now()
+    const goingOn = { ...(run.goingOn as GoingOn), spent: true }
+    Object.assign(run, {
+      goingOn,
+      commandTries: { ...(run.commandTries ?? {}), [goingOn.why]: now },
+      state: 'launched' as const,
+      question: null,
+      reason: null,
+      stall: null,
+      errorTries: 0,
+      restarts: 0,
+      missingSince: null,
+      continued: null,
+      agentState: null,
+      interrupted: false,
+      triedAt: now,
+      changedAt: now
+    })
+    await this.save(run)
+  }
+
+  /**
+   * A round of a task whose going on was cut in the middle (`row`: its agent now). Its terminal not closed yet: the round
+   * begins anew with the agent still there, or goes on without it. Its agent there: it started — never a second one. Orca
+   * asked to start it and no agent there: asked again only after LIMITS.missingMs, as an agent may come late. Answers
+   * true when the round of the task ends here.
+   */
+  private async goesOn(run: Run, row: AgentRow | null): Promise<boolean> {
+    const step = run.goingOn as GoingOn
+    if (!step.spent) {
+      if (row !== null) {
+        run.goingOn = null
+        return false
+      }
+      await this.spend(run)
+    } else if (row !== null || step.started) {
+      await this.wentOnSeen(run)
+      return false
+    } else if (step.asked) {
+      const now = this.options.now()
+      if (run.missingSince === null || now - run.missingSince < LIMITS.missingMs) {
+        run.missingSince = run.missingSince ?? now
+        await this.save(run)
+        return true
+      }
+    }
+    await this.goFurther(run)
+    return true
+  }
+
+  /** The agent the plugin went on with is there: only its comment may be left. */
+  private async wentOnSeen(run: Run): Promise<void> {
+    const step = run.goingOn as GoingOn
+    step.started = true
+    if (await this.toldCommand(run)) run.goingOn = null
+  }
+
+  /** The comment, then the launch: what is left of going on after the attempt was made. */
+  private async goFurther(run: Run): Promise<void> {
+    const told = await this.toldCommand(run)
+    const step = run.goingOn as GoingOn
+    step.started = await this.launchOver(run, step)
+    if (told && step.started) run.goingOn = null
+    await this.save(run)
+  }
+
+  /** The comment of going on is in the issue: posted now unless it is there since the going on began. One GitHub did not
+   *  take holds nothing: the next round posts it. */
+  private async toldCommand(run: Run): Promise<boolean> {
+    const step = run.goingOn as GoingOn
+    if (step.told) return true
+    const body = commandText(run, step.why)
+    try {
+      const thread = await readIssue(this.sys, run.main, run.repo, run.number)
+      if (!thread.comments.some((c) => c.id > step.after && c.author === thread.author && c.body.trim() === body)) {
+        await ghOk(this.sys, run.main, ['issue', 'comment', String(run.number), '--repo', run.repo, '--body', body])
+      }
+      step.told = true
+      return true
+    } catch (error) {
+      this.orca.log(`#${run.number}: the comment on its background command was not posted: ${reason(error)} — the next round tries again`)
+      return false
+    }
+  }
+
+  /**
+   * The launch that goes on over the background command: the same session of Claude with the message (as goOnAfterError),
+   * otherwise anew with the assignment and the same message. Kept before Orca is asked. When Orca did not answer, the
+   * agent may have started: false, and the next rounds look for it before they ask again.
+   */
+  private async launchOver(run: Run, step: GoingOn): Promise<boolean> {
+    const workspaceId = run.workspaceId as string
+    const message = COMMAND_MESSAGES[step.why]
+    const sessionId = run.sessionId
+    const late = (error: unknown) => (error as { retryable?: unknown }).retryable === true
+    step.asked = true
+    Object.assign(run, { missingSince: null, continued: null })
+    await this.save(run)
+    if (sessionId !== null && continuable(run.agent, sessionId)) {
+      try {
+        run.terminalId = await this.launchAgent(run, workspaceId, message, sessionId)
+        run.continued = { sessionId, terminalId: run.terminalId, at: this.options.now(), command: step.why }
+        this.orca.log(`#${run.number}: its background command ${step.why === 'hung' ? 'went on for over an hour' : 'is gone'} — it goes on with the message in its session ${sessionId}`)
+        return true
+      } catch (error) {
+        this.orca.log(`#${run.number}: the launch that continues its session ${sessionId} failed: ${reason(error)}`)
+        if (late(error)) return false
+      }
+    }
+    // Its new session is not known: it is found as the agent of its workspace.
+    Object.assign(run, { sessionId: null, terminalId: null })
+    await this.save(run)
+    try {
+      run.terminalId = await this.launchAgent(run, workspaceId, `${message} ${promptOf(run.number, run.task ?? '')}`)
+      this.orca.log(`#${run.number}: its background command ${step.why === 'hung' ? 'went on for over an hour' : 'is gone'} — it goes on anew with its assignment and the message`)
+      return true
+    } catch (error) {
+      this.orca.log(`#${run.number}: the launch over its background command failed: ${reason(error)} — the next round tries again`)
+      if (!late(error)) run.sessionId = sessionId
+      return false
+    }
+  }
+
   /**
    * What an event of the agent says of its turn (task #142). Orca's `mainAgent` tells the agent's own state from that of
-   * the background commands it left running: its own work clears any stall; its turn over while Orca's state stays
-   * «working» — its command goes on, the hour counted from the end of that turn (one whose command gave the task to its
-   * owner already, never again); its turn over and nothing running — failed: an error (its tries); interrupted (Esc) or
-   * cancelled: nothing, the person is there; otherwise the count of errors starts anew, and without a fresh report the
-   * 15 minutes begin. An Orca without `mainAgent`: its «working» clears a stall, and a turn that ended is an error only
+   * the background commands it left running: its own work clears any stall; its turn interrupted (Esc) or cancelled:
+   * nothing, the person is there — whatever its background command does (task #159), so that is looked at first; its turn
+   * over while Orca's state stays «working» — its command goes on, the hour counted from the end of that turn (one whose
+   * command gave the task to its owner already, or one before the plugin last went on by itself, never again); its turn
+   * over and nothing running — failed: an error (its tries); otherwise the count of errors starts anew, and without a
+   * fresh report the 15 minutes begin. An Orca without `mainAgent`: its «working» clears a stall, and a turn that ended is an error only
    * when the agent's terminal shows one.
    */
   private async turnOf(run: Run, event: AgentEvent): Promise<void> {
@@ -2834,7 +3111,7 @@ export class Runs {
     const main = event.mainAgent
     const own = main?.state ?? event.state
     if (own === 'working') {
-      run.stall = null
+      Object.assign(run, { stall: null, interrupted: false })
       return
     }
     if (own !== 'done') {
@@ -2842,19 +3119,20 @@ export class Runs {
       return
     }
     const started = main && Number.isFinite(main.stateStartedAt) && main.stateStartedAt > 0 ? Math.min(main.stateStartedAt, now) : null
+    if (main && (main.outcome === 'interruption' || main.outcome === 'cancellation')) {
+      Object.assign(run, { stall: null, errorTries: 0, interrupted: true })
+      return
+    }
+    run.interrupted = false
     if (main && event.state === 'working') {
       const at = started ?? (run.stall?.kind === 'command' ? run.stall.at : now)
-      if (at !== run.heldAt) run.stall = { kind: 'command', at }
+      if (at !== run.heldAt && at > (run.triedAt ?? 0)) run.stall = { kind: 'command', at }
       return
     }
     const at = started ?? (run.stall?.kind === 'error' ? run.stall.at : now)
     if (main) {
       if (main.outcome === 'failure') {
         await this.failed(run, at)
-        return
-      }
-      if (main.outcome === 'interruption' || main.outcome === 'cancellation') {
-        Object.assign(run, { stall: null, errorTries: 0 })
         return
       }
     } else {
@@ -2957,6 +3235,8 @@ export class Runs {
       const first = !now.seen
       Object.assign(now, agent)
       if (first) await this.started(now)
+      // Task #159: the agent the plugin went on with over its background command is there.
+      if (now.goingOn?.spent) await this.wentOnSeen(now)
       await this.report(now)
       // Its turn ended «done» with a fresh report: it handed its work in (plugin/deliver.ts).
       if (await this.delivery.handIn(now)) return
@@ -2997,12 +3277,10 @@ export class Runs {
     const text = terminalId ? questionOf(await this.screen(terminalId)) : null
     const thread = await readIssue(this.sys, run.main, run.repo, run.number)
     run.agentState = state
-    if (thread.state !== 'OPEN' || ownership(thread).owner !== run.owner || !thread.labels.includes(LABEL_ACTIVE) || thread.labels.includes(LABEL_BLOCKED)) {
-      return this.save(run, thread)
-    }
+    if (!inProgressHere(run, thread)) return this.save(run, thread)
     await ghOk(this.sys, run.main, ['issue', 'comment', String(run.number), '--repo', run.repo, '--body', askText(run, state)])
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_BLOCKED, '--remove-label', LABEL_ACTIVE])
-    Object.assign(run, { state: 'waiting' as const, question: { text, at: this.options.now() }, answer: null, changedAt: this.options.now(), stall: null })
+    Object.assign(run, { state: 'waiting' as const, question: { text, at: this.options.now() }, answer: null, changedAt: this.options.now(), stall: null, goingOn: null })
     await this.save(run)
     this.options.asked?.()
   }
@@ -3011,7 +3289,7 @@ export class Runs {
   private async unblock(run: Run): Promise<void> {
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_ACTIVE])
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--remove-label', LABEL_BLOCKED])
-    Object.assign(run, { state: 'launched' as const, question: null, answer: null, stopped: null, reason: null, halt: null, missingSince: null, restarts: 0, changedAt: this.options.now(), stall: null, errorTries: 0 })
+    Object.assign(run, { state: 'launched' as const, question: null, answer: null, stopped: null, reason: null, halt: null, missingSince: null, restarts: 0, changedAt: this.options.now(), stall: null, errorTries: 0, ...COUNT_ANEW })
     // The agent has the owner's answer: its next hand-in runs the tests, not the one taken before (task #155).
     if (run.closings) run.closings = { ...run.closings, again: false }
     await this.save(run)
@@ -3023,7 +3301,7 @@ export class Runs {
     const thread = await readIssue(this.sys, run.main, run.repo, run.number)
     run.agentState = 'working'
     if (thread.state === 'OPEN' && ownership(thread).owner === run.owner && thread.labels.includes(LABEL_BLOCKED)) return this.unblock(run)
-    Object.assign(run, { state: 'launched' as const, question: null, changedAt: this.options.now(), stall: null, errorTries: 0 })
+    Object.assign(run, { state: 'launched' as const, question: null, changedAt: this.options.now(), stall: null, errorTries: 0, ...COUNT_ANEW })
     await this.save(run, thread)
   }
 
@@ -3057,6 +3335,8 @@ export class Runs {
       if (!run.answer) {
         if (text === '') throw Object.assign(new Error('the answer is empty'), { code: 'invalid_params' })
         run.answer = { text, by: login, at: this.options.now(), commentId: null, via: null, typedAt: null, sentAt: null, delivered: false, tries: 0, error: null }
+        // Task #159: the plugin was taking the task back to work itself — the agent gets the owner's answer instead.
+        run.goingOn = null
       } else {
         // A press again goes on with the answer on its way, from the step that is missing.
         Object.assign(run.answer, { tries: 0, error: null })
@@ -3079,7 +3359,7 @@ export class Runs {
         // It waits no more, or another claim leads it now: the answer has nothing left to do here.
         run.answer = null
         if (run.state === 'waiting' && thread.state === 'OPEN' && !thread.labels.includes(LABEL_BLOCKED)) {
-          Object.assign(run, { state: 'launched' as const, question: null, changedAt: this.options.now() })
+          Object.assign(run, { state: 'launched' as const, question: null, changedAt: this.options.now(), ...COUNT_ANEW })
         }
         return this.save(run, thread)
       }
@@ -3227,6 +3507,7 @@ export class Runs {
       run.state = 'stopped'
       run.stopped = run.stopped ?? { at: now, by: login }
       run.agentState = null
+      run.goingOn = null
       await this.orca.storage.set(runKey(run.projectId, run.number), run as never)
       if (first) {
         const agent =
@@ -3367,12 +3648,12 @@ export class Runs {
       launched ? { step: 'taken', state: 'done', at: run.createdAt } : { step: 'taken', state: run.state === 'claimed' ? 'active' : 'pending', at: run.claimedAt },
       ...preparing,
       fresh || handed
-        ? { step: 'code', state: 'done', at: run.report?.at ?? null, commits: run.report?.commits ?? null }
+        ? { step: 'code', state: 'done', at: run.report?.at ?? null, commits: run.report?.commits ?? null, ...stepWentOn(run) }
         : halt?.kind === 'first-screen'
           ? { step: 'code', state: 'stopped', at: null }
           : halt?.kind === 'skipped'
             ? { step: 'code', state: 'stopped', at: null, skipped: true }
-          : { step: 'code', state: launched && prepared && run.state === 'launched' ? 'active' : 'pending', at: launched && prepared ? (setup?.at ?? run.createdAt) : null, ...stepError(run) },
+          : { step: 'code', state: launched && prepared && run.state === 'launched' ? 'active' : 'pending', at: launched && prepared ? (setup?.at ?? run.createdAt) : null, ...stepError(run), ...stepWentOn(run) },
       run.state === 'testing' && tests
         ? { step: 'tests', state: 'active', at: tests.startedAt, sha: tests.sha }
         : (run.state === 'merging' || run.state === 'merged') && tests
@@ -3419,6 +3700,25 @@ function stepError(run: Run): { error?: StepError } {
   return { error: { at: stall.at, text: stall.error, network: stall.network, attempt: Math.min((run.errorTries ?? 0) + 1, STALLS.tries), of: STALLS.tries } }
 }
 
+/** The plugin's last going on by itself over the agent's background command, of both causes (task #159), or null. */
+function lastTry(run: Pick<Run, 'commandTries'>): CommandWentOn | null {
+  const hung = run.commandTries?.hung ?? null
+  const lost = run.commandTries?.lost ?? null
+  if (lost !== null && lost >= (hung ?? 0)) return { why: 'lost', at: lost }
+  return hung === null ? null : { why: 'hung', at: hung }
+}
+
+/** What the row of a task in progress and its step «Агент делает код…» both say of it — until its report is handed in or
+ *  its owner answers (COUNT_ANEW) —: not while its agent stands with an error — that is what happens now (task #142). */
+function wentOnOf(run: Run): CommandWentOn | null {
+  return run.state !== 'launched' || run.stall?.kind === 'error' ? null : lastTry(run)
+}
+
+const stepWentOn = (run: Run): { wentOn?: CommandWentOn } => {
+  const wentOn = wentOnOf(run)
+  return wentOn === null ? {} : { wentOn }
+}
+
 /** The card «Задача остановлена» of a task the plugin stopped before its agent worked (task #108). */
 function haltView(halt: RunHalt, run: Run): HaltView {
   // Orca skipped the setup (task #138): the workspace by the last part of its path, as Orca made it.
@@ -3442,13 +3742,16 @@ function waitingOf(run: Run, issue: GhIssue | Thread | null): WaitingView {
   const why = asked?.why ?? (asked === null ? (stallOf(note === null ? null : `🤖 ${note.text}`) ?? undefined) : undefined)
   const owner = issue === null ? run.owner : 'freedAt' in issue ? ownership(issue).owner : ownership(issueThread(issue)).owner
   const a = run.answer ?? null
+  // Task #159: the plugin already went on by itself over the command.
+  const before = why === 'command' ? lastTry(run) : null
   return {
     since: asked?.at ?? (note && note.at > 0 ? note.at : null),
     question: asked?.text ? { text: asked.text, from: 'agent' } : note && note.text !== '' ? { text: note.text, from: 'issue' } : null,
     route: routeOf(run, owner, run.owner),
     canOpen: run.workspaceId !== null,
     answer: a === null ? null : { text: a.text, stage: a.commentId === null ? 'comment' : a.delivered ? 'labels' : 'agent', error: a.error },
-    ...(why ? { why } : {})
+    ...(why ? { why } : {}),
+    ...(before !== null ? { wentOnAt: before.at } : {})
   }
 }
 

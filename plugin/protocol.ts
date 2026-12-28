@@ -55,7 +55,15 @@ export type QueueTask = {
   /** «В работе» (task #142): when the agent of a task this computer runs stopped with an error (ms) — the plugin goes on
    *  with it by itself; absent otherwise (and for a task another computer runs: the error stays on its computer). */
   failedAt?: number
+  /** «В работе» (task #159): the plugin went on with the agent of a task this computer runs by itself over its background
+   *  command — why and when (ms) —, until its report is handed in or the owner answers; absent otherwise, and while its
+   *  agent stands with an error (`failedAt`). */
+  wentOn?: CommandWentOn
 }
+
+/** The plugin went on with a task's agent by itself over its background command (task #159), at `at`: the command went on
+ *  for over an hour after the turn (`hung`), or it is gone — Orca or the computer restarted — (`lost`). */
+export type CommandWentOn = { why: 'hung' | 'lost'; at: number }
 
 /** Why the plugin gave a task to its owner though its agent asks nothing (task #142): see QueueTask.stall. */
 export type StallKind = 'command' | 'idle' | 'errors'
@@ -153,6 +161,9 @@ export type StepView = {
    *  (ms), the first line of the error's text from the agent's terminal (200 characters at most; null — not read), whether
    *  it is the loss of the connection, and the try to go on that comes next of how many. */
   error?: StepError | null
+  /** «Агент делает код…» (task #159): the plugin went on with its agent by itself over its background command — see
+   *  QueueTask.wentOn; never beside `error`. */
+  wentOn?: CommandWentOn
 }
 
 /** The agent of a task stopped with an error (task #142), as its step shows it: see StepView.error. */
@@ -211,6 +222,8 @@ export type WaitingView = {
    *  on for over an hour — the panel puts its ready answer into «Твой ответ» —, its turn ended without its report, or it
    *  stopped with an error three times; `question` is then the agent's last message, or the error. Absent: it asks. */
   why?: StallKind
+  /** Of a background command (task #159): when the plugin last went on with the agent by itself (ms); absent — it did not. */
+  wentOnAt?: number
 }
 
 /** What «Ответить агенту» did: `done` — the answer reached the task (or it waits no more), and the task's view now. */

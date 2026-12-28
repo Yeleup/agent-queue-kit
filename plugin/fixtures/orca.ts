@@ -58,6 +58,9 @@
 // For an agent that stopped with an error (task #142) `workspace.open` can be refused a number of times
 // (`openRefusals`), as an Orca that did not answer: with `closeOnlyFocused` the agent's terminal then stays open.
 //
+// For an agent whose background command hung or is gone (task #159) `agents.list` can list it without its terminal
+// (`unnamed`), and `agent.launch` can fail as Orca did not answer, after starting the agent or before (`launchFails`).
+//
 // For the setup approved in the panel (task #144) a line of a plugin's terminal runs Orca's CLI `orca worktree create
 // --repo id:<project> --name <name> --base-branch <base> --setup run --agent <agent> … --prompt <prompt> --json` as Orca
 // does: the hook workspace.create.before names the branch, the setup runs whatever `skipsSetup` says — Orca's own
@@ -113,6 +116,8 @@ export type FakeAgent = {
   listed?: boolean
   /** No agent runs in its terminal: Orca's wrapper ended there (the setup failed, or Orca's wait ran out). */
   exited?: boolean
+  /** Task #159: `agents.list` lists it without its terminal (`terminalId` null). */
+  unnamed?: boolean
 }
 /** The most lines the real Orca 1.4.324 keeps of a terminal that ended by itself. */
 export const ENDED_LINES = 120
@@ -184,6 +189,8 @@ export type FakeOrca = {
   focused: string | null
   /** `workspace.open` is refused this many times more (task #142). */
   openRefusals: number
+  /** The next `agent.launch` fails as Orca did not answer: after starting the agent (`made`), or before (task #159). */
+  launchFails: { made: boolean } | null
   terminals: FakeTerminal[]
   /** How a command of a plugin's terminal ends: passed, failed, or null — running until `finish`. */
   outcome: (text: string, terminal: FakeTerminal) => 'pass' | 'fail' | null
@@ -282,6 +289,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     closeOnlyFocused: false,
     focused: null,
     openRefusals: 0,
+    launchFails: null,
     terminals: [],
     outcome: () => 'pass',
     starts: () => true,
@@ -608,11 +616,17 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       return {
         agents: world.agents
           .filter((a) => a.workspaceId === p.workspaceId && a.listed !== false)
-          .map((a) => ({ terminalId: a.terminalId, title: null, agent: a.agent, state: a.state, stateStartedAt: 0, sessionId: a.sessionId }))
+          .map((a) => ({ terminalId: a.unnamed ? null : a.terminalId, title: null, agent: a.agent, state: a.state, stateStartedAt: 0, sessionId: a.sessionId }))
       }
     },
     'agent.launch': async (p) => {
       const prompt = typeof p.prompt === 'string' ? p.prompt : undefined
+      const fails = world.launchFails
+      world.launchFails = null
+      if (fails) {
+        if (fails.made) await start(String(p.workspaceId), String(p.agent), { prompt })
+        throw hostError('timeout', 'Orca gave up waiting', true)
+      }
       if (!world.answersFirst) return { terminalId: (await start(String(p.workspaceId), String(p.agent), { prompt })).terminalId }
       // Orca answers with the agent's terminal at once; the hook and the agent come after.
       const terminalId = `term-${++terminals}`

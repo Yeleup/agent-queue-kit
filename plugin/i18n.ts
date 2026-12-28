@@ -424,6 +424,10 @@ export type Texts = {
   stallCommandRow: string
   stallIdleRow: string
   stallErrorsRow: string
+  wentOnHungRow: string
+  wentOnLostRow: string
+  wentOnHungStep: string
+  wentOnLostStep: string
   stepErrorNote: string
   stepErrorNetwork: string
   stepErrorUnread: string
@@ -432,6 +436,7 @@ export type Texts = {
   stallErrorsTitle: string
   stallLastMessage: string
   stallCommandHangs: string
+  stallCommandBefore: string
   stallErrorText: string
   stallUnread: string
   answerDraftCommand: string
@@ -802,6 +807,10 @@ const TEXTS: Record<Language, Texts> = {
     stallCommandRow: 'агент ждёт фоновую команду больше часа',
     stallIdleRow: 'агент закончил ход без отчёта',
     stallErrorsRow: 'агент три раза остановился с ошибкой',
+    wentOnHungRow: 'фоновая команда шла больше часа — плагин сам продолжил агента {when}',
+    wentOnLostRow: 'фоновой команды больше нет — плагин сам продолжил агента {when}',
+    wentOnHungStep: 'Фоновая команда шла больше часа после конца хода. {when} плагин сам продолжил агента. Зависнет снова — позовёт тебя.',
+    wentOnLostStep: 'Фоновой команды больше нет: Orca или компьютер перезапускали. {when} плагин сам продолжил агента.',
     stepErrorNote: 'Остановился с ошибкой {when}: {why} Плагин продолжит тот же чат, когда появится интернет. Попытка {attempt} из {of}.',
     stepErrorNetwork: 'нет связи с сервером {agent}',
     stepErrorUnread: 'текст ошибки — в чате агента',
@@ -810,6 +819,7 @@ const TEXTS: Record<Language, Texts> = {
     stallErrorsTitle: 'Агент три раза остановился с ошибкой',
     stallLastMessage: 'Последнее сообщение агента: «{text}»',
     stallCommandHangs: 'Возможно, команда зависла.',
+    stallCommandBefore: 'Плагин уже продолжал агента сам {when}.',
     stallErrorText: 'Текст ошибки: «{text}»',
     stallUnread: 'Сообщение агента не прочитано: оно в чате агента — «Открыть агента».',
     answerDraftCommand: 'Проверь фоновую команду: если зависла — останови её и продолжай задачу.',
@@ -1177,6 +1187,10 @@ const TEXTS: Record<Language, Texts> = {
     stallCommandRow: 'the agent waits for a background command over an hour',
     stallIdleRow: 'the agent ended its turn without a report',
     stallErrorsRow: 'the agent stopped with an error three times',
+    wentOnHungRow: 'the background command ran over an hour — the plugin went on with the agent by itself {when}',
+    wentOnLostRow: 'the background command is gone — the plugin went on with the agent by itself {when}',
+    wentOnHungStep: 'The background command ran for over an hour after the end of the turn. {when} the plugin went on with the agent by itself. If it hangs again, the plugin calls you.',
+    wentOnLostStep: 'The background command is gone: Orca or the computer was restarted. {when} the plugin went on with the agent by itself.',
     stepErrorNote: 'Stopped with an error {when}: {why} The plugin goes on with the same chat once the internet is back. Try {attempt} of {of}.',
     stepErrorNetwork: 'no connection to the {agent} server',
     stepErrorUnread: "the error is in the agent's chat",
@@ -1185,6 +1199,7 @@ const TEXTS: Record<Language, Texts> = {
     stallErrorsTitle: 'The agent stopped with an error three times',
     stallLastMessage: "The agent's last message: «{text}»",
     stallCommandHangs: 'The command may hang.',
+    stallCommandBefore: 'The plugin already went on with the agent by itself {when}.',
     stallErrorText: 'The error: «{text}»',
     stallUnread: "The agent's message was not read: it is in the agent's chat — «Open the agent».",
     answerDraftCommand: 'Check the background command: if it hangs, stop it and go on with the task.',
@@ -1219,6 +1234,11 @@ export function whenCheckedText(language: Language, at: number, now: number): st
   const same = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()
   const date = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`
   return same ? fill(t.readinessAtToday, { time: clockText(at) }) : fill(t.readinessAtDay, { date, time: clockText(at) })
+}
+
+/** A phrase as the start of a sentence: «В 14:32», «At 14:32». */
+export function sentenceStart(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
 /** The text of the status bar item: how many tasks are in progress and how many wait for the owner. */

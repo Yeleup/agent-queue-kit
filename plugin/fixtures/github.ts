@@ -62,6 +62,8 @@ export type FakeGitHub = {
   missing: boolean
   /** Calls whose arguments start with the prefix fail, `times` times. */
   failNext(prefix: string, times: number, stderr?: string): void
+  /** Calls whose arguments start with the prefix are done, but their answer is lost (gh fails), `times` times. */
+  loseNext(prefix: string, times: number): void
   /** Issues closed meanwhile: no longer listed. */
   closed: Set<number>
   /** When a label was taken off an issue (number → label → times). */
@@ -92,7 +94,7 @@ export const quiet: Sys = {
 }
 
 export function fakeGitHub(options: { files?: Record<string, string> } = {}): FakeGitHub {
-  const failures: { prefix: string; times: number; stderr: string }[] = []
+  const failures: { prefix: string; times: number; stderr: string; done?: boolean }[] = []
   const gh: FakeGitHub = {
     sys: null as unknown as Sys,
     calls: [],
@@ -106,6 +108,9 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
     missing: false,
     failNext(prefix, times, stderr = 'HTTP 502: Bad Gateway') {
       failures.push({ prefix, times, stderr })
+    },
+    loseNext(prefix, times) {
+      failures.push({ prefix, times, stderr: 'error connecting to api.github.com', done: true })
     },
     closed: new Set(),
     unlabeled: {},
@@ -185,6 +190,13 @@ export function fakeGitHub(options: { files?: Record<string, string> } = {}): Fa
     const f = failures.find((x) => line.startsWith(x.prefix) && x.times > 0)
     if (f) {
       f.times--
+      if (f.done) {
+        const { times } = f
+        f.times = 0
+        answer(args)
+        f.times = times
+        gh.calls.pop()
+      }
       return { code: 1, stdout: '', stderr: f.stderr }
     }
     if (args[0] === 'auth') return gh.loggedIn ? ok('Logged in to github.com\n') : { code: 1, stdout: '', stderr: 'You are not logged into any GitHub hosts. To log in, run: gh auth login' }

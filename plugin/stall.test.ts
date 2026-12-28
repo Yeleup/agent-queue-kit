@@ -5,110 +5,29 @@
 // refuses), one agent of the task. Tries 1, 5 and 15 minutes after the error, only in a round (after a read of the queue
 // from GitHub: no internet, no try spent); a turn without an error starts the count anew; the third try that fails gives
 // the task to its owner. A restart of Orca keeps the stop: no try before it is due, then exactly one. Its background
-// command over an hour after the end of its turn, or its turn over without its report for 15 minutes: «Ждёт тебя», once
-// per stop — the plugin never restarts the agent or stops the command; the agent's own work takes the task back. An
-// interrupted turn (Esc) or «Остановить» — nothing goes on by itself; the tasks of another computer are not touched.
+// command over an hour after the end of its turn, once the plugin already went on by itself (task #159,
+// plugin/command.test.ts), or its turn over without its report for 15 minutes: «Ждёт тебя», once per stop; the agent's own
+// work takes the task back. An interrupted turn (Esc) or «Остановить» — nothing goes on by itself; the tasks of another
+// computer are not touched.
 //
 // GitHub, git and Orca are stand-ins (plugin/fixtures/github.ts, plugin/fixtures/orca.ts): Orca's events carry its
 // `mainAgent` as the event `agent.status.changed` does; the issues, names, sessions, errors and messages are invented.
 import { assert, test } from 'orca/testing'
-import { join } from 'node:path'
-import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
-import { fakeOrca, type FakeAgent, type FakeOrca } from './fixtures/orca.ts'
-import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, groupQueue, mayTakeNew, type GhIssue } from './queue.ts'
-import { ERROR_MESSAGE, LIMITS, Runs, STALLS, stallText, type Run } from './take.ts'
+import { issue } from './fixtures/github.ts'
+import { fakeOrca, type FakeAgent } from './fixtures/orca.ts'
+import { ASSIGNMENT, INPUT, MIN, PROJECT, bodies, codeStep, computer, ended, hungOnce, labels, live, prompts, round, runOf, shows, working, works, type Computer } from './fixtures/stand.ts'
+import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, groupQueue } from './queue.ts'
+import { COMMAND_MESSAGES, ERROR_MESSAGE, LIMITS, STALLS, stallText } from './take.ts'
 import { ERROR_MAX, STALL_OPENINGS, errorOf, networkError, stallOf } from './waiting.ts'
 
 const Q = LABEL_QUEUED
 const A = LABEL_ACTIVE
 const B = LABEL_BLOCKED
-const MAIN = '/work/my-shop'
-const PROJECT = { id: 'p1', name: 'my-shop', path: MAIN }
-const NOW = Date.parse('2026-12-20T09:00:00Z')
-const MIN = 60_000
 
 /** The message to an agent an error stopped (task #142), word for word. */
 const MESSAGE =
   "Agent Queue plugin: an error cut off your previous turn. Go on with the task from where you stopped. If you were waiting for a person's answer, ask again and wait. When the work is ready, write the self-check report about the head of the branch and end your turn."
-const ASSIGNMENT = `Ты агент задачи #44 очереди этого проекта (плагин Agent Queue). Прочитай файл ${join(MAIN, '.git', 'agent-queue', 'issue-44', 'task.md')} и сделай задачу, как он говорит: это всё твоё задание.`
-/** The input box under an agent's last message, as its terminal draws it. */
-const INPUT = [`╭${'─'.repeat(42)}╮`, '│ >                                        │', `╰${'─'.repeat(42)}╯`]
 const CONNECTION = 'API Error: Connection error.'
-
-function github(issues: GhIssue[]): FakeGitHub {
-  const config = configOf('plugin', { plugin: { queue: 'plugin', agent: 'claude', max_in_progress: null } })
-  const gh = fakeGitHub({ files: { [`${MAIN}/.agent-queue/config.json`]: config } })
-  gh.git = fakeGit({ [MAIN]: config })
-  gh.issues = issues
-  return gh
-}
-
-type Computer = { o: FakeOrca; runs: Runs; clock: { now: number }; asked: { count: number } }
-
-/** One computer with Orca and the plugin on the shared GitHub (`o`: the Orca it runs in — after a restart of Orca, the
- *  same one with its storage); Orca runs every launch through the plugin's hook. */
-function computer(gh: FakeGitHub, o: FakeOrca = fakeOrca(), clock = { now: NOW }): Computer {
-  const asked = { count: 0 }
-  const runs = new Runs(o.orca, gh.sys, {
-    now: () => clock.now,
-    fetch: async () => ({ status: 404, text: async () => '' }),
-    changed: () => undefined,
-    wait: async () => undefined,
-    asked: () => void asked.count++
-  })
-  o.branch = (projectId, name) => runs.branchFor(projectId, name)
-  o.launchHook = (event) => runs.launches.apply(event)
-  return { o, runs, clock, asked }
-}
-
-const readOf = (gh: FakeGitHub, at: number) => ({
-  issues: gh.issues.filter((i) => !gh.closed.has(i.number)),
-  states: {} as Record<number, string>,
-  login: gh.login,
-  at
-})
-/** A round of the worker: it comes only after the queue was read from GitHub. */
-const round = (c: Computer, gh: FakeGitHub) => c.runs.round(PROJECT, readOf(gh, c.clock.now), () => mayTakeNew(gh.sys, c.o.orca.storage, PROJECT))
-const labels = (gh: FakeGitHub, n: number) => gh.issues.find((i) => i.number === n)!.labels.map((l) => l.name).sort()
-const bodies = (gh: FakeGitHub, n: number) => gh.thread(n).map((c) => c.body)
-const runOf = async (c: Computer) => (await c.runs.get('p1', 44)) as Run
-const live = (c: Computer): FakeAgent[] => c.o.agents.filter((a) => a.workspaceId === 'ws-1' && a.listed !== false && !a.exited)
-const prompts = (c: Computer) => c.o.callsOf('agent.launch').map((p) => p.prompt)
-const codeStep = async (c: Computer) => c.runs.viewOf(await runOf(c), null).steps.find((s) => s.step === 'code')
-
-/** The task #44 taken, its agent started and seen at work; Orca's window shows no workspace. */
-async function working(): Promise<{ gh: FakeGitHub; c: Computer; agent: FakeAgent }> {
-  const gh = github([issue(44, 'Письмо о доставке', [Q])])
-  const c = computer(gh)
-  assert.equal(await round(c, gh), true)
-  await round(c, gh)
-  c.o.focused = null
-  return { gh, c, agent: c.o.agents[0] }
-}
-
-/** The agent's terminal shows its last message (and the error its turn ended with) over its input box. */
-function shows(c: Computer, a: FakeAgent, lines: string[]): void {
-  c.o.screens.set(a.terminalId, [...lines, ...INPUT])
-}
-
-/** Orca's event: the agent's turn ended at `at` with `outcome`; `command` — its background command goes on (Orca's state
- *  of the agent stays «working»). */
-async function ended(c: Computer, a: FakeAgent, outcome: string, options: { command?: boolean; at?: number } = {}): Promise<void> {
-  a.state = options.command ? 'working' : 'done'
-  await c.runs.status({
-    workspaceId: 'ws-1',
-    terminalId: a.terminalId,
-    sessionId: a.sessionId as string,
-    state: a.state,
-    mainAgent: { state: 'done', outcome, stateStartedAt: options.at ?? c.clock.now }
-  })
-}
-
-/** Orca's event: the agent itself works again. */
-async function works(c: Computer, a: FakeAgent): Promise<void> {
-  a.state = 'working'
-  await c.runs.status({ workspaceId: 'ws-1', terminalId: a.terminalId, sessionId: a.sessionId as string, state: 'working', mainAgent: { state: 'working', stateStartedAt: c.clock.now } })
-}
 
 /** The agent's turn fails with the error of the connection: its terminal shows it, Orca says the turn failed. */
 async function fails(c: Computer, a: FakeAgent): Promise<void> {
@@ -309,8 +228,9 @@ test('#142: the launch of a try whose agent never comes (its session gone) is a 
 
 // --- the background command, the turn without its report ---------------------------------------------------------------
 
-test('#142: the hour of a background command counts from the end of the agent\'s last turn — 11 minutes after it (the command went 50 before) the task is in progress, nothing restarted or stopped; 60 minutes after — the first round gives it to its owner', async () => {
-  const { gh, c, agent } = await working()
+test('#142: the hour of a background command counts from the end of the agent\'s last turn — 11 minutes after it (the command went 50 before) the task is in progress, nothing restarted or stopped; 60 minutes after, the plugin having gone on by itself already (#159) — the first round gives it to its owner', async () => {
+  const { gh, c, agent } = await hungOnce()
+  const closed = c.o.callsOf('terminal.close').length
   const end = c.clock.now
   shows(c, agent, ['⏺ Полный прогон идёт в фоне, жду его конца.'])
   await ended(c, agent, 'success', { command: true, at: end })
@@ -320,7 +240,7 @@ test('#142: the hour of a background command counts from the end of the agent\'s
   c.clock.now = end + STALLS.commandMs - 1
   await round(c, gh)
   assert.deepEqual(labels(gh, 44), [Q, A].sort())
-  assert.deepEqual([prompts(c), c.o.callsOf('terminal.close'), c.o.callsOf('terminal.sendText'), c.o.callsOf('agent.resume')], [[], [], [], []])
+  assert.deepEqual([prompts(c), c.o.callsOf('terminal.close').length, c.o.callsOf('terminal.sendText'), c.o.callsOf('agent.resume')], [[COMMAND_MESSAGES.hung], closed, [], []])
   c.clock.now = end + 60 * MIN
   await round(c, gh)
   assert.deepEqual(labels(gh, 44), [Q, B].sort())
@@ -328,11 +248,12 @@ test('#142: the hour of a background command counts from the end of the agent\'s
   const view = c.runs.viewOf(await runOf(c), null)
   assert.deepEqual([view.waiting?.why, view.waiting?.question], ['command', { text: 'Полный прогон идёт в фоне, жду его конца.', from: 'agent' }])
   assert.equal(c.asked.count, 1)
-  assert.deepEqual([prompts(c), c.o.callsOf('terminal.close'), live(c).length], [[], [], 1])
+  assert.deepEqual([prompts(c), c.o.callsOf('terminal.close').length, live(c).length], [[COMMAND_MESSAGES.hung], closed, 1])
 })
 
-test('#142: a turn that failed while its background command goes on — the plugin waits for the command: no restart, nothing stopped; an hour after the turn — «Ждёт тебя»', async () => {
-  const { gh, c, agent } = await working()
+test('#142: a turn that failed while its background command goes on — the plugin waits for the command: no restart, nothing stopped; an hour after the turn, the plugin having gone on by itself already (#159) — «Ждёт тебя»', async () => {
+  const { gh, c, agent } = await hungOnce()
+  const closed = c.o.callsOf('terminal.close').length
   const end = c.clock.now
   shows(c, agent, ['⏺ Тесты в фоне.', `  ⎿  ${CONNECTION}`])
   await ended(c, agent, 'failure', { command: true, at: end })
@@ -340,14 +261,14 @@ test('#142: a turn that failed while its background command goes on — the plug
     c.clock.now = end + t * MIN
     await round(c, gh)
   }
-  assert.deepEqual([prompts(c), c.o.callsOf('terminal.close'), labels(gh, 44)], [[], [], [Q, A].sort()])
+  assert.deepEqual([prompts(c), c.o.callsOf('terminal.close').length, labels(gh, 44)], [[COMMAND_MESSAGES.hung], closed, [Q, A].sort()])
   c.clock.now = end + 60 * MIN
   await round(c, gh)
   assert.deepEqual([labels(gh, 44), (await runOf(c)).question?.why], [[Q, B].sort(), 'command'])
 })
 
 test('#142: the task waits for its owner over the background command — rounds and events of Orca\'s «working» with the same ended turn keep agent:blocked, no second notification; the agent\'s own work takes it back to work', async () => {
-  const { gh, c, agent } = await working()
+  const { gh, c, agent } = await hungOnce()
   const end = c.clock.now
   await ended(c, agent, 'success', { command: true, at: end })
   c.clock.now = end + 60 * MIN
@@ -371,7 +292,7 @@ test('#142: the task waits for its owner over the background command — rounds 
 })
 
 test('#142: «Ответить агенту» while the background command goes on — the changed answer comes into the agent\'s chat and as a comment in the issue exactly once; through only once typed, not by Orca\'s «working»', async () => {
-  const { gh, c, agent } = await working()
+  const { gh, c, agent } = await hungOnce()
   const end = c.clock.now
   shows(c, agent, ['⏺ Полный прогон идёт в фоне, жду его конца.'])
   await ended(c, agent, 'success', { command: true, at: end })

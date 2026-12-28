@@ -6,6 +6,7 @@
 import { assert, test } from 'orca/testing'
 import { configOf, fakeGit, fakeGitHub, issue } from './fixtures/github.ts'
 import { emptyProject, isCode } from './readiness.ts'
+import { commandText, stallText } from './take.ts'
 import {
   baseConfig,
   baseState,
@@ -87,6 +88,17 @@ test('the step of a task in progress follows the newest of the kit\'s 🤖 comme
   assert.equal(plugin('🤖 Полные тесты на `abc1234`: …', '🤖 Вернул задачу агенту (1 из 3): полные тесты на `abc1234` красные …'), 'code')
   assert.equal(plugin('🤖 Полные тесты на `abc1234`: …', '🤖 Попросил агента обновить ветку: база `master` ушла вперёд …'), 'code')
   assert.equal(plugin('🤖 Полные тесты на `abc1234` зелёные: …', '🤖 Самопроверка: 5 из 5 пунктов на abc1234 — сверил плагин Agent Queue …'), 'merge')
+})
+
+test('#159: the plugin went on by itself over a background command — the comment of each cause means the code, also right after the comments of the claim and the launch, and after «Ждёт тебя»', () => {
+  const run = { number: 41, title: 'Тёмная тема', owner: 'plugin:abcd1234' }
+  const claim = ['🤖 Взял в работу (plugin:abcd1234). Ветка: `agent/issue-41`.', '🤖 Запустил агента задачи (plugin:abcd1234): рабочее место «#41 Тёмная тема».']
+  const at = (bodies: string[]) => stepOf(issue(41, 'Тёмная тема', [Q, A], { comments: bodies.map((body, i) => ({ body, at: `2026-12-10T12:0${i}:00Z` })) }))
+  assert.equal(at(claim), 'taken')
+  for (const why of ['hung', 'lost'] as const) {
+    assert.equal(at([...claim, commandText(run, why)]), 'code', why)
+    assert.equal(at([...claim, stallText(run, 'command'), commandText(run, why)]), 'code', why)
+  }
 })
 
 test('a task in progress counts its time from its newest claim', () => {
