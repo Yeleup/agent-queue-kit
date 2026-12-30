@@ -18,7 +18,7 @@ import { readdir } from 'node:fs/promises'
 import { ATTEMPTS_DIR, DELIVER_LIMITS, afterLine, afterMergePlan, bannerLine, markedLine, prBody, testsLine } from './deliver.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew } from './queue.ts'
 import type { RunResult, Sys } from './sys.ts'
-import { REPORT_PATH, Runs, promptOf, runKey, type Run } from './take.ts'
+import { LIMITS, REPORT_PATH, Runs, promptOf, runKey, type Run } from './take.ts'
 import type { TaskView } from './protocol.ts'
 import { LABEL_READINESS, READINESS_KEY, type Verdict } from './readiness.ts'
 
@@ -441,6 +441,188 @@ test('a message to the agent while Orca shows the task\'s workspace is typed int
   await ticks(s, 2)
   assert.ok(s.o.messages.at(-1)!.text.startsWith(`Agent Queue plugin: your work at ${short(sha)} goes back to you (1 of 3): the full tests (make test) failed at ${short(sha)}`))
   assert.deepEqual([launches(s).length, s.o.callsOf('workspace.open').length, (await runOf(s)).terminalId], [0, 0, 'term-1'])
+})
+
+/** The agent's tab moved to another workspace of Orca (task #164); its turn there ends with Orca's event from there. */
+function movedTo(s: Stand, workspaceId: string): void {
+  s.o.chats.set('session-1', [])
+  s.o.moveTab('term-1', workspaceId)
+}
+async function doneThere(s: Stand): Promise<void> {
+  const a = s.o.agents[0]
+  for (const state of ['working', 'done'] as const) {
+    a.state = state
+    await s.runs.status({ workspaceId: a.workspaceId, workspaceListId: a.workspaceId, terminalId: a.terminalId, sessionId: a.sessionId as string, state })
+  }
+}
+const isClose = (text: string) => text.includes('orca terminal close')
+const resumes = (s: Stand) => s.o.callsOf('agent.resume').length
+const RED = (sha: string) => `Agent Queue plugin: your work at ${short(sha)} goes back to you (1 of 3): the full tests (make test) failed at ${short(sha)}`
+
+test('#164: the tab of the agent moved to the main checkout, or to another project — it hands in there, by its event or by a round: the full tests, the check, the merge, the workspace removed as ever, all green; its tab ends with the workspace', async () => {
+  for (const [to, how] of [['ws-main', 'event'], ['ws-9', 'round']] as const) {
+    const s = await stand()
+    movedTo(s, to)
+    await round(s)
+    s.clock.now += 60_000
+    const sha = await work(s)
+    if (how === 'event') await doneThere(s)
+    else {
+      s.o.agents[0].state = 'done'
+      await round(s)
+    }
+    assert.deepEqual(testsTerminals(s).map((t) => t.workspaceId), ['ws-1'], how)
+    assert.equal(s.o.agents.length, 1)
+    await ticks(s)
+    assert.deepEqual([s.pulls.prs.map((p) => p.state), await originHas(s, sha)], [['MERGED'], true], how)
+    const run = await runOf(s)
+    assert.deepEqual([run.state, run.after?.removal, run.after?.failed, run.after?.tab, s.o.workspaces.some((w) => w.id === 'ws-1')], ['merged', 'done', [], 'closed', false], how)
+    assert.ok(bodies(s).at(-1)!.includes(`- Рабочее место задачи «#44 ${TITLE}» убрано (Orca, \`orca worktree rm --run-hooks\`).`), bodies(s).at(-1))
+    // Its terminal was closed before the removal; no agent of the task is left, none was started, the window stayed.
+    assert.deepEqual([s.o.agents, launches(s), resumes(s), s.o.callsOf('workspace.open').length, s.o.settled()], [[], [], 0, 0, 'ws-9'], how)
+    await open?.done()
+  }
+})
+
+test('#164: the tab of the moved agent does not close after the merge — the workspace is removed all the same, all green', async () => {
+  const s = await stand()
+  movedTo(s, 'ws-main')
+  s.o.outcome = (text) => (isClose(text) ? 'fail' : 'pass')
+  await work(s)
+  await doneThere(s)
+  await ticks(s)
+  const run = await runOf(s)
+  assert.deepEqual([run.state, run.after?.removal, run.after?.tab, s.o.workspaces.some((w) => w.id === 'ws-1')], ['merged', 'done', 'closed', false])
+  assert.deepEqual([s.o.agents.map((a) => a.workspaceId), launches(s)], [['ws-main'], []])
+})
+
+test('#164: a message to the moved agent while Orca shows the workspace it is in is typed into its chat', async () => {
+  const s = await stand()
+  movedTo(s, 'ws-9')
+  s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
+  const sha = await work(s)
+  await doneThere(s)
+  await ticks(s, 2)
+  assert.deepEqual(s.o.messages.map((m) => [m.terminalId, m.text.startsWith(RED(sha))]), [['term-1', true]])
+  s.clock.now += 60_000
+  await round(s)
+  s.clock.now += 60_000
+  await round(s)
+  const run = await runOf(s)
+  assert.deepEqual([s.o.agents.length, launches(s), resumes(s), run.terminalId, run.sessionId, run.untold ?? null], [1, [], 0, 'term-1', 'session-1', null])
+  assert.deepEqual([s.o.messages.length, s.o.callsOf('workspace.open').length], [1, 0])
+})
+
+test('#164: a message to the moved agent while Orca shows another workspace — the same chat goes on with it in the task\'s workspace, its terminal where it was closed: one agent, the window stays; its new report is handed in', async () => {
+  const s = await stand()
+  movedTo(s, 'ws-main')
+  s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
+  const sha = await work(s)
+  await doneThere(s)
+  await ticks(s, 2)
+  assert.deepEqual([launches(s).length, launches(s)[0]?.startsWith(RED(sha)), launches(s)[0]?.includes(promptOf(44, '/work/task.md'))], [1, true, false])
+  assert.deepEqual(s.o.agents.map((a) => [a.workspaceId, a.sessionId]), [['ws-1', 'session-1']])
+  assert.deepEqual(s.o.chats.get('session-1'), [launches(s)[0]])
+  for (let k = 0; k < 2; k++) {
+    s.clock.now += 60_000
+    await round(s)
+  }
+  assert.deepEqual([s.o.agents.length, launches(s).length, s.o.messages.length, s.o.callsOf('workspace.open').length, s.o.settled()], [1, 1, 0, 0, 'ws-9'])
+  s.o.outcome = () => 'pass'
+  await work(s, 'app.txt', 'v3\n')
+  await doneThere(s)
+  await ticks(s)
+  assert.equal(s.pulls.prs[0]?.state, 'MERGED')
+})
+
+test('#164: a message to a moved agent that cannot go on in its session (Codex) — its terminal closed, a new launch with the assignment and the message: one agent', async () => {
+  const s = await stand()
+  await s.storage.set(runKey('p1', 44), { ...(await runOf(s)), agent: 'codex', agentLabel: 'Codex' })
+  s.o.agents[0].agent = 'codex'
+  movedTo(s, 'ws-main')
+  s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
+  const sha = await work(s)
+  await doneThere(s)
+  await ticks(s, 2)
+  assert.deepEqual([launches(s).length, launches(s)[0]?.startsWith(RED(sha)), launches(s)[0]?.endsWith(promptOf(44, '/work/task.md'))], [1, true, true])
+  assert.deepEqual(s.o.agents.map((a) => a.workspaceId), ['ws-1'])
+})
+
+test('#164: a message kept, as Orca did not say where the moved agent is — not given in the middle of a turn a person began meanwhile, but after it; an agent gone by then goes on with it in its chat only after two rounds 30 seconds apart', async () => {
+  for (const then of ['works', 'gone'] as const) {
+    const s = await stand()
+    movedTo(s, 'ws-main')
+    s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
+    const sha = await work(s)
+    await doneThere(s)
+    s.o.silentAgents.add('ws-main')
+    await ticks(s, 2)
+    assert.ok((await runOf(s)).untold?.startsWith(RED(sha)), then)
+    s.o.silentAgents.clear()
+    if (then === 'works') s.o.agents[0].state = 'working'
+    else s.o.agents.splice(0)
+    s.clock.now += 1000
+    await round(s)
+    assert.deepEqual([launches(s), s.o.messages.length, (await runOf(s)).untold?.startsWith(RED(sha))], [[], 0, true], then)
+    if (then === 'works') s.o.agents[0].state = 'done'
+    s.clock.now += LIMITS.missingMs
+    await round(s)
+    s.clock.now += 60_000
+    await round(s)
+    assert.deepEqual([launches(s).length, launches(s)[0]?.startsWith(RED(sha)), s.o.agents.map((a) => [a.workspaceId, a.sessionId])], [1, true, [['ws-1', 'session-1']]], then)
+    assert.equal((await runOf(s)).untold ?? null, null)
+    await open?.done()
+  }
+})
+
+test('#164: Orca\'s answer to the start that goes on with the message in the moved agent\'s chat is lost — the agent it started is the one, the message in its chat once; not started — it goes on as an agent gone, one agent', async () => {
+  for (const made of [true, false]) {
+    const s = await stand()
+    movedTo(s, 'ws-main')
+    s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
+    s.o.launchFails = { made }
+    const sha = await work(s)
+    await doneThere(s)
+    await ticks(s, 2)
+    for (let k = 0; k < 4; k++) {
+      s.clock.now += 60_000
+      await round(s)
+    }
+    assert.deepEqual(s.o.agents.map((a) => [a.workspaceId, a.sessionId]), [['ws-1', 'session-1']], String(made))
+    assert.deepEqual(s.o.chats.get('session-1')?.map((m) => m.startsWith(RED(sha))), [made], String(made))
+    assert.deepEqual([launches(s).length, (await runOf(s)).untold ?? null, (await runOf(s)).state], [made ? 1 : 2, null, 'launched'], String(made))
+    await open?.done()
+  }
+})
+
+test('#164: Orca did not say where the agent is, or its terminal would not close — the message starts nothing beside it; the next round gives it, once', async () => {
+  for (const why of ['silent', 'open'] as const) {
+    const s = await stand()
+    movedTo(s, 'ws-main')
+    s.o.outcome = (text) => (text.includes('make test') || (why === 'open' && isClose(text)) ? 'fail' : 'pass')
+    const sha = await work(s)
+    await doneThere(s)
+    if (why === 'silent') s.o.silentAgents.add('ws-9')
+    // Orca does not tell of the workspace the agent is in either.
+    if (why === 'silent') s.o.silentAgents.add('ws-main')
+    await ticks(s, 2)
+    assert.ok(bodies(s).at(-1)!.startsWith('🤖 Вернул задачу агенту (1 из 3)'), why)
+    assert.deepEqual([s.o.agents.length, launches(s), s.o.messages.length], [1, [], 0], why)
+    s.clock.now += 60_000
+    await round(s)
+    s.clock.now += 60_000
+    await round(s)
+    assert.deepEqual([s.o.agents.length, launches(s), (await runOf(s)).state], [1, [], 'launched'], why)
+    s.o.silentAgents.clear()
+    s.o.outcome = (text) => (text.includes('make test') ? 'fail' : 'pass')
+    for (let k = 0; k < 3; k++) {
+      s.clock.now += 60_000
+      await round(s)
+    }
+    assert.deepEqual([launches(s).length, launches(s)[0]?.startsWith(RED(sha)), s.o.agents.map((a) => [a.workspaceId, a.sessionId])], [1, true, [['ws-1', 'session-1']]], why)
+    assert.equal(bodies(s).filter((b) => b.startsWith('🤖 Вернул задачу агенту')).length, 1, why)
+    await open?.done()
+  }
 })
 
 test('the agent started again with a message: the model and effort of the task in its command (task #104)', async () => {

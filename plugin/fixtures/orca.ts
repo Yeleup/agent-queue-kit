@@ -43,6 +43,13 @@
 // may be back in another terminal with its session. `cut` stops the plugin in the middle of a call of Orca: it never
 // gets the answer — the test then goes on with a new plugin on the same Orca.
 //
+// A person drags the tab of a terminal into another workspace (`moveTab`; task #164), as the real Orca lets them since
+// 1.4.327: `agents.list` and `terminal.list` of the workspace it left have it no more, those of the new one do; the
+// terminal keeps its id, the agent its session and its process. `agent.resume` takes for the running agent of a session
+// only one of the workspace it is asked for: elsewhere Orca starts a second one. A workspace Orca removes takes the
+// agents in it along, never one whose tab moved out. Orca may not answer who is in a workspace (`silentAgents`), or list
+// its workspaces in part or not at all (`workspaceLists`).
+//
 // For «Ждёт тебя» (plugin/take.ts, screen A4) an agent's terminal shows lines (`screens`; `ask` puts a question there
 // and makes the agent wait): `terminal.read` reads them, `terminal.sendText` types into it as `typing` says, and an
 // agent that gets an answer works again (`worksOnAnswer`).
@@ -212,6 +219,12 @@ export type FakeOrca = {
   /** The plugin stops in the middle of the first call `at` names (task #163) — Orca did what it asked (`made`), or not —:
    *  resolves then; the call never answers. */
   cut(at: (method: string, params: Record<string, unknown>) => boolean, made?: boolean): Promise<void>
+  /** A person drags the tab of a terminal — an agent's, or one the plugin opened — into another workspace (task #164). */
+  moveTab(terminalId: string, workspaceId: string): void
+  /** The workspaces whose `agents.list` Orca does not answer (task #164). */
+  silentAgents: Set<string>
+  /** How `workspace.list` answers: every workspace, a part — without those of other projects than the first —, or not. */
+  workspaceLists: 'whole' | 'part' | 'fails'
   /** The next `agent.launch` fails as Orca did not answer: after starting the agent (`made`), or before (task #159). */
   launchFails: { made: boolean } | null
   terminals: FakeTerminal[]
@@ -288,6 +301,15 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
   const root = options.root ?? '/work/wt'
   let terminals = 0
   let sessions = 0
+  /** Ids no agent here has or had: a test may bring agents of its own, and Orca never gives one id twice. */
+  const newTerminal = (): string => {
+    const id = `term-${++terminals}`
+    return closedAgents.has(id) || world.agents.some((a) => a.terminalId === id) ? newTerminal() : id
+  }
+  const newSession = (): string => {
+    const id = `session-${++sessions}`
+    return world.agents.some((a) => a.sessionId === id) ? newSession() : id
+  }
   let shown: string | null = null
   /** The window switches (`workspace.open`): where to, and how many looks still see the old workspace. */
   let opening: { to: string; looks: number } | null = null
@@ -339,11 +361,19 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       world.own.clear()
       world.closedReads = 'error'
       for (const t of world.terminals) t.closed = true
-      const again = back.map((a): FakeAgent => ({ ...a, terminalId: `term-${++terminals}`, state: 'done' }))
+      const again = back.map((a): FakeAgent => ({ ...a, terminalId: newTerminal(), state: 'done' }))
       for (const a of again) world.screens.set(a.terminalId, [])
       world.agents = again
     },
     cut: (at, made = false) => new Promise((resolve) => void (cutting = { at, made, done: () => resolve() })),
+    moveTab(terminalId, workspaceId) {
+      if (!places().some((w) => w.id === workspaceId)) throw new Error(`no workspace ${workspaceId}`)
+      const tab = world.agents.find((a) => a.terminalId === terminalId) ?? world.terminals.find((t) => t.id === terminalId && !t.closed)
+      if (!tab) throw new Error(`no open terminal ${terminalId}`)
+      tab.workspaceId = workspaceId
+    },
+    silentAgents: new Set(),
+    workspaceLists: 'whole',
     launchFails: null,
     terminals: [],
     outcome: () => 'pass',
@@ -441,7 +471,11 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     const closes = closedBy(command.text)
     if (closes !== null && outcome === 'pass') shut(closes)
     const removed = /orca worktree rm --worktree 'path:([^']+)'/.exec(command.text)?.[1]
-    if (removed && outcome === 'pass') world.workspaces = world.workspaces.filter((w) => w.path !== removed)
+    if (removed && outcome === 'pass') {
+      const gone = world.workspaces.filter((w) => w.path === removed).map((w) => w.id)
+      world.workspaces = world.workspaces.filter((w) => w.path !== removed)
+      for (const a of world.agents.filter((x) => gone.includes(x.workspaceId))) shut(a.terminalId)
+    }
     t.lines.push(`${command.mark}-${outcome}`)
   }
   /** The commands of a terminal's line run in order until one runs on (`outcome` null); then the prompt. Orca's CLI
@@ -535,7 +569,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
   const report = (a: FakeAgent) => {
     a.listed = true
     if (a.sessionId === null) {
-      a.sessionId = `session-${++sessions}`
+      a.sessionId = newSession()
       world.chats.set(a.sessionId, a.prompt === undefined ? [] : [a.prompt])
     }
   }
@@ -589,10 +623,10 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     const goesOn = sessionId === null && agent === 'claude' ? /(?:^|\s)--resume\s+([^\s'"]+)/.exec(command)?.[1] : undefined
     const kept = goesOn !== undefined && world.chats.has(goesOn) && !world.lostSessions.has(goesOn)
     const a: FakeAgent = {
-      terminalId: options.terminalId ?? `term-${++terminals}`,
+      terminalId: options.terminalId ?? newTerminal(),
       agent,
       state: 'working',
-      sessionId: sessionId ?? (kept ? (goesOn as string) : `session-${++sessions}`),
+      sessionId: sessionId ?? (kept ? (goesOn as string) : newSession()),
       workspaceId,
       command
     }
@@ -665,7 +699,11 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     return { workspaceId: ws.id, terminalId: a.terminalId }
   }
   const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
-    'workspace.list': () => ({ workspaces: places(), truncated: false }),
+    'workspace.list': () => {
+      if (world.workspaceLists === 'fails') throw hostError('timeout', 'Orca gave up waiting', true)
+      const all = places()
+      return world.workspaceLists === 'part' ? { workspaces: all.filter((w) => w.projectId === all[0].projectId), truncated: true } : { workspaces: all, truncated: false }
+    },
     'workspace.readContext': () => {
       const id = looksAt()
       const ws = places().find((w) => w.id === id)
@@ -686,6 +724,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     },
     'agents.list': (p) => {
       if (!places().some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
+      if (world.silentAgents.has(String(p.workspaceId))) throw hostError('timeout', 'Orca gave up waiting', true)
       return {
         agents: world.agents
           .filter((a) => a.workspaceId === p.workspaceId && a.listed !== false)
@@ -706,13 +745,13 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
         return { terminalId: a.terminalId }
       }
       // Orca answers with the agent's terminal at once; the hook and the agent come after.
-      const terminalId = `term-${++terminals}`
+      const terminalId = newTerminal()
       world.own.add(terminalId)
       void start(String(p.workspaceId), String(p.agent), { prompt, terminalId }).catch((error) => world.logs.push(`agent.launch: ${String(error)}`))
       return { terminalId }
     },
     'agent.resume': async (p) => {
-      const running = world.agents.find((a) => a.sessionId === p.sessionId)
+      const running = world.agents.find((a) => a.sessionId === p.sessionId && a.workspaceId === p.workspaceId)
       if (running) return { terminalId: running.terminalId, started: false }
       const a = await start(String(p.workspaceId), String(p.agent), { sessionId: String(p.sessionId) })
       world.own.add(a.terminalId)
