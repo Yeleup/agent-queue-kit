@@ -31,6 +31,18 @@
 // window (`focused`): any other is refused with Orca's own error, `terminal is outside the active worktree`.
 // `workspace.open` and `terminal.focus` show a workspace there; `workspace.readContext` names it.
 //
+// `workspace.open` answers before the window switched (task #163), as the real Orca 1.4.327 does (0.2–0.4 s): the next
+// `opensAfter` calls that look at the window — `workspace.readContext`, `terminal.close`, `terminal.sendText` — still see
+// the workspace that was there; `settled` tells where the window ends up. And `terminal.close` closes only a terminal
+// this plugin opened (`terminal.create`, `agent.launch`, `agent.resume`; Orca keeps that list in its memory, `own`) or one
+// of the workspace open in its window; any other, also one Orca no longer knows, is refused with Orca's own words. The
+// agent Orca started with its workspace is not the plugin's. The main checkout of a project (`mains`, mainOf) is a workspace
+// of Orca too, where the plugin runs the lines of Orca's CLI; kept apart from the workspaces of the tasks (`workspaces`). `orca terminal close --terminal '<id>' --json` in a plugin's
+// terminal closes any terminal whatever the window shows — or fails (`outcome` «fail»; an id Orca does not know), or
+// hangs (`outcome` null). `restart` restarts Orca: no terminal keeps its id, none is the plugin's any more, and an agent
+// may be back in another terminal with its session. `cut` stops the plugin in the middle of a call of Orca: it never
+// gets the answer — the test then goes on with a new plugin on the same Orca.
+//
 // For «Ждёт тебя» (plugin/take.ts, screen A4) an agent's terminal shows lines (`screens`; `ask` puts a question there
 // and makes the agent wait): `terminal.read` reads them, `terminal.sendText` types into it as `typing` says, and an
 // agent that gets an answer works again (`worksOnAnswer`).
@@ -54,9 +66,6 @@
 // whose history is gone on this computer (`lostSessions`) does not — Claude Code says so and exits, no agent in its
 // terminal. A launch the hook refuses (`{ deny }`) is refused with the hook's reason, no agent started. The hook may
 // answer later (`launchHook` returns a promise), as a worker's hook does.
-//
-// For an agent that stopped with an error (task #142) `workspace.open` can be refused a number of times
-// (`openRefusals`), as an Orca that did not answer: with `closeOnlyFocused` the agent's terminal then stays open.
 //
 // For an agent whose background command hung or is gone (task #159) `agents.list` can list it without its terminal
 // (`unnamed`), and `agent.launch` can fail as Orca did not answer, after starting the agent or before (`launchFails`).
@@ -95,6 +104,8 @@ export const FIRST_SCREEN_LINES = [
 ]
 
 export type FakeWorkspace = { id: string; kind: 'worktree'; name: string; projectId: string; path: string; branch: string | null; hostId: string }
+/** The main checkout of a project, as Orca lists it among its workspaces. */
+export const mainOf = (projectId: string, path: string, name: string): FakeWorkspace => ({ id: 'ws-main', kind: 'worktree', name, projectId, path, branch: 'master', hostId: 'local' })
 export type FakeAgent = {
   terminalId: string
   agent: string
@@ -121,6 +132,8 @@ export type FakeAgent = {
 }
 /** The most lines the real Orca 1.4.324 keeps of a terminal that ended by itself. */
 export const ENDED_LINES = 120
+/** The most terminals of a workspace the real Orca lists for a plugin. */
+export const LISTED_MAX = 50
 /** A terminal the plugin opened: its output lines, the lines it ran (the one it opened with, or typed), the commands of
  *  them still to end (the first one running, its mark `running`), whether it is closed, and whether it ended by itself. */
 export type FakeTerminal = {
@@ -183,12 +196,22 @@ export type FakeOrca = {
   setupTimesOut(workspaceId: string): void
   /** The owner passes Claude Code's first screen in a terminal: the same agent starts there, its hooks report. */
   passFirstScreen(terminalId: string): void
-  /** Closing a terminal is refused unless its workspace is the focused one. */
-  closeOnlyFocused: boolean
-  /** The workspace open in Orca's window. */
+  /** The main checkouts of the projects open in Orca (task #163); none — not open there. */
+  mains: FakeWorkspace[]
+  /** The workspace open in Orca's window as Orca sees it now; set — the person opened another one. */
   focused: string | null
-  /** `workspace.open` is refused this many times more (task #142). */
-  openRefusals: number
+  /** How many looks at the window after `workspace.open` still see the workspace that was there (task #163). */
+  opensAfter: number
+  /** The workspace the window shows once a switch under way is over. */
+  settled(): string | null
+  /** The terminals this plugin opened, as Orca remembers them until it restarts (task #163). */
+  own: Set<string>
+  /** Orca restarts (task #163): every terminal is gone, but for the agents that come `back` — each in a new terminal,
+   *  with its session, its turn over. */
+  restart(back?: readonly FakeAgent[]): void
+  /** The plugin stops in the middle of the first call `at` names (task #163) — Orca did what it asked (`made`), or not —:
+   *  resolves then; the call never answers. */
+  cut(at: (method: string, params: Record<string, unknown>) => boolean, made?: boolean): Promise<void>
   /** The next `agent.launch` fails as Orca did not answer: after starting the agent (`made`), or before (task #159). */
   launchFails: { made: boolean } | null
   terminals: FakeTerminal[]
@@ -265,9 +288,21 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
   const root = options.root ?? '/work/wt'
   let terminals = 0
   let sessions = 0
+  let shown: string | null = null
+  /** The window switches (`workspace.open`): where to, and how many looks still see the old workspace. */
+  let opening: { to: string; looks: number } | null = null
+  /** The workspace the window shows, as a call that depends on it sees it. */
+  const looksAt = (): string | null => {
+    if (opening !== null && opening.looks-- <= 0) world.settled()
+    return shown
+  }
+  /** Every workspace Orca has. */
+  const places = (): FakeWorkspace[] => [...world.mains, ...world.workspaces]
+  let cutting: { at: (method: string, params: Record<string, unknown>) => boolean; made: boolean; done: () => void } | null = null
   const world: FakeOrca = {
     orca: null as unknown as Host,
     workspaces: [],
+    mains: [],
     agents: [],
     storage: options.storage ?? new Map(),
     calls: [],
@@ -286,9 +321,29 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     cliSkipsSetup: false,
     cliError: null,
     cli: [],
-    closeOnlyFocused: false,
-    focused: null,
-    openRefusals: 0,
+    get focused() {
+      return shown
+    },
+    set focused(id) {
+      shown = id
+      opening = null
+    },
+    opensAfter: 1,
+    settled() {
+      if (opening !== null) shown = opening.to
+      opening = null
+      return shown
+    },
+    own: new Set(),
+    restart(back = []) {
+      world.own.clear()
+      world.closedReads = 'error'
+      for (const t of world.terminals) t.closed = true
+      const again = back.map((a): FakeAgent => ({ ...a, terminalId: `term-${++terminals}`, state: 'done' }))
+      for (const a of again) world.screens.set(a.terminalId, [])
+      world.agents = again
+    },
+    cut: (at, made = false) => new Promise((resolve) => void (cutting = { at, made, done: () => resolve() })),
     launchFails: null,
     terminals: [],
     outcome: () => 'pass',
@@ -367,8 +422,24 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
   let opened = 0
   /** The terminals of agents closed in Orca. */
   const closedAgents = new Set<string>()
+  /** Whether Orca has an open terminal with this id. */
+  const has = (terminalId: string): boolean => world.agents.some((a) => a.terminalId === terminalId) || world.terminals.some((t) => t.id === terminalId && !t.closed)
+  /** Orca closes a terminal: what runs in it stops. */
+  const shut = (terminalId: string) => {
+    const t = world.terminals.find((x) => x.id === terminalId)
+    if (t) Object.assign(t, { closed: true, exited: false })
+    if (world.agents.some((a) => a.terminalId === terminalId)) closedAgents.add(terminalId)
+    world.stopAgent(terminalId)
+  }
+  /** The terminal a line of Orca's CLI closes (task #163), its id unquoted as each shell of plugin/check.ts quotes it. */
+  const closedBy = (text: string): string | null => {
+    const id = /orca terminal close /.test(text) ? optionsOf(text).terminal : undefined
+    return typeof id === 'string' ? id : null
+  }
   /** A command's end: Orca removes the workspace `orca worktree rm` names when it passes; its mark is printed. */
   const end = (t: FakeTerminal, command: { mark: string; text: string }, outcome: 'pass' | 'fail') => {
+    const closes = closedBy(command.text)
+    if (closes !== null && outcome === 'pass') shut(closes)
     const removed = /orca worktree rm --worktree 'path:([^']+)'/.exec(command.text)?.[1]
     if (removed && outcome === 'pass') world.workspaces = world.workspaces.filter((w) => w.path !== removed)
     t.lines.push(`${command.mark}-${outcome}`)
@@ -377,12 +448,17 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
    *  that makes a workspace (task #144) runs on until Orca answered it. */
   const next = (t: FakeTerminal) => {
     while (t.queue.length > 0) {
-      const outcome = world.outcome(t.queue[0].text, t)
+      let outcome = world.outcome(t.queue[0].text, t)
       if (outcome === null) {
         t.running = t.queue[0].mark
         return
       }
       const command = t.queue[0]
+      const closes = closedBy(command.text)
+      if (outcome === 'pass' && closes !== null && !has(closes)) {
+        t.lines.push('{"ok":false,"error":{"code":"terminal_handle_stale"}}')
+        outcome = 'fail'
+      }
       if (outcome === 'pass' && /orca worktree create /.test(command.text)) return void created(t, command)
       end(t, t.queue.shift() as { mark: string; text: string }, outcome)
     }
@@ -494,7 +570,7 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     let command = `${agent} --resume ${sessionId}`
     let env: Record<string, string> | undefined
     if (sessionId === null) {
-      const ws = world.workspaces.find((w) => w.id === workspaceId)
+      const ws = places().find((w) => w.id === workspaceId)
       const own = `${agent} --orca-flags -- 'the prompt'`
       const orca = afterSetup ? ORCA_SETUP_WRAPPER : own
       const change = await world.launchHook({ agent, workspaceId: ws ? `${ws.projectId}::${ws.path}` : workspaceId, command: orca })
@@ -589,30 +665,27 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
     return { workspaceId: ws.id, terminalId: a.terminalId }
   }
   const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
-    'workspace.list': () => ({ workspaces: world.workspaces, truncated: false }),
+    'workspace.list': () => ({ workspaces: places(), truncated: false }),
     'workspace.readContext': () => {
-      const ws = world.workspaces.find((w) => w.id === world.focused)
+      const id = looksAt()
+      const ws = places().find((w) => w.id === id)
       if (!ws) return null
       const terminals = [...world.terminals.filter((t) => t.workspaceId === ws.id && !t.closed).map((t) => t.id), ...world.agents.filter((a) => a.workspaceId === ws.id).map((a) => a.terminalId)]
       return { workspaceId: ws.id, branch: ws.branch ?? '', displayName: ws.name, terminals: terminals.map((id) => ({ id })) }
     },
     'workspace.create': (p) => create(p),
     'workspace.rename': (p) => {
-      const ws = world.workspaces.find((w) => w.id === p.workspaceId)
+      const ws = places().find((w) => w.id === p.workspaceId)
       if (!ws) throw hostError('invalid_params', 'no such workspace')
       ws.name = String(p.name)
       return { name: ws.name }
     },
     'workspace.open': (p) => {
-      if (world.openRefusals > 0) {
-        world.openRefusals--
-        throw hostError('timeout', 'Orca gave up waiting', true)
-      }
-      world.focused = String(p.workspaceId)
+      opening = { to: String(p.workspaceId), looks: world.opensAfter }
       return { opened: true }
     },
     'agents.list': (p) => {
-      if (!world.workspaces.some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
+      if (!places().some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
       return {
         agents: world.agents
           .filter((a) => a.workspaceId === p.workspaceId && a.listed !== false)
@@ -624,30 +697,35 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       const fails = world.launchFails
       world.launchFails = null
       if (fails) {
-        if (fails.made) await start(String(p.workspaceId), String(p.agent), { prompt })
+        if (fails.made) world.own.add((await start(String(p.workspaceId), String(p.agent), { prompt })).terminalId)
         throw hostError('timeout', 'Orca gave up waiting', true)
       }
-      if (!world.answersFirst) return { terminalId: (await start(String(p.workspaceId), String(p.agent), { prompt })).terminalId }
+      if (!world.answersFirst) {
+        const a = await start(String(p.workspaceId), String(p.agent), { prompt })
+        world.own.add(a.terminalId)
+        return { terminalId: a.terminalId }
+      }
       // Orca answers with the agent's terminal at once; the hook and the agent come after.
       const terminalId = `term-${++terminals}`
+      world.own.add(terminalId)
       void start(String(p.workspaceId), String(p.agent), { prompt, terminalId }).catch((error) => world.logs.push(`agent.launch: ${String(error)}`))
       return { terminalId }
     },
     'agent.resume': async (p) => {
       const running = world.agents.find((a) => a.sessionId === p.sessionId)
       if (running) return { terminalId: running.terminalId, started: false }
-      return { terminalId: (await start(String(p.workspaceId), String(p.agent), { sessionId: String(p.sessionId) })).terminalId, started: true }
+      const a = await start(String(p.workspaceId), String(p.agent), { sessionId: String(p.sessionId) })
+      world.own.add(a.terminalId)
+      return { terminalId: a.terminalId, started: true }
     },
     'terminal.close': (p) => {
-      const own = world.terminals.find((x) => x.id === p.terminalId)
-      if (own) {
-        Object.assign(own, { closed: true, exited: false })
-        return { closed: true }
+      const id = String(p.terminalId)
+      const window = looksAt()
+      if (!world.own.has(id) && !(has(id) && window !== null && workspaceOf(id) === window)) {
+        throw hostError('action_failed', 'terminal.close closes only terminals of the focused workspace or ones this plugin opened')
       }
-      const a = world.agents.find((x) => x.terminalId === p.terminalId)
-      if (world.closeOnlyFocused && a && a.workspaceId !== world.focused) throw hostError('action_failed', 'not a terminal of the focused workspace')
-      if (a) closedAgents.add(a.terminalId)
-      world.stopAgent(String(p.terminalId))
+      world.own.delete(id)
+      shut(id)
       return { closed: true }
     },
     'terminal.focus': (p) => {
@@ -656,22 +734,26 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       return { focused: workspaceId !== null }
     },
     'terminal.create': (p) => {
-      if (!world.workspaces.some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
+      if (!places().some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
       const fails = typeof p.command === 'string' ? world.createFails : null
       if (fails) world.createFails = null
       if (fails && !fails.made) throw hostError('timeout', 'Orca gave up waiting', true)
       const t: FakeTerminal = { id: `pterm-${++opened}`, workspaceId: String(p.workspaceId), title: String(p.title ?? ''), lines: ['$ '], sent: [], queue: [], running: null, closed: false }
       world.terminals.push(t)
+      world.own.add(t.id)
       if (typeof p.command === 'string') run(t, p.command)
       if (fails) throw hostError('timeout', 'Orca gave up waiting', true)
       return { terminalId: t.id }
     },
     'terminal.list': (p) => {
-      if (!world.workspaces.some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
+      if (!places().some((w) => w.id === p.workspaceId)) throw hostError('invalid_params', 'no workspace has that id')
       if (world.lists === 'fails') throw hostError('timeout', 'Orca gave up waiting', true)
       const own = world.terminals.filter((t) => t.workspaceId === p.workspaceId && !t.closed).map((t) => ({ id: t.id, title: t.title }))
       const agents = world.agents.filter((a) => a.workspaceId === p.workspaceId).map((a) => ({ id: a.terminalId }))
-      return world.lists === 'part' ? { terminals: agents, truncated: true } : { terminals: [...agents, ...own], truncated: false }
+      if (world.lists === 'part') return { terminals: agents, truncated: true }
+      // Orca gives the first 50 at most.
+      const all = [...agents, ...own]
+      return { terminals: all.slice(0, LISTED_MAX), truncated: all.length > LISTED_MAX }
     },
     'terminal.read': (p) => {
       const t = world.terminals.find((x) => x.id === p.terminalId)
@@ -697,8 +779,9 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
       const id = String(p.terminalId)
       // Orca's own check, its plain error reaching the plugin as `action_failed`: a terminal of the workspace open in its
       // window, or none.
-      if (world.focused === null) throw hostError('action_failed', 'no active worktree is available for terminal input')
-      if (workspaceOf(id) !== world.focused) throw hostError('action_failed', 'terminal is outside the active worktree')
+      const window = looksAt()
+      if (window === null) throw hostError('action_failed', 'no active worktree is available for terminal input')
+      if (workspaceOf(id) !== window) throw hostError('action_failed', 'terminal is outside the active worktree')
       const a = world.agents.find((x) => x.terminalId === id)
       if (a) {
         if (world.typing === 'fails') throw hostError('timeout', 'Orca gave up waiting', true)
@@ -754,6 +837,13 @@ export function fakeOrca(options: { root?: string; storage?: Map<string, unknown
         world.calls.push({ method, params })
         const handler = handlers[method]
         if (!handler) throw hostError('unknown_method', method)
+        if (cutting?.at(method, params)) {
+          const { made, done } = cutting
+          cutting = null
+          if (made) await handler(params)
+          done()
+          return new Promise(() => undefined)
+        }
         return handler(params)
       },
       has: (method: string) => method in handlers

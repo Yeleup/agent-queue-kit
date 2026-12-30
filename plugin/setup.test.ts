@@ -15,7 +15,7 @@
 // (plugin/fixtures/github.ts, plugin/fixtures/orca.ts); the issues, names and computers are invented.
 import { assert, test } from 'orca/testing'
 import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
-import { FIRST_SCREEN_LINES, ORCA_PASSED, fakeOrca, type FakeOrca } from './fixtures/orca.ts'
+import { FIRST_SCREEN_LINES, ORCA_PASSED, fakeOrca, mainOf, type FakeOrca } from './fixtures/orca.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, queueEnabled, setQueueEnabled, type GhIssue } from './queue.ts'
 import { LIMITS, Runs, runKey, type Run } from './take.ts'
 import { setupSeenKey } from './readiness.ts'
@@ -51,6 +51,7 @@ async function computer(gh: FakeGitHub, options: { prepared?: boolean; clock?: {
     wait: async () => undefined,
     models: async () => ({})
   })
+  o.mains = [mainOf('p1', MAIN, 'my-shop')]
   o.branch = (projectId, name) => runs.branchFor(projectId, name)
   o.launchHook = (event) => runs.launches.apply(event)
   if (options.prepared) await o.orca.storage.set('prepared:p1', NOW - 86_400_000)
@@ -295,7 +296,10 @@ async function skipping(gh: FakeGitHub, numbers: number[], options: { yaml?: str
 /** The comment of a task whose setup Orca skipped before the consent of this computer (task #138, task #144). */
 const skippedText = (owner: string, workspace: string) =>
   `🤖 Orca не подготовила рабочее место «${workspace}» на компьютере ${owner}: подготовка (setup в orca.yaml) не одобрена на этом компьютере. Агент остановлен — его терминал закрыт. Одобрите подготовку в панели Agent Queue («Одобрить и продолжить» на экране задачи или «Одобрить подготовку» в карточке «Готовность к работе ИИ»): плагин сам удалит пустое рабочее место, создаст новое с подготовкой и запустит агента.`
-const closedTerminals = (c: Computer) => c.o.callsOf('terminal.close').map((p) => p.terminalId)
+/** The tabs of the main checkout where Orca's CLI closed the agent's terminal (task #163), and the other terminals the
+ *  plugin asked Orca to close. */
+const closingTabs = (c: Computer) => c.o.terminals.filter((t) => t.workspaceId === 'ws-main' && t.sent.some((line) => line.includes('orca terminal close')))
+const closedTerminals = (c: Computer) => c.o.callsOf('terminal.close').map((p) => p.terminalId).filter((id) => !closingTabs(c).some((t) => t.id === id))
 const event = async (c: Computer) => (await c.o.orca.storage.get(setupSeenKey('p1'))) as { state: string; number: number; at: number } | null
 
 test('#138: orca.yaml asks for a setup before the agent, the agent of the first launch appeared and its terminal, read from the start of the launch, has no word of Orca on a setup — its terminal closed, the task blocked, the issue told without what the terminal showed, the skip kept for queue.readiness', async () => {
@@ -463,26 +467,16 @@ test('#138: the last event of the setup of the project on this computer counts �
   assert.deepEqual([last?.state, last?.number], ['skipped', 46])
 })
 
-test('#138: the terminal of the agent could not be closed — the task is blocked all the same, the issue says that the agent may have gone on without the setup; a terminal Orca closes only in the workspace its window shows is closed once the workspace is shown', async () => {
+test('#138: the terminal of the agent could not be closed — the task is blocked all the same, the issue says that the agent may have gone on without the setup', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
   const c = await skipping(gh, [44])
-  const call = c.o.orca.host.call.bind(c.o.orca.host)
-  ;(c.o.orca.host as { call: typeof call }).call = (async (method: string, params?: Record<string, unknown>) => {
-    if (method === 'terminal.close') throw Object.assign(new Error('the terminal is not of this plugin'), { code: 'action_failed' })
-    return call(method as never, params as never)
-  }) as typeof call
+  c.o.outcome = (line) => (line.includes('orca terminal close') ? 'fail' : 'pass')
   await round(c, gh)
   const run = await runOf(c, 44)
   assert.deepEqual(labels(gh, 44), [Q, B].sort())
   assert.ok(bodies(gh, 44).at(-1)!.includes('его терминал закрыть не удалось: агент мог продолжить работу без подготовки, закройте его терминал сами'))
   assert.deepEqual(run.halt, { kind: 'skipped', workspace: 'agent-issue-44', closed: false })
-  // Orca of the other kind: it closes the agent once its workspace is shown.
-  const other = github([issue(44, 'Письмо о доставке', [Q])])
-  const shown = await skipping(other, [44])
-  shown.o.closeOnlyFocused = true
-  await round(shown, other)
-  assert.deepEqual([labels(other, 44), shown.o.agents.length, shown.o.focused], [[Q, B].sort(), 0, 'ws-1'])
-  assert.deepEqual((await runOf(shown, 44)).halt, { kind: 'skipped', workspace: 'agent-issue-44', closed: true })
+  assert.deepEqual([c.o.agents.length, closingTabs(c).map((t) => t.closed)], [1, [true]])
 })
 
 test('#138: a task agent:readiness whose setup Orca skipped stops the same way', async () => {

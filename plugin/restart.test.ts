@@ -14,7 +14,7 @@
 import { assert, test } from 'orca/testing'
 import { join } from 'node:path'
 import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
-import { fakeOrca, type FakeAgent, type FakeOrca } from './fixtures/orca.ts'
+import { fakeOrca, mainOf, type FakeAgent, type FakeOrca } from './fixtures/orca.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, type GhIssue } from './queue.ts'
 import { LIMITS, REPORT_PATH, Runs, type Run } from './take.ts'
 
@@ -53,6 +53,7 @@ function computer(gh: FakeGitHub): Computer {
     wait: async () => undefined,
     models: async () => ({ codex: { models: [{ id: 'demo-model-2.1', label: 'Demo 2.1' }], efforts: ['low', 'high'] } })
   })
+  o.mains = [mainOf('p1', MAIN, 'my-shop')]
   o.branch = (projectId, name) => runs.branchFor(projectId, name)
   o.launchHook = (event) => runs.launches.apply(event)
   return { o, runs, clock }
@@ -240,7 +241,7 @@ test('#117: a task in «Ждёт тебя» whose agent is gone — no start aga
   assert.equal(outcome.done, true)
   assert.deepEqual(c.o.callsOf('agent.resume'), [{ workspaceId: 'ws-1', agent: 'claude', sessionId: agent.sessionId }])
   assert.deepEqual(c.o.callsOf('agent.launch'), [])
-  assert.deepEqual(c.o.callsOf('terminal.sendText').map((p) => p.text), ['noreply@example.test'])
+  assert.deepEqual(c.o.messages.map((m) => m.text), ['noreply@example.test'])
 })
 
 test('#117: an agent that keeps going away is started again three times in a row, never two at once; the fourth time the task is blocked with the same words as before', async () => {

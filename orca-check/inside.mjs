@@ -9,7 +9,7 @@ import { execFile, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { Lines } from './lines.mjs'
+import { Again, Lines, inWindow, watchesWindow, wentOn } from './lines.mjs'
 import { Forward } from './network.mjs'
 
 const BOX = '/tmp/trial'
@@ -25,7 +25,7 @@ const conf = JSON.parse(readFileSync(join(BOX, 'conf.json'), 'utf8'))
 const secrets = JSON.parse(readFileSync(0, 'utf8'))
 
 /** How long each step may take, in seconds: far more than it takes on this computer (a trial is about seven minutes). */
-const LIMIT = { orca: 90, connect: 90, tests: 600, taken: 120, setup: 240, agent: 180, rule: 240, question: 240, answer: 120, pause: 180, error: 120, again: 300, after: 240, merge: 480, gone: 180 }
+const LIMIT = { orca: 90, connect: 90, tests: 600, window: 20, taken: 120, setup: 240, agent: 180, rule: 240, question: 240, answer: 120, pause: 180, error: 120, again: 300, after: 240, merge: 480, gone: 180 }
 
 const tell = (event) => process.stdout.write(`${JSON.stringify(event)}\n`)
 const say = (text) => tell({ say: text })
@@ -162,6 +162,14 @@ async function startOrca() {
   }, 500)
   if (ready === null) throw new NotTested(`Orca ${conf.orca} не запустилась за ${LIMIT.orca} с`)
   if (ready !== conf.orca) throw new NotTested(`запустилась Orca ${ready}, а не ${conf.orca}`)
+}
+
+/** Whether the main checkout of the trial is the workspace in Orca's window — asked again for a while, as Orca answers
+ *  before its window switched; the last answer. */
+async function mainInWindow(seconds) {
+  let last = null
+  await until(seconds, async () => (last = inWindow(await orca(['worktree', 'ps', '--limit', '100'], 20), PROJECT)), 500)
+  return last
 }
 
 /** The plugin loaded, its worker running, the project of the trial connected, its queue read: line 1. */
@@ -357,27 +365,35 @@ async function follow(lines, projectId, number) {
   if (got === null || got !== conf.word) stop(5, got === null ? `ответ не дошёл до агента: ${answered.ok ? 'файла с ответом нет' : answered.message}` : 'в файле другой ответ')
   lines.pass(5, 'метка agent:blocked, ответ — в файле')
 
-  // 6. The lost connection: the agent waits in pause.sh; the connection goes before its next word to Claude.
+  // 6. The lost connection: the agent waits in pause.sh; the connection goes before its next word to Claude. The person
+  // looks at another workspace meanwhile (task #163): the main checkout is put into Orca's window, where the answer of
+  // line 5 left the task's own — the plugin closes the agent's terminal and goes on with it, and the window stays.
   if ((await until(LIMIT.pause, () => existsSync(join(dir, '.trial/paused')), 500)) === null) stop(6, 'агент не дошёл до обрыва связи')
   const before = { pids: agentsIn(dir).map((a) => a.pid), talks: conversations(dir) }
+  let window = null
+  if (watchesWindow(conf.version)) {
+    await orca(['worktree', 'activate', '--worktree', `path:${PROJECT}`])
+    window = { before: await mainInWindow(LIMIT.window), after: null }
+  }
   forward.cut()
   writeFileSync(join(dir, '.trial/resume'), '')
   const errored = await until(LIMIT.error, async () => (await view())?.steps?.some((s) => s.error) || (agentsIn(dir).length === 0 ? 'gone' : null), 500)
   await sleep(2000)
   forward.restore()
   if (errored === null) stop(6, 'плагин не заметил обрыва связи')
-  const again = await until(LIMIT.again, () => {
-    const seen = agentsIn(dir)
-    return seen.length > 0 && seen.every((a) => !before.pids.includes(a.pid)) ? seen : null
-  })
-  const after = await until(again === null ? 5 : LIMIT.after, () => (text(join(trial, 'after.txt')) ?? '').trim() || null)
-  const talks = conversations(dir)
-  const alive = agentsIn(dir).length
-  if (after === null) stop(6, again === null ? 'плагин не продолжил агента' : 'агент запущен снова, но работу не продолжил')
-  else if (after !== conf.word) lines.fail(6, 'после обрыва агент записал другое слово')
-  else if (talks.length !== 1 || talks.join() !== before.talks.join()) lines.fail(6, `разговоров агента: ${talks.length}, а был один`)
-  else if (alive > 1) lines.fail(6, `процессов агента: ${alive}`)
-  else lines.pass(6, 'тот же разговор, агент один')
+  // The word is read before the processes: one that is there while the new process is not is the old one's.
+  const wordNow = () => (text(join(trial, 'after.txt')) ?? '').trim() || null
+  const again = new Again(before.pids)
+  await until(LIMIT.again, () => {
+    const word = wordNow()
+    return again.look(agentsIn(dir).map((a) => a.pid), word)
+  }, 500)
+  const word = again.fresh ? await until(LIMIT.after, wordNow) : null
+  if (window !== null && again.fresh) window.after = await mainInWindow(5)
+  const end = wentOn({ again, word, expected: conf.word, pids: agentsIn(dir).map((a) => a.pid), talks: { before: before.talks, now: conversations(dir) }, window })
+  if (end.ok) lines.pass(6, end.why)
+  else if (end.stopped) stop(6, end.why)
+  else lines.fail(6, end.why)
 
   // 7. The self-check, the tests, the merge.
   const merged = await until(LIMIT.merge, async () => {

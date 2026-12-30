@@ -6,7 +6,7 @@
 import { assert } from 'orca/testing'
 import { join } from 'node:path'
 import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './github.ts'
-import { fakeOrca, type FakeAgent, type FakeOrca } from './orca.ts'
+import { fakeOrca, mainOf, type FakeAgent, type FakeOrca } from './orca.ts'
 import { LABEL_QUEUED, mayTakeNew, type GhIssue } from '../queue.ts'
 import { Runs, STALLS, type Run } from '../take.ts'
 
@@ -30,21 +30,24 @@ export function github(issues: GhIssue[], options: { agent?: string; max?: numbe
   return gh
 }
 
-export type Computer = { o: FakeOrca; runs: Runs; clock: { now: number }; asked: { count: number } }
+/** `waiting.each`: what happens while the plugin waits (its `wait`): by default nothing, no time passes. */
+export type Computer = { o: FakeOrca; runs: Runs; clock: { now: number }; asked: { count: number }; waiting: { each: ((ms: number) => void) | null } }
 
 /** One computer with Orca and the plugin on the shared GitHub (`o`: the Orca it runs in — after a restart of Orca, the
  *  same one with its storage; `asked`: the tasks given to their owner); Orca runs every launch through the plugin's hook. */
 export function computer(gh: FakeGitHub, o: FakeOrca = fakeOrca(), clock = { now: NOW }, asked = { count: 0 }): Computer {
+  const waiting: Computer['waiting'] = { each: null }
   const runs = new Runs(o.orca, gh.sys, {
     now: () => clock.now,
     fetch: async () => ({ status: 404, text: async () => '' }),
     changed: () => undefined,
-    wait: async () => undefined,
+    wait: async (ms) => waiting.each?.(ms),
     asked: () => void asked.count++
   })
+  o.mains = [mainOf('p1', MAIN, 'my-shop')]
   o.branch = (projectId, name) => runs.branchFor(projectId, name)
   o.launchHook = (event) => runs.launches.apply(event)
-  return { o, runs, clock, asked }
+  return { o, runs, clock, asked, waiting }
 }
 
 const readOf = (gh: FakeGitHub, at: number) => ({
@@ -60,6 +63,10 @@ export const bodies = (gh: FakeGitHub, n: number) => gh.thread(n).map((c) => c.b
 export const runOf = async (c: Computer) => (await c.runs.get('p1', 44)) as Run
 export const live = (c: Computer): FakeAgent[] => c.o.agents.filter((a) => a.workspaceId === 'ws-1' && a.listed !== false && !a.exited)
 export const prompts = (c: Computer) => c.o.callsOf('agent.launch').map((p) => p.prompt)
+/** The tabs of the main checkout where Orca's CLI closed the terminal of the task's agent (task #163). */
+export const closingTabs = (c: Computer) => c.o.terminals.filter((t) => t.workspaceId === 'ws-main' && t.sent.some((line) => line.includes('orca terminal close')))
+/** The terminals of agents the plugin asked Orca to close itself (`terminal.close`), those tabs aside. */
+export const closedAgents = (c: Computer) => c.o.callsOf('terminal.close').map((p) => p.terminalId).filter((id) => !closingTabs(c).some((t) => t.id === id))
 export const codeStep = async (c: Computer) => c.runs.viewOf(await runOf(c), null).steps.find((s) => s.step === 'code')
 
 /** The task #44 taken, its agent started and seen at work; Orca's window shows no workspace. */

@@ -1649,6 +1649,7 @@ test('#124: a restart in the middle of the steps keeps the decision — green: c
     const stored = s.storage.get(runKey('p1', 44)) as Run
     s.storage.set(runKey('p1', 44), { ...stored, after: { ...stored.after, tab: 'close' } })
     after.closed = false
+    s.o.own.add(after.id)
     for (let i = 0; i < 3; i++) await restart(s).tick()
     assert.equal(after.closed, true)
     assert.deepEqual([(await runOf(s)).after?.tab, s.o.callsOf('terminal.close').filter((p) => p.terminalId === after.id).length], ['closed', 2])

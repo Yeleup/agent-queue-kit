@@ -14,7 +14,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { configOf, fakeGit, fakeGitHub, issue, type FakeGitHub } from './fixtures/github.ts'
-import { FIRST_SCREEN_LINES, ORCA_PASSED, ORCA_TIMEOUT, ORCA_WAIT, fakeOrca, orcaFailed, type FakeOrca } from './fixtures/orca.ts'
+import { FIRST_SCREEN_LINES, ORCA_PASSED, ORCA_TIMEOUT, ORCA_WAIT, fakeOrca, mainOf, orcaFailed, type FakeOrca } from './fixtures/orca.ts'
 import { ORCA_SETUP_WRAPPER, PLUGIN_SETUP_WRAPPER, STARTUP_SCRIPT } from './launch.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, mayTakeNew, queueEnabled, type GhIssue } from './queue.ts'
 import {
@@ -107,6 +107,7 @@ function computer(gh: FakeGitHub, options: { storage?: Map<string, unknown>; fet
     wait: async () => undefined,
     models: async () => ({ codex: { models: [{ id: 'demo-model-2.1', label: 'Demo 2.1' }], efforts: ['low', 'high'] } })
   })
+  o.mains = [mainOf('p1', MAIN, 'my-shop')]
   o.branch = (projectId, name) => runs.branchFor(projectId, name)
   o.launchHook = (event) => runs.launches.apply(event)
   return { o, runs, views, clock }
@@ -745,7 +746,7 @@ test('#108: «Открыть терминал Setup» shows the setup terminal o
   c.o.terminals = c.o.terminals.filter((t) => t.title !== 'Setup')
   c.o.focused = null
   assert.equal(await c.runs.openSetup('p1', 44), true)
-  assert.deepEqual([c.o.callsOf('workspace.open'), c.o.focused], [[{ workspaceId: 'ws-1' }], 'ws-1'])
+  assert.deepEqual([c.o.callsOf('workspace.open'), c.o.settled()], [[{ workspaceId: 'ws-1' }], 'ws-1'])
   assert.equal(await c.runs.openSetup('p1', 99), false)
 })
 
@@ -814,12 +815,12 @@ test('«Остановить»: the agent stops, the task is blocked, the issue 
   const clock = { now: NOW }
   const c = computer(gh, { storage, clock })
   await round(c, gh)
-  // Orca closes only a terminal of the focused workspace here: the plugin shows the workspace first.
-  c.o.closeOnlyFocused = true
+  // Orca closes for the plugin only its own terminals and those of the workspace in its window: another one is there.
+  c.o.focused = 'ws-main'
   clock.now = Date.parse('2026-12-12T11:05:00Z')
   const view = await c.runs.stop('p1', 44, 'owner')
   assert.deepEqual(c.o.agents, [])
-  assert.deepEqual(c.o.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }])
+  assert.deepEqual([c.o.callsOf('workspace.open'), c.o.settled()], [[], 'ws-main'])
   assert.deepEqual(labels(gh, 44), [Q, B].sort())
   const owner = await c.runs.machine()
   assert.equal(
@@ -1045,7 +1046,7 @@ test('#107: the agent wrote its report, then asks before its turn ended — «Ж
   const outcome = await answer(c, 'Проверю сам')
   assert.equal(outcome.done, true)
   assert.equal(bodies(gh, 44).at(-1), 'Проверю сам')
-  assert.deepEqual(c.o.callsOf('terminal.sendText'), [{ terminalId: agent.terminalId, text: 'Проверю сам', enter: true }])
+  assert.deepEqual(c.o.messages, [{ terminalId: agent.terminalId, text: 'Проверю сам' }])
   assert.deepEqual(labelMoves(gh, 44).slice(-2), [`+${A}`, `-${B}`])
   run = await runOf(c, 44)
   assert.deepEqual([run.state, run.question, labels(gh, 44)], ['launched', null, [Q, A].sort()])
@@ -1158,7 +1159,7 @@ test('the answer from the panel: a comment in the issue, then the agent\'s chat,
   assert.equal(outcome.done, true)
   assert.equal(gh.thread(44).length, before + 1)
   assert.equal(bodies(gh, 44).at(-1), 'ГГГГ-ММ-ДД, как в отчётах')
-  assert.deepEqual(c.o.callsOf('terminal.sendText'), [{ terminalId: agent.terminalId, text: 'ГГГГ-ММ-ДД, как в отчётах', enter: true }])
+  assert.deepEqual(c.o.messages, [{ terminalId: agent.terminalId, text: 'ГГГГ-ММ-ДД, как в отчётах' }])
   // The task is never free to claim: agent:in-progress goes on before agent:blocked comes off.
   assert.deepEqual(labelMoves(gh, 44).slice(-4), [`+${B}`, `-${A}`, `+${A}`, `-${B}`])
   assert.deepEqual(labels(gh, 44), [Q, A].sort())
@@ -1186,12 +1187,13 @@ test('a step that fails is tried again from it: one comment, the answer typed on
   c.o.readFails = true
   outcome = await answer(c, '')
   assert.deepEqual([outcome.done, labels(gh, 44)], [false, [Q, B].sort()])
-  assert.equal(c.o.callsOf('terminal.sendText').length, 2)
+  // Three times: the first came before Orca's window switched and was refused, Orca did not answer the second.
+  assert.equal(c.o.callsOf('terminal.sendText').length, 3)
   // The next press reads the terminal first: the answer is there after the question — not typed again.
   c.o.readFails = false
   outcome = await answer(c, '')
   assert.equal(outcome.done, true)
-  assert.equal(c.o.callsOf('terminal.sendText').length, 2)
+  assert.equal(c.o.callsOf('terminal.sendText').length, 3)
   assert.equal(bodies(gh, 44).filter((b) => b === 'Да, как в отчётах').length, 1)
   assert.deepEqual(labels(gh, 44), [Q, A].sort())
   assert.deepEqual(c.o.screens.get(agent.terminalId)!.filter((l) => l.includes('Да, как в')).length, 1)
@@ -1202,11 +1204,12 @@ test('the answer while Orca shows another workspace: the press opens the task\'s
   c.o.workspaces.push({ id: 'ws-9', kind: 'worktree', name: 'blog', projectId: 'p2', path: '/work/blog', branch: 'main', hostId: 'local' })
   c.o.focused = 'ws-9'
   const moves = () => c.o.calls.filter((x) => x.method === 'workspace.open' || x.method === 'terminal.sendText').map((x) => `${x.method} ${String(x.params.workspaceId ?? x.params.terminalId)}`)
-  // The press: the task's workspace opened first, as a click in the sidebar — then the answer typed; Orca does not
-  // answer the typing this time.
+  // The press: the task's workspace opened first, as a click in the sidebar — then the answer typed: again, once Orca's
+  // window switched (it answers before that and refuses the text meanwhile); Orca does not answer the typing this time.
   c.o.typing = 'fails'
   let outcome = await answer(c, 'Да, как в отчётах')
-  assert.deepEqual(moves(), ['workspace.open ws-1', `terminal.sendText ${agent.terminalId}`])
+  const send = `terminal.sendText ${agent.terminalId}`
+  assert.deepEqual(moves(), ['workspace.open ws-1', send, send])
   assert.deepEqual([outcome.done, outcome.view?.waiting?.answer?.stage, c.o.focused], [false, 'agent', 'ws-1'])
   // The owner goes to another workspace; the plugin tries again by itself: the window stays, Orca refuses the text,
   // and the panel asks for a press.
@@ -1220,8 +1223,7 @@ test('the answer while Orca shows another workspace: the press opens the task\'s
   // The next press opens the workspace again and types the answer once: the agent has it, the task goes back to work.
   outcome = await answer(c, '')
   assert.equal(outcome.done, true)
-  const send = `terminal.sendText ${agent.terminalId}`
-  assert.deepEqual(moves(), ['workspace.open ws-1', send, send, 'workspace.open ws-1', send])
+  assert.deepEqual(moves(), ['workspace.open ws-1', send, send, send, 'workspace.open ws-1', send, send])
   assert.deepEqual(c.o.screens.get(agent.terminalId)!.filter((l) => l.includes('Да, как в')).length, 1)
   assert.equal(bodies(gh, 44).filter((b) => b === 'Да, как в отчётах').length, 1)
   assert.deepEqual(labels(gh, 44), [Q, A].sort())
@@ -1239,7 +1241,7 @@ test('labels that fail after the agent got the answer are put right by the next 
   assert.deepEqual([outcome.done, outcome.view?.waiting?.answer?.stage], [false, 'labels'])
   await round(c, gh)
   assert.deepEqual(labels(gh, 44), [Q, A].sort())
-  assert.deepEqual([bodies(gh, 44).filter((b) => b === 'Да').length, c.o.callsOf('terminal.sendText').length], [1, 1])
+  assert.deepEqual([bodies(gh, 44).filter((b) => b === 'Да').length, c.o.messages.length], [1, 1])
 })
 
 test('an answer typed into the agent\'s chat takes the task back to work, without a comment — by its event or by a round', async () => {
@@ -1267,7 +1269,7 @@ test('no live agent: the answer goes as a comment, the agent is resumed with its
   assert.deepEqual(c.o.callsOf('agent.resume'), [{ workspaceId: 'ws-1', agent: 'claude', sessionId: agent.sessionId }])
   const resumed = c.o.agents[0]
   assert.notEqual(resumed.terminalId, agent.terminalId)
-  assert.deepEqual(c.o.callsOf('terminal.sendText'), [{ terminalId: resumed.terminalId, text: 'Да', enter: true }])
+  assert.deepEqual(c.o.messages, [{ terminalId: resumed.terminalId, text: 'Да' }])
   assert.deepEqual(labels(gh, 44), [Q, A].sort())
 })
 
@@ -1286,7 +1288,7 @@ test('a task stopped by «Остановить» is answered the same way: a com
   const outcome = await answer(c, 'Продолжай, формат ГГГГ-ММ-ДД')
   assert.equal(outcome.done, true)
   assert.equal(c.o.callsOf('agent.resume').length, 1)
-  assert.equal(c.o.callsOf('terminal.sendText').length, 1)
+  assert.equal(c.o.messages.length, 1)
   assert.deepEqual([labels(gh, 44), (await runOf(c, 44)).state, (await runOf(c, 44)).stopped], [[Q, A].sort(), 'launched', null])
 })
 
