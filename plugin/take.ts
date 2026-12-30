@@ -47,7 +47,8 @@
 //
 // The state of every task this computer runs lives in the plugin's storage (`run:<project>:<N>`), so after a restart of
 // Orca or of the plugin the task goes on from its step: the next round finds the task's agent among the agents of its
-// workspace (by its session, its terminal, or the one agent of its kind there) and starts nothing more; an agent that is
+// workspace (by its session, its terminal, or the one agent of its kind there) or, its tab moved, of another one (task
+// #164, below) and starts nothing more; an agent that is
 // gone in two checks at least half a minute apart is started again in the same workspace, never a second one. With a
 // fresh report its work is in: resumed with its session (`agent.resume`), or anew with the same assignment when its
 // session is not known, and the hand-in goes by the report. Without one (task #117: after a night the laptop was off,
@@ -91,6 +92,14 @@
 // terminal is absent from Orca's whole list and the agent from Orca in two rounds LIMITS.missingMs apart (closingLeft); an
 // agent without its setup is closed — by its session too, a restarted Orca gives its terminals other ids — and its task
 // blocked (skipLeft); «Остановить» is pressed again.
+//
+// The tab of the task's agent may be in another workspace (task #164): since Orca 1.4.327 a person drags it there, and
+// Orca then lists the agent and its terminal only there — the same session and process, its folder still the task's. An
+// agent not in its workspace is looked for in the others of this computer, by its session or its terminal only (moved), and
+// the task goes on with it there: its state, its question, the answer, «Открыть агента», «Остановить», the hand-in. Gone
+// is only an agent no workspace has; when Orca did not tell of every one and it was not found, nothing is started in that
+// round. A message Orca does not take into its chat there goes on in the same chat in the task's workspace (bring), and a
+// merged task closes it before its workspace is removed (closeMoved), as Orca ends the agents of a workspace.
 //
 // The steps of screen A3 follow the agent's events (`agent.status.changed` of its session or
 // terminal) and the report of its self-check: the file `agent-queue/report.json` of the workspace's git directory (`git
@@ -500,6 +509,9 @@ export type Run = {
   /** Task #144: the line of Orca's CLI that makes the task's workspace (`orca worktree create … --setup run`), in a
    *  terminal of the main checkout, while it runs. */
   creating?: CliLine | null
+  /** Task #164: a message of the plugin for the agent that is not through yet — kept before Orca is asked where the agent
+   *  is, as it may not answer; the next round gives it then. */
+  untold?: string | null
   /** Task #163: the plugin is closing the terminal of the task's agent, kept before it asks Orca: one a round finds here
    *  was cut in the middle by a restart of Orca or of the plugin, and the round finishes it. Not for «Остановить»: its
    *  owner presses it again. */
@@ -660,8 +672,9 @@ export type RunAnswer = {
   error: string | null
 }
 
-/** A row of `agents.list`: `stateStartedAt` — since when its state is what it is (ms). */
-type AgentRow = { terminalId: string | null; agent: string | null; state: NonNullable<Run['agentState']>; sessionId?: string | null; stateStartedAt?: number }
+/** A row of `agents.list`: `stateStartedAt` — since when its state is what it is (ms). `workspaceId` — the workspace of
+ *  Orca it was found in, when that is not the task's own: a person moved its tab there (task #164). */
+type AgentRow = { terminalId: string | null; agent: string | null; state: NonNullable<Run['agentState']>; sessionId?: string | null; stateStartedAt?: number; workspaceId?: string }
 
 /**
  * Whether the agent of a launched task waits for a person: Orca's status `blocked` (it asks for a permission, a
@@ -696,17 +709,25 @@ function leaveBehind(run: Run, terminals: readonly string[]): void {
 const inProgressHere = (run: Pick<Run, 'owner'>, thread: Thread): boolean =>
   thread.state === 'OPEN' && ownership(thread).owner === run.owner && thread.labels.includes(LABEL_ACTIVE) && !thread.labels.includes(LABEL_BLOCKED)
 
+/** What tells the agent of a run from the others. */
+type Known = Pick<Run, 'sessionId' | 'terminalId' | 'foreign' | 'gone'>
+
+/** The agents a run may take for its own: not those set aside, nor what is left of a terminal the plugin closed. */
+function free(all: readonly AgentRow[], run: Known): AgentRow[] {
+  const set = new Set([...(run.foreign ?? []), ...(run.gone ?? [])])
+  return all.filter((a) => a.terminalId === null || !set.has(a.terminalId))
+}
+
+/** The agent of a run among agents of any workspace: by its session, or its terminal. */
+function mine(all: readonly AgentRow[], run: Known): AgentRow | null {
+  const agents = free(all, run)
+  return agents.find((a) => run.sessionId !== null && a.sessionId === run.sessionId) ?? agents.find((a) => run.terminalId !== null && a.terminalId === run.terminalId) ?? null
+}
+
 /** The agent of a run among the agents of its workspace: its session, its terminal, or — before its session is known —
  *  the first agent of its kind. */
-function pick(all: readonly AgentRow[], run: Pick<Run, 'sessionId' | 'terminalId' | 'agent' | 'foreign' | 'gone'>): AgentRow | null {
-  const set = new Set([...(run.foreign ?? []), ...(run.gone ?? [])])
-  const agents = all.filter((a) => a.terminalId === null || !set.has(a.terminalId))
-  return (
-    agents.find((a) => run.sessionId !== null && a.sessionId === run.sessionId) ??
-    agents.find((a) => run.terminalId !== null && a.terminalId === run.terminalId) ??
-    (run.sessionId === null ? agents.filter((a) => a.agent === run.agent).at(0) : undefined) ??
-    null
-  )
+function pick(all: readonly AgentRow[], run: Known & Pick<Run, 'agent'>): AgentRow | null {
+  return mine(all, run) ?? (run.sessionId === null ? (free(all, run).find((a) => a.agent === run.agent) ?? null) : null)
 }
 
 // --- which tasks -----------------------------------------------------------------------------------------------------
@@ -1328,6 +1349,8 @@ export class Runs {
    *  workspace.create.before gives them to Orca. */
   private readonly creating = new Map<string, string>()
   private readonly locks = new Map<string, Promise<unknown>>()
+  /** The workspace the agent of a task was found in last, when a person moved its tab out of the task's (task #164). */
+  private readonly places = new Map<string, string>()
   /** The projects prepared on this computer (preparedKey), as read or marked since the worker started. */
   private readonly prepared = new Set<string>()
   private readonly delivery: Delivery
@@ -1358,6 +1381,9 @@ export class Runs {
       readReport: (run) => this.report(run),
       forget: (run) => this.orca.storage.delete(runKey(run.projectId, run.number)),
       launch: (run, workspaceId, prompt) => this.launchAgent(run, workspaceId, prompt),
+      agent: (run) => this.agentRow(run),
+      bring: (run, terminalId, message) => this.bring(run, terminalId, message),
+      closeMoved: (run) => this.closeMoved(run),
       readinessMerged: async (run, at) => {
         if (await fixReadiness(this.orca.storage, run.projectId, run.number, at)) {
           this.orca.log(`#${run.number} ${run.readiness ? 'agent:readiness' : 'the first task of the empty project'} merged: the reasons «проект» of the project are fixed on this computer`)
@@ -1408,7 +1434,8 @@ export class Runs {
   private async goOn(run: Run, workspaceId: string): Promise<string> {
     const failed = run.continued ?? null
     // A launch over its background command whose session did not go on (task #159): its message, not that of a restart.
-    const message = failed?.command ? COMMAND_MESSAGES[failed.command] : CONTINUE_MESSAGE
+    // A message of the plugin that did not get through (task #164) says more than the one to go on.
+    const message = failed?.command ? COMMAND_MESSAGES[failed.command] : (run.untold ?? CONTINUE_MESSAGE)
     run.continued = null
     if (failed !== null) {
       // Its launch never came: never a second agent beside a late one.
@@ -1419,15 +1446,15 @@ export class Runs {
     } else if (run.sessionId !== null && continuable(run.agent, run.sessionId)) {
       const sessionId = run.sessionId
       try {
-        run.terminalId = await this.launchAgent(run, workspaceId, CONTINUE_MESSAGE, sessionId)
-        run.continued = { sessionId, terminalId: run.terminalId, at: this.options.now() }
+        run.terminalId = await this.launchAgent(run, workspaceId, message, sessionId)
+        Object.assign(run, { continued: { sessionId, terminalId: run.terminalId, at: this.options.now() }, untold: null })
         return `with the message in its session ${sessionId}`
       } catch (error) {
         this.orca.log(`#${run.number}: the launch that continues its session ${sessionId} failed: ${reason(error)}`)
       }
     }
     run.terminalId = await this.launchAgent(run, workspaceId, `${message} ${promptOf(run.number, run.task ?? '')}`)
-    run.sessionId = null
+    Object.assign(run, { sessionId: null, ...(failed?.command ? {} : { untold: null }) })
     return 'anew with its assignment and the message'
   }
 
@@ -1508,7 +1535,7 @@ export class Runs {
    * skipped. Orca's `terminal.close` first; it closes only a terminal this plugin opened, or one of the workspace open in
    * its window — the agent Orca started with the workspace is neither, nor is any agent after a restart of Orca —, so on
    * its refusal Orca's CLI closes it (closeByOrca). CLOSE_LIMITS.totalMs for everything (`budget`). It ends by the fact:
-   * closed — Orca said so, or the whole list of the workspace's terminals has no such one, also when it had none from the
+   * closed — Orca said so, or no workspace has such a terminal by its whole list (terminalNow), also when none had from the
    * start; what Orca does not tell is not closed. The same agent (`sessionId`) in another terminal, as a restarted Orca
    * shows it, is closed too.
    */
@@ -1530,7 +1557,7 @@ export class Runs {
         continue
       }
       if (sessionId === null) break
-      const agents = await this.agentsNow(run)
+      const agents = await this.agentsNow(run, sessionId)
       // One of its terminals was closed right now: that was the agent. None was there: Orca must say it is nowhere else.
       if (agents === null && !found) return open('Orca не ответила, где агент')
       const other = (agents ?? []).find((a) => a.sessionId === sessionId && (a.terminalId === null ? !found : !closed.includes(a.terminalId) && !(run.foreign ?? []).includes(a.terminalId)))
@@ -1541,12 +1568,9 @@ export class Runs {
     return { ok: true, found, terminals: closed }
   }
 
-  /** One terminal: `closed` now, `absent` — the whole list had no such one before —, or why it may still be open. */
+  /** One terminal: `closed` now, `absent` — the whole lists had no such one before —, or why it may still be open. */
   private async closeTerminal(run: Run, terminalId: string, budget: Budget): Promise<'closed' | 'absent' | { why: string }> {
-    const gone = async () => {
-      const listed = await this.terminals.list(run.workspaceId)
-      return listed.complete && !listed.terminals.some((t) => t.id === terminalId)
-    }
+    const gone = async () => (await this.terminalNow(run, terminalId)) === 'gone'
     try {
       await this.orca.host.call('terminal.close', { terminalId })
       return 'closed'
@@ -1643,15 +1667,142 @@ export class Runs {
     return true
   }
 
-  /** The agents of the task's workspace now — none when Orca has no such workspace —, or null when Orca did not say. */
-  private async agentsNow(run: Run): Promise<AgentRow[] | null> {
-    if (!run.workspaceId) return []
+  /** The agents of the task's workspace now — none when Orca has no such workspace —, and the task's agent (`sessionId`:
+   *  its session) when a person moved its tab to another one (task #164); null when Orca did not say. */
+  private async agentsNow(run: Run, sessionId: string | null = run.sessionId): Promise<AgentRow[] | null> {
+    const known = { ...run, sessionId }
+    let agents: AgentRow[] = []
     try {
-      return (await this.orca.host.call('agents.list', { workspaceId: run.workspaceId })).agents
+      if (run.workspaceId) agents = await this.agentsIn(run, run.workspaceId)
     } catch (error) {
       this.orca.log(`#${run.number}: the agents of its workspace were not read: ${reason(error)}`)
-      const place = await this.workspaceOf(run).catch(() => undefined)
-      return place === null ? [] : null
+      if ((await this.workspaceOf(run).catch(() => undefined)) !== null) return null
+    }
+    if (mine(agents, known) !== null) return agents
+    try {
+      const row = await this.moved(known)
+      return row === null ? agents : [...agents, row]
+    } catch (error) {
+      this.orca.log(`#${run.number}: ${reason(error)}`)
+      return null
+    }
+  }
+
+  // --- the tab of the agent moved to another workspace (task #164) ----------------------------------------------------
+
+  /** The agents Orca lists in a workspace of the task. While the session of its agent is not known, the first agent of its
+   *  kind there is taken for it (pick) — never the agent of another task, whose tab a person moved there. */
+  private async agentsIn(run: Run, workspaceId: string): Promise<AgentRow[]> {
+    const agents: AgentRow[] = (await this.orca.host.call('agents.list', { workspaceId })).agents
+    if (run.sessionId !== null || agents.length === 0) return agents
+    const others = (await this.all()).filter((r) => r.number !== run.number || r.projectId !== run.projectId)
+    return agents.filter((a) => !others.some((r) => mine([a], r) !== null))
+  }
+
+  /** The other workspaces of this computer, where a tab of the task's workspace may have gone: the one its agent was found
+   *  in last, those of its project, the rest. A tab stays on the computer its terminal runs on. `whole`: Orca listed all. */
+  private async otherWorkspaces(run: Run): Promise<{ ids: string[]; whole: boolean }> {
+    const { workspaces, truncated } = await this.orca.host.call('workspace.list', {})
+    const hostOf = (w: { hostId?: string | null } | undefined): string => w?.hostId ?? 'local'
+    const host = hostOf(workspaces.find((w) => w.id === run.workspaceId))
+    const last = this.places.get(runKey(run.projectId, run.number))
+    const rank = (w: { id: string; projectId?: string | null }): number => (w.id === last ? 0 : w.projectId === run.projectId ? 1 : 2)
+    const others = workspaces.filter((w) => w.id !== run.workspaceId && hostOf(w) === host)
+    return { ids: others.sort((a, b) => rank(a) - rank(b)).map((w) => w.id), whole: !truncated }
+  }
+
+  /**
+   * The task's agent, not among the agents of the task's workspace, in another one: since Orca 1.4.327 a person may drag
+   * its tab there, and Orca then lists it only there — the same terminal, session and process. Only by its session or its
+   * terminal: an agent of its kind there is another's. Null — no workspace has it. Rejects when it was not found and Orca
+   * did not tell of every workspace: whether it is gone is not known then, and nothing may be started beside it.
+   */
+  private async moved(run: Run): Promise<AgentRow | null> {
+    if (run.sessionId === null && run.terminalId === null) return null
+    const key = runKey(run.projectId, run.number)
+    const { ids, whole } = await this.otherWorkspaces(run)
+    let silent = whole ? null : 'Orca listed only a part of its workspaces'
+    for (const id of ids) {
+      let agents: AgentRow[]
+      try {
+        agents = (await this.orca.host.call('agents.list', { workspaceId: id })).agents
+      } catch (error) {
+        silent ??= `agents.list of ${id}: ${reason(error)}`
+        continue
+      }
+      const row = mine(agents, run)
+      if (row === null) continue
+      if (this.places.get(key) !== id) this.orca.log(`#${run.number}: the tab of its agent is in another workspace of Orca (${id}) — the plugin goes on with it there`)
+      this.places.set(key, id)
+      return { ...row, workspaceId: id }
+    }
+    if (silent !== null) throw new TakeError(`Orca did not say where the agent is — ${silent}`)
+    return null
+  }
+
+  /** A terminal of the task's workspace now, wherever its tab is: `open` — a workspace lists it; `gone` — none does, by
+   *  their whole lists; `unknown` — Orca did not say. */
+  private async terminalNow(run: Run, terminalId: string | null): Promise<'open' | 'gone' | 'unknown'> {
+    const own = await this.terminals.list(run.workspaceId)
+    if (own.terminals.some((t) => t.id === terminalId)) return 'open'
+    if (!own.complete) return 'unknown'
+    if (terminalId === null) return 'gone'
+    const others = await this.otherWorkspaces(run).catch(() => null)
+    if (others === null) return 'unknown'
+    let whole = others.whole
+    for (const id of others.ids) {
+      const listed = await this.terminals.list(id)
+      if (listed.terminals.some((t) => t.id === terminalId)) return 'open'
+      whole &&= listed.complete
+    }
+    return whole ? 'gone' : 'unknown'
+  }
+
+  /**
+   * A message of the plugin for an agent whose tab is in another workspace, when Orca did not take it into its chat (its
+   * window shows a third one): the same chat goes on with it — the terminal closed (closeAgent), Claude's session continued
+   * by the plugin's own launch in the task's workspace, the message its prompt, as after an error (goOnAfterError). An
+   * agent that cannot go on in its session is launched anew with its assignment and the message. The message counts as
+   * given before Orca is asked to start: when its answer is lost, the next rounds look for that agent, as for any other,
+   * and never give it again beside it. False — the terminal is still open: nothing was started, the message is kept.
+   */
+  private async bring(run: Run, terminalId: string, message: string): Promise<boolean> {
+    const closed = await this.closeAgent(run, [terminalId], run.sessionId)
+    if (!closed.ok) return false
+    leaveBehind(run, closed.terminals)
+    const workspaceId = run.workspaceId as string
+    const sessionId = run.sessionId
+    Object.assign(run, { untold: null, agentState: 'working' as const, missingSince: null, continued: null })
+    await this.save(run)
+    if (sessionId !== null && continuable(run.agent, sessionId)) {
+      try {
+        run.terminalId = await this.launchAgent(run, workspaceId, message, sessionId)
+        run.continued = { sessionId, terminalId: run.terminalId, at: this.options.now() }
+        await this.save(run)
+        return true
+      } catch (error) {
+        this.orca.log(`#${run.number}: the launch that continues its session ${sessionId} failed: ${reason(error)}`)
+        if (unanswered(error)) return true
+      }
+    }
+    // Its new session is not known: it is found as the agent of its workspace.
+    Object.assign(run, { sessionId: null, terminalId: null })
+    await this.save(run)
+    run.terminalId = await this.launchAgent(run, workspaceId, `${message} ${promptOf(run.number, run.task ?? '')}`)
+    await this.save(run)
+    return true
+  }
+
+  /** The task is merged and its workspace goes: its agent ends with it, as Orca ends the agents of a workspace it removes —
+   *  also one whose tab is in another workspace, which Orca leaves there with its process in the removed folder (Windows
+   *  does not remove such a folder). One that would not close holds nothing up. */
+  private async closeMoved(run: Run): Promise<void> {
+    try {
+      const row = await this.agentRow(run)
+      if (row?.workspaceId === undefined || row.terminalId === null) return
+      await this.closeAgent(run, [row.terminalId], run.sessionId)
+    } catch (error) {
+      this.orca.log(`#${run.number}: ${reason(error)}`)
     }
   }
 
@@ -1665,17 +1816,17 @@ export class Runs {
   /**
    * A closing a restart cut in the middle, before the plugin goes on with the agent (`hung`, `error`): `cut` — what was
    * being closed, `row` — the task's agent at Orca now. Its terminal there, or the agent in another one: closed again, in
-   * the same time as ever. `gone` — the agent may be started: the whole list of the workspace's terminals has no such
-   * terminal and Orca no such agent in two rounds at least LIMITS.missingMs apart, as an Orca just started may list them
+   * the same time as ever. `gone` — the agent may be started: no workspace of Orca has such a terminal or such an agent
+   * by its whole list in two rounds at least LIMITS.missingMs apart, as an Orca just started may list them
    * late; `wait` — the second of them is still to come; `open` — it did not close, or Orca did not say.
    */
   private async closingLeft(run: Run, cut: AgentClosing, row: AgentRow | null): Promise<'gone' | 'wait' | 'open'> {
     let agent = row
     for (let again = true; ; again = false) {
-      const listed = await this.terminals.list(run.workspaceId)
-      const there = listed.terminals.some((t) => t.id === cut.terminalId)
+      const now = await this.terminalNow(run, cut.terminalId)
+      const there = now === 'open'
       if (agent === null && !there) {
-        if (!listed.complete) return 'open'
+        if (now === 'unknown') return 'open'
         break
       }
       run.missingSince = null
@@ -2486,6 +2637,14 @@ export class Runs {
       }
       if (kept === null) existing = null
     }
+    if (existing === null && run.sessionId !== null) {
+      // Its workspace is gone. Orca ends the terminals of a workspace it removes, but not one whose tab a person moved out
+      // before (task #164): that agent, its folder gone, is closed before another one starts in the new workspace.
+      const left = await this.closeAgent(run, [], run.sessionId)
+      if (!left.ok) return this.retry(run, left.why)
+      leaveBehind(run, left.terminals)
+      run.sessionId = null
+    }
     // A workspace of the task this computer did not make (the worktree of the kit's agent): its work is kept as it is.
     const adopted = existing !== null && existing.id !== run.workspaceId
     const common = await this.sys.run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: run.main, timeoutMs: 30_000 })
@@ -2542,9 +2701,17 @@ export class Runs {
           // The task's own workspace, used again (the task was blocked and freed): an agent of the task still running
           // there goes on; otherwise a new one starts with the assignment written anew. In a workspace this computer
           // did not make, every agent there is another's (the kit's): set aside, never taken for the task's.
-          const { agents } = await this.orca.host.call('agents.list', { workspaceId: existing.id })
+          const agents = await this.agentsIn(run, existing.id)
           if (adopted) run.foreign = agents.map((a) => a.terminalId).filter((t): t is string => typeof t === 'string')
-          const there = adopted ? undefined : agents.find((a) => a.agent === run.agent && (run.sessionId === null || a.sessionId === run.sessionId))
+          let there = adopted ? undefined : agents.find((a) => a.agent === run.agent && (run.sessionId === null || a.sessionId === run.sessionId))
+          if (!there && !adopted) {
+            // Its tab may be in another workspace (task #164): the same agent goes on there; not told — no agent starts.
+            try {
+              there = (await this.moved(run)) ?? undefined
+            } catch (error) {
+              return this.retry(run, `Orca: ${reason(error)}`)
+            }
+          }
           const first = there || adopted || !run.firstTerminal ? null : await this.lines(run.firstTerminal)
           if (there) Object.assign(run, { terminalId: there.terminalId, sessionId: there.sessionId ?? run.sessionId, seen: true })
           else if (first !== null) {
@@ -2658,9 +2825,9 @@ export class Runs {
   /** A launched task whose agent was not seen yet, right after its workspace was made: its agent among the agents of
    *  the workspace, or what its terminal says (unseen). */
   private async look(run: Run, issue: GhIssue | Thread | null): Promise<void> {
-    const agents = run.workspaceId ? await this.orca.host.call('agents.list', { workspaceId: run.workspaceId }).catch(() => null) : null
-    if (agents && (await this.skipped(run, agents.agents))) return
-    const row = agents ? pick(agents.agents, run) : null
+    const agents = run.workspaceId ? await this.agentsIn(run, run.workspaceId).catch(() => null) : null
+    if (agents && (await this.skipped(run, agents))) return
+    const row = agents ? pick(agents, run) : null
     if (row) {
       // Seen: the rounds take its session and state, as of an agent seen later.
       Object.assign(run, { terminalId: row.terminalId ?? run.terminalId, seen: true, missingSince: null })
@@ -2999,7 +3166,7 @@ export class Runs {
     const now = this.options.now()
     let agents: AgentRow[]
     try {
-      agents = (await this.orca.host.call('agents.list', { workspaceId: run.workspaceId })).agents
+      agents = await this.agentsIn(run, run.workspaceId)
     } catch (error) {
       if (await this.workspaceOf(run)) throw error
       return this.block(
@@ -3007,7 +3174,19 @@ export class Runs {
         `🤖 Рабочее место задачи «#${run.number} ${run.title}» удалено: агенту задачи работать негде. Снимите метку \`agent:blocked\` — плагин создаст новое рабочее место.`
       )
     }
-    const row = pick(agents, run)
+    let row = pick(agents, run)
+    if (row === null) {
+      // Not there: a person may have moved its tab to another workspace (task #164). Orca did not tell of every one — the
+      // round ends here, as when it does not tell of the task's own: nothing is started beside an agent that may live.
+      // An agent not seen yet is waited for all the same: none is started for it.
+      try {
+        row = await this.moved(run)
+      } catch (error) {
+        if (run.seen) throw error
+        this.orca.log(`#${run.number}: ${reason(error)}`)
+      }
+      if (row !== null) agents = [...agents, row]
+    }
     await this.report(run)
     // Task #138: the agent of the first launch among them — did Orca run the setup before it?
     if (await this.skipped(run, agents)) return
@@ -3034,12 +3213,18 @@ export class Runs {
       if (await this.delivery.handIn(run)) return
       // An agent that waits for a person, whose event this worker missed (it was not running then).
       if (asks(row.state, before, run)) return this.ask(run, run.terminalId, row.state as 'blocked' | 'waiting')
+      // Task #164: a message of the plugin that did not get through, as Orca did not say where the agent is or its terminal
+      // did not close: given now, but never in the middle of a turn a person began meanwhile.
+      if (run.untold && row.state !== 'working') {
+        await this.delivery.tell(run, run.untold)
+        if (!run.untold) return
+      }
       // Task #142: an agent that stands — stopped with an error, its background command too long, its turn over without
       // its report.
       if (await this.stands(run, row, before)) return
       return this.save(run, issue)
     }
-    // Not among the agents of its workspace: its terminal may say why — Orca's setup before it, Claude Code's first
+    // Not among the agents of Orca: its terminal may say why — Orca's setup before it, Claude Code's first
     // screen (task #108).
     if (await this.unseen(run)) return
     if (!run.seen) {
@@ -3074,8 +3259,9 @@ export class Runs {
       )
     }
     let how: string
-    if (run.report?.fresh !== true || run.continued?.command) {
-      // No fresh report: its work is not handed in — it goes on by itself, with the message (task #117). A session that
+    if (run.report?.fresh !== true || run.continued?.command || run.untold) {
+      // No fresh report: its work is not handed in — it goes on by itself, with the message (task #117), or with the one
+      // of the plugin that did not get through (task #164). A session that
       // did not go on over its background command (task #159) is not there to be resumed, whatever its report.
       how = await this.goOn(run, run.workspaceId)
     } else if (run.sessionId !== null) {
@@ -3522,15 +3708,19 @@ export class Runs {
    */
   async status(event: AgentEvent): Promise<void> {
     // A terminal the plugin closed to go on elsewhere (task #142): its late event is no word of the task's agent.
-    const runs = (await this.all()).filter(
+    const all = await this.all()
+    const runs = all.filter(
       (r) => (r.state === 'launched' || r.state === 'waiting' || (r.answer ?? null) !== null) && !(event.terminalId !== undefined && (r.gone ?? []).includes(event.terminalId))
     )
+    // An agent of another task, its tab moved to the workspace of this one (task #164), is not taken for this one's.
+    const another = all.some((r) => (event.sessionId !== undefined && r.sessionId === event.sessionId) || (event.terminalId !== undefined && r.terminalId === event.terminalId))
     const run =
       runs.find((r) => event.sessionId !== undefined && r.sessionId === event.sessionId) ??
       runs.find((r) => event.terminalId !== undefined && r.terminalId === event.terminalId) ??
       runs.find(
         (r) =>
           r.sessionId === null &&
+          !another &&
           r.workspaceId !== null &&
           (r.workspaceId === event.workspaceListId || r.workspaceId === event.workspaceId) &&
           !(event.terminalId !== undefined && (r.foreign ?? []).includes(event.terminalId))
@@ -3600,10 +3790,11 @@ export class Runs {
 
   // --- «Ждёт тебя» ---------------------------------------------------------------------------------------------------
 
-  /** The task's agent among the agents of its workspace now; null when there is none (or no workspace). */
+  /** The task's agent now, in its workspace or where a person moved its tab (moved); null when there is none (or no
+   *  workspace). Rejects when Orca did not say. */
   private async agentRow(run: Run): Promise<AgentRow | null> {
     if (!run.workspaceId) return null
-    return pick((await this.orca.host.call('agents.list', { workspaceId: run.workspaceId })).agents, run)
+    return pick(await this.agentsIn(run, run.workspaceId), run) ?? (await this.moved(run))
   }
 
   /** The newest lines of a terminal; none when Orca does not give them. */
@@ -3733,8 +3924,8 @@ export class Runs {
    * and types nothing already there after the question); an agent that is gone resumed with its session (its chat gets
    * the answer once it is ready) or launched with the answer in its prompt; a task without its workspace launched anew.
    * `delivered` once the answer is in the agent's terminal after the question, or the agent works. Orca types the
-   * plugin's text only into a terminal of the workspace open in its window: on the owner's press (`press`) the task's
-   * workspace is opened first, as a click in the sidebar does, unless it is open already; the plugin's own tries again
+   * plugin's text only into a terminal of the workspace open in its window: on the owner's press (`press`) the workspace
+   * the agent is in is opened first, as a click in the sidebar does, unless it is open already; the plugin's own tries again
    * never switch the window — Orca's refusal is then the error the panel shows.
    */
   private async deliver(run: Run, press = false): Promise<void> {
@@ -3768,7 +3959,7 @@ export class Runs {
       await this.save(run)
       for (let i = 0; i < LIMITS.startChecks && !row; i++) {
         await this.wait(1500)
-        row = await this.agentRow(run)
+        row = pick(await this.agentsIn(run, run.workspaceId as string), run)
       }
     }
     if (!row) return // not there yet: the next round goes on
@@ -3793,7 +3984,7 @@ export class Runs {
     if (terminal === null) throw new TakeError('Orca names no terminal of the agent of the task')
     a.typedAt = now()
     await this.save(run)
-    const typed = await this.type(run, terminal, oneLine(a.text), press)
+    const typed = await this.type(terminal, oneLine(a.text), press ? (row.workspaceId ?? run.workspaceId) : null)
     if (!typed.accepted) throw Object.assign(new TakeError("the agent's terminal did not take the answer"), { code: 'not_accepted' })
     a.sentAt = now()
     for (let i = 0; i < LIMITS.seenChecks && !a.delivered; i++) {
@@ -3803,19 +3994,19 @@ export class Runs {
     if (!a.delivered) throw Object.assign(new TakeError("the answer is not in the agent's terminal yet, and the agent does not work"), { code: 'not_delivered' })
   }
 
-  /** Types the answer into the agent's chat (see deliver): on the owner's press the task's workspace is opened first,
-   *  and Orca is given a moment to show it. */
-  private async type(run: Run, terminalId: string, text: string, press: boolean): Promise<{ accepted: boolean }> {
-    if (press && run.workspaceId) {
+  /** Types the answer into the agent's chat (see deliver): on the owner's press the workspace it is in (`shown`) is opened
+   *  first, and Orca is given a moment to show it. */
+  private async type(terminalId: string, text: string, shown: string | null): Promise<{ accepted: boolean }> {
+    if (shown !== null) {
       const open = await this.orca.host.call('workspace.readContext', {}).catch(() => null)
-      if (open?.workspaceId !== run.workspaceId) await this.orca.host.call('workspace.open', { workspaceId: run.workspaceId })
+      if (open?.workspaceId !== shown) await this.orca.host.call('workspace.open', { workspaceId: shown })
     }
     for (let i = 1; ; i++) {
       try {
         return await this.orca.host.call('terminal.sendText', { terminalId, text, enter: true })
       } catch (error) {
-        // Refused while the window does not show the task's workspace yet: nothing was typed, so it is typed again.
-        if (!press || i >= LIMITS.openChecks || !/active worktree/.test(reason(error))) throw error
+        // Refused while the window does not show that workspace yet: nothing was typed, so it is typed again.
+        if (shown === null || i >= LIMITS.openChecks || !/active worktree/.test(reason(error))) throw error
         await this.wait(500)
       }
     }
@@ -3872,18 +4063,22 @@ export class Runs {
     })
   }
 
-  /** «Открыть агента»: Orca shows the terminal of the task's agent, or its workspace. */
+  /** «Открыть агента»: Orca shows the terminal of the task's agent wherever its tab is, or the workspace it is in. */
   async openAgent(projectId: string, number: number): Promise<boolean> {
     const run = await this.get(projectId, number)
     if (!run || !run.workspaceId) return false
-    if (run.terminalId) {
+    const shown = async (terminalId: string): Promise<boolean> => {
       try {
-        if ((await this.orca.host.call('terminal.focus', { terminalId: run.terminalId })).focused) return true
+        return (await this.orca.host.call('terminal.focus', { terminalId })).focused
       } catch (error) {
         this.orca.log(`terminal.focus of #${number}: ${reason(error)}`)
+        return false
       }
     }
-    await this.orca.host.call('workspace.open', { workspaceId: run.workspaceId })
+    if (run.terminalId && (await shown(run.terminalId))) return true
+    const row = await this.agentRow(run).catch(() => null)
+    if (row?.terminalId && row.terminalId !== run.terminalId && (await shown(row.terminalId))) return true
+    await this.orca.host.call('workspace.open', { workspaceId: row?.workspaceId ?? run.workspaceId })
     return true
   }
 
