@@ -112,3 +112,13 @@ declare class Buffer extends Uint8Array {
   static concat(list: readonly Uint8Array[]): Buffer
   toString(encoding?: 'utf8' | 'hex' | 'base64url'): string
 }
+
+declare module 'node:test' {
+  export const mock: {
+    timers: {
+      enable(options: { apis: ('setTimeout' | 'setInterval' | 'Date')[]; now?: number }): void
+      tick(ms: number): void
+      reset(): void
+    }
+  }
+}

@@ -3,6 +3,9 @@
 //   queue.rule     the rule of the queue for the project (plugin/rule.ts);
 //   queue.list     the open tasks of the queue, as `agent-queue list`;
 //   queue.enqueue  a new task, as `agent-queue enqueue`, after the checks of its body (plugin/github.ts);
+//   queue.questions while the owner looks at the picture: Claude with a clean context goes through an ordinary day of the
+//                  people of the change, on the request and the draft alone, and asks at most 2 questions for the one
+//                  window with «Картина: утверждаю?» (plugin/review.ts, #161);
 //   queue.review   the reviewer of the project's settings (Codex by default) compares the draft of a task with its
 //                  approved picture, as `agent-queue review-doc --pages`, and asks whether the screens it shows hold
 //                  other data and whether the change fits into the product — three questions, findings of two kinds
@@ -13,7 +16,7 @@
 //                  panel shows (plugin/readycheck.ts).
 // Every tool names the project by `project`, the absolute path of the session's working directory. A refusal (a project
 // that is not connected, a body the agent of the task could not read, gh failing) is an error result with the reason,
-// which the session tells the user; «<проверяющий> не проверял» is a result, not an error. Every answer is text only
+// which the session tells the user; «<проверяющий> не проверял» and «<кто> не спросил» are results, not errors. Every answer is text only
 // (#134, plugin/mcp.ts): all a tool tells — the project and its repository, the number and link of a task, the verdict
 // and its reviewer, the time of a saved readiness verdict — is in its text.
 import type { Tool, ToolResult } from './mcp.ts'
@@ -123,7 +126,7 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
       name: 'queue.rule',
       title: 'The rule of the queue',
       description:
-        'The rule of the agent queue for a project: how an entry session puts a requested code change into the queue (the picture of the task, «Утверждаю», queue.review, «Готово, когда», queue.enqueue, «сразу», «сделай сам», no data of the project in tasks). Call it before you answer a request for a code change in a project with .agent-queue/config.json, and follow it.',
+        'The rule of the agent queue for a project: how an entry session puts a requested code change into the queue (the picture of the task, queue.questions while the user looks at it, «Утверждаю», queue.review, «Готово, когда», queue.enqueue, «сразу», «сделай сам», no data of the project in tasks). Call it before you answer a request for a code change in a project with .agent-queue/config.json, and follow it.',
       inputSchema: { type: 'object', properties: { project: PROJECT }, required: ['project'], additionalProperties: false },
       call: (args) =>
         guarded(async () => {
@@ -158,7 +161,7 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
       name: 'queue.enqueue',
       title: 'Put a task into the queue',
       description:
-        'Creates the queue task: a GitHub issue labelled `agent` with the title and the body. Only after the user approved the picture and queue.review (or the user\'s decision). Before the issue exists it checks the body as the agent of the task will read it — the section «## Готово, когда» with its points as a list, the section «## Утверждённая картина» when there is one — and that every number of a line «Зависит от #N» / «Depends on #N» is an issue or PR of the repository; a body that fails is refused with the lines to fix, and nothing is created. Answers «issue #N <link>»; the plugin takes the task on its own.',
+        'Creates the queue task: a GitHub issue labelled `agent` with the title and the body. Only after the user approved the picture and queue.review — approved, its small findings of the second round fixed, or the user\'s decision. Before the issue exists it checks the body as the agent of the task will read it — the section «## Готово, когда» with its points as a list, the section «## Утверждённая картина» when there is one — and that every number of a line «Зависит от #N» / «Depends on #N» is an issue or PR of the repository; a body that fails is refused with the lines to fix, and nothing is created. Answers «issue #N <link>»; the plugin takes the task on its own.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -192,16 +195,53 @@ export function queueTools(reviews: Reviews, readiness: Readiness | null = null)
         })
     },
     {
+      name: 'queue.questions',
+      title: 'Questions of an ordinary day',
+      description:
+        'While the user looks at the picture of a task, right after the message with its link: Claude with a clean context, started by the plugin in this project, reads only the user\'s request and decisions and the draft of the issue body — no picture, no code — and goes through an ordinary day of the people who will use the change: what they press, what they see tomorrow, the second time. Answers its report with at most 2 questions, each with a suggested answer, for the one window whose last question is «Картина: утверждаю?», the moment they are ready, within 5 minutes in all. Claude does not start: the reviewer of the project\'s settings asks by the same task. The first line: «Claude прошёл обычный день: вопросов 2», «…: вопросов нет», or «<кто> не спросил: <причина>» — then the window has only «Картина: утверждаю?», with the reason before it. Not for the first showing with several variants, a task that changes nothing for people, «без картины», «сделай сам», the task «Рабочее место для ИИ» and the ideas of the check of a new Orca. The user wrote «утверждаю» already: do not call it, and drop its questions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          project: PROJECT,
+          request: { type: 'string', description: "The user's request and decisions, quoted verbatim, as for queue.review." },
+          draft: { type: 'string', description: 'The draft of the issue body, as for queue.review.' },
+          asked: { type: 'string', description: 'The questions the user has answered about this task already, with the answers: they are not asked again. Only when the remarks changed what people see or do.' }
+        },
+        required: ['project', 'request', 'draft'],
+        additionalProperties: false
+      },
+      call: (args, context) =>
+        guarded(async () => {
+          const project = await resolveProject(args.project)
+          const outcome = await reviews.questions(
+            {
+              project,
+              dir: args.project as string,
+              request: text(args.request, 'request'),
+              draft: text(args.draft, 'draft'),
+              asked: optionalText(args.asked)
+            },
+            context.signal,
+            context.progress
+          )
+          const head =
+            outcome.asked === null
+              ? `${outcome.who} не спросил: ${outcome.reason}`
+              : `${outcome.who} прошёл обычный день: ${outcome.asked === 0 ? 'вопросов нет' : `вопросов ${outcome.asked}${outcome.asked > 2 ? ' (в окно — первые два)' : ''}`}`
+          return { text: outcome.report ? `${head}\n\n${outcome.report}` : head }
+        })
+    },
+    {
       name: 'queue.review',
       title: 'The reviewer compares the task with its picture',
       description:
-        'After the user\'s «Утверждаю»: the reviewer of the project\'s settings (Codex by default; «Сверяет задачу с картиной» of the plugin\'s form), started by the plugin with a clean context in this project, answers three questions in order: 1) will the agent do what the picture shows — the draft of the issue body against the approved picture\'s section the draft\'s first line names (`Раздел картины: «<heading>»`): its scope, «Не делаем» and the «Готово, когда» points both ways; 2) will the screens the picture shows hold other data — many items and few, the longest names and texts, the width 390 — with the numbers from the project\'s code, or an assumption named in the finding; 3) will the change fit into the product — the neighbouring pages, the existing components, the current behaviour. No new screens, functions or scenarios, no look and taste; at most 5 findings, each of two kinds: «меняет вид» (a new version of the picture, «Утверждаю» again) or «не меняет вид» (a point of «Готово, когда» in the draft). Waits for the reviewer (minutes) and answers its report and the verdict: approve, changes, or «<reviewer> не проверял: <причина>». At most 2 rounds; the second passes `previous`, `answers` and `changed`.',
+        'After the user\'s «Утверждаю»: the reviewer of the project\'s settings (Codex by default; «Сверяет задачу с картиной» of the plugin\'s form), started by the plugin with a clean context in this project, answers three questions in order: 1) will the agent do what the picture shows — the draft of the issue body against the approved picture\'s section the draft\'s first line names (`Раздел картины: «<heading>»`): its scope, «Не делаем» and the «Готово, когда» points both ways; 2) will the screens the picture shows hold other data — first ordinary data, what people enter and see every day, then the extreme, many items and few, the longest names and texts; at 390 and 1440, a page that visitors of the site open also at 1920 — with the numbers from the project\'s code, or an assumption named in the finding; at most one finding about the longest names and texts, and none when the loaded frame shows them; 3) will the change fit into the product — the neighbouring pages, the existing components, the current behaviour. No new screens, functions or scenarios, no look and taste; at most 5 findings, each of two kinds: «меняет вид» (a new version of the picture, «Утверждаю» again) or «не меняет вид» (a point of «Готово, когда» in the draft). Waits for the reviewer (minutes) and answers its report and the verdict: approve, changes, or «<reviewer> не проверял: <причина>». At most 2 rounds; the second passes `previous`, `answers` and `changed`, and after it you fix the findings «не меняет вид» yourself.',
       inputSchema: {
         type: 'object',
         properties: {
           project: PROJECT,
           draft: { type: 'string', description: 'The draft of the issue body; its first line is «Раздел картины: «<heading>»».' },
-          request: { type: 'string', description: "The user's request and decisions, quoted verbatim (never your own assessment of the draft)." },
+          request: { type: 'string', description: "The user's request and decisions, quoted verbatim, the questions of the window with the user's answers among them (never your own assessment of the draft)." },
           pages: { type: 'string', description: 'The absolute path of the directory of the approved version of the picture, holding its index.html.' },
           previous: { type: 'string', description: 'Round 2: the report of the previous round.' },
           answers: { type: 'string', description: 'Round 2: your answer to each previous finding — fixed, or why you disagree.' },
