@@ -584,7 +584,8 @@ async function skipped(gh: FakeGitHub, n = 44): Promise<{ c: Computer; run: Run 
   const c = await computer(gh, { prepared: true })
   c.o.skipsSetup = true
   gh.files[`${WT}/agent-issue-${n}/orca.yaml`] = WAITS
-  await round(c, gh)
+  // Orca lists the agent a while after it started it (task #167).
+  await rounds(c, gh, 2)
   return { c, run: await runOf(c, n) }
 }
 
@@ -680,7 +681,10 @@ test('#144, пункт 8: the consent is there and Orca still did not run the se
   const c = await computer(gh, { approved: true })
   c.o.cliSkipsSetup = true
   gh.files[`${WT}/agent-issue-44/orca.yaml`] = WAITS
+  gh.issues[1].labels = []
   await round(c, gh)
+  await round(c, gh)
+  gh.issues[1].labels = [{ name: Q }]
   const run = await runOf(c, 44)
   assert.deepEqual(labels(gh, 44), [Q, B].sort())
   assert.equal(bodies(gh, 44).at(-1), setupSkippedText(run, 'agent-issue-44', true, true))

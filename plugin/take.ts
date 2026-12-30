@@ -56,8 +56,20 @@
 // with the message to go on (CONTINUE_MESSAGE) in the prompt of the plugin's own launch — never typed into a terminal,
 // which Orca takes only in the workspace open in its window: Claude in its session (the hook puts `--resume <session>`
 // into its command), its chat kept; an agent that cannot, a launch the hook refused, a session that did not go on —
-// anew with the assignment and the same message, as a task given back. No watchdog and no
+// anew with the assignment and the same message, the terminal of the former closed first. No watchdog and no
 // automation do it.
+//
+// The plugin does not lose its own agent (task #167). A message of the plugin — a request (the work given back, the branch
+// to update: plugin/deliver.ts, tell) or the one to go on — is for the task's agent and no other: typed into its chat, or
+// its terminal closed and the same chat gone on with it (bring, launchWith). It is kept until the agent has it: Orca took
+// the text, or the agent launched with it began a turn (atWork). Each attempt is kept before Orca is asked (`given`), so
+// after a restart in the middle the end of the chat tells whether the message is there (settle, due; the agent gone — its
+// chat is opened first, with no message), and it is never given twice; an agent that works on what a person wrote gets a request after that turn. An agent the plugin launched is on
+// its way into Orca's list for up to two minutes (LIMITS.startMs, starting), not missing. Silence counts from the last
+// message of the plugin at the earliest (`askedAt`). An agent whose chat Orca itself opened after a restart — it does so for
+// the workspace its window shows —, its turn cut off, stands with no message (cutOff): in two checks LIMITS.missingMs
+// apart it is told to go on, once for that start of Orca; never once it works again, nor when the end of its turn was seen
+// before.
 //
 // An agent that stands while its task is in progress (task #142) is followed by its events — Orca's `mainAgent`: its
 // own state apart from the background commands it left running, how its turn ended, since when — and kept in the run
@@ -211,7 +223,7 @@ import { LAUNCH_TICKET_MS, Launches, type LaunchPlace } from './launch.ts'
 import { continuable, executableOf, modelLabel, tuned, type Choice, type ModelOptions } from './models.ts'
 import { readThread, type Picture } from './sections.ts'
 import type { RunResult, Sys } from './sys.ts'
-import { STALL_OPENINGS, answerSeen, errorOf, networkError, noteOf, oneLine, questionOf, stallOf } from './waiting.ts'
+import { STALL_OPENINGS, answerSeen, errorOf, messageIn, networkError, noteOf, oneLine, questionOf, stallOf } from './waiting.ts'
 import { STANDARD, TASK_RULES, fixReadiness, holding, isReadinessTask, readVerdict, setupSeenKey, type SetupEvent } from './readiness.ts'
 import { setupBeforeAgent } from './project.ts'
 
@@ -229,8 +241,9 @@ export const REPORT_PATH = REPORT_FILE
  *  Orca's word on a setup its terminal says goes on, how long an agent must be missing before it is started again; the
  *  tries of an answer the rounds go on with after a step failed, the looks at the agent's terminal after the answer was
  *  typed and the looks for an agent started for an answer (a second apart, and a second and a half); the tries to type
- *  the answer while Orca shows the workspace the owner's press opened (half a second apart). */
-export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, setupGraceMs: 5 * 60_000, missingMs: 30_000, answerTries: 3, seenChecks: 5, startChecks: 10, openChecks: 6 }
+ *  the answer while Orca shows the workspace the owner's press opened (half a second apart); how long an agent the plugin
+ *  launched itself may be on its way into Orca's list before it counts as missing (task #167). */
+export const LIMITS = { tries: 3, restarts: 3, setupMs: 2 * 3600_000, setupGraceMs: 5 * 60_000, missingMs: 30_000, answerTries: 3, seenChecks: 5, startChecks: 10, openChecks: 6, startMs: 2 * 60_000 }
 
 /** Task #144: how long the line of Orca's CLI in a terminal of the main checkout may take to begin and to make the
  *  task's workspace (`orca worktree create`) or remove one (`orca worktree rm`), how often its terminal is read, and at
@@ -509,9 +522,23 @@ export type Run = {
   /** Task #144: the line of Orca's CLI that makes the task's workspace (`orca worktree create … --setup run`), in a
    *  terminal of the main checkout, while it runs. */
   creating?: CliLine | null
-  /** Task #164: a message of the plugin for the agent that is not through yet — kept before Orca is asked where the agent
-   *  is, as it may not answer; the next round gives it then. */
+  /** A message of the plugin for the agent — a request (the branch to update, the work given back), or the one to go on,
+   *  CONTINUE_MESSAGE — that it is not known to have yet (tasks #164, #167): kept with the return of the task to work,
+   *  before the issue is told and Orca is asked anything, until Orca took it into the chat or the agent launched with it
+   *  began a turn. A request also waits for the end of a turn a person began meanwhile; the message to go on is dropped
+   *  then. */
   untold?: string | null
+  /** Task #167: when that message was asked for, or last given: no turn that ended before it counts as the silence of an
+   *  agent without its report. Absent in a run an earlier version kept. */
+  askedAt?: number | null
+  /** Task #167: that message was given, and whether the agent has it is not known yet — kept before Orca is asked. */
+  given?: GivenMessage | null
+  /** Task #167: since when the plugin sees the task's agent stand (Orca's state «done») in its terminal where it should
+   *  work: Orca itself opened its chat after a restart, the turn cut off (cutOff), or it was given a message (`given`)
+   *  and no turn of it was seen. */
+  standing?: { at: number; terminalId: string | null } | null
+  /** Task #167: when the plugin asked Orca to start the agent, until Orca lists it. */
+  launchedAt?: number | null
   /** Task #163: the plugin is closing the terminal of the task's agent, kept before it asks Orca: one a round finds here
    *  was cut in the middle by a restart of Orca or of the plugin, and the round finishes it. Not for «Остановить»: its
    *  owner presses it again. */
@@ -534,6 +561,15 @@ export type RunStall =
   | { kind: 'error'; at: number; error: string | null; network: boolean; dueAt: number }
   | { kind: 'command'; at: number }
   | { kind: 'idle'; at: number }
+
+/**
+ * A message of the plugin given to the task's agent at `at` (task #167), as the attempt is kept before Orca is asked:
+ * `typed` — into its chat, otherwise in the prompt of the plugin's own launch, so that agent at work has it; also once its
+ * chat was opened anew to see: only the end of the chat tells —, the terminal (null while Orca did not
+ * answer the launch), and the agent's last message before it (`after`, null when not read): after a restart in the middle
+ * the end of its chat tells whether the message is there.
+ */
+export type GivenMessage = { at: number; terminalId: string | null; typed?: boolean; after: string | null }
 
 /**
  * Going on with the agent over its background command (task #159), under way: `after` — the newest comment of the issue
@@ -704,6 +740,38 @@ const unanswered = (error: unknown): boolean => (error as { retryable?: unknown 
 function leaveBehind(run: Run, terminals: readonly string[]): void {
   run.gone = [...(run.gone ?? []).filter((t) => !terminals.includes(t)), ...terminals].slice(-20)
 }
+
+/**
+ * Task #167: whether Orca itself opened the chat of the task's agent (`agent`: how it shows it now) after it restarted, the
+ * turn of before cut off: the same session in a terminal that is not the run's — so the plugin did not launch it —, its
+ * state «done», and the last the plugin knew of it is work, its own or its background command's: no end of its turn was
+ * seen, no person interrupted it. Such an agent gets no message from Orca and stands. Not while a request waits for it:
+ * that one says what to do.
+ */
+function cutOff(run: Run, agent: { state: Run['agentState']; sessionId?: string | null; terminalId?: string | null }): boolean {
+  if (agent.state !== 'done' || run.interrupted === true) return false
+  if (run.sessionId === null || agent.sessionId !== run.sessionId) return false
+  if (run.terminalId === null || !agent.terminalId || agent.terminalId === run.terminalId) return false
+  if (run.stall?.kind === 'idle' || run.stall?.kind === 'error') return false
+  if (run.untold && !run.given) return false
+  // Launched by the plugin with a message and never seen: it was to work.
+  return run.agentState === 'working' || (run.agentState === null && (run.launchedAt ?? null) !== null)
+}
+
+/** The task's agent stands where it should work (task #167): since when, in that terminal. */
+function stand(run: Run, now: number): void {
+  if (!run.standing || run.standing.terminalId !== run.terminalId) run.standing = { at: now, terminalId: run.terminalId }
+}
+
+/** The message to go on is no longer needed (task #167): the agent works by itself, or the task is its owner's. A request
+ *  stays: it asks for something. */
+function dropGoOn(run: Run): void {
+  run.standing = null
+  if (run.untold === CONTINUE_MESSAGE) Object.assign(run, { untold: null, given: null })
+}
+
+/** The end of the turn of an agent Orca lists as «done»: since when it is, or `now` when Orca does not say. */
+const endOf = (row: AgentRow, now: number): number => (row.stateStartedAt && row.stateStartedAt > 0 && row.stateStartedAt <= now ? row.stateStartedAt : now)
 
 /** Whether the task is in progress and this computer leads it, by its issue now. */
 const inProgressHere = (run: Pick<Run, 'owner'>, thread: Thread): boolean =>
@@ -1377,11 +1445,10 @@ export class Runs {
       block: (run, text) => this.block(run, text),
       thread: (run) => readIssue(sys, run.main, run.repo, run.number),
       leader: (thread) => ownership(thread).owner,
-      prompt: (run) => promptOf(run.number, run.task ?? ''),
       readReport: (run) => this.report(run),
       forget: (run) => this.orca.storage.delete(runKey(run.projectId, run.number)),
-      launch: (run, workspaceId, prompt) => this.launchAgent(run, workspaceId, prompt),
       agent: (run) => this.agentRow(run),
+      lastMessage: async (terminalId) => questionOf(await this.screen(terminalId)),
       bring: (run, terminalId, message) => this.bring(run, terminalId, message),
       closeMoved: (run) => this.closeMoved(run),
       readinessMerged: async (run, at) => {
@@ -1395,10 +1462,12 @@ export class Runs {
   /**
    * `agent.launch` of a task's agent in a workspace Orca has, with its ticket for the hook agent.launch.before: the
    * model and effort of the task go into its command — and `session`, the session it continues (Claude: `--resume`),
-   * the prompt then its next message. The agent starts with them: what a resumed session lost is no longer so.
+   * the prompt then its next message. The agent starts with them: what a resumed session lost is no longer so. The launch
+   * is kept before Orca is asked (`starting`): Orca lists the agent only a while later, and its answer may be lost.
    */
   private async launchAgent(run: Run, workspaceId: string, prompt: string, session: string | null = null): Promise<string> {
     const place: LaunchPlace = { workspaceId, path: run.path }
+    const undo = await this.asksToStart(run)
     const drop = this.launches.expect(launchKey(run), choiceOfRun(run), place, LAUNCH_TICKET_MS, session)
     try {
       const { terminalId } = await this.orca.host.call('agent.launch', { workspaceId, agent: run.agent, prompt })
@@ -1408,16 +1477,42 @@ export class Runs {
       return terminalId
     } catch (error) {
       drop()
+      undo(error)
       throw error
     }
+  }
+
+  /** Orca is about to be asked to start the task's agent (task #167): kept first, its terminal not known until Orca
+   *  answers. Answers what takes it back when Orca said that it started none. */
+  private async asksToStart(run: Run): Promise<(error: unknown) => void> {
+    const { terminalId } = run
+    Object.assign(run, { launchedAt: this.options.now(), terminalId: null, standing: null })
+    await this.orca.storage.set(runKey(run.projectId, run.number), run as never)
+    return (error) => {
+      if (!unanswered(error)) Object.assign(run, { launchedAt: null, terminalId })
+    }
+  }
+
+  /** Whether an agent the plugin launched itself may still be on its way into Orca's list (task #167): LIMITS.startMs after
+   *  the launch at most, while its terminal is open — or not known, as Orca did not answer. It is not missing then. */
+  private async starting(run: Run): Promise<boolean> {
+    const at = run.launchedAt ?? null
+    if (at === null || this.options.now() - at >= LIMITS.startMs) return false
+    return run.terminalId === null || (await this.terminalNow(run, run.terminalId)) !== 'gone'
   }
 
   /** `agent.resume` of a task's agent: Orca starts its session with no hook of a launch, so the model and effort the
    *  agent does not keep are marked on the task. */
   private async resumeAgent(run: Run, workspaceId: string, sessionId: string): Promise<string> {
-    const { terminalId } = await this.orca.host.call('agent.resume', { workspaceId, agent: run.agent as 'claude', sessionId })
-    run.resumed = lostOnResume(run)
-    return terminalId
+    const undo = await this.asksToStart(run)
+    try {
+      const { terminalId } = await this.orca.host.call('agent.resume', { workspaceId, agent: run.agent as 'claude', sessionId })
+      run.resumed = lostOnResume(run)
+      return terminalId
+    } catch (error) {
+      undo(error)
+      throw error
+    }
   }
 
   /**
@@ -1427,35 +1522,57 @@ export class Runs {
    * session: the ticket of the launch has the hook put `--resume <session>` into its command, with the model and effort
    * of the task — its chat is kept. An agent that cannot (any but Claude, its session not known), a launch that failed
    * or the hook refused, and a session that did not go on (that launch's agent was never seen before it was missing
-   * again: its terminal is closed first) — a new launch with the assignment and the same message, as a task given back
-   * (plugin/deliver.ts, tell): its chat is lost, the work in its branch and workspace stays. One agent of the task in
-   * its workspace: `agent.resume` is not asked for here. Answers how it went, for the log.
+   * again) — a new launch with the assignment and the same message: its chat is lost, the work in its branch and workspace
+   * stays. A request that waits for the agent (`untold`, task #167) is that message instead. One agent of the task in
+   * its workspace: the terminal of a launch never seen is closed before (alive), `agent.resume` is not asked for here.
+   * Answers how it went, for the log.
    */
   private async goOn(run: Run, workspaceId: string): Promise<string> {
     const failed = run.continued ?? null
+    if (failed !== null) this.orca.log(`#${run.number}: its session ${failed.sessionId} did not go on`)
     // A launch over its background command whose session did not go on (task #159): its message, not that of a restart.
-    // A message of the plugin that did not get through (task #164) says more than the one to go on.
     const message = failed?.command ? COMMAND_MESSAGES[failed.command] : (run.untold ?? CONTINUE_MESSAGE)
+    return this.launchWith(run, workspaceId, message, { anew: failed !== null, kept: !failed?.command })
+  }
+
+  /**
+   * The plugin's own launch that gives the task's agent a message (task #167), with no agent of the task left at Orca:
+   * Claude in its session, the message its prompt (`anew`: its session did not go on, so not that way), otherwise anew with
+   * the assignment and the message. The attempt is kept before Orca is asked (`given`; `after` — the agent's last message
+   * before it), and the message until the agent begins a turn (atWork) — but for the one over a background command (`kept`
+   * false), which goes on by its own steps (`goingOn`, `continued`). An answer of Orca that is lost: the agent may have
+   * started, so nothing more is — the next rounds look for it. Rejects when Orca started none: the message is kept.
+   */
+  private async launchWith(run: Run, workspaceId: string, message: string, how: { anew?: boolean; kept?: boolean; after?: string | null } = {}): Promise<string> {
+    const { anew = false, kept = true, after = null } = how
+    const now = this.options.now()
+    const sessionId = anew ? null : run.sessionId
+    if (kept) Object.assign(run, { untold: message, askedAt: now, given: { at: now, terminalId: null, after } })
+    const started = (terminalId: string) => {
+      run.terminalId = terminalId
+      if (kept) run.given = { at: now, terminalId, after }
+    }
     run.continued = null
-    if (failed !== null) {
-      // Its launch never came: never a second agent beside a late one.
-      await this.orca.host
-        .call('terminal.close', { terminalId: failed.terminalId })
-        .catch((error) => this.orca.log(`#${run.number}: the terminal of the launch that did not go on was not closed: ${reason(error)}`))
-      this.orca.log(`#${run.number}: its session ${failed.sessionId} did not go on`)
-    } else if (run.sessionId !== null && continuable(run.agent, run.sessionId)) {
-      const sessionId = run.sessionId
+    if (sessionId !== null && continuable(run.agent, sessionId)) {
       try {
-        run.terminalId = await this.launchAgent(run, workspaceId, message, sessionId)
-        Object.assign(run, { continued: { sessionId, terminalId: run.terminalId, at: this.options.now() }, untold: null })
+        started(await this.launchAgent(run, workspaceId, message, sessionId))
+        run.continued = { sessionId, terminalId: run.terminalId as string, at: now }
         return `with the message in its session ${sessionId}`
       } catch (error) {
         this.orca.log(`#${run.number}: the launch that continues its session ${sessionId} failed: ${reason(error)}`)
+        if (unanswered(error)) return `with the message in its session ${sessionId}, maybe: Orca did not answer`
       }
     }
-    run.terminalId = await this.launchAgent(run, workspaceId, `${message} ${promptOf(run.number, run.task ?? '')}`)
-    Object.assign(run, { sessionId: null, ...(failed?.command ? {} : { untold: null }) })
-    return 'anew with its assignment and the message'
+    // Its new session is not known: it is found as the agent of its workspace.
+    Object.assign(run, { sessionId: null, terminalId: null })
+    try {
+      started(await this.launchAgent(run, workspaceId, `${message} ${promptOf(run.number, run.task ?? '')}`))
+      return 'anew with its assignment and the message'
+    } catch (error) {
+      if (unanswered(error)) return 'anew with its assignment and the message, maybe: Orca did not answer'
+      Object.assign(run, { sessionId, ...(kept ? { given: null } : {}) })
+      throw error
+    }
   }
 
   /**
@@ -1759,36 +1876,24 @@ export class Runs {
   }
 
   /**
-   * A message of the plugin for an agent whose tab is in another workspace, when Orca did not take it into its chat (its
-   * window shows a third one): the same chat goes on with it — the terminal closed (closeAgent), Claude's session continued
-   * by the plugin's own launch in the task's workspace, the message its prompt, as after an error (goOnAfterError). An
-   * agent that cannot go on in its session is launched anew with its assignment and the message. The message counts as
-   * given before Orca is asked to start: when its answer is lost, the next rounds look for that agent, as for any other,
-   * and never give it again beside it. False — the terminal is still open: nothing was started, the message is kept.
+   * A message of the plugin Orca did not take into the agent's chat (task #167; #164 for a tab in another workspace): Orca
+   * types only into the workspace open in its window, and the plugin never switches it. The same agent gets it: its
+   * terminal is closed (closeAgent) and its chat goes on in the task's workspace by the plugin's own launch, the message its
+   * prompt, as after an error (goOnAfterError); one that cannot go on so is launched anew with its assignment and the
+   * message (launchWith). False — its terminal is still open: nothing was started beside it.
    */
   private async bring(run: Run, terminalId: string, message: string): Promise<boolean> {
+    const after = questionOf(await this.screen(terminalId))
     const closed = await this.closeAgent(run, [terminalId], run.sessionId)
     if (!closed.ok) return false
     leaveBehind(run, closed.terminals)
-    const workspaceId = run.workspaceId as string
-    const sessionId = run.sessionId
-    Object.assign(run, { untold: null, agentState: 'working' as const, missingSince: null, continued: null })
-    await this.save(run)
-    if (sessionId !== null && continuable(run.agent, sessionId)) {
-      try {
-        run.terminalId = await this.launchAgent(run, workspaceId, message, sessionId)
-        run.continued = { sessionId, terminalId: run.terminalId, at: this.options.now() }
-        await this.save(run)
-        return true
-      } catch (error) {
-        this.orca.log(`#${run.number}: the launch that continues its session ${sessionId} failed: ${reason(error)}`)
-        if (unanswered(error)) return true
-      }
+    Object.assign(run, { agentState: 'working' as const, missingSince: null, continued: null, stall: null })
+    try {
+      const how = await this.launchWith(run, run.workspaceId as string, message, { after })
+      this.orca.log(`#${run.number}: its chat did not take the message of the plugin — it goes on ${how}`)
+    } catch (error) {
+      this.orca.log(`#${run.number}: the launch with the message of the plugin failed: ${reason(error)} — the next rounds try again`)
     }
-    // Its new session is not known: it is found as the agent of its workspace.
-    Object.assign(run, { sessionId: null, terminalId: null })
-    await this.save(run)
-    run.terminalId = await this.launchAgent(run, workspaceId, `${message} ${promptOf(run.number, run.task ?? '')}`)
     await this.save(run)
     return true
   }
@@ -1861,6 +1966,12 @@ export class Runs {
     if (cut.done && row !== null) {
       this.triedAfterError(run, cut.at)
       return false
+    }
+    // Orca was asked to start it a moment ago (task #167).
+    if (cut.done && (await this.starting(run))) {
+      run.missingSince = run.missingSince ?? this.options.now()
+      await this.save(run)
+      return true
     }
     const left = await this.closingLeft(run, cut, row)
     if (left === 'gone') await this.goOnAfterError(run, run.workspaceId as string, null)
@@ -2313,6 +2424,7 @@ export class Runs {
     run.reason = text
     run.goingOn = null
     run.closing = null
+    dropGoOn(run)
     run.changedAt = this.options.now()
     await this.save(run)
   }
@@ -3197,6 +3309,7 @@ export class Runs {
     if (row) {
       const before = run.agentState
       const first = !run.seen
+      const cut = cutOff(run, row)
       turned(run, row.state)
       Object.assign(run, {
         terminalId: row.terminalId ?? run.terminalId,
@@ -3206,19 +3319,19 @@ export class Runs {
         missingSince: null,
         restarts: 0,
         continued: null,
+        launchedAt: null,
         firstTerminal: null
       })
+      if (row.state === 'done' && (cut || run.given)) stand(run, now)
       if (first) await this.started(run)
       else if (!unprepared(run)) await this.markPrepared(run.projectId)
       if (await this.delivery.handIn(run)) return
+      if (row.state !== 'done') await this.atWork(run)
       // An agent that waits for a person, whose event this worker missed (it was not running then).
       if (asks(row.state, before, run)) return this.ask(run, run.terminalId, row.state as 'blocked' | 'waiting')
-      // Task #164: a message of the plugin that did not get through, as Orca did not say where the agent is or its terminal
-      // did not close: given now, but never in the middle of a turn a person began meanwhile.
-      if (run.untold && row.state !== 'working') {
-        await this.delivery.tell(run, run.untold)
-        if (!run.untold) return
-      }
+      // Task #167: a message of the plugin it does not have yet, or a turn a restart of Orca cut off — never in the middle
+      // of a turn a person began meanwhile.
+      if (row.state !== 'working' && (await this.due(run, row))) return
       // Task #142: an agent that stands — stopped with an error, its background command too long, its turn over without
       // its report.
       if (await this.stands(run, row, before)) return
@@ -3243,6 +3356,11 @@ export class Runs {
         `🤖 Агент ${run.agentLabel} не запустился в рабочем месте «#${run.number} ${run.title}» за ${Math.round(LIMITS.setupMs / 3600_000)} ч после его создания: подготовка рабочего места (скрипт setup в \`orca.yaml\`) не закончилась или не прошла. Проверьте её в Orca и снимите метку \`agent:blocked\`.`
       )
     }
+    // Task #167: the plugin launched it a moment ago, and Orca does not list it yet — not missing.
+    if (await this.starting(run)) {
+      run.missingSince = run.missingSince ?? now
+      return this.save(run, issue)
+    }
     // Task #142: an agent that stopped with an error has one count of tries and one pause, whatever made it gone (a
     // restart of Orca or of the computer): never the starts again of an agent gone (task #117) beside them.
     if (run.stall?.kind === 'error' || run.continued?.error === true) return this.goneAfterError(run, issue)
@@ -3258,10 +3376,28 @@ export class Runs {
         `🤖 Агент задачи останавливался ${run.restarts + 1} раз подряд, плагин запускал его снова той же сессией. Посмотрите его терминал в рабочем месте «#${run.number} ${run.title}» и снимите метку \`agent:blocked\`.`
       )
     }
+    // Task #167: a launch of the plugin that never showed its agent — its session did not go on, or it is slow —, or an
+    // agent a request waits for: never a second one beside it, so its terminal is closed first.
+    if (run.continued || run.launchedAt || run.untold) {
+      const closed = await this.closeAgent(run, [run.continued?.terminalId, run.terminalId], run.sessionId)
+      if (!closed.ok) {
+        this.orca.log(`#${run.number}: whether the terminal of its agent is closed is not known — nothing is started beside it, the next round tries again`)
+        return this.save(run, issue)
+      }
+      leaveBehind(run, closed.terminals)
+    }
     let how: string
-    if (run.report?.fresh !== true || run.continued?.command || run.untold) {
-      // No fresh report: its work is not handed in — it goes on by itself, with the message (task #117), or with the one
-      // of the plugin that did not get through (task #164). A session that
+    if (run.given && run.untold && run.untold !== CONTINUE_MESSAGE && !run.continued && continuable(run.agent, run.sessionId)) {
+      // Task #167: it was given a request, whether it has it is not known, and then it was gone (Orca restarted before it
+      // answered). Its chat is opened first, with no message: the end of it tells (due) — never the request a second time.
+      const sessionId = run.sessionId as string
+      Object.assign(run.given, { typed: true })
+      run.terminalId = await this.resumeAgent(run, run.workspaceId, sessionId)
+      run.continued = { sessionId, terminalId: run.terminalId, at: now }
+      how = `with its session ${sessionId}, to see whether it has the message of the plugin`
+    } else if (run.report?.fresh !== true || run.continued?.command || run.untold) {
+      // No fresh report: its work is not handed in — it goes on by itself, with the message (task #117), or with the
+      // request of the plugin it does not have yet (tasks #164, #167). A session that
       // did not go on over its background command (task #159) is not there to be resumed, whatever its report.
       how = await this.goOn(run, run.workspaceId)
     } else if (run.sessionId !== null) {
@@ -3277,6 +3413,73 @@ export class Runs {
     Object.assign(run, { restarts: run.restarts + 1, missingSince: null, agentState: null })
     this.orca.log(`the agent of #${run.number} was gone: started again ${how}`)
     await this.save(run, issue)
+  }
+
+  // --- a message of the plugin for the agent (task #167) -------------------------------------------------------------
+
+  /**
+   * The agent works or asks — it began a turn. Launched with a message of the plugin: it has it. Typed into its chat, and
+   * Orca did not answer whether it took it: the end of the chat tells — the turn may be a person's. The message to go on is
+   * dropped: it goes on by itself. A request it does not have stays for the end of this turn.
+   */
+  private async atWork(run: Run): Promise<void> {
+    const given = run.given ?? null
+    if (given !== null) {
+      if (!given.typed && (given.terminalId === null || given.terminalId === run.terminalId)) Object.assign(run, { untold: null, given: null })
+      else await this.settle(run)
+    }
+    dropGoOn(run)
+  }
+
+  /** Whether the agent has the message it was given, by the end of its chat (`lines`; read now when not given): `there` —
+   *  it has it —; `absent` — the chat is seen without it, so it is given again —; `unseen` — nothing of the chat is on the
+   *  screen: never given twice, it counts as received. */
+  private async settle(run: Run, lines?: string[] | null): Promise<'there' | 'absent' | 'unseen'> {
+    const seen = lines !== undefined ? lines : run.terminalId ? await this.lines(run.terminalId) : null
+    const where = messageIn(seen, run.untold ?? '', run.given?.after ?? null)
+    run.given = null
+    if (where !== 'absent') run.untold = null
+    return where
+  }
+
+  /**
+   * The round of a task whose agent (`row`) does not work: the message of the plugin it does not have yet is given (tell).
+   * One that stands where it should work (`standing`) is looked at twice, LIMITS.missingMs apart, as it may begin its turn
+   * by itself; then the end of its chat tells. It was given a message: there — it has it —, not there — it is given again —,
+   * nothing on the screen — CONTINUE_MESSAGE, never the request a second time. Orca opened its chat after a restart, the
+   * turn cut off: an error at its end is an error's (task #142), otherwise CONTINUE_MESSAGE, once for that start of Orca.
+   * A message that does not get through leaves the agent silent since it was asked for. Answers true when the task was
+   * saved here and its round ends.
+   */
+  private async due(run: Run, row: AgentRow): Promise<boolean> {
+    if (run.stall?.kind === 'error') return false // it goes on by its tries, and a request waits for the end of that turn
+    const now = this.options.now()
+    const standing = run.standing ?? null
+    if (standing !== null) {
+      const lines = run.terminalId ? await this.lines(run.terminalId) : null
+      const error = lines === null ? null : errorOf(lines)
+      if (error !== null && !run.given) return this.failed(run, endOf(row, now), error, true)
+      if (now - standing.at < LIMITS.missingMs) {
+        await this.save(run)
+        return true
+      }
+      run.standing = null
+      const launched = run.given?.terminalId ?? null
+      const where = run.given ? await this.settle(run, lines) : null
+      // In the very terminal it was launched in, with the message in its chat: its turn is over.
+      const over = where === 'there' && launched !== null && launched === run.terminalId
+      if (where !== 'absent') {
+        if (error !== null) return this.failed(run, endOf(row, now), error, true)
+        if (over && run.report?.fresh !== true) run.stall = run.stall ?? { kind: 'idle', at: Math.max(endOf(row, standing.at), run.askedAt ?? 0) }
+        if (!over && run.report?.fresh !== true && run.interrupted !== true) Object.assign(run, { untold: CONTINUE_MESSAGE, askedAt: now, stall: null })
+      }
+    }
+    if (!run.untold) return false
+    run.askedAt = run.askedAt ?? now
+    await this.delivery.tell(run, run.untold, row)
+    if (!run.untold || run.given) return true
+    if (!run.stall && run.report?.fresh !== true && run.interrupted !== true) run.stall = { kind: 'idle', at: run.askedAt }
+    return false
   }
 
   // --- the agent stands (task #142) ----------------------------------------------------------------------------------
@@ -3310,11 +3513,12 @@ export class Runs {
         run.stall = null
         return false
       }
-      const at = stall?.at ?? (row.stateStartedAt && row.stateStartedAt > 0 && row.stateStartedAt <= now ? row.stateStartedAt : now)
+      const at = stall?.at ?? endOf(row, now)
       const lines = run.terminalId ? await this.lines(run.terminalId) : null
       const text = lines === null ? null : errorOf(lines)
       if (text !== null) return this.failed(run, at, text, true)
-      Object.assign(run, { stall: { kind: 'idle', at: stall === null ? at : now }, errorTries: 0 })
+      // Never from before the plugin's last message to it (task #167).
+      Object.assign(run, { stall: { kind: 'idle', at: Math.max(stall === null ? at : now, run.askedAt ?? 0) }, errorTries: 0 })
       return false
     }
     if (stall.kind === 'error') {
@@ -3343,6 +3547,7 @@ export class Runs {
    */
   private async failed(run: Run, at: number, text?: string | null, save = false): Promise<boolean> {
     if (at <= (run.triedAt ?? 0)) return false
+    run.standing = null
     const error = text !== undefined ? text : run.terminalId ? errorOf((await this.lines(run.terminalId)) ?? [], true) : null
     const known = run.stall?.kind === 'error' && run.stall.at === at ? run.stall : null
     const shown = error ?? known?.error ?? null
@@ -3373,10 +3578,10 @@ export class Runs {
         run.missingSince = run.missingSince ?? now
         return this.save(run, issue)
       }
-      // Its session did not go on: never a second agent beside a late one, and the next try launches anew.
-      await this.orca.host
-        .call('terminal.close', { terminalId: tried.terminalId })
-        .catch((error) => this.orca.log(`#${run.number}: the terminal of the launch that did not go on was not closed: ${reason(error)}`))
+      // Its session did not go on: never a second agent beside a late one (closeAgent), and the next try launches anew.
+      const closed = await this.closeAgent(run, [tried.terminalId], tried.sessionId)
+      if (!closed.ok) return this.save(run, issue)
+      leaveBehind(run, closed.terminals)
       this.orca.log(`#${run.number}: its session ${tried.sessionId} did not go on after the error`)
       Object.assign(run, { continued: null, sessionId: null, missingSince: null })
       if (!(await this.failed(run, now, run.lastError?.text ?? null, true))) await this.save(run, issue)
@@ -3402,6 +3607,7 @@ export class Runs {
     const now = this.options.now()
     const held = why === 'command' && run.stall?.kind === 'command' ? run.stall.at : (run.heldAt ?? null)
     Object.assign(run, { state: 'waiting' as const, question: { text, at: now, why }, answer: null, changedAt: now, stall: null, heldAt: held, goingOn: null, closing: null, missingSince: null })
+    dropGoOn(run)
     this.orca.log(`#${run.number}: given to its owner — ${why === 'command' ? 'its background command goes on for over an hour after its turn' : why === 'idle' ? 'its turn ended without its report' : 'it stopped with an error three times in a row'}`)
     await this.save(run)
     this.options.asked?.()
@@ -3533,7 +3739,7 @@ export class Runs {
       return false
     } else if (step.asked) {
       const now = this.options.now()
-      if (run.missingSince === null || now - run.missingSince < LIMITS.missingMs) {
+      if (run.missingSince === null || now - run.missingSince < LIMITS.missingMs || (await this.starting(run))) {
         run.missingSince = run.missingSince ?? now
         await this.save(run)
         return true
@@ -3640,6 +3846,7 @@ export class Runs {
     const started = main && Number.isFinite(main.stateStartedAt) && main.stateStartedAt > 0 ? Math.min(main.stateStartedAt, now) : null
     if (main && (main.outcome === 'interruption' || main.outcome === 'cancellation')) {
       Object.assign(run, { stall: null, errorTries: 0, interrupted: true })
+      if (!run.given) run.standing = null
       return
     }
     run.interrupted = false
@@ -3651,18 +3858,28 @@ export class Runs {
     const at = started ?? (run.stall?.kind === 'error' ? run.stall.at : now)
     if (main) {
       if (main.outcome === 'failure') {
+        if (run.given) await this.settle(run)
         await this.failed(run, at)
         return
       }
     } else {
       const text = run.terminalId ? errorOf((await this.lines(run.terminalId)) ?? []) : null
       if (text !== null) {
+        if (run.given) await this.settle(run)
         await this.failed(run, at, text)
         return
       }
     }
     run.errorTries = 0
-    run.stall = run.report?.fresh === true ? null : { kind: 'idle', at: run.stall?.kind === 'idle' ? run.stall.at : at }
+    if (run.report?.fresh === true || (run.standing && !run.given)) {
+      // Task #167: a turn a restart of Orca cut off did not end: the plugin has the agent go on (due).
+      run.stall = null
+      return
+    }
+    // Since the end of this turn — one that ended before the plugin's last message to the agent is no silence after it. The
+    // same end told again, or the chat of an agent that stood already opened by an Orca started again, changes nothing.
+    const known = run.stall?.kind === 'idle' ? run.stall.at : null
+    run.stall = { kind: 'idle', at: known ?? Math.max(at, run.askedAt ?? 0) }
   }
 
   /** Reads the report of the agent's self-check in the task's workspace into the run — fresh when its commit is the
@@ -3744,7 +3961,8 @@ export class Runs {
       if (now.closing?.why === 'error' && now.closing.done) this.triedAfterError(now, now.closing.at)
       const before = now.agentState
       turned(now, event.state)
-      const agent = { agentState: event.state, sessionId: event.sessionId ?? now.sessionId, terminalId: event.terminalId ?? now.terminalId, seen: true, missingSince: null, continued: null }
+      const cut = cutOff(now, event)
+      const agent = { agentState: event.state, sessionId: event.sessionId ?? now.sessionId, terminalId: event.terminalId ?? now.terminalId, seen: true, missingSince: null, continued: null, launchedAt: null }
       // The agent's own work (task #142): Orca's `mainAgent`; without it, Orca's state — but not of an agent whose task
       // waits for its background command, which keeps Orca's state «working».
       const command = now.state === 'waiting' && now.question?.why === 'command'
@@ -3772,6 +3990,10 @@ export class Runs {
       if (now.closing && !now.closing.done && event.mainAgent?.state === 'working') Object.assign(now, { closing: null, goingOn: null })
       const first = !now.seen
       Object.assign(now, agent)
+      // Task #167: Orca opened its chat after a restart, its turn cut off, or it does not show the turn of the plugin's
+      // message: the rounds see to it (due). It works — or asks —: a message it was launched with is received.
+      if (event.state === 'done' && (cut || now.given)) stand(now, this.options.now())
+      else if (event.state !== 'done') await this.atWork(now)
       if (first) await this.started(now)
       // Task #159: the agent the plugin went on with over its background command is there.
       if (now.goingOn?.spent) await this.wentOnSeen(now)
@@ -3819,7 +4041,7 @@ export class Runs {
     if (!inProgressHere(run, thread)) return this.save(run, thread)
     await ghOk(this.sys, run.main, ['issue', 'comment', String(run.number), '--repo', run.repo, '--body', askText(run, state)])
     await ghOk(this.sys, run.main, ['issue', 'edit', String(run.number), '--repo', run.repo, '--add-label', LABEL_BLOCKED, '--remove-label', LABEL_ACTIVE])
-    Object.assign(run, { state: 'waiting' as const, question: { text, at: this.options.now() }, answer: null, changedAt: this.options.now(), stall: null, goingOn: null, closing: null })
+    Object.assign(run, { state: 'waiting' as const, question: { text, at: this.options.now() }, answer: null, changedAt: this.options.now(), stall: null, goingOn: null, closing: null, standing: null })
     await this.save(run)
     this.options.asked?.()
   }

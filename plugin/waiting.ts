@@ -109,6 +109,20 @@ export function answerSeen(lines: readonly string[], answer: string, question: s
   return all.indexOf(flat, at >= 0 ? at + end.length : 0) >= 0
 }
 
+/** A line of a chat as an agent's terminal prints it: a message of the agent, or one of the person after the prompt. */
+const CHAT_LINE = /^\s*(?:[⏺●•]\s?|[>❯›]\s+)\S/u
+
+/**
+ * Whether the agent has a message of the plugin, by the end of its chat in its terminal (task #167): `there` — the message
+ * is in it, after the agent's last message before it (`after`; anywhere when that is not known or not there) —, `absent` —
+ * the chat is on the screen without it —, `unseen` — no chat is on the screen, or it was not read (null).
+ */
+export function messageIn(lines: readonly string[] | null, message: string, after: string | null): 'there' | 'absent' | 'unseen' {
+  if (lines === null) return 'unseen'
+  if (answerSeen(lines, message, after)) return 'there'
+  return lines.some((l) => CHAT_LINE.test(l)) ? 'absent' : 'unseen'
+}
+
 /** A comment as gh lists it (`author.login`) or as the claim reads it (`author`). */
 type AnyComment = { author: { login: string } | string | null; body: string | null; createdAt: string }
 

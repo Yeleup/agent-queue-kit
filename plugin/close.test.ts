@@ -63,7 +63,8 @@ async function hungDue(c: Computer, a: FakeAgent): Promise<void> {
   c.clock.now = end + STALLS.commandMs
 }
 
-/** The task #44 about to be taken where Orca skips the setup orca.yaml asks for; another project in the window. */
+/** The task #44 taken where Orca skips the setup orca.yaml asks for, its agent about to be listed (task #167: a while after
+ *  its start); another project in the window. */
 async function skips(): Promise<{ gh: FakeGitHub; c: Computer }> {
   const gh = github([issue(44, TITLE, [LABEL_QUEUED])])
   gh.files['/work/wt/agent-issue-44/orca.yaml'] = 'scripts:\n  setup: |\n    make worktree-setup\nsetupAgentStartupPolicy: wait-for-setup\n'
@@ -71,6 +72,7 @@ async function skips(): Promise<{ gh: FakeGitHub; c: Computer }> {
   await c.o.orca.storage.set('prepared:p1', c.clock.now - 86_400_000)
   Object.assign(c.o, { waitForSetup: false, skipsSetup: true })
   elsewhere(c)
+  await round(c, gh)
   return { gh, c }
 }
 
@@ -225,7 +227,11 @@ test('#163: a session that did not go on — after the hung command a new launch
     await hangs(c, gh, agent)
     const at = (await runOf(c)).commandTries?.hung
     await round(c, gh)
-    c.clock.now += LIMITS.missingMs
+    // The plugin's own launch gets two minutes to show its agent (task #167).
+    c.clock.now += LIMITS.startMs - 1
+    await round(c, gh)
+    assert.equal(prompts(c).length, 1)
+    c.clock.now += 1
     await round(c, gh)
     assert.deepEqual([prompts(c), live(c).length, said(gh, HUNG), (await runOf(c)).commandTries?.hung], [[COMMAND_MESSAGES.hung, `${COMMAND_MESSAGES.hung} ${ASSIGNMENT}`], 1, 1, at])
     untouched(c)
@@ -235,7 +241,7 @@ test('#163: a session that did not go on — after the hung command a new launch
   await errorDue(c, agent)
   await round(c, gh)
   await round(c, gh)
-  c.clock.now += LIMITS.missingMs
+  c.clock.now += LIMITS.startMs
   await round(c, gh)
   const failed = c.clock.now
   c.clock.now = failed + 5 * MIN - 1
@@ -465,7 +471,7 @@ test('#163: a restart after Orca was asked to start the agent again after the er
     void round(s.c, s.gh)
     await stopped
     const c = again(s.c, s.gh)
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 7; i++) {
       await round(c, s.gh)
       c.clock.now += LIMITS.missingMs
     }

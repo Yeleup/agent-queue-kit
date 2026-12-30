@@ -306,6 +306,9 @@ test('#138: orca.yaml asks for a setup before the agent, the agent of the first 
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
   const c = await skipping(gh, [44])
   assert.equal(await round(c, gh), true)
+  // Orca lists the agent a while after it started it (task #167).
+  assert.deepEqual(labels(gh, 44), [Q, A].sort())
+  await round(c, gh)
   const run = await runOf(c, 44)
   const origin = run.terminalId as string
   assert.deepEqual(labels(gh, 44), [Q, B].sort())
@@ -449,8 +452,11 @@ test('#138: no skip without wait-for-setup or without scripts.setup in orca.yaml
 test('#138: the last event of the setup of the project on this computer counts — a setup passed after a skip wipes it out, and a skip after a passed setup', async () => {
   const gh = github([issue(44, 'Письмо о доставке', [Q]), issue(45, 'Отчёт за неделю', [Q])])
   const c = await skipping(gh, [44, 46])
+  gh.issues[1].labels = []
+  await round(c, gh)
   await round(c, gh)
   assert.deepEqual(await event(c), { state: 'skipped', number: 44, at: NOW })
+  gh.issues[1].labels = [{ name: Q }]
   // Orca runs the setup again (its setting fixed): #45 is prepared, «Setup finished» read.
   Object.assign(c.o, { waitForSetup: true, skipsSetup: false })
   c.clock.now += MIN
@@ -462,7 +468,7 @@ test('#138: the last event of the setup of the project on this computer counts �
   // And skipped again at #46, queued then.
   Object.assign(c.o, { waitForSetup: false, skipsSetup: true })
   gh.issues.push(issue(46, 'Скидка', [Q]))
-  await rounds(c, gh, 1)
+  await rounds(c, gh, 2)
   const last = await event(c)
   assert.deepEqual([last?.state, last?.number], ['skipped', 46])
 })
@@ -471,7 +477,7 @@ test('#138: the terminal of the agent could not be closed — the task is blocke
   const gh = github([issue(44, 'Письмо о доставке', [Q])])
   const c = await skipping(gh, [44])
   c.o.outcome = (line) => (line.includes('orca terminal close') ? 'fail' : 'pass')
-  await round(c, gh)
+  await rounds(c, gh, 2)
   const run = await runOf(c, 44)
   assert.deepEqual(labels(gh, 44), [Q, B].sort())
   assert.ok(bodies(gh, 44).at(-1)!.includes('его терминал закрыть не удалось: агент мог продолжить работу без подготовки, закройте его терминал сами'))
@@ -482,7 +488,7 @@ test('#138: the terminal of the agent could not be closed — the task is blocke
 test('#138: a task agent:readiness whose setup Orca skipped stops the same way', async () => {
   const gh = github([issue(44, 'Рабочее место для ИИ', [Q, 'agent:readiness'])])
   const c = await skipping(gh, [44])
-  await round(c, gh)
+  await rounds(c, gh, 2)
   assert.deepEqual(labels(gh, 44), [Q, B, 'agent:readiness'].sort())
   assert.ok(bodies(gh, 44).at(-1)!.startsWith('🤖 Orca не подготовила рабочее место «agent-issue-44»'))
 })
