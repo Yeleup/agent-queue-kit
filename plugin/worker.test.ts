@@ -860,18 +860,19 @@ test('#117: a launch whose command cannot take the session — the worker\'s hoo
   await until(() => (bench.o.callsOf('agents.list').length >= 2 ? true : undefined))
   // Orca's command of the launch does not start Claude by its name.
   throughHook(bench.o, running, (command) => command.replace(/^claude /, 'ai-cli '))
-  const gone = async () => {
+  const gone = async (ms: number) => {
     const listed = bench.o.callsOf('agents.list').length
     await until(() => (bench.o.callsOf('agents.list').length >= listed + 2 ? true : undefined))
-    now.t += 31_000
+    now.t += ms
   }
   bench.o.stopAgent(agent.terminalId)
-  await gone()
+  await gone(31_000)
   const refused = await until(() => bench.o.agents.find((a) => a.terminalId !== agent.terminalId && a.exited))
   assert.deepEqual(bench.o.callsOf('agent.launch').map((p) => p.prompt), [CONTINUE_MESSAGE])
   assert.match(bench.o.screens.get(refused.terminalId)?.join('\n') ?? '', /Agent Queue: the command of this launch does not start claude/)
   assert.ok(!running.logs.some((l) => l.includes('result ignored')), running.logs.join('\n'))
-  await gone()
+  // The plugin's own launch gets two minutes to show its agent (task #167).
+  await gone(121_000)
   const anew = await until(() => bench.o.agents.find((a) => !a.exited))
   const prompts = bench.o.callsOf('agent.launch').map((p) => String(p.prompt))
   assert.equal(prompts.length, 2)
@@ -883,16 +884,11 @@ test('#117: a launch whose command cannot take the session — the worker\'s hoo
 })
 
 /** Orca's event of the task's agent with its `mainAgent` (task #142): its own state and how its turn ended, apart from
- *  Orca's state of it (which stays «working» while its background command goes on). */
-const mainEvent = (agent: { terminalId: string; sessionId: string | null }, state: 'working' | 'done', main: { state: 'working' | 'done'; outcome?: 'success' | 'failure'; stateStartedAt: number }) => ({
-  workspaceId: 'ws-1',
-  paneKey: 'pane-1',
-  terminalId: agent.terminalId,
-  state,
-  receivedAt: main.stateStartedAt,
-  sessionId: agent.sessionId!,
-  mainAgent: main
-})
+ *  Orca's state of it (which stays «working» while its background command goes on). Orca lists an agent that reported. */
+const mainEvent = (agent: { terminalId: string; sessionId: string | null; late?: number }, state: 'working' | 'done', main: { state: 'working' | 'done'; outcome?: 'success' | 'failure'; stateStartedAt: number }) => {
+  agent.late = 0
+  return { workspaceId: 'ws-1', paneKey: 'pane-1', terminalId: agent.terminalId, state, receivedAt: main.stateStartedAt, sessionId: agent.sessionId!, mainAgent: main }
+}
 
 test('#142: the agent stopped with an error — while GitHub does not answer (no internet) the worker makes no round and spends no try; the first read that works brings exactly one try: the same chat goes on with the message', async () => {
   const bench = takeBench()

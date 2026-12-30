@@ -87,7 +87,7 @@ export function shows(c: Computer, a: FakeAgent, lines: string[]): void {
 /** Orca's event: the agent's turn ended at `at` with `outcome`; `command` — its background command goes on (Orca's state
  *  of the agent stays «working»). */
 export async function ended(c: Computer, a: FakeAgent, outcome: string, options: { command?: boolean; at?: number } = {}): Promise<void> {
-  a.state = options.command ? 'working' : 'done'
+  Object.assign(a, { state: options.command ? 'working' : 'done', late: 0, since: options.at ?? c.clock.now })
   await c.runs.status({
     workspaceId: 'ws-1',
     terminalId: a.terminalId,
@@ -99,7 +99,7 @@ export async function ended(c: Computer, a: FakeAgent, outcome: string, options:
 
 /** Orca's event: the agent itself works again. */
 export async function works(c: Computer, a: FakeAgent): Promise<void> {
-  a.state = 'working'
+  Object.assign(a, { state: 'working', late: 0, since: c.clock.now })
   await c.runs.status({ workspaceId: 'ws-1', terminalId: a.terminalId, sessionId: a.sessionId as string, state: 'working', mainAgent: { state: 'working', stateStartedAt: c.clock.now } })
 }
 

@@ -214,7 +214,8 @@ test('#142: the launch of a try whose agent never comes (its session gone) is a 
   await round(c, gh)
   assert.deepEqual([prompts(c), live(c).length], [[MESSAGE], 0])
   await round(c, gh)
-  c.clock.now += LIMITS.missingMs
+  // The plugin's own launch gets two minutes to show its agent (task #167).
+  c.clock.now += LIMITS.startMs
   await round(c, gh)
   const run = await runOf(c)
   assert.deepEqual([run.stall?.kind, run.errorTries, run.sessionId], ['error', 1, null])

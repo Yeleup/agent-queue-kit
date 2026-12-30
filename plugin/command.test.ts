@@ -159,6 +159,10 @@ test('#159: the session did not go on — its terminal closed, a new launch with
   const at = await hangs(c, gh, agent)
   assert.deepEqual([prompts(c), live(c).length], [[HUNG_MESSAGE], 0])
   await twoRounds(c, gh)
+  // Two minutes after the launch, not before (task #167).
+  assert.deepEqual(prompts(c), [HUNG_MESSAGE])
+  c.clock.now = at + LIMITS.startMs
+  await round(c, gh)
   assert.deepEqual(prompts(c), [HUNG_MESSAGE, `${HUNG_MESSAGE} ${ASSIGNMENT}`])
   assert.deepEqual([live(c).length, c.o.agents.length, count(gh, HUNG), (await runOf(c)).commandTries?.hung], [1, 1, 1, at])
 })

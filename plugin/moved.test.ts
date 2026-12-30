@@ -123,7 +123,10 @@ for (const [name, to] of Object.entries(PLACES)) {
 test('#164: Orca or the plugin restarted, the tab still in another workspace — the agent is found there by its session, in a terminal of another id', async () => {
   const { gh, c, agent } = await movedTo('ws-blog')
   await round(c, gh)
-  c.o.restart([agent])
+  // Its turn was over before the restart: nothing was cut off (a turn cut off — plugin/request.test.ts, task #167).
+  await ended(c, agent, 'success')
+  c.o.focused = 'ws-blog'
+  c.o.restart()
   const again = restarted(c, gh)
   await twoRounds(again, gh)
   const [back] = c.o.agents

@@ -30,14 +30,18 @@
 //             «#N влито» comes, and the issue gets the final comment with the notes and every step that failed.
 //
 // Red tests, a point not met, a workspace not clean or not pushed — the task goes back to its agent: the reason as a
-// message to the agent (typed into its chat, or the agent started again with it: `tell`; one whose tab is in another
-// workspace goes on with it in its chat, and it is given again while Orca does not say where the agent is, task #164) and as
-// a comment, and the
-// report it handed in moves to the archive of attempts
+// message to the agent and as a comment, and the report it handed in moves to the archive of attempts
 // (agent-queue/attempts/ beside it: a report belongs to one attempt); after three returns the next failure blocks the task
 // (agent:blocked: «Ждёт тебя»). A base that moved on, or a head of the branch that changed after the tests, is no return:
 // the agent is asked to update its branch, and nothing is merged without a new green run and a new review of the new
 // commit; a conflict with the base the same, and the comment names its files.
+//
+// Such a message goes to the same agent (`tell`, task #167): typed into its chat, or, as Orca types only into the workspace
+// open in its window, its terminal closed and the same chat gone on with it; an agent that cannot go on so is started again
+// with its assignment and the message. Never a second agent beside it: while its terminal is open, Orca does not say
+// where it is, or it works on what a person wrote, the message waits. It is kept with the return of the task, before the
+// issue is told, and until the agent has it (`untold`, `given` of the run): a restart in the middle neither loses it nor
+// gives it twice (plugin/take.ts, due).
 //
 // The terminals of the tests and of the steps after the merge are opened with their line (`terminal.create` with
 // `command`): Orca types it into the shell it starts there (plugin/check.ts: the shell, the marks), in any workspace —
@@ -162,6 +166,13 @@ export type AfterRun = {
   tab?: 'close' | 'closed' | 'keep'
 }
 
+/** The task's agent as Orca lists it now: its terminal (null when Orca does not name it) and its state. */
+type AgentNow = { terminalId: string | null; state: string }
+
+/** Whether the agent is in the middle of a turn: it works, or it asks — Claude's `waiting` is a question in its turn, its end
+ *  is `done`; another agent may wait so after its turn (plugin/take.ts, asks). */
+const inTurn = (run: Pick<Run, 'agent'>, state: string): boolean => state === 'working' || state === 'blocked' || (state === 'waiting' && run.agent === 'claude')
+
 /** What the steps 4–6 of the plugin need of the run of a task (plugin/take.ts gives them). */
 export type DeliverCtx = {
   orca: Host
@@ -176,20 +187,17 @@ export type DeliverCtx = {
   /** The thread of the task's issue now, and who leads it by its thread. */
   thread(run: Run): Promise<Thread>
   leader(thread: Thread): string | null
-  /** The prompt that names the task's assignment, for an agent started anew. */
-  prompt(run: Run): string
   /** Reads the report of the agent into run.report; its text and value, or null when there is none. */
   readReport(run: Run): Promise<{ text: string; value: unknown } | null>
   /** Forgets the run (its issue was closed without the merge). */
   forget(run: Run): Promise<void>
-  /** Starts the task's agent anew in its workspace with a prompt, with the task's model and effort (plugin/take.ts);
-   *  its terminal. Without it, a plain `agent.launch`. */
-  launch?(run: Run, workspaceId: string, prompt: string): Promise<string>
-  /** The task's agent now, null when there is none; `workspaceId` — the workspace a person moved its tab to, when it is
-   *  not in the task's (task #164). Rejects when Orca did not say where it is. */
-  agent(run: Run): Promise<{ terminalId: string | null; workspaceId?: string } | null>
-  /** Task #164: a message Orca did not take into the chat of an agent whose tab is in another workspace — the same chat
-   *  goes on with it in the task's; false when nothing was started, as its terminal is still open. */
+  /** The task's agent now, in its workspace or where a person moved its tab; null when Orca lists none. Rejects when Orca
+   *  did not say where it is (task #164). */
+  agent(run: Run): Promise<AgentNow | null>
+  /** The agent's last message in its terminal; null when it is not read. */
+  lastMessage(terminalId: string): Promise<string | null>
+  /** Tasks #164, #167: a message Orca did not take into the agent's chat — its terminal closed, the same chat goes on with
+   *  it in the task's workspace; false when nothing was started, as its terminal is still open. */
   bring(run: Run, terminalId: string, message: string): Promise<boolean>
   /** Task #164: closes the agent of a merged task whose tab is in another workspace than the one that goes now. */
   closeMoved(run: Run): Promise<void>
@@ -411,7 +419,8 @@ export class Delivery {
     // Once per turn of the agent that ends «done», and again for a report it writes anew.
     if (run.handed && run.handed.sha === sha && run.handed.digest === hash && run.handed.turn === run.turns) return false
     // Task #159: a report handed in — the attempts to go on over the agent's background command start anew.
-    Object.assign(run, { commandTries: null, goingOn: null, untold: null })
+    // A message of the plugin that waited for the agent is over with it (task #167).
+    Object.assign(run, { commandTries: null, goingOn: null, untold: null, given: null, askedAt: null, standing: null })
     const status = await this.git(run.path, ['status', '--porcelain', '--untracked-files=all'])
     if (status.code !== 0) throw new Error(`git status: ${tail(status)}`)
     const dirty = status.stdout
@@ -757,10 +766,19 @@ export class Delivery {
       return true
     }
     run.returns += 1
+    const message = `Agent Queue plugin: your work at ${short(sha)} goes back to you (${run.returns} of ${DELIVER_LIMITS.returns}): ${why.en}. Fix it, commit, push to ${run.branch} and write the report anew for the new head of the branch; the plugin then runs the full tests and checks the report again.`
+    this.asks(run, message)
     await this.ctx.save(run)
     await this.comment(run, `🤖 Вернул задачу агенту (${run.returns} из ${DELIVER_LIMITS.returns}): ${why.ru}.`)
-    await this.tell(run, `Agent Queue plugin: your work at ${short(sha)} goes back to you (${run.returns} of ${DELIVER_LIMITS.returns}): ${why.en}. Fix it, commit, push to ${run.branch} and write the report anew for the new head of the branch; the plugin then runs the full tests and checks the report again.`)
+    await this.tell(run, message)
     return true
+  }
+
+  /** The task goes back to work with a message for its agent (task #167): kept in the run with that return — before the
+   *  issue is told, so a restart in between loses nothing —, and since when: the agent's silence before it counts for
+   *  nothing. */
+  private asks(run: Run, message: string): void {
+    Object.assign(run, { untold: message, given: null, askedAt: this.ctx.now(), standing: null, stall: null, interrupted: false })
   }
 
   /** The agent is asked to update its branch: the base moved on, or the branch conflicts with it. No return. */
@@ -774,53 +792,52 @@ export class Delivery {
       await this.ctx.block(run, `🤖 Агента просили обновить ветку ${run.updates - 1} раз, и снова: ${why.ru}. Не вливаю: посмотрите ветку \`${run.branch}\` и снимите метку \`agent:blocked\`.`)
       return
     }
+    const message = `Agent Queue plugin: ${why.en}. Update the branch: git fetch origin && git rebase origin/${run.base}, resolve the conflicts if any, run the tests, push with --force-with-lease to ${run.branch} and write the report anew for the new head; the plugin then runs the full tests and checks the report again. Nothing is merged before that.`
+    this.asks(run, message)
     await this.ctx.save(run)
     await this.comment(run, `🤖 Попросил агента обновить ветку: ${why.ru}. Не вливаю: после обновления — новый полный прогон и сверка нового коммита.`)
-    await this.tell(run, `Agent Queue plugin: ${why.en}. Update the branch: git fetch origin && git rebase origin/${run.base}, resolve the conflicts if any, run the tests, push with --force-with-lease to ${run.branch} and write the report anew for the new head; the plugin then runs the full tests and checks the report again. Nothing is merged before that.`)
+    await this.tell(run, message)
   }
 
-  /** A message typed into the agent's chat. Orca takes it only while the workspace the agent is in is the one open in its
-   *  window, and the plugin never switches the window: when Orca does not take it, or the agent's terminal is gone, the
-   *  agent is started again with the message and the prompt that names its assignment (the text of the task stays in that
-   *  file). An agent whose tab a person moved to another workspace (task #164) goes on with the message in the same chat
-   *  instead (`bring`): it is not left behind there. Orca did not say where the agent is, or it would not close: nothing
-   *  is started, and the next round gives the message (`untold`). */
-  async tell(run: Run, message: string): Promise<void> {
+  /**
+   * A message of the plugin for the task's agent (`row`: how Orca lists it now, asked when not given), to that same agent
+   * and to no other (task #167). Typed into its chat when Orca takes it: only while the workspace the agent is in is the one
+   * open in its window, which the plugin never switches. Orca refuses it: the same chat goes on with the message in a new
+   * terminal, the former one closed first (`bring`) — unless the agent works, as a person wrote to it meanwhile: its
+   * turn is never cut, the message waits for its end. The message is kept (`untold`) until the agent has it, and the next
+   * round of the task gives it again (plugin/take.ts, due) when nothing came of it here: Orca did not say where the agent is,
+   * does not list it now — then it goes on as an agent gone, with this message —, or its terminal did not close. An answer of
+   * Orca that is lost leaves the attempt (`given`): the end of the chat tells then whether the message is there.
+   */
+  async tell(run: Run, message: string, row?: AgentNow | null): Promise<void> {
     if (!run.workspaceId) return
-    run.untold = message
+    if (run.untold !== message) this.asks(run, message)
     await this.ctx.save(run)
-    // Only into a terminal where the agent runs: a terminal whose agent has exited holds a shell.
-    let row: Awaited<ReturnType<DeliverCtx['agent']>>
+    const later = (why: string) => this.ctx.orca.log(`#${run.number}: ${why}: nothing is started beside its agent, a next round gives it the message`)
+    let agent: AgentNow | null
     try {
-      row = await this.ctx.agent(run)
+      agent = row !== undefined ? row : await this.ctx.agent(run)
     } catch (error) {
-      this.ctx.orca.log(`#${run.number}: ${reason(error)}: the next round gives it the message`)
-      return
+      return later(reason(error))
     }
-    if (row !== null && row.terminalId !== null) {
-      try {
-        await this.send(row.terminalId, message)
-        Object.assign(run, { untold: null, terminalId: row.terminalId })
-        return this.ctx.save(run)
-      } catch (error) {
-        this.ctx.orca.log(`#${run.number}: the agent's terminal did not take the message (${reason(error)}): the agent is started again with it`)
-      }
-    }
-    if (row?.workspaceId !== undefined) {
-      if (row.terminalId === null || !(await this.ctx.bring(run, row.terminalId, message))) {
-        this.ctx.orca.log(`#${run.number}: the terminal of its agent in another workspace is still open: nothing is started beside it, the next round gives it the message`)
-      }
-      return
-    }
-    const prompt = `${message} ${this.ctx.prompt(run)}`
-    run.untold = null
+    if (agent === null) return later('Orca does not list its agent now')
+    if (agent.terminalId === null) return later('Orca does not name the terminal of its agent')
+    const { terminalId } = agent
+    run.given = { at: this.ctx.now(), terminalId, typed: true, after: await this.ctx.lastMessage(terminalId) }
     await this.ctx.save(run)
-    run.terminalId = this.ctx.launch
-      ? await this.ctx.launch(run, run.workspaceId, prompt)
-      : (await this.ctx.orca.host.call('agent.launch', { workspaceId: run.workspaceId, agent: run.agent, prompt })).terminalId
-    run.sessionId = null
-    run.agentState = 'working'
+    try {
+      await this.send(terminalId, message)
+      // Its next turn begins: whatever ended before is over.
+      Object.assign(run, { terminalId, untold: null, given: null, askedAt: this.ctx.now(), agentState: 'working', stall: null, standing: null, interrupted: false })
+      return this.ctx.save(run)
+    } catch (error) {
+      if ((error as { retryable?: unknown }).retryable === true) return later(`Orca did not answer whether the chat took the message (${reason(error)})`)
+      this.ctx.orca.log(`#${run.number}: the chat of its agent did not take the message (${reason(error)})`)
+    }
+    run.given = null
     await this.ctx.save(run)
+    if (inTurn(run, agent.state)) return later('its agent works')
+    if (!(await this.ctx.bring(run, terminalId, message))) later('the terminal of its agent is still open')
   }
 
   // --- the review and the merge ----------------------------------------------------------------------------------------

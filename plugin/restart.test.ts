@@ -153,7 +153,8 @@ test('#117: an agent that cannot go on in its session with a message (Codex) —
   assert.notEqual(now.sessionId, session)
   assert.deepEqual([c.o.chats.get(now.sessionId as string), c.o.chats.get(session)], [[`${MESSAGE} ${ASSIGNMENT}`], [ASSIGNMENT]])
   assert.deepEqual(typedOrShown(c), [[], [], []])
-  // The plugin follows the new agent: its session once Orca lists it.
+  // The plugin follows the new agent: its session once Orca lists it, a while after its start (task #167).
+  await round(c, gh)
   await round(c, gh)
   const run = await runOf(c)
   assert.deepEqual([run.terminalId, run.sessionId, c.o.callsOf('agent.launch').length], [now.terminalId, now.sessionId, 1])
@@ -168,9 +169,12 @@ test('#117: Claude\'s session that does not go on (its history gone here) — Cl
   assert.deepEqual(c.o.callsOf('agent.launch').map((p) => p.prompt), [MESSAGE])
   const failed = c.o.agents.find((a) => a.terminalId !== agent.terminalId)!
   assert.deepEqual([failed.command, failed.exited, live(c).length], [`claude --resume ${session} --orca-flags -- 'the prompt'`, true, 0])
-  // Missing again, half a minute later: the session did not go on.
+  // Still not there two minutes after the launch (task #167): the session did not go on.
   await round(c, gh)
-  c.clock.now += LIMITS.missingMs
+  c.clock.now += LIMITS.startMs - 1
+  await round(c, gh)
+  assert.deepEqual([c.o.callsOf('terminal.close'), c.o.callsOf('agent.launch').length], [[], 1])
+  c.clock.now += 1
   await round(c, gh)
   assert.deepEqual(c.o.callsOf('terminal.close'), [{ terminalId: failed.terminalId }])
   assert.deepEqual(c.o.callsOf('agent.launch').map((p) => p.prompt), [MESSAGE, `${MESSAGE} ${ASSIGNMENT}`])
@@ -198,7 +202,7 @@ test('#117: a launch whose command the hook cannot continue the session in is re
   const refused = two.c.o.agents.find((a) => a.terminalId !== two.agent.terminalId)!
   assert.deepEqual([refused.exited, live(two.c).length], [true, 0])
   await round(two.c, two.gh)
-  two.c.clock.now += LIMITS.missingMs
+  two.c.clock.now += LIMITS.startMs
   await round(two.c, two.gh)
   await settle()
   assert.deepEqual(two.c.o.callsOf('terminal.close'), [{ terminalId: refused.terminalId }])
@@ -221,6 +225,7 @@ test('#117: the agent gone with a fresh report — resumed with its session as b
   // The resumed Claude opened its chat and waits: Orca shows it «done» — its report is fresh, the work is handed in.
   const [now] = live(c)
   now.state = 'done'
+  await round(c, gh)
   await round(c, gh)
   const run = await runOf(c)
   assert.deepEqual([run.state, run.tests?.sha, run.handed?.sha], ['testing', 'c'.repeat(40), 'c'.repeat(40)])

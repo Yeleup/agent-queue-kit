@@ -298,7 +298,8 @@ test('the workspace «#N <title>» on agent/issue-N with the project agent and t
   const own = task.indexOf('- «Рабочее место — твоё» (this workspace is yours): ')
   assert.ok(own > task.indexOf('## How to work') && task.indexOf('## How to work') >= 0, 'the point in «How to work»')
   assert.ok(task.includes("with this workspace's own .env and its own database. Never the containers, the database or the .env of the main checkout"))
-  // The thread: the claim and the launch, in the kit's format.
+  // The thread: the claim and the launch, in the kit's format — the launch once Orca lists the agent.
+  await round(c, gh)
   const run = await runOf(c, 44)
   assert.deepEqual(bodies(gh, 44), [
     `🤖 Взял в работу (${owner}). Ветка: \`agent/issue-44\`. Плагин Agent Queue, попытка ${run.attempt}.`,
@@ -692,6 +693,7 @@ test('#138: the card of a task whose setup Orca skipped names the workspace by t
   c.o.workspaces.push({ id: 'ws-old', kind: 'worktree', name: 'old', projectId: 'p9', path: '/work/wt/agent-issue-12043', branch: null, hostId: 'local' })
   gh.files['/work/wt/agent-issue-12043-2/orca.yaml'] = 'scripts:\n  setup: make worktree-setup\nsetupAgentStartupPolicy: wait-for-setup\n'
   c.o.skipsSetup = true
+  await round(c, gh)
   await round(c, gh)
   const ws = c.o.workspaces.find((w) => w.path === '/work/wt/agent-issue-12043-2')!
   assert.equal(ws.name, `#12043 ${title}`)
