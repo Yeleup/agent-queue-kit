@@ -10,7 +10,7 @@
 import { assert, test } from 'orca/testing'
 import { issue } from './fixtures/github.ts'
 import { fakeOrca, type FakeAgent } from './fixtures/orca.ts'
-import { ASSIGNMENT, MIN, PROJECT, TITLE, bodies, codeStep, computer, ended, hangs, hungOnce, labels, leaves, live, prompts, round, runOf, shows, working, works, type Computer } from './fixtures/stand.ts'
+import { ASSIGNMENT, MIN, PROJECT, TITLE, bodies, closedAgents, closingTabs, codeStep, computer, ended, hangs, hungOnce, labels, leaves, live, prompts, round, runOf, shows, working, works, type Computer } from './fixtures/stand.ts'
 import type { FakeGitHub } from './fixtures/github.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED } from './queue.ts'
 import { COMMAND_MESSAGES, CONTINUE_MESSAGE, ERROR_MESSAGE, LIMITS, STALLS, commandText, runKey, stallText, type Run } from './take.ts'
@@ -64,7 +64,8 @@ test('#159: the background command goes on an hour after the turn — the plugin
   assert.deepEqual([prompts(c), c.o.callsOf('terminal.close'), labels(gh, 44)], [[], [], WORKING])
   c.clock.now = end + HOUR
   await round(c, gh)
-  assert.deepEqual(c.o.callsOf('terminal.close'), [{ terminalId: agent.terminalId }])
+  // Its terminal is Orca's own, its workspace not in the window: Orca refuses it to the plugin, its CLI closes it (#163).
+  assert.deepEqual([closedAgents(c), closingTabs(c).map((t) => t.closed)], [[agent.terminalId], [true]])
   assert.deepEqual(c.o.callsOf('agent.launch'), [{ workspaceId: 'ws-1', agent: 'claude', prompt: HUNG_MESSAGE }])
   const [now] = live(c)
   assert.deepEqual([live(c).length, c.o.agents.length, now.sessionId], [1, 1, session])
@@ -106,20 +107,9 @@ test('#159: once — the command hangs again: «Ждёт тебя» with one not
   assert.deepEqual([prompts(c).length, c.asked.count, labels(gh, 44)], [1, 1, WAITING])
 })
 
-test('#159: Orca closes the agent\'s terminal only once its workspace is shown — shown, closed, then the same chat goes on; one agent', async () => {
+test('#159: the terminal does not close — no second agent, «Ждёт тебя» at once, the attempt not spent', async () => {
   const { gh, c, agent } = await working()
-  c.o.closeOnlyFocused = true
-  c.o.focused = 'ws-other'
-  await hangs(c, gh, agent)
-  assert.deepEqual(c.o.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }])
-  assert.deepEqual([prompts(c), live(c).length, live(c)[0].sessionId, labels(gh, 44)], [[HUNG_MESSAGE], 1, agent.sessionId, WORKING])
-})
-
-test('#159: the terminal does not close even then — no second agent, «Ждёт тебя» at once, the attempt not spent', async () => {
-  const { gh, c, agent } = await working()
-  c.o.closeOnlyFocused = true
-  c.o.focused = 'ws-other'
-  c.o.openRefusals = 1
+  c.o.outcome = (line) => (line.includes('orca terminal close') ? 'fail' : 'pass')
   await hangs(c, gh, agent)
   assert.deepEqual([prompts(c), live(c).map((a) => a.terminalId), labels(gh, 44), c.asked.count], [[], [agent.terminalId], WAITING, 1])
   assert.deepEqual([count(gh, HUNG), (await runOf(c)).commandTries?.hung ?? null, c.runs.viewOf(await runOf(c), null).waiting?.wentOnAt], [0, null, undefined])

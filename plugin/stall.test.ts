@@ -15,7 +15,7 @@
 import { assert, test } from 'orca/testing'
 import { issue } from './fixtures/github.ts'
 import { fakeOrca, type FakeAgent } from './fixtures/orca.ts'
-import { ASSIGNMENT, INPUT, MIN, PROJECT, bodies, codeStep, computer, ended, hungOnce, labels, live, prompts, round, runOf, shows, working, works, type Computer } from './fixtures/stand.ts'
+import { ASSIGNMENT, INPUT, MIN, PROJECT, bodies, closedAgents, codeStep, computer, ended, hungOnce, labels, live, prompts, round, runOf, shows, working, works, type Computer } from './fixtures/stand.ts'
 import { LABEL_ACTIVE, LABEL_BLOCKED, LABEL_QUEUED, groupQueue } from './queue.ts'
 import { COMMAND_MESSAGES, ERROR_MESSAGE, LIMITS, STALLS, stallText } from './take.ts'
 import { ERROR_MAX, STALL_OPENINGS, errorOf, networkError, stallOf } from './waiting.ts'
@@ -58,7 +58,7 @@ test('#142: the plugin goes on with the same chat by itself — the workspace no
   c.clock.now += MIN
   await round(c, gh)
   assert.equal(MESSAGE, ERROR_MESSAGE)
-  assert.deepEqual(c.o.callsOf('terminal.close'), [{ terminalId: agent.terminalId }])
+  assert.deepEqual(closedAgents(c), [agent.terminalId])
   assert.deepEqual(c.o.callsOf('agent.launch'), [{ workspaceId: 'ws-1', agent: 'claude', prompt: MESSAGE }])
   const [now] = live(c)
   assert.deepEqual([live(c).length, c.o.agents.length, now.sessionId, now.command], [1, 1, session, `claude --resume ${session} --orca-flags -- 'the prompt'`])
@@ -133,21 +133,19 @@ test('#142: an error that is not the connection (a limit, an overload) — the s
   assert.ok(error?.text?.startsWith('API Error: 529 overloaded'))
 })
 
-test('#142: Orca refuses to close the terminal Orca opened with the workspace — another workspace is open in its window: the try is not spent, no second agent; shown, the terminal closes, the same chat goes on, one agent', async () => {
+test('#142: the terminal of the stopped agent does not close — the try is not spent, no second agent; the next round closes it, the same chat goes on, one agent', async () => {
   const { gh, c, agent } = await working()
   const session = agent.sessionId as string
-  c.o.closeOnlyFocused = true
-  c.o.focused = 'ws-other'
   await fails(c, agent)
   c.clock.now += MIN
-  c.o.openRefusals = 1
+  c.o.outcome = (line) => (line.includes('orca terminal close') ? 'fail' : 'pass')
   await round(c, gh)
   let run = await runOf(c)
   assert.deepEqual([prompts(c), c.o.agents.length, c.o.agents[0].terminalId, run.errorTries ?? 0, run.stall?.kind], [[], 1, agent.terminalId, 0, 'error'])
   assert.deepEqual((await codeStep(c))?.error?.attempt, 1)
+  c.o.outcome = () => 'pass'
   await round(c, gh)
   run = await runOf(c)
-  assert.deepEqual(c.o.callsOf('workspace.open'), [{ workspaceId: 'ws-1' }, { workspaceId: 'ws-1' }])
   assert.deepEqual([prompts(c), live(c).length, c.o.agents.length, live(c)[0].sessionId, run.errorTries], [[MESSAGE], 1, 1, session, 1])
   assert.deepEqual(c.o.chats.get(session), [ASSIGNMENT, MESSAGE])
 })

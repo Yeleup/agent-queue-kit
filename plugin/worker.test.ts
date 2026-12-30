@@ -22,7 +22,7 @@ import { END } from './rulefile.ts'
 import { bench, type Bench } from './fixtures/repo.ts'
 import { KIT_BEGIN, SHORT_BLOCK } from './fixtures/rules.ts'
 import { configOf, fakeGit, fakeGitHub, issue, quiet, type FakeGitHub } from './fixtures/github.ts'
-import { ORCA_METHODS, fakeOrca, type FakeOrca } from './fixtures/orca.ts'
+import { ORCA_METHODS, fakeOrca, mainOf, type FakeOrca } from './fixtures/orca.ts'
 import type { CheckState, QueueAnswer, TaskView } from './protocol.ts'
 
 
@@ -686,6 +686,7 @@ test('gh not logged in: the queue says so, the last list stays; the status bar n
  *  plugin/take.test.ts, on the function the hook calls.) */
 function takeBench(storage: Record<string, unknown> = {}, o: FakeOrca = fakeOrca(), config = configOf('plugin')) {
   const { gh } = queueBench()
+  o.mains = [mainOf('p1', '/work/my-shop', 'my-shop')]
   gh.git = fakeGit({ '/work/my-shop': config, '/work/crm': configOf('kit', { project: 'crm', repo: 'acme/crm' }) })
   worker.deps.fetch = async () => ({ status: 404, text: async () => '' })
   let running: Awaited<ReturnType<typeof mountWorker>> | null = null
@@ -981,7 +982,7 @@ test('#142: «В работе» says when the agent stopped with an error; its b
   assert.deepEqual(answer.queue.waiting.filter((t) => t.number === 44).map((t) => t.stall), ['command'])
   const view = await running.request('queue.task', { projectId: 'p1', number: 44 })
   assert.deepEqual([view?.waiting?.why, view?.waiting?.wentOnAt], ['command', went])
-  assert.deepEqual([bench.o.callsOf('agent.launch').length, bench.o.callsOf('terminal.close'), running.refusals], [1, [{ terminalId: agent.terminalId }], []])
+  assert.deepEqual([bench.o.callsOf('agent.launch').length, bench.o.callsOf('terminal.close')[0], running.refusals], [1, { terminalId: agent.terminalId }, []])
   await running.deactivate()
   worker.deps.now = () => Date.now()
 })

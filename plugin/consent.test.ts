@@ -18,6 +18,7 @@ import {
   approvalsOf,
   approve,
   baseSetup,
+  closeCommand,
   createCommand,
   defaultTabsOf,
   placeState,
@@ -165,6 +166,11 @@ test('#144: the line of Orca\'s CLI that makes a workspace runs its setup explic
   assert.ok(createCommand(win, 'posix').endsWith(`--prompt 'it'\\''s' --json`))
   assert.equal(removeCommand('/work/wt/agent-issue-44', 'posix'), "orca worktree rm --worktree 'path:/work/wt/agent-issue-44' --json")
   assert.equal(removeCommand('C:\\wt\\agent-issue-44', 'cmd'), 'orca worktree rm --worktree "path:C:\\wt\\agent-issue-44" --json')
+  // Task #163: the terminal of an agent, in each shell — only it, never its whole tab.
+  assert.equal(closeCommand('term_1a-2b', 'posix'), "orca terminal close --terminal 'term_1a-2b' --json")
+  assert.equal(closeCommand("term'x", 'posix'), "orca terminal close --terminal 'term'\\''x' --json")
+  assert.equal(closeCommand("term'x", 'powershell'), "orca terminal close --terminal 'term''x' --json")
+  assert.equal(closeCommand('term_1a-2b', 'cmd'), 'orca terminal close --terminal "term_1a-2b" --json')
 })
 
 // --- whether a workspace is empty: real git ----------------------------------------------------------------------------
@@ -313,8 +319,9 @@ const free = (gh: FakeGitHub, n: number) => {
   const i = gh.issues.find((x) => x.number === n)!
   i.labels = i.labels.filter((l) => l.name !== B)
 }
-/** The plugin's terminals of the main checkout: the lines of Orca's CLI. */
-const cliTerminals = (c: Computer) => c.o.terminals.filter((t) => t.workspaceId === 'ws-main' && t.title.endsWith('· Agent Queue'))
+/** The plugin's terminals of the main checkout with the lines of Orca's CLI that make and remove workspaces; not those
+ *  that close an agent's terminal (task #163). */
+const cliTerminals = (c: Computer) => c.o.terminals.filter((t) => t.workspaceId === 'ws-main' && t.title.endsWith('· Agent Queue') && !t.sent.some((line) => line.includes('orca terminal close')))
 const listedAgents = (c: Computer) => c.o.agents.filter((a) => a.listed !== false && !a.exited)
 
 test('#144, пункт 3: a project whose orca.yaml of the base branch has a setup, never prepared on this computer and not approved — its tasks wait, agent:readiness too; prepared here — they go as before', async () => {

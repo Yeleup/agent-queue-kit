@@ -16,6 +16,7 @@
 //   baseSetup(sys, main, base)         the setup of orca.yaml of origin/<base> — the script and the commands of
 //                                      `defaultTabs`, as Orca asks to approve them —, none, or why it was not read
 //   createCommand(…), removeCommand(…) the lines of Orca's CLI the plugin runs in a terminal of the main checkout
+//   closeCommand(…)                    the same for the terminal of a task's agent (task #163)
 //   placeState(sys, path, initial)     whether a task's workspace is empty: no change in its files (a new file too), its
 //                                      HEAD on the commit it was made on — only such a workspace the plugin removes
 //
@@ -258,6 +259,10 @@ export function createCommand(input: CreateInput, shell: Shell): string {
 /** Orca's removal of an empty workspace of a task: no hooks of orca.yaml (its setup never ran), never `--force` — a
  *  workspace with changes is not removed by it. Its branch stays (`git branch -d` after it). */
 export const removeCommand = (path: string, shell: Shell): string => `orca worktree rm --worktree ${quotePath(`path:${path}`, shell)} --json`
+
+/** `orca terminal close`: Orca closes the terminal of a task's agent whatever workspace its window shows (task #163);
+ *  only that terminal — without `--tab`, which would close a person's terminals beside it too. */
+export const closeCommand = (terminalId: string, shell: Shell): string => `orca terminal close --terminal ${quotePath(terminalId, shell)} --json`
 
 // --- whether a workspace is empty -----------------------------------------------------------------------------------------
 
