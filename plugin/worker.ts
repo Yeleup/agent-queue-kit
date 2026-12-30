@@ -46,9 +46,10 @@
 // state in the plugin's storage (plugin/status.ts), which the panel shows: a server that did not start is a warning,
 // and nothing is written into the projects; the secret its session ids are signed with lives in the storage too
 // (SECRET_KEY), so a session issued before a restart or an update is known after it; starts the reviewer of the
-// project's settings (Codex by default) for the review of a task (plugin/review.ts) and hears its status
-// (agent.status.changed). The hook agent.launch.before gives the plugin's own launches of agents — a task's agent, the
-// reviewer — the model and effort of the project's settings (plugin/launch.ts); every other launch runs as Orca made it.
+// project's settings (Codex by default) for the review of a task, and Claude for its questions of an ordinary day
+// (#161), both plugin/review.ts, and hears their status (agent.status.changed). The hook agent.launch.before gives the
+// plugin's own launches of agents — a task's agent, the reviewer, the one who asks — the model and effort of the
+// project's settings (plugin/launch.ts); every other launch runs as Orca made it.
 //
 // «Готовность к работе ИИ» (task #125, one project per check since task #132, plugin/readycheck.ts): «🤖 Подготовить с
 // ИИ» and «Проверить снова» of the card are `queue.readinessCheck` — a new tab in the main checkout of the project

@@ -45,6 +45,9 @@ export const TUNED_AGENTS: readonly string[] = ['claude', 'codex']
 
 /** The review's agent when the config names none (`plugin.review` missing). */
 export const REVIEW_DEFAULT: Choice = { agent: 'codex', model: null, effort: null }
+/** Who asks the questions of an ordinary day (#161): Claude, by its own settings; with the model and effort of the review
+ *  when the review's agent is Claude. */
+export const ASK_DEFAULT: Choice = { agent: 'claude', model: null, effort: null }
 
 /**
  * The models of Codex from the text of its models_cache.json: those it lists (`visibility` «list») with their names and

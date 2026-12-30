@@ -9,12 +9,12 @@
 // (#134): the reviewer, the verdict and the report in it. The same on Linux, macOS and Windows (`orca plugin test` in
 // GitHub Actions, .github/workflows/plugin.yml).
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
-import type { OrcaWorkerApi } from 'orca/worker'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import * as worker from './worker.ts'
-import { McpClient, project, until, type Project as TempProject } from './fixtures/world.ts'
+import { McpClient, until, type Project as TempProject } from './fixtures/world.ts'
+import { PAGE, exists, orcaWith, promptFileOf, reportOf, world, type AgentRow, type Launch } from './fixtures/reviewer.ts'
 import { readProject, type Project } from './projectdir.ts'
 import { Launches } from './launch.ts'
 import { CLOSED_KEY, Reviews, SWEEP, reviewPrompt, timing, type ClosedReview, type ReviewInput } from './review.ts'
@@ -34,79 +34,6 @@ timing.settleMs = 10
 
 const DRAFT = 'Раздел картины: «Задача 1 · Выгрузка заказов»\n\n## Готово, когда\n\n- Есть кнопка «Скачать CSV».\n'
 const REQUEST = '> Сделай выгрузку заказов в CSV\n\nРешение: только за выбранный период.'
-const PAGE = '<!doctype html><title>Картина</title><h2>Задача 1 · Выгрузка заказов</h2>'
-
-type Launch = { workspaceId: string; agent: string; prompt?: string }
-
-/** The report file and the prompt file a launch names. */
-const reportOf = (prompt: string) => /Write your report into (.+)\.$/.exec(prompt)![1]
-const promptFileOf = (prompt: string) => /^Read the file (.+?) and do the review/.exec(prompt)![1]
-const exists = (path: string) => stat(path).then(() => true, () => false)
-
-/** A row of agents.list in the mock. */
-type AgentRow = { terminalId: string; state: 'working' | 'blocked' | 'waiting' | 'done'; title?: string | null; sessionId?: string | null }
-
-/** A mock Orca for Reviews: its workspaces, a launch that does `codex`, the agents it lists (`agents`; without it
- *  agents.list is an unknown method), the focused workspace (`context`, null by default), `terminal.close` (`close`;
- *  it closes by default), the plugin's storage, and every call. */
-function orcaWith(options: {
-  workspaces: { id: string; name: string; path: string; hostId?: string | null }[]
-  codex?: (launch: Launch, terminalId: string) => void | Promise<void>
-  agents?: (workspaceId: string) => AgentRow[]
-  context?: () => { workspaceId?: string; branch: string; displayName: string; terminals: { id: string; title?: string }[] } | null
-  close?: (terminalId: string) => void
-  storage?: Map<string, unknown>
-}) {
-  const calls: { method: string; params: any }[] = []
-  const logs: string[] = []
-  const storage = options.storage ?? new Map<string, unknown>()
-  let terminals = 0
-  const orca = {
-    log: (line: string) => logs.push(line),
-    storage: {
-      get: async (key: string) => (storage.has(key) ? structuredClone(storage.get(key)) : null),
-      set: async (key: string, value: unknown) => void storage.set(key, structuredClone(value))
-    },
-    host: {
-      call: async (method: string, params: any) => {
-        calls.push({ method, params })
-        if (method === 'workspace.list') {
-          return { workspaces: options.workspaces.map((w) => ({ kind: 'worktree', branch: 'main', hostId: 'local', ...w })), truncated: false }
-        }
-        if (method === 'agent.launch') {
-          const terminalId = `term-${++terminals}`
-          await options.codex?.(params, terminalId)
-          return { terminalId }
-        }
-        if (method === 'terminal.close') {
-          options.close?.(params.terminalId)
-          return { closed: true }
-        }
-        if (method === 'workspace.readContext') return options.context?.() ?? null
-        if (method === 'agents.list' && options.agents) {
-          return { agents: options.agents(params.workspaceId).map((a) => ({ title: null, ...a, agent: 'codex', stateStartedAt: 0 })) }
-        }
-        throw hostError('unknown_method', method)
-      }
-    }
-  }
-  return { orca: orca as unknown as OrcaWorkerApi, calls, logs, storage }
-}
-
-async function world(): Promise<{ p: TempProject; project: Project; pages: string; remove: () => Promise<void> }> {
-  const p = await project()
-  const pages = await mkdtemp(join(tmpdir(), 'agent-queue-picture-'))
-  await writeFile(join(pages, 'index.html'), PAGE)
-  return {
-    p,
-    project: (await readProject(p.main))!,
-    pages,
-    remove: async () => {
-      await p.remove()
-      await rm(pages, { recursive: true, force: true })
-    }
-  }
-}
 
 const input = (w: { project: Project; pages: string; p: TempProject }, extra: Partial<ReviewInput> = {}): ReviewInput => ({
   project: w.project,
@@ -189,7 +116,7 @@ test('changes: the report ending with «VERDICT: changes»; a second round gives
   }
 })
 
-test('the reviewer\'s task (#120): three questions in order — the picture, other data with the numbers of the code, the product —; no new screens, functions or scenarios; at most 5 findings, each with its kind beside its severity; numbers and lengths, never data of the code', () => {
+test('the reviewer\'s task (#120, #161): three questions in order — the picture, other data with the numbers of the code, the product —; no new screens, functions or scenarios; at most 5 findings, each with its kind beside its severity; numbers and lengths, never data of the code', () => {
   const dir = join(tmpdir(), 'agent-queue-review-prompt')
   const prompt = reviewPrompt({ copy: join(dir, 'picture'), report: join(dir, 'report.md'), draft: DRAFT, request: REQUEST })
   const has = (part: string) => assert.ok(prompt.includes(part), `the reviewer's task holds ${part}`)
@@ -206,16 +133,21 @@ test('the reviewer\'s task (#120): three questions in order — the picture, oth
   const at = questions.map((q) => prompt.indexOf(q))
   assert.ok(at.every((i) => i >= 0), `every part is there: ${JSON.stringify(at)}`)
   assert.deepEqual([...at].sort((a, b) => a - b), at, 'the questions in order, then what is never asked, then the report')
-  // 1: the draft against the picture's section, as before; points beyond it only from findings «не меняет вид».
+  // 1: the draft against the picture's section, as before; points beyond it only from the owner's answers (#161) and
+  // from findings «не меняет вид».
   for (const part of [
     '«Не делаем» and the «Готово, когда» points both ways — every point of the section in the draft, and no point in the draft that the section does not have',
-    'except the points that findings «не меняет вид» (below) of THE PREVIOUS REPORT asked for, in a second round: check each of them against that report; they may stand beyond the picture as long as they change neither what the picture shows nor the scope of the task',
+    "except the points that the owner's own answers ask for — the questions and answers are among the decisions quoted below, and an answer binds the draft also when it adds to the picture: check each of them against its answer",
+    'and the points that findings «не меняет вид» (below) of THE PREVIOUS REPORT asked for, in a second round: check each of them against that report; they may stand beyond the picture as long as they change neither what the picture shows nor the scope of the task',
     "contradictions with the owner's request and decisions",
     'discrepancies with the code and documentation of this repository',
     'points no one could check'
   ]) has(part)
   // 2: other data of the shown screens, with the numbers of the code or a named assumption.
-  for (const part of ['Many items and few', 'the longest names and texts', 'the phone width 390', 'the numbers from the code of the project: its seed data, migrations, validations of fields, limits, page sizes', 'where the code has none, with an assumption, named in the finding']) has(part)
+  // Ordinary data first, then the extreme; its length at most once, and not when the loaded frame shows it (#161).
+  const data = ['First ordinary data, what people enter and see every day', 'an answer of one word, two phone numbers of one person, an entry without a photo, a list of its usual length', 'Only then the extreme: many items and few, the longest names and texts', 'At most one finding about the longest names and texts, and none when the loaded frame of the picture shows them.'].map((part) => prompt.indexOf(part))
+  assert.ok(data.every((i, n) => i > 0 && (n === 0 || i > data[n - 1])), JSON.stringify(data))
+  for (const part of ['the widths 390 and 1440, and for a page that visitors of the site open 1920 too', 'the numbers from the code of the project: its seed data, migrations, validations of fields, limits, page sizes', 'where the code has none, with an assumption, named in the finding']) has(part)
   // 3: the product.
   for (const part of ['The neighbouring pages', 'the components the project already has', 'its current behaviour']) has(part)
   // Still forbidden: new screens, functions and scenarios, look and taste, failures the task is not about; other data of
