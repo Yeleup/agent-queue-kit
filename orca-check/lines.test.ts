@@ -63,6 +63,16 @@ test('line 6: ✓ only when the plugin went on — a new process, one agent, the
   assert.deepEqual(line6({ word: null }), { ok: false, why: 'агент запущен снова, но работу не продолжил', stopped: true })
 })
 
+test('line 6: ✗ names the agent hooks of Orca as the cause when they do not stand at Claude Code', () => {
+  const talks = { before: ['a'], now: ['a', 'b'] }
+  const off = { state: 'off', why: 'крючки агентов Orca у Claude не стоят (skipped, hooks_disabled)' }
+  assert.equal(line6({ talks, hooks: off }).why, 'разговоров агента: 2, а был один; причина — крючки агентов Orca у Claude не стоят (skipped, hooks_disabled)')
+  assert.deepEqual(line6({ again: seen([[[100], null], [[], null]]), hooks: off }), { ok: false, why: `плагин не продолжил агента; причина — ${off.why}`, stopped: true })
+  for (const state of ['on', 'unknown']) assert.equal(line6({ talks, hooks: { state, why: null } }).why, 'разговоров агента: 2, а был один')
+  // The conversation went on all the same: ✓, by the facts.
+  assert.equal(line6({ hooks: off }).ok, true)
+})
+
 test('line 6: a word of the old process does not count — written before a new one came, or with none at all', () => {
   const early = seen([[[100], null], [[100], 'клён'], [[200], 'клён']])
   assert.deepEqual([early.early, early.fresh], [true, false])
