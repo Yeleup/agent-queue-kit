@@ -85,15 +85,18 @@ export class Again {
   }
 }
 
+/** The reason of a ✗ of line 6, with the cause when Orca's agent hooks do not stand; `hooks` — orca-check/hooks.mjs. */
+export const withHooks = (why, hooks) => (hooks?.state === 'off' ? `${why}; причина — ${hooks.why}` : why)
+
 /**
  * The end of line 6 «После обрыва связи продолжил сам». `again` — what was seen (Again); `word` — what the agent wrote
  * after the pause (null: nothing), `expected` — what it had to; `pids` — its processes now; `talks` — its conversations
  * before and now; `window` — whether the main checkout of the trial was the workspace in Orca's window before the
- * connection was cut and after the agent went on (true, false, null: Orca did not say), or null: not looked at. `stopped`:
- * the task goes no further.
+ * connection was cut and after the agent went on (true, false, null: Orca did not say), or null: not looked at; `hooks` —
+ * whether Orca's agent hooks stand (withHooks). `stopped`: the task goes no further.
  */
-export function wentOn({ again, word, expected, pids, talks, window }) {
-  const fail = (why, stopped = false) => ({ ok: false, why, stopped })
+export function wentOn({ again, word, expected, pids, talks, window, hooks }) {
+  const fail = (why, stopped = false) => ({ ok: false, why: withHooks(why, hooks), stopped })
   if (again.early) return fail('плагин не продолжил агента: слово после обрыва записал прежний процесс')
   if (!again.fresh) return fail('плагин не продолжил агента', true)
   if (word === null) return fail('агент запущен снова, но работу не продолжил', true)

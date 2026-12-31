@@ -1,6 +1,7 @@
 // The trial inside its sandbox (orca-check/probe.mjs makes the sandbox and runs this file there): a new Orca with a
-// profile of its own, the plugin under test loaded as a folder, one task of the trial repository from its issue to the
-// removal of its workspace. What the home directory gets here is a layer over the owner's and vanishes with the sandbox.
+// profile of its own, its agent hooks turned on, the plugin under test loaded as a folder, one task of the trial
+// repository from its issue to the removal of its workspace. What the home directory gets here is a layer over the
+// owner's and vanishes with the sandbox.
 //
 // It tells the host what happens in lines of JSON on stdout: `say` — a line for the person, `line` — the end of one of
 // the eight lines, `issue` — the task it made (the host closes it whatever happens), `tests` — the plugin's own tests
@@ -9,7 +10,8 @@ import { execFile, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { Again, Lines, inWindow, watchesWindow, wentOn } from './lines.mjs'
+import { turnOnHooks } from './hooks.mjs'
+import { Again, Lines, inWindow, watchesWindow, wentOn, withHooks } from './lines.mjs'
 import { Forward } from './network.mjs'
 
 const BOX = '/tmp/trial'
@@ -25,7 +27,7 @@ const conf = JSON.parse(readFileSync(join(BOX, 'conf.json'), 'utf8'))
 const secrets = JSON.parse(readFileSync(0, 'utf8'))
 
 /** How long each step may take, in seconds: far more than it takes on this computer (a trial is about seven minutes). */
-const LIMIT = { orca: 90, connect: 90, tests: 600, window: 20, taken: 120, setup: 240, agent: 180, rule: 240, question: 240, answer: 120, pause: 180, error: 120, again: 300, after: 240, merge: 480, gone: 180 }
+const LIMIT = { orca: 90, hooks: 60, connect: 90, tests: 600, window: 20, taken: 120, setup: 240, agent: 180, rule: 240, question: 240, answer: 120, pause: 180, error: 120, again: 300, after: 240, merge: 480, gone: 180 }
 
 const tell = (event) => process.stdout.write(`${JSON.stringify(event)}\n`)
 const say = (text) => tell({ say: text })
@@ -164,6 +166,16 @@ async function startOrca() {
   if (ready !== conf.orca) throw new NotTested(`запустилась Orca ${ready}, а не ${conf.orca}`)
 }
 
+/** Orca's agent hooks, on as the owner has them (orca-check/hooks.mjs). */
+async function hooksOn() {
+  const { answers, ...hooks } = await turnOnHooks(orca, (look) => until(LIMIT.hooks, look))
+  writeFileSync(join(BOX, 'logs/hooks.json'), JSON.stringify(answers, null, 2))
+  if (hooks.state === 'on') say('Крючки агентов Orca включены: у Claude стоят')
+  else if (hooks.state === 'unknown') say(`Orca ${conf.orca} не знает команды agent hooks: проба идёт без неё`)
+  else say(`Проба идёт дальше, но ${hooks.why}`)
+  return hooks
+}
+
 /** Whether the main checkout of the trial is the workspace in Orca's window — asked again for a while, as Orca answers
  *  before its window switched; the last answer. */
 async function mainInWindow(seconds) {
@@ -292,7 +304,7 @@ async function makeTask() {
 }
 
 /** The task from its issue to the removal of its workspace: lines 2–8. */
-async function follow(lines, projectId, number) {
+async function follow(lines, projectId, number, hooks) {
   const branch = `agent/issue-${number}`
   const settings = JSON.parse(readFileSync(join(PROJECT, '.agent-queue/config.json'), 'utf8')).plugin
   const view = async () => {
@@ -368,7 +380,7 @@ async function follow(lines, projectId, number) {
   // 6. The lost connection: the agent waits in pause.sh; the connection goes before its next word to Claude. The person
   // looks at another workspace meanwhile (task #163): the main checkout is put into Orca's window, where the answer of
   // line 5 left the task's own — the plugin closes the agent's terminal and goes on with it, and the window stays.
-  if ((await until(LIMIT.pause, () => existsSync(join(dir, '.trial/paused')), 500)) === null) stop(6, 'агент не дошёл до обрыва связи')
+  if ((await until(LIMIT.pause, () => existsSync(join(dir, '.trial/paused')), 500)) === null) stop(6, withHooks('агент не дошёл до обрыва связи', hooks))
   const before = { pids: agentsIn(dir).map((a) => a.pid), talks: conversations(dir) }
   let window = null
   if (watchesWindow(conf.version)) {
@@ -380,7 +392,7 @@ async function follow(lines, projectId, number) {
   const errored = await until(LIMIT.error, async () => (await view())?.steps?.some((s) => s.error) || (agentsIn(dir).length === 0 ? 'gone' : null), 500)
   await sleep(2000)
   forward.restore()
-  if (errored === null) stop(6, 'плагин не заметил обрыва связи')
+  if (errored === null) stop(6, withHooks('плагин не заметил обрыва связи', hooks))
   // The word is read before the processes: one that is there while the new process is not is the old one's.
   const wordNow = () => (text(join(trial, 'after.txt')) ?? '').trim() || null
   const again = new Again(before.pids)
@@ -390,7 +402,7 @@ async function follow(lines, projectId, number) {
   }, 500)
   const word = again.fresh ? await until(LIMIT.after, wordNow) : null
   if (window !== null && again.fresh) window.after = await mainInWindow(5)
-  const end = wentOn({ again, word, expected: conf.word, pids: agentsIn(dir).map((a) => a.pid), talks: { before: before.talks, now: conversations(dir) }, window })
+  const end = wentOn({ again, word, expected: conf.word, pids: agentsIn(dir).map((a) => a.pid), talks: { before: before.talks, now: conversations(dir) }, window, hooks })
   if (end.ok) lines.pass(6, end.why)
   else if (end.stopped) stop(6, end.why)
   else lines.fail(6, end.why)
@@ -476,13 +488,14 @@ try {
   say(`Orca ${conf.orca} запущена рядом, твоя Orca ${conf.owner ?? ''} не тронута`.replace('  ', ' '))
   // Before the plugin is loaded, never beside it: its tests start servers of their own on the port of its MCP server.
   await Promise.all([ownTests(), project])
+  const hooks = await hooksOn()
   let projectId = null
   let number = null
   try {
     say('Пробная задача:')
     projectId = await connect(lines)
     number = await makeTask()
-    await follow(lines, projectId, number)
+    await follow(lines, projectId, number, hooks)
   } catch (error) {
     if (!(error instanceof Stopped)) throw error
   }
